@@ -93,7 +93,7 @@ public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
         }
     }
 
-    private ProcessStartInfo BuildStartInfo(AgentRequest request)
+    internal ProcessStartInfo BuildStartInfo(AgentRequest request)
     {
         var (fileName, prefix) = ExecutableResolver.Resolve(claudePath);
         var args = BuildArguments(request);
@@ -123,6 +123,9 @@ public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
         }
 
         foreach (var name in InheritedSessionVariables.Concat(ApiCredentialVariables)) psi.Environment.Remove(name);
+        // The working directory is the agent's worktree: a claude.cmd shim run by cmd.exe there must not pick up an
+        // agent-written node.cmd or node.exe from it.
+        psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
         return psi;
     }
 

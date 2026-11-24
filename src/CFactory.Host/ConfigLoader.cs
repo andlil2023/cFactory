@@ -40,6 +40,15 @@ public static class ConfigLoader
         if (config.Models is null) return "models must not be null.";
         foreach (var (role, model) in config.Models)
             if (string.IsNullOrWhiteSpace(model)) return $"models.{role} must not be empty.";
+        if (config.Repos is null) return "repos must not be null.";
+        foreach (var (name, repo) in config.Repos)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "repos must not contain an empty repository name.";
+            if (repo is null) return $"repos.{name} must not be null.";
+            if (string.IsNullOrWhiteSpace(repo.Path) || !Path.IsPathFullyQualified(repo.Path))
+                return $"repos.{name}.path must be an absolute path.";
+            if (string.IsNullOrWhiteSpace(repo.BaseBranch)) return $"repos.{name}.baseBranch must not be empty.";
+        }
         return null;
     }
 }

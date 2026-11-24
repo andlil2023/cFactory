@@ -7,8 +7,19 @@ public sealed class WorkspaceException(string message) : Exception(message);
 public interface IWorkspaceProvider
 {
     Task<Workspace> CreateAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct);
+    /// <summary>
+    /// Returns normally when the worktree is safe for git to act on; throws <see cref="WorkspaceException"/>
+    /// ("workspace tampered: ...") when its <c>.git</c> file was changed or removed, or it holds a nested git
+    /// repository or a directory link.
+    /// </summary>
+    Task VerifyAsync(Workspace workspace, CancellationToken ct);
+    /// <summary>Verifies the worktree first (see <see cref="VerifyAsync"/>).</summary>
     Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace workspace, CancellationToken ct);
-    /// <summary>Returns the commit id.</summary>
+    /// <summary>Verifies the worktree first (see <see cref="VerifyAsync"/>); returns the commit id.</summary>
     Task<string> CommitAllAsync(Workspace workspace, string message, CancellationToken ct);
-    Task RemoveAsync(string repoPath, string worktreePath, CancellationToken ct);
+    /// <summary>
+    /// Removes the worktree at <paramref name="worktreePath"/>. When no registration matches that path and
+    /// <paramref name="branch"/> is given, the single registration whose HEAD is on that branch is used.
+    /// </summary>
+    Task RemoveAsync(string repoPath, string worktreePath, string? branch, CancellationToken ct);
 }

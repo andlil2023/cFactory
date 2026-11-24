@@ -223,4 +223,34 @@ public class ClaudeAgentRunnerEnvironmentTests
             foreach (var (name, value) in saved) Environment.SetEnvironmentVariable(name, value);
         }
     }
+
+    [Fact]
+    public void The_child_never_searches_its_working_directory_for_executables()
+    {
+        // A claude.cmd shim runs through cmd.exe in the worktree, where the agent may have written node.cmd or node.exe.
+        // The factory's own environment may already carry the variable (a Claude Code terminal sets it): clear it.
+        const string name = "NoDefaultCurrentDirectoryInExePath";
+        var saved = Environment.GetEnvironmentVariable(name);
+        var shimDir = Path.Combine(Path.GetTempPath(), "cfactory-shim-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(shimDir);
+        try
+        {
+            Environment.SetEnvironmentVariable(name, null);
+            var shim = Path.Combine(shimDir, "claude.cmd");
+            File.WriteAllText(shim, "@echo off\r\n");
+            var request = new AgentRequest("implement", "haiku", "hi", shimDir, ToolProfile.WorktreeEdit);
+
+            var viaShim = new ClaudeAgentRunner(shim).BuildStartInfo(request);
+            var direct = new ClaudeAgentRunner(ClaudeAgentRunnerTests.FakeClaudePath).BuildStartInfo(request);
+
+            Assert.Equal("cmd.exe", viaShim.FileName);
+            Assert.Equal("1", viaShim.Environment[name]);
+            Assert.Equal("1", direct.Environment[name]);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, saved);
+            Directory.Delete(shimDir, true);
+        }
+    }
 }

@@ -42,7 +42,7 @@ public static class FactoryApp
         {
             var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.Scheduler");
             var pipelines = new PipelineSelector(store, workspaces, config, config.ResolveWorktreeRoot(stateDirectory));
-            return new RunScheduler(store, runner, pipelines, config, notifier, workRoot,
+            return new RunScheduler(store, runner, pipelines, workspaces, config, notifier, workRoot,
                 (context, ex) => logger.LogError(ex, "{Context}", context));
         });
         builder.Services.AddHostedService<SchedulerService>();
@@ -136,7 +136,7 @@ public static class FactoryApp
 
             try
             {
-                await provider.RemoveAsync(run.RepoPath, run.WorktreePath, CancellationToken.None);
+                await provider.RemoveAsync(run.RepoPath, run.WorktreePath, run.Branch, CancellationToken.None);
             }
             catch (WorkspaceException ex)
             {

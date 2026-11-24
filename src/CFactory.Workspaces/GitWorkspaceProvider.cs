@@ -13,16 +13,18 @@ namespace CFactory.Workspaces;
 /// In-tree files git reads for the commands run here (status, add, diff, commit, rev-parse), and why each is safe:
 /// <list type="bullet">
 /// <item><c>.git</c> (the worktree's own file): never used to locate the repository (<c>--git-dir</c> /
-/// <c>--work-tree</c> are explicit); a commit is refused if it differs from what git wrote at create time.</item>
+/// <c>--work-tree</c> are explicit); <c>VerifyAsync</c>, <c>ChangedFilesAsync</c> and a commit are refused if it differs
+/// from what git wrote at create time (the scheduler verifies before every agent attempt).</item>
 /// <item>A nested <c>.git</c> file or folder anywhere below the root: a repository the agent made. Its config could
 /// name commands (<c>core.fsmonitor</c>, ...) and a <c>.git</c> file could point at another repository. Git is never
 /// allowed to descend into one: <c>diff.ignoreSubmodules=all</c>, <c>status --ignore-submodules=all</c>,
 /// <c>core.fsmonitor=false</c> and <c>submodule.recurse=false</c> stop the child <c>git status</c> git would spawn in a
-/// gitlink, and a commit is refused before <c>add -A</c> if any nested <c>.git</c> exists, or after it if the index
-/// gained a gitlink (mode 160000) HEAD did not have.</item>
-/// <item>Directory links (junctions): Git for Windows follows them in <c>status</c> and <c>add -A</c>, so a commit is
-/// refused if the worktree holds any; the factory's own scans and deletes never follow them. <c>ChangedFilesAsync</c>
-/// does not refuse them, so its listing may include paths reached through a link.</item>
+/// gitlink. <c>VerifyAsync</c>, <c>ChangedFilesAsync</c> and a commit are refused before git runs if any nested
+/// <c>.git</c> exists, and a commit also after <c>add -A</c> if the index gained a gitlink (mode 160000) HEAD did not
+/// have.</item>
+/// <item>Directory links (junctions): Git for Windows follows them in <c>status</c> and <c>add -A</c>, so
+/// <c>VerifyAsync</c>, <c>ChangedFilesAsync</c> and a commit are refused if the worktree holds any; the factory's own
+/// scans and deletes never follow them.</item>
 /// <item><c>.gitmodules</c>: read only by submodule commands, which are never run; <c>submodule.recurse=false</c>
 /// keeps other commands from turning to them.</item>
 /// <item><c>.gitattributes</c>: can name filter, diff and merge drivers, but a driver only runs when its command is
@@ -81,10 +83,32 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         return new Workspace(repoPath, worktreePath, branch, gitDir, gitFileContent);
     }
 
+    public async Task VerifyAsync(Workspace workspace, CancellationToken ct)
+    {
+        using var _ = await LockRepoAsync(workspace.RepoPath, ct);
+        Verify(workspace, ct);
+    }
+
     public async Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace workspace, CancellationToken ct)
     {
         using var _ = await LockRepoAsync(workspace.RepoPath, ct);
 
+        Verify(workspace, ct);
+        return await StatusAsync(workspace, ct);
+    }
+
+    /// <summary>
+    /// <see cref="ChangedFilesAsync"/> without the tamper checks, so tests can show the git command's options protect
+    /// on their own. Never used by the factory.
+    /// </summary>
+    internal async Task<IReadOnlyList<string>> ListChangesUncheckedAsync(Workspace workspace, CancellationToken ct)
+    {
+        using var _ = await LockRepoAsync(workspace.RepoPath, ct);
+        return await StatusAsync(workspace, ct);
+    }
+
+    private async Task<IReadOnlyList<string>> StatusAsync(Workspace workspace, CancellationToken ct)
+    {
         var output = await RunInWorktreeAsync(workspace,
             ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all"], ct);
         return ParseStatus(output);
@@ -94,10 +118,7 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
     {
         using var _ = await LockRepoAsync(workspace.RepoPath, ct);
 
-        if (!GitFileIsUnchanged(workspace))
-            throw new WorkspaceException("workspace tampered: the worktree's .git file was changed.");
-        if (FindForbiddenEntry(workspace.Path, ct) is { } forbidden)
-            throw forbidden;
+        Verify(workspace, ct);
 
         await RunInWorktreeAsync(workspace, ["add", "-A"], ct);
 
@@ -121,7 +142,14 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
     /// (it would drop every registration whose folder or <c>.git</c> file is missing, including other runs'), and no
     /// git command looks inside the folder (its <c>.git</c> file may have been rewritten).
     /// </summary>
-    public async Task RemoveAsync(string repoPath, string worktreePath, CancellationToken ct)
+    /// <remarks>
+    /// The registration is found by its recorded path first. Git records the resolved path (long names, junction
+    /// targets), so a <paramref name="worktreePath"/> spelled through a junction, a <c>subst</c> drive or an 8.3 short
+    /// name does not match it; then, when <paramref name="branch"/> is given, the single registration whose HEAD is
+    /// on that branch is used. Either way only <paramref name="worktreePath"/> and that one registration folder are
+    /// deleted.
+    /// </remarks>
+    public async Task RemoveAsync(string repoPath, string worktreePath, string? branch, CancellationToken ct)
     {
         repoPath = Path.GetFullPath(repoPath);
         worktreePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(worktreePath));
@@ -129,7 +157,8 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         using var _ = await LockRepoAsync(repoPath, ct);
 
         var (_, commonDir) = await ProbeRepositoryAsync(repoPath, ct);
-        var registration = FindRegistration(commonDir, worktreePath);
+        var registration = FindRegistration(commonDir, worktreePath)
+            ?? (branch is null ? null : FindRegistrationOnBranch(commonDir, repoPath, branch));
         if (registration is null)
         {
             if (Directory.Exists(worktreePath) || File.Exists(worktreePath))
@@ -184,6 +213,18 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         git.RunCheckedAsync(workspace.Path, WorktreeOptions(workspace), command, ct);
 
     private static string GitFilePath(string worktreePath) => Path.Combine(worktreePath, ".git");
+
+    /// <summary>
+    /// The tamper checks run before git acts on the worktree: the root <c>.git</c> file still has the content git
+    /// wrote, and there is no nested <c>.git</c> and no directory link (see <see cref="FindForbiddenEntry"/>).
+    /// </summary>
+    private static void Verify(Workspace workspace, CancellationToken ct)
+    {
+        if (!GitFileIsUnchanged(workspace))
+            throw new WorkspaceException("workspace tampered: the worktree's .git file was changed.");
+        if (FindForbiddenEntry(workspace.Path, ct) is { } forbidden)
+            throw forbidden;
+    }
 
     private static bool GitFileIsUnchanged(Workspace workspace)
     {
@@ -295,6 +336,44 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             if (string.Equals(registeredPath, worktreePath, StringComparison.OrdinalIgnoreCase)) return adminDir;
         }
         return null;
+    }
+
+    /// <summary>
+    /// The admin folder of the one registered worktree whose <c>HEAD</c> file is exactly
+    /// <c>ref: refs/heads/&lt;branch&gt;</c>, or null when none is; refused when more than one is.
+    /// </summary>
+    private static string? FindRegistrationOnBranch(string commonDir, string repoPath, string branch)
+    {
+        var worktrees = Path.Combine(commonDir, "worktrees");
+        if (!Directory.Exists(worktrees)) return null;
+
+        var expected = "ref: refs/heads/" + branch;
+        var matches = new List<string>();
+        foreach (var adminDir in Directory.EnumerateDirectories(worktrees))
+        {
+            var headFile = Path.Combine(adminDir, "HEAD");
+            if (!File.Exists(headFile)) continue;
+            string head;
+            try
+            {
+                head = File.ReadAllText(headFile);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new WorkspaceException($"could not read the worktree registration '{headFile}': {ex.Message}");
+            }
+            // Git ends the line with a newline; nothing else may differ.
+            if (head.EndsWith('\n')) head = head[..^1];
+            if (string.Equals(head, expected, StringComparison.Ordinal)) matches.Add(adminDir);
+        }
+
+        return matches.Count switch
+        {
+            0 => null,
+            1 => matches[0],
+            _ => throw new WorkspaceException(
+                $"more than one worktree of '{repoPath}' is registered on branch '{branch}'; nothing was removed."),
+        };
     }
 
     /// <summary>

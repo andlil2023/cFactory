@@ -103,7 +103,8 @@ public class ApiTests
         var response = await factory.Http.PostAsync($"/api/runs/{created.Id}/clean", null);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
-        Assert.Equal([(Repos["cfactory"].Path, before.WorktreePath!)], factory.Workspaces.Removed);
+        Assert.Equal([(Repos["cfactory"].Path, before.WorktreePath!, (string?)before.Run.Branch)], factory.Workspaces.Removed);
+        Assert.Equal($"cfactory/run-{created.Id}", before.Run.Branch);
         var after = await DetailAsync(factory, created.Id);
         Assert.Null(after.WorktreePath);
         Assert.Equal(before.Run.Branch, after.Run.Branch);

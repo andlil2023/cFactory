@@ -259,7 +259,7 @@ public sealed class FakeAgentRunner : IAgentRunner
 }
 
 /// <summary>
-/// Scriptable workspace provider. Method keys: "create", "changed", "commit", "remove".
+/// Scriptable workspace provider. Method keys: "create", "verify", "changed", "commit", "remove".
 /// ChangedFilesAsync returns ChangedFiles[i] on call i, repeating the last entry.
 /// </summary>
 public sealed class FakeWorkspaceProvider : IWorkspaceProvider
@@ -273,6 +273,8 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
     public List<IReadOnlyList<string>> ChangedFiles { get; set; } = [["a.cs"]];
     /// <summary>Thrown by the named method once it is called.</summary>
     public Dictionary<string, Exception> Throws { get; } = [];
+    /// <summary>Thrown by the named method on its Call-th call (1-based) only.</summary>
+    public Dictionary<string, (int Call, Exception Error)> ThrowsOnCall { get; } = [];
     /// <summary>The named method waits this long first, honouring cancellation (Timeout.InfiniteTimeSpan holds it until cancelled).</summary>
     public Dictionary<string, TimeSpan> Delays { get; } = [];
     public string CommitSha { get; set; } = "0123456789abcdef0123456789abcdef01234567";
@@ -284,7 +286,7 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
     }
 
     public List<string> CommitMessages { get; } = [];
-    public List<(string RepoPath, string WorktreePath)> Removed { get; } = [];
+    public List<(string RepoPath, string WorktreePath, string? Branch)> Removed { get; } = [];
 
     /// <summary>Completes when the named method has been entered.</summary>
     public Task WaitForCallAsync(string method)
@@ -298,6 +300,8 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         return new Workspace(repoPath, worktreePath, branch, Path.Combine(repoPath, ".git", "worktrees", Path.GetFileName(worktreePath)),
             "gitdir: fake");
     }
+
+    public Task VerifyAsync(Workspace workspace, CancellationToken ct) => EnterAsync("verify", ct);
 
     public async Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace workspace, CancellationToken ct)
     {
@@ -316,9 +320,9 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         return CommitSha;
     }
 
-    public async Task RemoveAsync(string repoPath, string worktreePath, CancellationToken ct)
+    public async Task RemoveAsync(string repoPath, string worktreePath, string? branch, CancellationToken ct)
     {
-        lock (_lock) Removed.Add((repoPath, worktreePath));
+        lock (_lock) Removed.Add((repoPath, worktreePath, branch));
         await EnterAsync("remove", ct);
     }
 
@@ -332,6 +336,8 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
             Entered(method).TrySetResult();
             delay = Delays.TryGetValue(method, out var d) ? d : null;
             error = Throws.TryGetValue(method, out var e) ? e : null;
+            if (ThrowsOnCall.TryGetValue(method, out var once) && _calls.Count(c => c == method) == once.Call)
+                error = once.Error;
         }
         if (delay is { } wait) await Task.Delay(wait, ct);
         ct.ThrowIfCancellationRequested();

@@ -30,10 +30,15 @@ public interface IFactoryStep : IStep
     Task<StepResult> ExecuteAsync(RunContext context, Func<string, string, Task> write, CancellationToken ct);
 }
 
+/// <summary>One finished attempt of an agent step: its number and every output line the runner produced, in order.</summary>
+public sealed record AttemptInfo(int Number, IReadOnlyList<AgentOutput> Output);
+
 public interface IAttemptCheck
 {
     /// <summary>Null when the attempt is accepted.</summary>
-    Task<AttemptFeedback?> CheckAsync(RunContext context, int attempt, CancellationToken ct);
+    /// <param name="write">Appends an output line (kind, text) to this attempt's execution.</param>
+    Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt,
+        Func<string, string, Task> write, CancellationToken ct);
 }
 
 /// <summary>An agent run, retried while a check rejects the attempt.</summary>

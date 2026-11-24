@@ -53,7 +53,7 @@ public class RunSchedulerTests
             IPipelineSelector pipelines = steps is null
                 ? new PipelineSelector(store, Workspaces, config, WorktreeRoot)
                 : new FixedPipeline(steps);
-            Scheduler = new RunScheduler(store, Runner, pipelines, config, Notifier, _workRoot, onError, retryDelay);
+            Scheduler = new RunScheduler(store, Runner, pipelines, Workspaces, config, Notifier, _workRoot, onError, retryDelay);
             _loop = startLoop ? Scheduler.RunLoopAsync(_cts.Token) : Task.CompletedTask;
         }
 
@@ -832,5 +832,135 @@ public class RunSchedulerTests
         Assert.Equal(RunState.Stopped, stored.State);
         Assert.Null(stored.FailureReason);
         await AssertNoExecutionRunningAsync(h.Store, run.Id);
+    }
+
+    private const string Tampered = "workspace tampered: the worktree's .git file was changed.";
+
+    [Fact]
+    public async Task Tampering_found_before_the_next_attempt_fails_the_run_without_starting_the_agent()
+    {
+        await using var h = new Harness();
+        h.Runner.Script(Ok);
+        h.Workspaces.ChangedFiles = [[]];
+        h.Workspaces.ThrowsOnCall["verify"] = (2, new WorkspaceException(Tampered));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal($"Step 'implement' failed: {Tampered}", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Single(h.Runner.Calls);
+        Assert.Equal(1, Assert.Single(await h.Store.ListFeedbackAsync(run.Id)).Feedback.Attempt);
+        var implements = (await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Stage == "implement").ToList();
+        Assert.Equal([1, 2], implements.Select(e => e.Attempt));
+        Assert.Equal([ExecutionState.Failed, ExecutionState.Failed], implements.Select(e => e.State));
+        Assert.Equal(Tampered, implements[1].Error);
+        Assert.Equal(["create", "verify", "changed", "verify"], h.Workspaces.Calls);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
+    }
+
+    [Fact]
+    public async Task The_workspace_is_verified_before_the_first_attempt()
+    {
+        await using var h = new Harness();
+        h.Runner.Script(Ok);
+        h.Workspaces.ThrowsOnCall["verify"] = (1, new WorkspaceException(Tampered));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal($"Step 'implement' failed: {Tampered}", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Empty(h.Runner.Calls);
+        Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
+    }
+
+    [Fact]
+    public async Task Tampering_reported_by_the_check_fails_the_run_without_another_attempt()
+    {
+        const string nested = "workspace tampered: a nested git repository was found at 'sub/.git'.";
+        await using var h = new Harness();
+        h.Runner.Script(Ok);
+        h.Workspaces.Throws["changed"] = new WorkspaceException(nested);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal($"Step 'implement' failed: {nested}", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Single(h.Runner.Calls);
+        Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
+        var implement = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "implement");
+        Assert.Equal(ExecutionState.Failed, implement.State);
+        Assert.Equal(nested, implement.Error);
+        Assert.DoesNotContain("commit", h.Workspaces.Calls);
+    }
+
+    [Fact]
+    public async Task Feedback_details_carry_the_attempts_text_and_errors_to_the_next_attempt()
+    {
+        await using var h = new Harness();
+        h.Runner.Handler = async (call, index, _) =>
+        {
+            if (index == 0)
+            {
+                await call.OnOutput(new AgentOutput("text", "I could not find the file"));
+                await call.OnOutput(new AgentOutput("tool", "Read: {\"file_path\":\"x.cs\"}"));
+                await call.OnOutput(new AgentOutput("error", "Tool error: denied"));
+            }
+            return Ok;
+        };
+        h.Workspaces.ChangedFiles = [[], ["a.cs"]];
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var feedback = Assert.Single(await h.Store.ListFeedbackAsync(run.Id)).Feedback;
+        Assert.Equal("text: I could not find the file\nerror: Tool error: denied", feedback.Details);
+
+        var prompt = h.Runner.Requests[1].Prompt;
+        var start = prompt.IndexOf("<previous_attempts>", StringComparison.Ordinal);
+        var end = prompt.IndexOf("</previous_attempts>", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var block = prompt[start..end];
+        var text = block.IndexOf("text: I could not find the file", StringComparison.Ordinal);
+        var error = block.IndexOf("error: Tool error: denied", StringComparison.Ordinal);
+        Assert.True(text >= 0 && error > text, block);
+    }
+
+    private sealed class WritingCheck : IAttemptCheck
+    {
+        public async Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt,
+            Func<string, string, Task> write, CancellationToken ct)
+        {
+            await write("check", $"checked attempt {attempt.Number} with {attempt.Output.Count} output lines");
+            return null;
+        }
+    }
+
+    private sealed class CheckedStep : IAgentStep
+    {
+        public string Name => "checked";
+        public string Role => "summarise";
+        public ToolProfile Tools => ToolProfile.None;
+        public IReadOnlyList<IAttemptCheck> Checks { get; } = [new WritingCheck()];
+        public string BuildPrompt(Run run, IReadOnlyList<AttemptFeedback> previousAttempts) => run.Snapshot.Text;
+    }
+
+    [Fact]
+    public async Task A_line_a_check_writes_appears_in_the_attempts_output()
+    {
+        await using var h = new Harness(steps: [new CheckedStep()]);
+        h.Runner.Handler = async (call, _, _) =>
+        {
+            await call.OnOutput(new AgentOutput("text", "done"));
+            return Ok;
+        };
+
+        var run = await h.Scheduler.SubmitAsync("text", "t", "body");
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id));
+        var output = await h.Store.ListOutputAsync(execution.Id);
+        Assert.Equal(
+            [("system", "checked, attempt 1 of 3"), ("text", "done"), ("check", "checked attempt 1 with 1 output lines")],
+            output.Select(o => (o.Kind, o.Text)));
     }
 }

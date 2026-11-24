@@ -4,7 +4,7 @@ namespace CFactory.Core;
 /// Executes one step of a run and records its executions and output. Run state belongs to the scheduler:
 /// a step returns null on success or the run's failure reason, and throws OperationCanceledException once stop was requested.
 /// </summary>
-internal sealed class StepRunner(IRunStore store, IAgentRunner runner, FactoryConfig config,
+internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspaceProvider workspaces, FactoryConfig config,
     Func<Func<IRunNotifier, Task>, Task> notify)
 {
     private const string FactoryRole = "factory";
@@ -72,13 +72,23 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, FactoryCo
                 await WriteAsync(runId, execution.Id, "system",
                     retried ? $"{step.Name}, attempt {attempt} of {maxAttempts}" : step.Name);
 
+                // An earlier attempt may have tampered with the worktree in a way its check did not judge (a check
+                // that found no changes, say): the agent never starts in a worktree that fails the checks. Not a
+                // rejected attempt: a WorkspaceException here fails the run.
+                if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
+
                 var previous = (await store.ListFeedbackAsync(runId, step.Name)).Select(f => f.Feedback).ToList();
                 var request = new AgentRequest(step.Role, model, step.BuildPrompt(context.Run, previous),
                     context.WorkingDirectory, step.Tools);
+                var output = new List<AgentOutput>();
                 AgentResult result;
                 try
                 {
-                    result = await runner.RunAsync(request, output => WriteAsync(runId, execution.Id, output.Kind, output.Text), ct);
+                    result = await runner.RunAsync(request, async line =>
+                    {
+                        await WriteAsync(runId, execution.Id, line.Kind, line.Text);
+                        output.Add(line);
+                    }, ct);
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
@@ -97,7 +107,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, FactoryCo
                     return Failed(step, result.Error);
                 }
 
-                var feedback = await CheckAsync(step, context, attempt, ct);
+                var feedback = await CheckAsync(step, context, new AttemptInfo(attempt, output),
+                    (kind, text) => WriteAsync(runId, execution.Id, kind, text), ct);
                 ct.ThrowIfCancellationRequested();
 
                 if (feedback is null)
@@ -127,11 +138,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, FactoryCo
     }
 
     /// <summary>The first rejection, or null when every check accepts the attempt.</summary>
-    private static async Task<AttemptFeedback?> CheckAsync(IAgentStep step, RunContext context, int attempt, CancellationToken ct)
+    private static async Task<AttemptFeedback?> CheckAsync(IAgentStep step, RunContext context, AttemptInfo attempt,
+        Func<string, string, Task> write, CancellationToken ct)
     {
         foreach (var check in step.Checks)
         {
-            if (await check.CheckAsync(context, attempt, ct) is { } feedback) return feedback;
+            if (await check.CheckAsync(context, attempt, write, ct) is { } feedback) return feedback;
         }
         return null;
     }

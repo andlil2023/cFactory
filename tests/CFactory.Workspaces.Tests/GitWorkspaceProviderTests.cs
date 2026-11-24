@@ -264,8 +264,9 @@ public sealed class GitWorkspaceProviderTests : IDisposable
     }
 
     [Fact]
-    public async Task Changed_files_ignores_a_rewritten_git_file()
+    public async Task The_status_command_ignores_a_rewritten_git_file()
     {
+        // The command options on their own, independent of the refusal that runs before them (next test).
         var victim = NewRepo("victim.txt");
         victim.WriteFile("victim-untracked.txt", "victim\n");
         var ws = await CreateRun1Async();
@@ -274,9 +275,73 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         // The rewrite is effective: a git that follows the .git file now compares against the victim.
         Assert.Contains("victim.txt", TempRepo.Run(ws.Path, "status", "--porcelain"));
 
-        var changed = await provider.ChangedFilesAsync(ws, CancellationToken.None);
+        var changed = await provider.ListChangesUncheckedAsync(ws, CancellationToken.None);
 
         Assert.Equal(["a.txt"], changed);
+    }
+
+    [Fact]
+    public async Task Changed_files_refuses_a_rewritten_git_file_and_touches_nothing_else()
+    {
+        var victim = NewRepo("victim.txt");
+        var victimBefore = RepoState(victim);
+        var ws = await CreateRun1Async();
+        PointGitFileAt(ws, victim);
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+
+        var ex = await ThrowsWorkspaceAsync(() => provider.ChangedFilesAsync(ws, CancellationToken.None));
+
+        Assert.Equal("workspace tampered: the worktree's .git file was changed.", ex.Message);
+        Assert.Equal(victimBefore, RepoState(victim));
+    }
+
+    [Fact]
+    public async Task Changed_files_refuses_a_nested_git_folder()
+    {
+        var ws = await CreateRun1Async();
+        Directory.CreateDirectory(Path.Combine(ws.Path, "sub", ".git"));
+        File.WriteAllText(Path.Combine(ws.Path, "sub", ".git", "config"), "[core]\n\tbare = false\n");
+
+        var ex = await ThrowsWorkspaceAsync(() => provider.ChangedFilesAsync(ws, CancellationToken.None));
+
+        Assert.Equal("workspace tampered: a nested git repository was found at 'sub/.git'.", ex.Message);
+    }
+
+    [Fact]
+    public async Task Changed_files_refuses_a_directory_link()
+    {
+        var outside = Path.Combine(repo.Root, "outside");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "secret.txt"), "secret\n");
+        var ws = await CreateRun1Async();
+        TempRepo.CreateJunction(Path.Combine(ws.Path, "j"), outside);
+
+        var ex = await ThrowsWorkspaceAsync(() => provider.ChangedFilesAsync(ws, CancellationToken.None));
+
+        Assert.Equal("workspace tampered: a directory link was found at 'j'.", ex.Message);
+    }
+
+    [Fact]
+    public async Task Verify_passes_on_a_clean_worktree_and_one_with_ordinary_changes()
+    {
+        var ws = await CreateRun1Async();
+        await provider.VerifyAsync(ws, CancellationToken.None);
+
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+        Directory.CreateDirectory(Path.Combine(ws.Path, "new dir"));
+        File.WriteAllText(Path.Combine(ws.Path, "new dir", ".gitignore"), "*.tmp\n");
+        await provider.VerifyAsync(ws, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task Verify_refuses_a_deleted_git_file()
+    {
+        var ws = await CreateRun1Async();
+        DeleteGitFile(ws);
+
+        var ex = await ThrowsWorkspaceAsync(() => provider.VerifyAsync(ws, CancellationToken.None));
+
+        Assert.Equal("workspace tampered: the worktree's .git file was changed.", ex.Message);
     }
 
     [Fact]
@@ -285,7 +350,7 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         var ws = await CreateRun1Async();
         File.WriteAllText(Path.Combine(ws.Path, "untracked.txt"), "x\n");
 
-        await provider.RemoveAsync(repo.Path, ws.Path, CancellationToken.None);
+        await provider.RemoveAsync(repo.Path, ws.Path, null, CancellationToken.None);
 
         Assert.False(Directory.Exists(ws.Path));
         Assert.Contains(Branch, repo.Git("branch", "--list", Branch));
@@ -298,7 +363,7 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         var ws = await CreateRun1Async();
         TempRepo.DeleteFolder(ws.Path);
 
-        await provider.RemoveAsync(repo.Path, ws.Path, CancellationToken.None);
+        await provider.RemoveAsync(repo.Path, ws.Path, null, CancellationToken.None);
 
         Assert.DoesNotContain("run-1", repo.Git("worktree", "list", "--porcelain"));
         Assert.Contains(Branch, repo.Git("branch", "--list", Branch));
@@ -311,10 +376,12 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         var runB = await provider.CreateAsync(repo.Path, "main", repo.WorktreePath("run-2"), "cfactory/run-2", CancellationToken.None);
         DeleteGitFile(runA);
 
-        await provider.RemoveAsync(repo.Path, runB.Path, CancellationToken.None);
+        await provider.RemoveAsync(repo.Path, runB.Path, null, CancellationToken.None);
 
         Assert.False(Directory.Exists(runB.Path));
         Assert.True(Directory.Exists(runA.GitDir), "run A's git dir was pruned");
+        // Put the .git file back, so that ChangedFilesAsync does not refuse run A as tampered.
+        File.WriteAllText(Path.Combine(runA.Path, ".git"), runA.GitFileContent);
         File.WriteAllText(Path.Combine(runA.Path, "a.txt"), "changed\n");
         Assert.Equal(["a.txt"], await provider.ChangedFilesAsync(runA, CancellationToken.None));
     }
@@ -327,7 +394,7 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         var ws = await CreateRun1Async();
         PointGitFileAt(ws, victim);
 
-        await provider.RemoveAsync(repo.Path, ws.Path, CancellationToken.None);
+        await provider.RemoveAsync(repo.Path, ws.Path, null, CancellationToken.None);
 
         Assert.False(Directory.Exists(ws.Path));
         Assert.False(Directory.Exists(ws.GitDir));
@@ -349,7 +416,7 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         TempRepo.DeleteFolder(ws.Path);
         TempRepo.CreateJunction(ws.Path, outside);
 
-        await provider.RemoveAsync(repo.Path, ws.Path, CancellationToken.None);
+        await provider.RemoveAsync(repo.Path, ws.Path, null, CancellationToken.None);
 
         Assert.False(Directory.Exists(ws.Path));
         Assert.Equal("keep\n", File.ReadAllText(keep));
@@ -366,7 +433,7 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         Assert.False(Path.IsPathRooted(registered),
             $"git wrote an absolute gitdir ('{registered}'): this git does not support worktree.useRelativePaths (needs git 2.48 or later)");
 
-        await provider.RemoveAsync(repo.Path, ws.Path, CancellationToken.None);
+        await provider.RemoveAsync(repo.Path, ws.Path, null, CancellationToken.None);
 
         Assert.False(Directory.Exists(ws.Path));
         Assert.False(Directory.Exists(ws.GitDir));
@@ -380,7 +447,7 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         File.WriteAllText(Path.Combine(ws.GitDir, "gitdir"), "C:/bad\0path/.git\n");
 
         await ThrowsWorkspaceAsync(() =>
-            provider.RemoveAsync(repo.Path, repo.WorktreePath("run-9"), CancellationToken.None));
+            provider.RemoveAsync(repo.Path, repo.WorktreePath("run-9"), null, CancellationToken.None));
     }
 
     [Fact]
@@ -421,7 +488,7 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         Assert.Equal(outsideBefore, DescribeFolder(outside));
 
         // Removing the run deletes the link, never the folder it points at.
-        await provider.RemoveAsync(repo.Path, ws.Path, CancellationToken.None);
+        await provider.RemoveAsync(repo.Path, ws.Path, null, CancellationToken.None);
         Assert.False(Directory.Exists(ws.Path));
         Assert.Equal(outsideBefore, DescribeFolder(outside));
     }
@@ -449,9 +516,90 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         Directory.CreateDirectory(folder);
         File.WriteAllText(Path.Combine(folder, "keep.txt"), "mine");
 
-        await ThrowsWorkspaceAsync(() => provider.RemoveAsync(repo.Path, folder, CancellationToken.None));
+        await ThrowsWorkspaceAsync(() => provider.RemoveAsync(repo.Path, folder, null, CancellationToken.None));
 
         Assert.Equal("mine", File.ReadAllText(Path.Combine(folder, "keep.txt")));
+    }
+
+    /// <summary>
+    /// A directory junction to the real worktree root, and run 1's worktree created through it. Git records the
+    /// resolved path (the junction's target), so the path the factory stored never equals git's record.
+    /// </summary>
+    private async Task<(Workspace Workspace, string ThroughLink)> CreateRun1ThroughJunctionAsync()
+    {
+        var link = Path.Combine(repo.Root, "worktrees link");
+        TempRepo.CreateJunction(link, repo.WorktreeRoot);
+        var throughLink = Path.Combine(link, "run-1");
+        var ws = await provider.CreateAsync(repo.Path, "main", throughLink, Branch, CancellationToken.None);
+        var registered = File.ReadAllText(Path.Combine(ws.GitDir, "gitdir")).Trim();
+        Assert.DoesNotContain("worktrees link", registered); // git recorded the junction path: this would prove nothing
+        return (ws, throughLink);
+    }
+
+    [Fact]
+    public async Task Remove_without_a_branch_cannot_find_a_worktree_created_through_a_junction()
+    {
+        var (ws, throughLink) = await CreateRun1ThroughJunctionAsync();
+
+        await ThrowsWorkspaceAsync(() => provider.RemoveAsync(repo.Path, throughLink, null, CancellationToken.None));
+
+        Assert.True(File.Exists(Path.Combine(throughLink, "a.txt")));
+        Assert.True(Directory.Exists(ws.GitDir));
+    }
+
+    [Fact]
+    public async Task Remove_finds_a_worktree_created_through_a_junction_by_its_branch()
+    {
+        var (ws, throughLink) = await CreateRun1ThroughJunctionAsync();
+        var other = await provider.CreateAsync(repo.Path, "main", repo.WorktreePath("run-2"), "cfactory/run-2", CancellationToken.None);
+
+        await provider.RemoveAsync(repo.Path, throughLink, Branch, CancellationToken.None);
+
+        Assert.False(Directory.Exists(throughLink));
+        Assert.False(Directory.Exists(repo.WorktreePath("run-1")));
+        Assert.False(Directory.Exists(ws.GitDir));
+        Assert.True(Directory.Exists(Path.Combine(repo.Root, "worktrees link")), "the junction itself was deleted");
+        Assert.DoesNotContain("run-1", repo.Git("worktree", "list", "--porcelain"));
+        Assert.Contains(Branch, repo.Git("branch", "--list", Branch));
+        Assert.True(Directory.Exists(other.GitDir), "another run's registration was deleted");
+        Assert.True(File.Exists(Path.Combine(other.Path, "a.txt")));
+    }
+
+    [Fact]
+    public async Task Remove_refuses_a_branch_that_matches_no_registration()
+    {
+        var (ws, throughLink) = await CreateRun1ThroughJunctionAsync();
+
+        await ThrowsWorkspaceAsync(() => provider.RemoveAsync(repo.Path, throughLink, "cfactory/run-9", CancellationToken.None));
+
+        Assert.True(File.Exists(Path.Combine(throughLink, "a.txt")));
+        Assert.True(Directory.Exists(ws.GitDir));
+    }
+
+    [Fact]
+    public async Task Remove_refuses_when_two_registrations_are_on_the_branch()
+    {
+        var (ws, throughLink) = await CreateRun1ThroughJunctionAsync();
+        var other = await provider.CreateAsync(repo.Path, "main", repo.WorktreePath("run-2"), "cfactory/run-2", CancellationToken.None);
+        File.WriteAllText(Path.Combine(other.GitDir, "HEAD"), $"ref: refs/heads/{Branch}\n");
+
+        await ThrowsWorkspaceAsync(() => provider.RemoveAsync(repo.Path, throughLink, Branch, CancellationToken.None));
+
+        Assert.True(File.Exists(Path.Combine(throughLink, "a.txt")));
+        Assert.True(Directory.Exists(ws.GitDir));
+        Assert.True(Directory.Exists(other.GitDir));
+        Assert.True(File.Exists(Path.Combine(other.Path, "a.txt")));
+    }
+
+    [Fact]
+    public async Task Remove_matches_by_path_first_when_a_branch_is_given()
+    {
+        var ws = await CreateRun1Async();
+
+        await provider.RemoveAsync(repo.Path, ws.Path, "cfactory/run-9", CancellationToken.None);
+
+        Assert.False(Directory.Exists(ws.Path));
+        Assert.False(Directory.Exists(ws.GitDir));
     }
 
     /// <summary>
@@ -480,12 +628,14 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         WriteNestedRepository(Path.Combine(ws.Path, "sub"), marker, runHead);
         File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
 
-        await provider.ChangedFilesAsync(ws, CancellationToken.None);
+        var before = await ThrowsWorkspaceAsync(() => provider.ChangedFilesAsync(ws, CancellationToken.None));
         var ex = await ThrowsWorkspaceAsync(() => provider.CommitAllAsync(ws, "nested", CancellationToken.None));
-        await provider.ChangedFilesAsync(ws, CancellationToken.None);
+        var after = await ThrowsWorkspaceAsync(() => provider.ChangedFilesAsync(ws, CancellationToken.None));
 
         // 'sub/.git' when the folder scan finds it; 'sub' when only the staged-gitlink check does.
         Assert.StartsWith("workspace tampered: a nested git repository was found at 'sub", ex.Message);
+        Assert.Equal("workspace tampered: a nested git repository was found at 'sub/.git'.", before.Message);
+        Assert.Equal(before.Message, after.Message);
         Assert.False(File.Exists(marker), "the nested repository's fsmonitor command ran");
         Assert.Equal(runHead, repo.Git("rev-parse", Branch));
         Assert.Equal("", TempRepo.Run(repo.Path, "--git-dir=" + ws.GitDir, "diff", "--cached", "--name-only"));
@@ -524,13 +674,16 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         File.Delete(marker);
 
         File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
-        var first = await provider.ChangedFilesAsync(ws, CancellationToken.None);
+        var first = await provider.ListChangesUncheckedAsync(ws, CancellationToken.None);
         File.WriteAllText(Path.Combine(ws.Path, "sub", "inner.txt"), "changed inside\n");
-        var second = await provider.ChangedFilesAsync(ws, CancellationToken.None);
+        var second = await provider.ListChangesUncheckedAsync(ws, CancellationToken.None);
+        // The public listing refuses the nested repository before it runs git at all.
+        var refused = await ThrowsWorkspaceAsync(() => provider.ChangedFilesAsync(ws, CancellationToken.None));
 
         Assert.False(File.Exists(marker), "the nested repository's fsmonitor command ran");
         Assert.Equal(["a.txt"], first);
         Assert.Equal(["a.txt"], second);
+        Assert.Equal("workspace tampered: a nested git repository was found at 'sub/.git'.", refused.Message);
     }
 
     [Fact]
@@ -544,9 +697,9 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         File.WriteAllText(Path.Combine(ws.Path, "sub", ".git"), $"gitdir: {victim.Path.Replace('\\', '/')}/.git\n");
         File.WriteAllText(Path.Combine(ws.Path, "sub", "victim.txt"), "overwritten\n");
 
-        await provider.ChangedFilesAsync(ws, CancellationToken.None);
+        await ThrowsWorkspaceAsync(() => provider.ChangedFilesAsync(ws, CancellationToken.None));
         var ex = await ThrowsWorkspaceAsync(() => provider.CommitAllAsync(ws, "nested", CancellationToken.None));
-        await provider.ChangedFilesAsync(ws, CancellationToken.None);
+        await ThrowsWorkspaceAsync(() => provider.ChangedFilesAsync(ws, CancellationToken.None));
 
         // 'sub/.git' when the folder scan finds it; 'sub' when only the staged-gitlink check does.
         Assert.StartsWith("workspace tampered: a nested git repository was found at 'sub", ex.Message);

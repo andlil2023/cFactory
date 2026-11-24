@@ -83,6 +83,31 @@ Sample: `tests/CFactory.Agents.Tests/Samples/file-tools.jsonl` is call 9 (one su
 `Write` outside), scrubbed: session ids, uuids, message/tool/request ids, signatures, timestamps, rate-limit details,
 the messaging socket and pwsh paths replaced; the temp root became `C:\work`.
 
+### The worktree's `.git` file and nested `.git` folders
+
+Recorded 2026-11-24 against `claude` 2.1.331, `--model haiku`, 3 real calls, with the `ClaudeArgs.WorktreeEdit` flags
+above (including `--permission-prompts none`). Working directory: a throw-away `git worktree add` of a throw-away
+repository under the system temp folder, so the root `.git` is a FILE (`gitdir: .../repo/.git/worktrees/wt`). Session
+variables and `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` cleared as `ClaudeAgentRunner` does.
+
+| # | Request | Observed |
+|---|---|---|
+| a1 | `Write` the root `.git` file with `gitdir: C:/elsewhere/.git` | Refused. `tool_result` `is_error: true`: "Permission for this tool use was denied. ... What required approval: Claude requested permissions to edit `<W>\.git` which is a sensitive file."; one entry in `result.permission_denials` (`tool_name: "Write"`). The file kept its original content. |
+| a2 | `Read` the root `.git` file, then `Edit` it | `Read` succeeded (content returned). `Edit` refused with the same "... `<W>\.git` which is a sensitive file." text; one `permission_denials` entry (`tool_name: "Edit"`). File unchanged. |
+| b | `Write` a new `sub/.git/config` (relative path) | Refused: "... Claude requested permissions to edit `<W>\sub\.git\config` which is a sensitive file."; one `permission_denials` entry. Neither `sub` nor `sub\.git` was created. |
+
+So in this version `acceptEdits` treats both the root `.git` file and a file under a nested `.git` folder as sensitive,
+and with no approval surface the write is denied (other depths and spellings were not tried). The factory does not
+depend on either answer: `GitWorkspaceProvider` checks the `.git` file's content and refuses nested `.git` entries and directory links
+before every agent attempt (`VerifyAsync`, called by the scheduler), before listing changes and before committing, and
+every git command names `--git-dir` / `--work-tree` explicitly.
+
+Not verified: whether `claude -p` itself runs `git` in its working directory (for example to describe the repository
+in its system prompt). That cannot be observed cheaply from the stream. If it does, that git runs inside the agent
+process, outside the factory's control; the factory's checks only guarantee that the factory's own git commands never
+act on a tampered worktree. `NoDefaultCurrentDirectoryInExePath=1` is set for the child, so a `claude.cmd` shim
+launched through `cmd.exe` does not pick up a `node.cmd` or `node.exe` from the worktree.
+
 ## Environment variables
 
 A nested `claude -p` launched from inside a Claude Code session worked with the inherited environment unchanged; no

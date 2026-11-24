@@ -3,7 +3,7 @@ using System.Threading.Channels;
 namespace CFactory.Core;
 
 public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipelineSelector pipelines,
-    FactoryConfig config, IRunNotifier notifier, string workRoot,
+    IWorkspaceProvider workspaces, FactoryConfig config, IRunNotifier notifier, string workRoot,
     Action<string, Exception>? onError = null, TimeSpan? passRetryDelay = null)
 {
     private readonly TimeSpan _passRetryDelay = passRetryDelay ?? TimeSpan.FromSeconds(2);
@@ -172,7 +172,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         var workDir = Path.Combine(workRoot, $"run-{run.Id}");
         if (run.Repo is null) Directory.CreateDirectory(workDir);
         var context = new RunContext(run, workDir);
-        var steps = new StepRunner(store, runner, config, NotifyAsync);
+        var steps = new StepRunner(store, runner, workspaces, config, NotifyAsync);
 
         foreach (var step in pipelines.For(run))
         {

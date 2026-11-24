@@ -17,7 +17,8 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks) : IAgentS
             "When you are done, finish with a short summary of what you changed." +
             nl + nl +
             "<pbi>" + nl +
-            run.Snapshot.Text + nl +
+            // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
+            run.Snapshot.Text.Replace("</pbi>", @"<\/pbi>", StringComparison.Ordinal) + nl +
             "</pbi>";
 
         if (previousAttempts.Count == 0) return prompt;
