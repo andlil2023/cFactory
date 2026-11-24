@@ -53,4 +53,32 @@ public class ReviewFeedbackTests
         Assert.True(hidden > 0);
         Assert.Equal($"({hidden} more blocking findings not shown)", lines[^1]);
     }
+
+    [Fact]
+    public void An_oversized_finding_is_cut_and_still_shown()
+    {
+        var problem = string.Concat(Enumerable.Range(0, 2000).Select(i => $"{i:D9}|"));
+        var verdict = new ReviewVerdict("s", [Must(problem, fix: new string('f', 20_000))]);
+
+        var feedback = ReviewFeedback.Create(1, verdict, []);
+
+        Assert.True(feedback.Details.Length <= AttemptFeedback.MaxDetails, $"details are {feedback.Details.Length} characters");
+        Assert.Contains("Problem: " + problem[..1000], feedback.Details);
+        Assert.Contains("… [truncated]\nFix: fff", feedback.Details);
+        Assert.EndsWith("f… [truncated]", feedback.Details);
+        Assert.DoesNotContain("not shown", feedback.Details);
+        var lines = feedback.Details.Split('\n');
+        Assert.Equal(1500, lines[1]["Problem: ".Length..].Length);
+        Assert.Equal(1500, lines[2]["Fix: ".Length..].Length);
+    }
+
+    [Fact]
+    public void One_finding_left_out_is_singular()
+    {
+        var verdict = new ReviewVerdict("s", [.. Enumerable.Range(0, 6).Select(i => Must(new string((char)('a' + i), 2000)))]);
+
+        var feedback = ReviewFeedback.Create(1, verdict, []);
+
+        Assert.Equal("(1 more blocking finding not shown)", feedback.Details.Split('\n')[^1]);
+    }
 }

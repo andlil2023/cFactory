@@ -16,8 +16,9 @@ public static class ReviewFeedback
     }
 
     /// <summary>
-    /// One block per finding, separated by a blank line. Blocks are added whole while the details, with the closing
-    /// line naming the findings left out, stay within <see cref="AttemptFeedback.MaxDetails"/>.
+    /// One block per finding, separated by a blank line; a block holds at most <see cref="MaxText"/> characters of the
+    /// problem and of the fix. Blocks are added whole, never split, while the details, with the closing line naming the
+    /// findings left out, stay within <see cref="AttemptFeedback.MaxDetails"/>.
     /// </summary>
     private static string Details(IReadOnlyList<ReviewFinding> blocking)
     {
@@ -39,12 +40,20 @@ public static class ReviewFeedback
         return string.Join(separator, shown);
     }
 
-    private static string Closing(int hidden) => $"({hidden} more blocking findings not shown)";
+    private static string Closing(int hidden) =>
+        hidden == 1 ? "(1 more blocking finding not shown)" : $"({hidden} more blocking findings not shown)";
+
+    /// <summary>The longest problem or fix a block holds, so that one finding cannot fill the details alone.</summary>
+    private const int MaxText = 1_500;
+    private const string Truncated = "… [truncated]";
 
     private static string Block(ReviewFinding finding)
     {
         var location = (finding.File ?? "no file") + (finding.Line is { } line ? $":{line}" : "");
-        var block = $"[{finding.Rule ?? "no rule"}] {location}\nProblem: {finding.Problem}";
-        return string.IsNullOrWhiteSpace(finding.Fix) ? block : block + $"\nFix: {finding.Fix}";
+        var block = $"[{finding.Rule ?? "no rule"}] {location}\nProblem: {Cut(finding.Problem)}";
+        return string.IsNullOrWhiteSpace(finding.Fix) ? block : block + $"\nFix: {Cut(finding.Fix)}";
     }
+
+    private static string Cut(string text) =>
+        text.Length <= MaxText ? text : text[..(MaxText - Truncated.Length)] + Truncated;
 }
