@@ -2,8 +2,8 @@
 
 Recorded against `claude` 2.1.331 on Windows 11 (`claude.exe` in `~/.local/bin`), logged in with a subscription
 (init event: `apiKeySource: "none"`). Real calls used `--model haiku` and the prompt `Reply with the single word: ready`,
-run from an empty temp directory. Samples in `tests/CFactory.Agents.Tests/Samples/` are scrubbed (session ids, uuids,
-user name, paths, ids replaced; hook output text redacted; JSON shape intact).
+run from an empty temp directory. Samples in `tests/CFactory.Agents.Tests/Samples/` are scrubbed (session ids, uuids, rate-limit numbers,
+user name, paths, ids replaced; JSON shape intact).
 
 ## Command line chosen
 
@@ -21,7 +21,7 @@ Working directory is the request's `WorkingDirectory`.
 
 | Run | Flags | Hooks | Tools | Skills / slash cmds | MCP | Plugins in init |
 |---|---|---|---|---|---|---|
-| sample-unisolated | none | 2 `SessionStart:startup` hooks fired; one injected a long "superpowers" context block | 63 tools (built-in + MCP) | 80 skills, 121 slash commands | 34 MCP servers | 16 (user + builtin) |
+| unisolated (not kept in repo; counts only) | none | 2 `SessionStart:startup` hooks fired; one injected a long block of extra context | 63 tools (built-in + MCP) | 80 skills, 121 slash commands | 34 MCP servers | 16 (user + builtin) |
 | A | `--safe-mode --tools "" --strict-mcp-config --disable-slash-commands --no-session-persistence` | none | `[]` | `[]` | `[]` | user plugins still listed (loaded: no hooks, no skills, no commands) |
 | B | `--setting-sources "" --tools "" --strict-mcp-config --disable-slash-commands --no-session-persistence` | none | `[]` | `[]` | `[]` | 5 `builtin` only; but `memory_paths.auto` present (auto-memory on) |
 | C (chosen) | A + `--setting-sources ""` | none | `[]` | `[]` | `[]` | 5 `builtin` only; no `memory_paths` |

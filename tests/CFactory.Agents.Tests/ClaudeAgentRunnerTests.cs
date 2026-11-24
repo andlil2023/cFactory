@@ -88,9 +88,10 @@ public class ClaudeAgentRunnerTests
         using var cts = new CancellationTokenSource();
         var pids = new TaskCompletionSource<int[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         int[]? seen = null;
+        Task<AgentResult>? run = null;
         try
         {
-            var run = runner.RunAsync(Request(), o =>
+            run = runner.RunAsync(Request(), o =>
             {
                 var parts = o.Text.Split(' ');
                 if (parts.Length == 3 && parts[0] == "pids")
@@ -107,6 +108,12 @@ public class ClaudeAgentRunnerTests
         }
         finally
         {
+            cts.Cancel();
+            if (run is not null)
+            {
+                try { await run.WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (Exception) { /* cancelled, or already failed; cleanup only */ }
+            }
             if (seen is not null)
                 foreach (var pid in seen) KillIfAlive(pid);
         }

@@ -6,8 +6,8 @@ using System.Text.Json;
 //   echo-stdin  read stdin, emit it as one assistant text line, then a success result
 //   print-args  emit the received arguments as one assistant text line, then a success result
 //   fail        write to stderr, exit 1, emit nothing on stdout
-//   hang        spawn a child copy of itself (mode "sleep"), emit "pids <self> <child>", then sleep
-//   sleep       sleep forever
+//   hang        spawn a child copy of itself (mode "sleep"), emit "pids <self> <child>", then sleep 60 s
+//   sleep       sleep 60 s (bounded so a failed test cannot leave orphans forever)
 var utf8 = new UTF8Encoding(false);
 var stdout = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true };
 
@@ -51,13 +51,13 @@ if (args.Contains("hang"))
 {
     var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "sleep") { UseShellExecute = false })!;
     EmitText($"pids {Environment.ProcessId} {child.Id}");
-    Thread.Sleep(Timeout.Infinite);
+    Thread.Sleep(TimeSpan.FromSeconds(60));
     return 0;
 }
 
 if (args.Contains("sleep"))
 {
-    Thread.Sleep(Timeout.Infinite);
+    Thread.Sleep(TimeSpan.FromSeconds(60));
     return 0;
 }
 
