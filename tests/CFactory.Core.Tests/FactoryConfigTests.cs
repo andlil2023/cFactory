@@ -65,6 +65,100 @@ public class FactoryConfigTests
         Assert.Equal(home, FactoryConfig.DefaultDirectory);
     }
 
+    [Fact]
+    public void Defaults_for_the_new_settings()
+    {
+        var config = new FactoryConfig();
+        Assert.Empty(config.Repos);
+        Assert.Equal(3, config.MaxAttempts);
+        Assert.Null(config.WorktreeRoot);
+        Assert.Equal("sonnet", config.ModelFor("implement"));
+    }
+
+    [Fact]
+    public void A_slice1_config_file_loads_with_defaults()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "config.json");
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(path, """{"apiPort":5080,"dashboardPort":8080,"maxActiveRuns":1,"claudePath":"claude","models":{"summarise":"haiku"}}""");
+            var loaded = FactoryConfig.Load(path);
+            Assert.Equal(3, loaded.MaxAttempts);
+            Assert.Empty(loaded.Repos);
+            Assert.Equal("sonnet", loaded.ModelFor("implement"));
+            Assert.Equal("haiku", loaded.ModelFor("summarise"));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Repos_round_trip_and_match_ignoring_case()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "config.json");
+        try
+        {
+            new FactoryConfig
+            {
+                Repos = new() { ["cfactory"] = new RepoConfig { Path = @"C:\x y\repo", BaseBranch = "origin/main" } },
+            }.Save(path);
+            var loaded = FactoryConfig.Load(path);
+            Assert.True(loaded.TryGetRepo("CFactory", out var name, out var repo));
+            Assert.Equal("cfactory", name);
+            Assert.Equal(@"C:\x y\repo", repo.Path);
+            Assert.Equal("origin/main", repo.BaseBranch);
+            Assert.False(loaded.TryGetRepo("nope", out _, out _));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void A_repo_without_baseBranch_defaults_to_main()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "config.json");
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(path, """{"repos":{"r":{"path":"C:\\r"}}}""");
+            Assert.True(FactoryConfig.Load(path).TryGetRepo("r", out _, out var repo));
+            Assert.Equal("main", repo.BaseBranch);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Worktree_root_defaults_under_the_state_directory()
+    {
+        Assert.Equal(Path.Combine(@"C:\state", "worktrees"), new FactoryConfig().ResolveWorktreeRoot(@"C:\state"));
+        Assert.Equal(@"C:\cf", new FactoryConfig { WorktreeRoot = @"C:\cf" }.ResolveWorktreeRoot(@"C:\state"));
+        Assert.Equal(Path.Combine(@"C:\state", "worktrees"), new FactoryConfig { WorktreeRoot = "" }.ResolveWorktreeRoot(@"C:\state"));
+    }
+
+    [Fact]
+    public void An_explicit_model_for_implement_wins()
+    {
+        var config = new FactoryConfig { Models = new() { ["implement"] = "opus" } };
+        Assert.Equal("opus", config.ModelFor("implement"));
+    }
+
+    [Fact]
+    public void An_unknown_role_still_throws()
+    {
+        Assert.Throws<InvalidOperationException>(() => new FactoryConfig().ModelFor("nonsense"));
+    }
+
     private sealed class EnvVar : IDisposable
     {
         private readonly string _name;

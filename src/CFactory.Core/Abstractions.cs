@@ -1,6 +1,9 @@
 namespace CFactory.Core;
 
-public sealed record AgentRequest(string Role, string Model, string Prompt, string WorkingDirectory);
+public enum ToolProfile { None, WorktreeEdit }
+
+public sealed record AgentRequest(string Role, string Model, string Prompt, string WorkingDirectory,
+    ToolProfile Tools = ToolProfile.None);
 public sealed record AgentOutput(string Kind, string Text);
 public sealed record AgentResult(bool Success, string? Error, int InputTokens, int OutputTokens);
 

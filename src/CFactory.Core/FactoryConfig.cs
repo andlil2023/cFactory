@@ -2,6 +2,12 @@ using System.Text.Json;
 
 namespace CFactory.Core;
 
+public sealed record RepoConfig
+{
+    public string Path { get; init; } = "";
+    public string BaseBranch { get; init; } = "main";
+}
+
 public sealed record FactoryConfig
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
@@ -14,6 +20,10 @@ public sealed record FactoryConfig
     public int MaxActiveRuns { get; init; } = 1;
     public string ClaudePath { get; init; } = "claude";
     public Dictionary<string, string> Models { get; init; } = new() { ["summarise"] = "haiku" };
+
+    public Dictionary<string, RepoConfig> Repos { get; init; } = [];
+    public int MaxAttempts { get; init; } = 3;
+    public string? WorktreeRoot { get; init; }
 
     public const string HomeVariable = "CFACTORY_HOME";
 
@@ -42,8 +52,33 @@ public sealed record FactoryConfig
         File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));
     }
 
-    public string ModelFor(string role) =>
-        Models.TryGetValue(role, out var model)
-            ? model
-            : throw new InvalidOperationException($"No model configured for role '{role}'.");
+    public string ModelFor(string role)
+    {
+        if (Models.TryGetValue(role, out var model)) return model;
+        return role switch
+        {
+            "implement" => "sonnet",
+            "summarise" => "haiku",
+            _ => throw new InvalidOperationException($"No model configured for role '{role}'."),
+        };
+    }
+
+    /// <summary>Finds a configured repository by name, ignoring case; canonicalName is the name as configured.</summary>
+    public bool TryGetRepo(string name, out string canonicalName, out RepoConfig repo)
+    {
+        foreach (var (key, value) in Repos)
+        {
+            if (!string.Equals(key, name, StringComparison.OrdinalIgnoreCase)) continue;
+            canonicalName = key;
+            repo = value;
+            return true;
+        }
+        canonicalName = "";
+        repo = new RepoConfig();
+        return false;
+    }
+
+    /// <summary>WorktreeRoot when non-empty, else &lt;stateDirectory&gt;\worktrees.</summary>
+    public string ResolveWorktreeRoot(string stateDirectory) =>
+        string.IsNullOrEmpty(WorktreeRoot) ? Path.Combine(stateDirectory, "worktrees") : WorktreeRoot;
 }

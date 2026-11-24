@@ -1,0 +1,30 @@
+using System.Text.Json;
+
+namespace CFactory.Core;
+
+public sealed record AttemptFeedback(int Attempt, string Source, string Reason, string Summary, string Details,
+    IReadOnlyList<string> ChangedFiles)
+{
+    public const int MaxDetails = 8000;
+
+    private static readonly JsonSerializerOptions Compact = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions Indented = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    /// <summary>Null details become empty; details over <see cref="MaxDetails"/> keep their last characters.</summary>
+    public static AttemptFeedback Create(int attempt, string source, string reason, string summary,
+        string? details, IReadOnlyList<string> changedFiles)
+    {
+        var text = details ?? "";
+        if (text.Length > MaxDetails) text = text[^MaxDetails..];
+        return new AttemptFeedback(attempt, source, reason, summary, text, changedFiles);
+    }
+
+    public string ToJson() => JsonSerializer.Serialize(this, Compact);
+
+    public static AttemptFeedback FromJson(string json) =>
+        JsonSerializer.Deserialize<AttemptFeedback>(json, Compact)
+        ?? throw new JsonException("Attempt feedback JSON was null.");
+
+    public static string ToJsonArray(IEnumerable<AttemptFeedback> items) =>
+        JsonSerializer.Serialize(items.ToArray(), Indented);
+}
