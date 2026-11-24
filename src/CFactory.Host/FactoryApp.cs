@@ -2,6 +2,8 @@ using CFactory.Contracts;
 using CFactory.Core;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -16,6 +18,9 @@ public static class FactoryApp
         IEnumerable<IRunNotifier> notifiers, string workRoot)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
+        // The port comes only from config.json: no Kestrel endpoints or URLs from environment, appsettings or arguments.
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddInMemoryCollection();
         builder.WebHost.UseUrls($"http://127.0.0.1:{config.ApiPort}");
 
         builder.Logging.ClearProviders();
@@ -23,7 +28,11 @@ public static class FactoryApp
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(30));
 
-        var notifier = new CompositeNotifier(notifiers);
+        // Read once, here. Notifiers that are also hosted services are started and stopped with the app.
+        var notifierList = notifiers.ToList();
+        foreach (var hosted in notifierList.OfType<IHostedService>())
+            builder.Services.AddSingleton<IHostedService>(hosted);
+        var notifier = new CompositeNotifier(notifierList);
         builder.Services.AddSingleton(config);
         builder.Services.AddSingleton(store);
         builder.Services.AddSingleton(new DtoMapper());
@@ -39,6 +48,15 @@ public static class FactoryApp
         MapRoutes(app);
         return app;
     }
+
+    /// <summary>The first server address that is not exactly http://127.0.0.1:port, or null when all are loopback.</summary>
+    public static string? FindNonLoopbackAddress(IEnumerable<string> addresses) =>
+        addresses.FirstOrDefault(a => !Uri.TryCreate(a, UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttp || uri.Host != "127.0.0.1");
+
+    /// <summary>Checks the addresses the started server actually bound.</summary>
+    public static string? FindNonLoopbackAddress(WebApplication app) =>
+        FindNonLoopbackAddress(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses ?? []);
 
     private static void MapRoutes(WebApplication app)
     {

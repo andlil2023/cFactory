@@ -142,6 +142,30 @@ public class CliTests
         Assert.Equal(0, launcher.Calls);
     }
 
+    private sealed class CancellingLauncher(CancellationTokenSource cts) : IDashboardLauncher
+    {
+        public Task<string?> EnsureRunningAsync(FactoryConfig config, CancellationToken ct)
+        {
+            cts.Cancel(); // Ctrl+C while the dashboard container is being started
+            ct.ThrowIfCancellationRequested();
+            return Task.FromResult<string?>(null);
+        }
+    }
+
+    [Fact]
+    public async Task Ctrl_c_during_startup_exits_0_without_error_output()
+    {
+        var directory = NewDirectory();
+        using var cts = new CancellationTokenSource();
+        var stderr = new StringWriter();
+        var context = new CliContext(directory, TextWriter.Null, stderr, new CancellingLauncher(cts),
+            _ => new FakeAgentRunner(), TimeProvider.System);
+
+        var exit = await Commands.RunAsync(["start"], context, cts.Token);
+        Assert.Equal(0, exit);
+        Assert.Equal("", stderr.ToString());
+    }
+
     [Fact]
     public async Task Submit_text_prints_queued_line()
     {

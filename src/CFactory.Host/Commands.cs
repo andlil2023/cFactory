@@ -45,7 +45,12 @@ public static class Commands
     {
         try
         {
-            var configuration = new InvocationConfiguration { Output = context.Out, Error = context.Err, EnableDefaultExceptionHandler = false };
+            var configuration = new InvocationConfiguration
+            {
+                Output = context.Out, Error = context.Err, EnableDefaultExceptionHandler = false,
+                // Ctrl+C: leave time for the host to stop running agents (host ShutdownTimeout is 30 s).
+                ProcessTerminationTimeout = TimeSpan.FromSeconds(45),
+            };
             return await Build(context).Parse(args).InvokeAsync(configuration, ct);
         }
         catch (ConfigInvalidException ex)
@@ -58,7 +63,11 @@ public static class Commands
             context.Err.WriteLine(NotRunningMessage);
             return ExitCodes.NotRunning;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            return ExitCodes.Error;
+        }
+        catch (Exception ex)
         {
             context.Err.WriteLine($"Error: {ex.Message}");
             return ExitCodes.Error;
@@ -126,6 +135,19 @@ public static class Commands
 
     private static async Task<int> StartAsync(CliContext context, bool noDashboard, CancellationToken ct)
     {
+        try
+        {
+            return await StartCoreAsync(context, noDashboard, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Ctrl+C before the factory finished starting: everything started has been disposed by now.
+            return ExitCodes.Ok;
+        }
+    }
+
+    private static async Task<int> StartCoreAsync(CliContext context, bool noDashboard, CancellationToken ct)
+    {
         var config = ConfigLoader.Load(context.StateDirectory);
 
         using (var probe = new FactoryClient(config.ApiPort, TimeSpan.FromSeconds(2)))
@@ -146,7 +168,7 @@ public static class Commands
         await using var store = new SqliteRunStore(Path.Combine(context.StateDirectory, "factory.db"), TimeProvider.System);
         await store.InitializeAsync();
 
-        // Notifiers that need the web host (the dashboard link) join this list.
+        // Read once by FactoryApp.Build; a notifier that is also an IHostedService is started with the app.
         List<IRunNotifier> notifiers = [];
         var app = FactoryApp.Build(config, store, context.CreateRunner(config), notifiers,
             Path.Combine(context.StateDirectory, "work"));
@@ -159,6 +181,13 @@ public static class Commands
         catch (IOException)
         {
             context.Err.WriteLine(PortInUseMessage(config.ApiPort));
+            return ExitCodes.Error;
+        }
+
+        if (FactoryApp.FindNonLoopbackAddress(app) is { } wide)
+        {
+            await app.StopAsync(CancellationToken.None);
+            context.Err.WriteLine($"Refusing to start: API would listen on a non-loopback address: {wide}");
             return ExitCodes.Error;
         }
 
