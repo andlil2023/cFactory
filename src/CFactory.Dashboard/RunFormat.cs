@@ -22,7 +22,7 @@ public static class RunFormat
 
     public static string Tokens(RunDto run) => $"{Number((long)run.InputTokens + run.OutputTokens)} tokens";
 
-    /// <summary>A count with a space between thousands: <c>1 204</c>.</summary>
+    /// <summary>A count with a no-break space between thousands: <c>1 204</c>.</summary>
     public static string Number(long value) => value.ToString("N", Grouped);
 
     public static string Model(ExecutionDto execution) => string.IsNullOrEmpty(execution.Model) ? None : execution.Model;
