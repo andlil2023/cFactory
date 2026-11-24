@@ -1,0 +1,36 @@
+<section class="executions" data-section="executions">
+    <h2>Executions</h2>
+    <div class="table-scroll">
+        <table class="exec-table">
+            <thead>
+                <tr>
+                    <th>Stage</th><th>Attempt</th><th>Role</th><th>Model</th><th>State</th>
+                    <th class="num">Input tokens</th><th class="num">Output tokens</th>
+                    @if (withError) { <th>Error</th> }
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var execution in ordered)
+                {
+                    <tr>
+                        <td>@execution.Stage</td>
+                        <td class="num">@execution.Attempt</td>
+                        <td>@execution.Role</td>
+                        <td>@RunFormat.Model(execution)</td>
+                        <td>@execution.State</td>
+                        <td class="num">@RunFormat.Number(execution.InputTokens)</td>
+                        <td class="num">@RunFormat.Number(execution.OutputTokens)</td>
+                        @if (withError) { <td>@execution.Error</td> }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<ExecutionDto> Executions { get; set; } = null!;
+
+    private IEnumerable<ExecutionDto> ordered => Executions.OrderBy(e => e.Id);
+    private bool withError => Executions.Any(e => !string.IsNullOrEmpty(e.Error));
+}

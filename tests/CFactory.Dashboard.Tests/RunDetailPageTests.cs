@@ -516,6 +516,40 @@ public class RunDetailPageTests : BunitContext
         Assert.True(Array.IndexOf(sections, "specification") < Array.IndexOf(sections, "reviews"));
     }
 
+    private static ExecutionDto Execution(long id, string stage, string model, int input, int output) =>
+        new(id, 7, stage, stage, model, "Succeeded", T0, T0.AddMinutes(1), input, output, null);
+
+    [Fact]
+    public void A_run_without_executions_has_no_executions_block()
+    {
+        var run = RepoRun(7, "cfactory/run-7");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run);
+
+        var cut = RenderDetail(7);
+
+        Assert.Empty(cut.FindAll("[data-section=\"executions\"]"));
+    }
+
+    [Fact]
+    public void The_executions_block_shows_investigate_before_implement_and_comes_before_the_specification()
+    {
+        var run = RepoRun(7, "cfactory/run-7");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with
+        {
+            Executions = [Execution(2, "implement", "opus", 9000, 800), Execution(1, "investigate", "sonnet", 1200, 340)],
+            Specification = Spec(),
+        };
+
+        var cut = RenderDetail(7);
+
+        var stages = cut.FindAll("[data-section=\"executions\"] tbody tr td:first-child").Select(c => c.TextContent.Trim());
+        Assert.Equal(["investigate", "implement"], stages);
+        var sections = cut.FindAll("section[data-section]").Select(s => s.GetAttribute("data-section")).ToArray();
+        Assert.Equal(Array.IndexOf(sections, "specification") - 1, Array.IndexOf(sections, "executions"));
+    }
+
     [Fact]
     public void A_needs_clarification_run_shows_its_reason_without_calling_it_a_failure()
     {

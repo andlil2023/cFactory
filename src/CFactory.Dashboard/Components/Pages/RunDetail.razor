@@ -76,6 +76,11 @@
                 </section>
             }
 
+            @if (_detail.Executions is { Count: > 0 } executions)
+            {
+                <ExecutionsBlock Executions="executions" />
+            }
+
             @if (_detail.Specification is { } specification)
             {
                 <SpecificationBlock Specification="specification" RunId="_run.Id" />

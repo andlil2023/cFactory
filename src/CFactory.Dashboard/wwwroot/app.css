@@ -569,10 +569,12 @@ table.findings tr.finding-should td:first-child { color: var(--muted); font-weig
 .spec-summary { color: var(--muted); overflow-wrap: anywhere; }
 .spec-hints { margin: 0.6rem 0 0; display: flex; flex-direction: column; gap: 0.2rem; }
 .spec-hints code { align-self: flex-start; }
-.spec-table { border-collapse: collapse; width: 100%; margin-top: 0.6rem; }
-.spec-table th, .spec-table td { padding: 0.4rem 0.7rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-.spec-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
-.spec-table td { border-top: 1px solid var(--border-soft); }
+.spec-table, .exec-table { border-collapse: collapse; width: 100%; }
+.spec-table { margin-top: 0.6rem; }
+.spec-table th, .spec-table td, .exec-table th, .exec-table td { padding: 0.4rem 0.7rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.spec-table th, .exec-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.spec-table td, .exec-table td { border-top: 1px solid var(--border-soft); }
+.exec-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .spec-table tr.gap-blocking td:first-child { color: var(--bad); font-weight: 700; }
 .spec-table tr.gap-note td:first-child { color: var(--muted); font-weight: 700; }
 .spec-accepted { color: var(--ok); font-weight: 600; }

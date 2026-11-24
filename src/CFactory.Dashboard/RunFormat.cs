@@ -20,7 +20,12 @@ public static class RunFormat
 
     public static string Model(RunDto run) => string.IsNullOrEmpty(run.Model) ? None : run.Model;
 
-    public static string Tokens(RunDto run) => $"{((long)run.InputTokens + run.OutputTokens).ToString("N", Grouped)} tokens";
+    public static string Tokens(RunDto run) => $"{Number((long)run.InputTokens + run.OutputTokens)} tokens";
+
+    /// <summary>A count with a space between thousands: <c>1 204</c>.</summary>
+    public static string Number(long value) => value.ToString("N", Grouped);
+
+    public static string Model(ExecutionDto execution) => string.IsNullOrEmpty(execution.Model) ? None : execution.Model;
 
     public static string StateClass(string state) =>
         "state-" + (state == "NeedsClarification" ? "needs-clarification" : state.ToLowerInvariant());

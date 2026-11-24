@@ -285,7 +285,7 @@ Known limits:
 
 Before any code is written, a repository run is investigated. A read-only agent, the investigator, reads the PBI and the repository and restates every acceptance criterion so that it can be checked.
 The result is the run's **specification**. The implement agent and the review agent both work from it. The investigator uses the model in `models.investigate` (`sonnet` by default).
-The run page shows it as an `investigate` execution before `implement`, with its own model and token count.
+The run page has an Executions block, above the Specification block, with one row per execution: stage, attempt, role, model, state and input and output tokens. The investigation is the `investigate` row before `implement`, with its own model and token counts.
 
 - The investigator has the tools Read, Grep and Glob only, in the run's worktree. It cannot edit files or run commands. It is given the PBI snapshot and the repository's verify commands, and no rules.
 - It lists every acceptance criterion. When the PBI states none, it derives them from the description.
