@@ -101,6 +101,8 @@ internal sealed class GitProcess(string gitPath)
 
         foreach (var name in LocationVariables) psi.Environment.Remove(name);
         psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        // Programs git starts by bare name (sh, helpers) are never looked up in the current directory.
+        psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
         return psi;
     }
 

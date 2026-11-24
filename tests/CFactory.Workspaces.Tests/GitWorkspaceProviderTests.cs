@@ -47,6 +47,7 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         Assert.Equal(headBefore, TempRepo.Run(ws.Path, "rev-parse", "HEAD"));
         Assert.Equal(File.ReadAllText(Path.Combine(ws.Path, ".git")), ws.GitFileContent);
         Assert.True(Directory.Exists(ws.GitDir));
+        Assert.Contains("locked cfactory run", repo.Git("worktree", "list", "--porcelain"));
 
         Assert.Equal(headBefore, repo.Git("rev-parse", "HEAD"));
         Assert.Equal(symbolicHeadBefore, repo.Git("symbolic-ref", "HEAD"));
@@ -301,6 +302,194 @@ public sealed class GitWorkspaceProviderTests : IDisposable
 
         Assert.DoesNotContain("run-1", repo.Git("worktree", "list", "--porcelain"));
         Assert.Contains(Branch, repo.Git("branch", "--list", Branch));
+    }
+
+    [Fact]
+    public async Task Removing_one_run_keeps_another_runs_registration_whose_git_file_was_deleted()
+    {
+        var runA = await CreateRun1Async();
+        var runB = await provider.CreateAsync(repo.Path, "main", repo.WorktreePath("run-2"), "cfactory/run-2", CancellationToken.None);
+        DeleteGitFile(runA);
+
+        await provider.RemoveAsync(repo.Path, runB.Path, CancellationToken.None);
+
+        Assert.False(Directory.Exists(runB.Path));
+        Assert.True(Directory.Exists(runA.GitDir), "run A's git dir was pruned");
+        File.WriteAllText(Path.Combine(runA.Path, "a.txt"), "changed\n");
+        Assert.Equal(["a.txt"], await provider.ChangedFilesAsync(runA, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Remove_of_a_worktree_with_a_rewritten_git_file_removes_it_and_touches_nothing_else()
+    {
+        var victim = NewRepo("victim.txt");
+        var victimBefore = RepoState(victim);
+        var ws = await CreateRun1Async();
+        PointGitFileAt(ws, victim);
+
+        await provider.RemoveAsync(repo.Path, ws.Path, CancellationToken.None);
+
+        Assert.False(Directory.Exists(ws.Path));
+        Assert.False(Directory.Exists(ws.GitDir));
+        Assert.DoesNotContain("run-1", repo.Git("worktree", "list", "--porcelain"));
+        Assert.Contains(Branch, repo.Git("branch", "--list", Branch));
+        Assert.Equal(victimBefore, RepoState(victim));
+        Assert.True(File.Exists(Path.Combine(victim.Path, "victim.txt")));
+    }
+
+    [Fact]
+    public async Task Remove_refuses_a_folder_that_is_not_a_worktree_of_the_repository()
+    {
+        var folder = repo.WorktreePath("run-1");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "keep.txt"), "mine");
+
+        await ThrowsWorkspaceAsync(() => provider.RemoveAsync(repo.Path, folder, CancellationToken.None));
+
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(folder, "keep.txt")));
+    }
+
+    /// <summary>
+    /// A repository made only of text files an agent's Write tool can create. Its config names an fsmonitor command
+    /// that appends to <paramref name="marker"/>: any git that runs a command inside it runs that.
+    /// </summary>
+    private static void WriteNestedRepository(string folder, string marker, string head)
+    {
+        var dotGit = Path.Combine(folder, ".git");
+        Directory.CreateDirectory(Path.Combine(dotGit, "objects"));
+        Directory.CreateDirectory(Path.Combine(dotGit, "refs"));
+        File.WriteAllText(Path.Combine(dotGit, "objects", "keep"), "");
+        File.WriteAllText(Path.Combine(dotGit, "refs", "keep"), "");
+        File.WriteAllText(Path.Combine(dotGit, "HEAD"), head + "\n");
+        File.WriteAllText(Path.Combine(dotGit, "config"),
+            $"[core]\n\tfsmonitor = \"echo fsmonitor >> \\\"{marker.Replace('\\', '/')}\\\"; false\"\n");
+        File.WriteAllText(Path.Combine(folder, "inner.txt"), "inner\n");
+    }
+
+    [Fact]
+    public async Task Commit_refuses_a_nested_repository_written_by_the_agent()
+    {
+        var marker = Path.Combine(repo.Root, "nested-ran.txt");
+        var ws = await CreateRun1Async();
+        var runHead = repo.Git("rev-parse", Branch);
+        WriteNestedRepository(Path.Combine(ws.Path, "sub"), marker, runHead);
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+
+        await provider.ChangedFilesAsync(ws, CancellationToken.None);
+        var ex = await ThrowsWorkspaceAsync(() => provider.CommitAllAsync(ws, "nested", CancellationToken.None));
+        await provider.ChangedFilesAsync(ws, CancellationToken.None);
+
+        // 'sub/.git' when the folder scan finds it; 'sub' when only the staged-gitlink check does.
+        Assert.StartsWith("workspace tampered: a nested git repository was found at 'sub", ex.Message);
+        Assert.False(File.Exists(marker), "the nested repository's fsmonitor command ran");
+        Assert.Equal(runHead, repo.Git("rev-parse", Branch));
+        Assert.Equal("", TempRepo.Run(repo.Path, "--git-dir=" + ws.GitDir, "diff", "--cached", "--name-only"));
+    }
+
+    [Fact]
+    public async Task Commit_refuses_a_nested_git_folder_in_any_letter_case()
+    {
+        var ws = await CreateRun1Async();
+        var nested = Path.Combine(ws.Path, "deep", "er", ".GiT");
+        Directory.CreateDirectory(nested);
+        File.WriteAllText(Path.Combine(nested, "HEAD"), repo.Git("rev-parse", "HEAD") + "\n");
+        File.SetAttributes(nested, FileAttributes.Hidden | FileAttributes.Directory);
+
+        var ex = await ThrowsWorkspaceAsync(() => provider.CommitAllAsync(ws, "nested", CancellationToken.None));
+
+        Assert.Equal("workspace tampered: a nested git repository was found at 'deep/er/.GiT'.", ex.Message);
+    }
+
+    [Fact]
+    public async Task Changed_files_never_runs_a_command_of_a_nested_repository()
+    {
+        // The gitlink is staged and committed with plain git, so this test covers the command options on their own,
+        // independent of CommitAllAsync's refusal of nested repositories.
+        var marker = Path.Combine(repo.Root, "nested-ran.txt");
+        var ws = await CreateRun1Async();
+        WriteNestedRepository(Path.Combine(ws.Path, "sub"), marker, repo.Git("rev-parse", "HEAD"));
+        TempRepo.Run(ws.Path, "add", "sub");
+        TempRepo.Run(ws.Path, "commit", "--quiet", "--no-verify", "-m", "gitlink");
+        Assert.Contains("160000", TempRepo.Run(ws.Path, "ls-files", "-s", "sub"));
+        if (File.Exists(marker)) File.Delete(marker);
+
+        // Negative control: a plain status descends into the nested repository and runs its command.
+        TempRepo.TryRun(ws.Path, "status", "--porcelain=v1", "-z", "--untracked-files=all");
+        Assert.True(File.Exists(marker), "plain git status did not run the nested command, so this test would prove nothing");
+        File.Delete(marker);
+
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+        var first = await provider.ChangedFilesAsync(ws, CancellationToken.None);
+        File.WriteAllText(Path.Combine(ws.Path, "sub", "inner.txt"), "changed inside\n");
+        var second = await provider.ChangedFilesAsync(ws, CancellationToken.None);
+
+        Assert.False(File.Exists(marker), "the nested repository's fsmonitor command ran");
+        Assert.Equal(["a.txt"], first);
+        Assert.Equal(["a.txt"], second);
+    }
+
+    [Fact]
+    public async Task A_nested_git_file_pointing_at_another_repository_is_refused_and_touches_nothing()
+    {
+        var victim = NewRepo("victim.txt");
+        var victimBefore = RepoState(victim);
+        var ws = await CreateRun1Async();
+        var runHead = repo.Git("rev-parse", Branch);
+        Directory.CreateDirectory(Path.Combine(ws.Path, "sub"));
+        File.WriteAllText(Path.Combine(ws.Path, "sub", ".git"), $"gitdir: {victim.Path.Replace('\\', '/')}/.git\n");
+        File.WriteAllText(Path.Combine(ws.Path, "sub", "victim.txt"), "overwritten\n");
+
+        await provider.ChangedFilesAsync(ws, CancellationToken.None);
+        var ex = await ThrowsWorkspaceAsync(() => provider.CommitAllAsync(ws, "nested", CancellationToken.None));
+        await provider.ChangedFilesAsync(ws, CancellationToken.None);
+
+        // 'sub/.git' when the folder scan finds it; 'sub' when only the staged-gitlink check does.
+        Assert.StartsWith("workspace tampered: a nested git repository was found at 'sub", ex.Message);
+        Assert.Equal(victimBefore, RepoState(victim));
+        Assert.Equal(runHead, repo.Git("rev-parse", Branch));
+    }
+
+    [Fact]
+    public async Task In_tree_gitmodules_and_gitattributes_run_nothing()
+    {
+        var marker = Path.Combine(repo.Root, "driver-ran.txt");
+        var markerForSh = marker.Replace('\\', '/');
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, ".gitattributes"), "* filter=cfevil diff=cfevil merge=cfevil\n");
+        File.WriteAllText(Path.Combine(ws.Path, ".gitmodules"),
+            $"[submodule \"x\"]\n\tpath = x\n\turl = ../x\n\tupdate = !echo gitmodules >> \\\"{markerForSh}\\\"\n");
+
+        // Negative control: the attribute is read; once the driver is configured, a plain git add runs it.
+        repo.Git("config", "filter.cfevil.clean", $"sh -c 'echo filter >> \"{markerForSh}\"; cat'");
+        TempRepo.Run(ws.Path, "add", "a.txt");
+        Assert.True(File.Exists(marker), "the configured filter did not run, so this test would prove nothing");
+        repo.Git("config", "--unset", "filter.cfevil.clean");
+        TempRepo.Run(ws.Path, "reset", "--quiet");
+        File.Delete(marker);
+
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+        var changed = await provider.ChangedFilesAsync(ws, CancellationToken.None);
+        var id = await provider.CommitAllAsync(ws, "attributes", CancellationToken.None);
+
+        Assert.Equal([".gitattributes", ".gitmodules", "a.txt"], changed);
+        Assert.Equal(repo.Git("rev-parse", Branch), id);
+        Assert.False(File.Exists(marker), "a driver or submodule command ran: " + (File.Exists(marker) ? File.ReadAllText(marker) : ""));
+    }
+
+    /// <summary>HEAD, refs, index entries, status and worktrees of a repository, to show that nothing touched it.</summary>
+    private static string RepoState(TempRepo r) => string.Join("|",
+        r.Git("rev-parse", "HEAD"),
+        r.Git("show-ref"),
+        r.Git("ls-files", "--stage"),
+        r.Git("diff", "--cached", "--name-only"),
+        r.Git("status", "--porcelain"),
+        r.Git("worktree", "list", "--porcelain"));
+
+    private static void DeleteGitFile(Workspace ws)
+    {
+        var gitFile = Path.Combine(ws.Path, ".git");
+        File.SetAttributes(gitFile, FileAttributes.Normal);
+        File.Delete(gitFile);
     }
 
     [Fact]
