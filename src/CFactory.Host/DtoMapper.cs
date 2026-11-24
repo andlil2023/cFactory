@@ -8,12 +8,13 @@ public sealed class DtoMapper
     public RunDto ToDto(Run run, IReadOnlyList<AgentExecution> executions) => new(
         run.Id, run.Source, run.Title, run.State.ToString(), run.FailureReason, run.Snapshot.Sha256,
         run.CreatedAt, run.StartedAt, run.FinishedAt,
-        executions.OrderBy(e => e.Id).LastOrDefault()?.Model,
-        executions.Sum(e => e.InputTokens), executions.Sum(e => e.OutputTokens));
+        executions.OrderBy(e => e.Id).LastOrDefault(e => !string.IsNullOrEmpty(e.Model))?.Model,
+        executions.Sum(e => e.InputTokens), executions.Sum(e => e.OutputTokens),
+        run.Repo, run.Branch, run.CommitSha);
 
     public ExecutionDto ToDto(AgentExecution e) => new(
         e.Id, e.RunId, e.Stage, e.Role, e.Model, e.State.ToString(), e.StartedAt, e.FinishedAt,
-        e.InputTokens, e.OutputTokens, e.Error);
+        e.InputTokens, e.OutputTokens, e.Error, e.Attempt);
 
     public OutputEventDto ToDto(OutputEvent o) => new(o.ExecutionId, o.Seq, o.At, o.Kind, o.Text);
 
@@ -28,6 +29,12 @@ public sealed class DtoMapper
         foreach (var execution in executions.OrderBy(e => e.Id))
             output.AddRange((await store.ListOutputAsync(execution.Id)).OrderBy(o => o.Seq).Select(ToDto));
 
-        return new RunDetailDto(ToDto(run, executions), run.Snapshot.Text, [.. executions.Select(ToDto)], output);
+        var feedback = (await store.ListFeedbackAsync(runId))
+            .Select(f => new AttemptFeedbackDto(f.Step, f.Feedback.Attempt, f.Feedback.Source, f.Feedback.Reason,
+                f.Feedback.Summary, f.Feedback.Details, f.Feedback.ChangedFiles))
+            .ToList();
+
+        return new RunDetailDto(ToDto(run, executions), run.Snapshot.Text, [.. executions.Select(ToDto)], output,
+            run.WorktreePath, run.ChangedFiles ?? [], feedback);
     }
 }

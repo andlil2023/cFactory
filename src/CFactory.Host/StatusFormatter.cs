@@ -33,6 +33,9 @@ public static class StatusFormatter
         output.WriteLine(title);
         if (runs.Count == 0) output.WriteLine("  (none)");
         foreach (var run in runs)
-            output.WriteLine($"  #{run.Id}  {run.Title}  {run.Model ?? "-"}  {run.State}  {Duration(run, now)}".TrimEnd());
+        {
+            var repo = run.Repo is null ? "" : $" [{run.Repo}]";
+            output.WriteLine($"  #{run.Id}{repo}  {run.Title}  {run.Model ?? "-"}  {run.State}  {Duration(run, now)}".TrimEnd());
+        }
     }
 }

@@ -64,22 +64,25 @@ public sealed class TestFactory : IAsyncDisposable
 
     public string Directory { get; }
     public FactoryConfig Config { get; }
+    public FakeWorkspaceProvider Workspaces { get; private init; } = new();
     public WebApplication App { get; }
     public HttpClient Http { get; }
 
-    public static async Task<TestFactory> StartAsync(IAgentRunner runner)
+    public static async Task<TestFactory> StartAsync(IAgentRunner runner, FakeWorkspaceProvider? workspaces = null,
+        Dictionary<string, RepoConfig>? repos = null)
     {
+        workspaces ??= new FakeWorkspaceProvider();
         var directory = Path.Combine(Path.GetTempPath(), "cfactory-test-" + Guid.NewGuid().ToString("N"));
         System.IO.Directory.CreateDirectory(directory);
-        var config = new FactoryConfig { ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free() };
+        var config = new FactoryConfig { ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free(), Repos = repos ?? [] };
         config.Save(ConfigLoader.ConfigPath(directory));
 
         var store = new SqliteRunStore(Path.Combine(directory, "factory.db"), TimeProvider.System);
         await store.InitializeAsync();
-        var app = FactoryApp.Build(config, store, runner, new FakeWorkspaceProvider(), [], Path.Combine(directory, "work"), directory);
+        var app = FactoryApp.Build(config, store, runner, workspaces, [], Path.Combine(directory, "work"), directory);
         await app.StartAsync();
         var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{config.ApiPort}") };
-        return new TestFactory(directory, config, store, app, http);
+        return new TestFactory(directory, config, store, app, http) { Workspaces = workspaces };
     }
 
     public async ValueTask DisposeAsync()

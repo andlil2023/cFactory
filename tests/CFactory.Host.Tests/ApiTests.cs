@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using CFactory.Contracts;
+using CFactory.Core;
+using CFactory.Core.Tests;
 
 namespace CFactory.Host.Tests;
 
@@ -18,6 +20,141 @@ public class ApiTests
     private static Task<RunDto> WaitForStateAsync(TestFactory factory, long id, string state) =>
         Poll.UntilAsync(async () => (await factory.Http.GetFromJsonAsync<RunDetailDto>($"/api/runs/{id}"))!.Run,
             run => run.State == state);
+
+    private static readonly Dictionary<string, RepoConfig> Repos = new() { ["cfactory"] = new RepoConfig { Path = @"C:\repos\cfactory" } };
+
+    private static SubmitRequest ForRepo(string repo) => Valid with { Repo = repo };
+
+    private static async Task<RunDetailDto> DetailAsync(TestFactory factory, long id) =>
+        (await factory.Http.GetFromJsonAsync<RunDetailDto>($"/api/runs/{id}"))!;
+
+    [Fact]
+    public async Task Submit_with_a_known_repository_queues_a_repository_run()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var response = await factory.Http.PostAsJsonAsync("/api/runs", ForRepo("CFactory"));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var created = (await response.Content.ReadFromJsonAsync<RunDto>())!;
+
+        Assert.Equal("cfactory", (await DetailAsync(factory, created.Id)).Run.Repo);
+    }
+
+    [Fact]
+    public async Task Submit_with_an_unknown_repository_is_refused_and_nothing_is_queued()
+    {
+        var repos = new Dictionary<string, RepoConfig> { ["a"] = new() { Path = "x" }, ["b"] = new() { Path = "y" } };
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: repos);
+        var response = await factory.Http.PostAsJsonAsync("/api/runs", ForRepo("zzz"));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("Unknown repository 'zzz'. Configured repositories: a, b.", await response.Content.ReadAsStringAsync());
+        Assert.Empty((await factory.Http.GetFromJsonAsync<List<RunDto>>("/api/runs"))!);
+    }
+
+    [Fact]
+    public async Task Submit_with_an_unknown_repository_when_none_are_configured_says_none()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var response = await factory.Http.PostAsJsonAsync("/api/runs", ForRepo("zzz"));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("Unknown repository 'zzz'. Configured repositories: none.", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task A_repository_run_ends_with_branch_commit_and_changed_files_in_its_detail()
+    {
+        var workspaces = new CFactory.Core.Tests.FakeWorkspaceProvider { ChangedFiles = [["src/a.cs", "b.txt"]] };
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), workspaces, Repos);
+        var created = await SubmitAsync(factory, ForRepo("cfactory"));
+        await WaitForStateAsync(factory, created.Id, "Succeeded");
+
+        var detail = await DetailAsync(factory, created.Id);
+        Assert.Equal($"cfactory/run-{created.Id}", detail.Run.Branch);
+        Assert.Equal(workspaces.CommitSha, detail.Run.CommitSha);
+        Assert.Equal(["src/a.cs", "b.txt"], detail.ChangedFiles);
+        Assert.False(string.IsNullOrEmpty(detail.WorktreePath));
+        Assert.Equal("sonnet", detail.Run.Model);
+        Assert.Contains(detail.Executions, e => e.Role == "factory");
+    }
+
+    [Fact]
+    public async Task Detail_lists_feedback_records()
+    {
+        var workspaces = new CFactory.Core.Tests.FakeWorkspaceProvider { ChangedFiles = [[], ["a.cs"]] };
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), workspaces, Repos);
+        var created = await SubmitAsync(factory, ForRepo("cfactory"));
+        await WaitForStateAsync(factory, created.Id, "Succeeded");
+
+        var detail = await DetailAsync(factory, created.Id);
+        var feedback = Assert.Single(detail.Feedback!);
+        Assert.Equal("implement", feedback.Step);
+        Assert.Equal("no-changes", feedback.Reason);
+        Assert.Equal(1, feedback.Attempt);
+        Assert.Contains(2, detail.Executions.Select(e => e.Attempt));
+    }
+
+    [Fact]
+    public async Task Clean_removes_the_worktree_of_a_finished_run()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var created = await SubmitAsync(factory, ForRepo("cfactory"));
+        await WaitForStateAsync(factory, created.Id, "Succeeded");
+        var before = await DetailAsync(factory, created.Id);
+
+        var response = await factory.Http.PostAsync($"/api/runs/{created.Id}/clean", null);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        Assert.Equal([(Repos["cfactory"].Path, before.WorktreePath!)], factory.Workspaces.Removed);
+        var after = await DetailAsync(factory, created.Id);
+        Assert.Null(after.WorktreePath);
+        Assert.Equal(before.Run.Branch, after.Run.Branch);
+    }
+
+    [Fact]
+    public async Task Clean_is_refused_for_a_running_run()
+    {
+        var runner = new FakeAgentRunner { Hold = true };
+        await using var factory = await TestFactory.StartAsync(runner, repos: Repos);
+        var created = await SubmitAsync(factory, ForRepo("cfactory"));
+        await runner.Started;
+
+        var response = await factory.Http.PostAsync($"/api/runs/{created.Id}/clean", null);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains($"Run #{created.Id} is still Running.", await response.Content.ReadAsStringAsync());
+        Assert.DoesNotContain("remove", factory.Workspaces.Calls);
+    }
+
+    [Fact]
+    public async Task Clean_is_refused_for_a_run_without_a_worktree()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var created = await SubmitAsync(factory);
+        await WaitForStateAsync(factory, created.Id, "Succeeded");
+
+        var response = await factory.Http.PostAsync($"/api/runs/{created.Id}/clean", null);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains($"Run #{created.Id} has no worktree.", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Clean_of_an_unknown_run_is_404()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        Assert.Equal(HttpStatusCode.NotFound, (await factory.Http.PostAsync("/api/runs/999/clean", null)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Clean_reports_a_workspace_failure_as_500_and_keeps_the_worktree_recorded()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        factory.Workspaces.Throws["remove"] = new WorkspaceException("not a worktree");
+        var created = await SubmitAsync(factory, ForRepo("cfactory"));
+        await WaitForStateAsync(factory, created.Id, "Succeeded");
+
+        var response = await factory.Http.PostAsync($"/api/runs/{created.Id}/clean", null);
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Contains("not a worktree", await response.Content.ReadAsStringAsync());
+        Assert.NotNull((await DetailAsync(factory, created.Id)).WorktreePath);
+    }
 
     [Fact]
     public async Task Request_with_Origin_is_forbidden_and_factory_stays_up()

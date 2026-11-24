@@ -38,7 +38,8 @@ public sealed class FactoryClient : IDisposable
     public async Task<RunDto> SubmitAsync(SubmitRequest request, CancellationToken ct = default)
     {
         using var response = await SendAsync(() => _http.PostAsJsonAsync("/api/runs", request, ct), ct);
-        if (!response.IsSuccessStatusCode) throw new FactoryApiException($"Factory rejected the run ({(int)response.StatusCode}).");
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, $"Factory rejected the run ({(int)response.StatusCode}).", ct));
         return await response.Content.ReadFromJsonAsync<RunDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
     }
 
@@ -69,11 +70,37 @@ public sealed class FactoryClient : IDisposable
         };
     }
 
+    /// <summary>Removes the worktree of a finished run and returns the run; null when the run does not exist.</summary>
+    public async Task<RunDto?> CleanRunAsync(long id, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(() => _http.PostAsync($"/api/runs/{id}/clean", null, ct), ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));
+        return await response.Content.ReadFromJsonAsync<RunDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
+    }
+
     public async Task ShutdownAsync(CancellationToken ct = default)
     {
         using var response = await SendAsync(() => _http.PostAsync("/api/shutdown", null, ct), ct);
         if (!response.IsSuccessStatusCode) throw new FactoryApiException($"Factory answered {(int)response.StatusCode}.");
     }
+
+    /// <summary>The "error" text of a JSON error body, else the fallback.</summary>
+    private static async Task<string> ReadErrorAsync(HttpResponseMessage response, string fallback, CancellationToken ct)
+    {
+        try
+        {
+            var body = await response.Content.ReadFromJsonAsync<ErrorBody>(ct);
+            return string.IsNullOrWhiteSpace(body?.Error) ? fallback : body.Error;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return fallback;
+        }
+    }
+
+    private sealed record ErrorBody(string? Error);
 
     public void Dispose() => _http.Dispose();
 

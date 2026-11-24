@@ -86,6 +86,7 @@ public static class Commands
         root.Subcommands.Add(BuildSubmit(context));
         root.Subcommands.Add(BuildStatus(context));
         root.Subcommands.Add(BuildStop(context));
+        root.Subcommands.Add(BuildClean(context));
         root.Subcommands.Add(BuildShutdown(context));
         return root;
     }
@@ -105,13 +106,15 @@ public static class Commands
         var title = new Option<string?>("--title") { Description = "Run title for a PBI." };
         var snapshotFile = new Option<string?>("--snapshot-file") { Description = "UTF-8 file holding the PBI text." };
         var text = new Option<string?>("--text") { Description = "Free text to run instead of a PBI." };
+        var repo = new Option<string?>("--repo") { Description = "Name of a configured repository to implement the change in." };
         var command = new Command("submit", "Queue a run.");
+        command.Options.Add(repo);
         command.Options.Add(pbi);
         command.Options.Add(title);
         command.Options.Add(snapshotFile);
         command.Options.Add(text);
         command.SetAction((parse, ct) => SubmitAsync(context, parse.GetValue(pbi), parse.GetValue(title),
-            parse.GetValue(snapshotFile), parse.GetValue(text), ct));
+            parse.GetValue(snapshotFile), parse.GetValue(text), parse.GetValue(repo), ct));
         return command;
     }
 
@@ -128,6 +131,15 @@ public static class Commands
         var command = new Command("stop", "Stop a queued or running run.");
         command.Arguments.Add(runId);
         command.SetAction((parse, ct) => StopAsync(context, parse.GetValue(runId), ct));
+        return command;
+    }
+
+    private static Command BuildClean(CliContext context)
+    {
+        var runId = new Argument<long>("run-id") { Description = "Id of the finished run whose worktree to remove." };
+        var command = new Command("clean", "Remove the worktree of a finished run; its branch is kept.");
+        command.Arguments.Add(runId);
+        command.SetAction((parse, ct) => CleanAsync(context, parse.GetValue(runId), ct));
         return command;
     }
 
@@ -168,6 +180,10 @@ public static class Commands
             context.Err.WriteLine(PortInUseMessage(config.ApiPort));
             return ExitCodes.Error;
         }
+
+        foreach (var (name, repo) in config.Repos)
+            if (!Directory.Exists(repo.Path))
+                context.Err.WriteLine($"Warning: repository '{name}' path not found: {repo.Path}");
 
         Directory.CreateDirectory(context.StateDirectory);
         await using var store = new SqliteRunStore(Path.Combine(context.StateDirectory, "factory.db"), TimeProvider.System);
@@ -215,7 +231,7 @@ public static class Commands
     }
 
     private static async Task<int> SubmitAsync(CliContext context, int? pbi, string? title, string? snapshotFile,
-        string? text, CancellationToken ct)
+        string? text, string? repo, CancellationToken ct)
     {
         SubmitRequest request;
         if (text is not null && pbi is null && title is null && snapshotFile is null)
@@ -225,7 +241,7 @@ public static class Commands
                 context.Err.WriteLine("The text must not be empty.");
                 return ExitCodes.Error;
             }
-            request = new SubmitRequest("text", FirstLineTitle(text), text);
+            request = new SubmitRequest("text", FirstLineTitle(text), text, repo);
         }
         else if (pbi is not null && snapshotFile is not null && text is null)
         {
@@ -235,7 +251,7 @@ public static class Commands
                 return ExitCodes.Error;
             }
             var snapshot = await File.ReadAllTextAsync(snapshotFile, new UTF8Encoding(false), ct);
-            request = new SubmitRequest($"pbi:{pbi}", title ?? PbiTitle(pbi.Value, snapshot), snapshot);
+            request = new SubmitRequest($"pbi:{pbi}", title ?? PbiTitle(pbi.Value, snapshot), snapshot, repo);
         }
         else
         {
@@ -282,6 +298,28 @@ public static class Commands
             default:
                 context.Err.WriteLine($"Run #{runId} has already finished.");
                 return ExitCodes.Error;
+        }
+    }
+
+    private static async Task<int> CleanAsync(CliContext context, long runId, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = new FactoryClient(config.ApiPort);
+        try
+        {
+            var run = await client.CleanRunAsync(runId, ct);
+            if (run is null)
+            {
+                context.Err.WriteLine($"Run #{runId} not found.");
+                return ExitCodes.Error;
+            }
+            context.Out.WriteLine($"Removed worktree of run #{runId}. Branch {run.Branch} was kept.");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
         }
     }
 

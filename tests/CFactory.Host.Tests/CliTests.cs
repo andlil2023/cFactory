@@ -35,6 +35,7 @@ public class CliTests
     [InlineData("submit", "--text", "hello")]
     [InlineData("status")]
     [InlineData("stop", "1")]
+    [InlineData("clean", "1")]
     [InlineData("shutdown")]
     public async Task Client_commands_without_factory_exit_2_with_message(params string[] args)
     {
@@ -79,6 +80,8 @@ public class CliTests
     [InlineData("{ \"claudePath\": null }")]
     [InlineData("{ \"apiPort\": \"abc\" }")]
     [InlineData("{ \"apiPort\": 0 }")]
+    [InlineData("{ \"maxAttempts\": 0 }")]
+    [InlineData("{ \"maxAttempts\": -2 }")]
     [InlineData("{ \"models\": { \"summarise\": null } }")]
     public async Task Invalid_config_exits_1_with_message_and_no_stack_trace(string json)
     {
@@ -254,6 +257,91 @@ public class CliTests
         var result = await RunAsync(factory.Directory, ["submit", "--pbi", "1"]);
         Assert.Equal(1, result.Exit);
         Assert.Equal("Use either --text, or --pbi with --snapshot-file (and optionally --title).", result.Err.TrimEnd());
+    }
+
+    private static readonly Dictionary<string, RepoConfig> Repos = new() { ["cfactory"] = new RepoConfig { Path = @"C:\repos\cfactory" } };
+
+    [Fact]
+    public async Task Submit_passes_the_repository()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var result = await RunAsync(factory.Directory, ["submit", "--text", "x", "--repo", "cfactory"]);
+        Assert.Equal(0, result.Exit);
+        Assert.Equal("cfactory", (await factory.Http.GetFromJsonAsyncRun(1))!.Run.Repo);
+    }
+
+    [Fact]
+    public async Task Submit_pbi_passes_the_repository()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var file = Path.Combine(factory.Directory, "pbi.md");
+        await File.WriteAllTextAsync(file, "# PBI 5: From file\n", new UTF8Encoding(false));
+        var result = await RunAsync(factory.Directory, ["submit", "--pbi", "5", "--snapshot-file", file, "--repo", "cfactory"]);
+        Assert.Equal(0, result.Exit);
+        Assert.Equal("cfactory", (await factory.Http.GetFromJsonAsyncRun(1))!.Run.Repo);
+    }
+
+    [Fact]
+    public async Task Submit_with_an_unknown_repository_prints_the_reason_and_fails()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var result = await RunAsync(factory.Directory, ["submit", "--text", "x", "--repo", "nope"]);
+        Assert.Equal(1, result.Exit);
+        Assert.Contains("Unknown repository 'nope'. Configured repositories: cfactory.", result.Err);
+        Assert.Equal("", result.Out);
+    }
+
+    [Fact]
+    public async Task Clean_prints_what_was_removed()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        await RunAsync(factory.Directory, ["submit", "--text", "x", "--repo", "cfactory"]);
+        await Poll.UntilAsync(async () => (await factory.Http.GetFromJsonAsyncRun(1))!.Run.State, s => s == "Succeeded");
+
+        var result = await RunAsync(factory.Directory, ["clean", "1"]);
+        Assert.Equal(0, result.Exit);
+        Assert.Equal("Removed worktree of run #1. Branch cfactory/run-1 was kept.", result.Out.TrimEnd());
+        Assert.Single(factory.Workspaces.Removed);
+
+        var again = await RunAsync(factory.Directory, ["clean", "1"]);
+        Assert.Equal((1, "Run #1 has no worktree."), (again.Exit, again.Err.TrimEnd()));
+        var unknown = await RunAsync(factory.Directory, ["clean", "99"]);
+        Assert.Equal((1, "Run #99 not found."), (unknown.Exit, unknown.Err.TrimEnd()));
+    }
+
+    [Fact]
+    public async Task Status_shows_the_repository_of_a_run()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        await RunAsync(factory.Directory, ["submit", "--text", "Job", "--repo", "cfactory"]);
+        await Poll.UntilAsync(async () => (await factory.Http.GetFromJsonAsyncRun(1))!.Run.State, s => s == "Succeeded");
+
+        var result = await RunAsync(factory.Directory, ["status"]);
+        Assert.Contains(result.Out.Split('\n'), line => line.Contains("#1 [cfactory]  Job  sonnet  Succeeded"));
+    }
+
+    [Fact]
+    public async Task Start_warns_about_a_repository_path_that_does_not_exist()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), "cfactory-missing-" + Guid.NewGuid().ToString("N"));
+        var config = new FactoryConfig
+        {
+            ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free(),
+            Repos = new() { ["ghost"] = new RepoConfig { Path = missing } },
+        };
+        var directory = NewDirectory(config);
+        var stderr = new StringWriter();
+        var context = new CliContext(directory, TextWriter.Null, TextWriter.Synchronized(stderr), new FakeDashboardLauncher(),
+            _ => new FakeAgentRunner(), _ => new CFactory.Core.Tests.FakeWorkspaceProvider(), TimeProvider.System);
+
+        var start = Commands.RunAsync(["start", "--no-dashboard"], context);
+        using var client = new FactoryClient(config.ApiPort);
+        var healthy = await Poll.UntilAsync(() => client.IsHealthyAsync(), ok => ok || start.IsCompleted);
+        Assert.True(healthy, stderr.ToString());
+        await client.ShutdownAsync();
+        Assert.Equal(0, await start.WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.Contains($"Warning: repository 'ghost' path not found: {missing}", stderr.ToString());
     }
 
     [Fact]

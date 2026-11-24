@@ -36,6 +36,8 @@ public static class FactoryApp
         builder.Services.AddSingleton(config);
         builder.Services.AddSingleton(store);
         builder.Services.AddSingleton(new DtoMapper());
+        builder.Services.AddSingleton<IRunNotifier>(notifier);
+        builder.Services.AddSingleton(workspaces);
         builder.Services.AddSingleton(sp =>
         {
             var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.Scheduler");
@@ -78,13 +80,25 @@ public static class FactoryApp
 
         api.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 
-        api.MapPost("/runs", async (SubmitRequest? request, RunScheduler scheduler, DtoMapper mapper) =>
+        api.MapPost("/runs", async (SubmitRequest? request, RunScheduler scheduler, DtoMapper mapper, FactoryConfig config) =>
         {
             if (request is null || string.IsNullOrWhiteSpace(request.Source)
                 || string.IsNullOrWhiteSpace(request.Title) || string.IsNullOrWhiteSpace(request.SnapshotText))
                 return Results.BadRequest(new { error = "Source, title and snapshot text are required." });
 
-            var run = await scheduler.SubmitAsync(request.Source, request.Title, request.SnapshotText);
+            string? repoName = null, repoPath = null;
+            if (!string.IsNullOrWhiteSpace(request.Repo))
+            {
+                if (!config.TryGetRepo(request.Repo, out var canonical, out var repo))
+                {
+                    var names = config.Repos.Count == 0 ? "none" : string.Join(", ", config.Repos.Keys);
+                    return Results.BadRequest(new { error = $"Unknown repository '{request.Repo}'. Configured repositories: {names}." });
+                }
+                repoName = canonical;
+                repoPath = repo.Path;
+            }
+
+            var run = await scheduler.SubmitAsync(request.Source, request.Title, request.SnapshotText, repoName, repoPath);
             return Results.Created($"/api/runs/{run.Id}", mapper.ToDto(run, []));
         });
 
@@ -108,6 +122,29 @@ public static class FactoryApp
             if (run is null) return Results.NotFound();
             if (run.State is not (RunState.Queued or RunState.Running)) return Results.Conflict();
             return await scheduler.StopAsync(id) ? Results.Ok() : Results.Conflict();
+        });
+
+        api.MapPost("/runs/{id:long}/clean", async (long id, IRunStore store, IWorkspaceProvider provider,
+            IRunNotifier notifier, DtoMapper mapper) =>
+        {
+            var run = await store.GetRunAsync(id);
+            if (run is null) return Results.NotFound();
+            if (run.State is RunState.Queued or RunState.Running)
+                return Results.Conflict(new { error = $"Run #{id} is still {run.State}." });
+            if (run.WorktreePath is null || run.RepoPath is null)
+                return Results.Conflict(new { error = $"Run #{id} has no worktree." });
+
+            try
+            {
+                await provider.RemoveAsync(run.RepoPath, run.WorktreePath, CancellationToken.None);
+            }
+            catch (WorkspaceException ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status500InternalServerError);
+            }
+            var cleaned = await store.ClearRunWorktreeAsync(id);
+            await notifier.RunChangedAsync(cleaned);
+            return Results.Ok(mapper.ToDto(cleaned, await store.ListExecutionsAsync(id)));
         });
 
         api.MapPost("/shutdown", (HttpContext context, IHostApplicationLifetime lifetime) =>

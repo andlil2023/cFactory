@@ -284,6 +284,7 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
     }
 
     public List<string> CommitMessages { get; } = [];
+    public List<(string RepoPath, string WorktreePath)> Removed { get; } = [];
 
     /// <summary>Completes when the named method has been entered.</summary>
     public Task WaitForCallAsync(string method)
@@ -315,7 +316,11 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         return CommitSha;
     }
 
-    public Task RemoveAsync(string repoPath, string worktreePath, CancellationToken ct) => EnterAsync("remove", ct);
+    public async Task RemoveAsync(string repoPath, string worktreePath, CancellationToken ct)
+    {
+        lock (_lock) Removed.Add((repoPath, worktreePath));
+        await EnterAsync("remove", ct);
+    }
 
     private async Task EnterAsync(string method, CancellationToken ct)
     {
