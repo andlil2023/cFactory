@@ -91,6 +91,7 @@ public static class Commands
         root.Subcommands.Add(BuildStop(context));
         root.Subcommands.Add(BuildClean(context));
         root.Subcommands.Add(BuildShutdown(context));
+        root.Subcommands.Add(BuildRules(context));
         return root;
     }
 
@@ -146,6 +147,15 @@ public static class Commands
         return command;
     }
 
+    private static Command BuildRules(CliContext context)
+    {
+        var repo = new Option<string?>("--repo") { Description = "Only the rules that apply to this configured repository." };
+        var command = new Command("rules", "List the rules and check them. Needs no running factory.");
+        command.Options.Add(repo);
+        command.SetAction((parse, _) => Task.FromResult(Rules(context, parse.GetValue(repo))));
+        return command;
+    }
+
     private static Command BuildShutdown(CliContext context)
     {
         var command = new Command("shutdown", "Stop running agents and shut the factory down.");
@@ -170,6 +180,12 @@ public static class Commands
     {
         var config = ConfigLoader.Load(context.StateDirectory);
 
+        if (ConfigLoader.RulesWorktreeConflict(config, context.StateDirectory) is { } conflict)
+        {
+            context.Err.WriteLine($"Refusing to start: {conflict}");
+            return ExitCodes.Error;
+        }
+
         using (var probe = new FactoryClient(config.ApiPort, TimeSpan.FromSeconds(2)))
         {
             if (await probe.IsHealthyAsync(ct))
@@ -187,6 +203,9 @@ public static class Commands
         foreach (var (name, repo) in config.Repos)
             if (!Directory.Exists(repo.Path))
                 context.Err.WriteLine($"Warning: repository '{name}' path not found: {repo.Path}");
+
+        foreach (var problem in RuleSet.Load(config.ResolveRules(context.StateDirectory)).Problems)
+            context.Err.WriteLine($"Warning: rule file {problem.File}: {problem.Reason}");
 
         Directory.CreateDirectory(context.StateDirectory);
         await using var store = new SqliteRunStore(Path.Combine(context.StateDirectory, "factory.db"), TimeProvider.System);
@@ -325,6 +344,44 @@ public static class Commands
             context.Err.WriteLine(ex.Message);
             return ExitCodes.Error;
         }
+    }
+
+    private static int Rules(CliContext context, string? repo)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        string? canonical = null;
+        if (repo is not null)
+        {
+            if (!config.TryGetRepo(repo, out var name, out _))
+            {
+                var known = config.Repos.Count == 0 ? "none" : string.Join(", ", config.Repos.Keys);
+                context.Err.WriteLine($"Unknown repository '{repo}'. Configured repositories: {known}.");
+                return ExitCodes.Error;
+            }
+            canonical = name;
+        }
+
+        var location = config.ResolveRules(context.StateDirectory);
+        var set = RuleSet.Load(location);
+        if (set.Rules.Count == 0 && set.Problems.Count == 0)
+        {
+            context.Out.WriteLine($"No rules in {location.Path}.");
+            return ExitCodes.Ok;
+        }
+
+        static string Tag(IReadOnlyList<string> values) => values.Count == 0 ? "all" : string.Join(", ", values);
+        foreach (var rule in set.Rules.Where(r => canonical is null || r.AppliesTo(canonical)).OrderBy(r => r.Id, StringComparer.Ordinal))
+        {
+            context.Out.WriteLine($"{rule.Id}  {rule.Kind.ToString().ToLowerInvariant()}  {rule.Severity.ToString().ToLowerInvariant()}  " +
+                $"repos: {Tag(rule.Repos)}  paths: {Tag(rule.Paths)}");
+            foreach (var name in rule.Repos.Where(n => !config.TryGetRepo(n, out _, out _)))
+                context.Out.WriteLine($"Note: {rule.Id}: repository '{name}' is not configured here.");
+            foreach (var glob in rule.Paths.Where(RuleGlob.LooksUnanchored))
+                context.Out.WriteLine($"Note: {rule.Id}: path '{glob}' matches only in the repository root; use '**/{glob}' for any depth.");
+        }
+        foreach (var problem in set.Problems)
+            context.Err.WriteLine($"Malformed: {problem.File}: {problem.Reason}");
+        return set.Problems.Count > 0 ? ExitCodes.Error : ExitCodes.Ok;
     }
 
     private static async Task<int> ShutdownAsync(CliContext context, CancellationToken ct)

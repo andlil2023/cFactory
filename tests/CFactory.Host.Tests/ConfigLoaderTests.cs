@@ -171,4 +171,28 @@ public sealed class ConfigLoaderTests : IDisposable
         Assert.Equal(@"C:\repos\cFactory", config.Repos["cfactory"].Path);
         Assert.Equal("develop", config.Repos["other"].BaseBranch);
     }
+
+    [Fact]
+    public void A_relative_rulesPath_is_refused() =>
+        Assert.Contains("rulesPath must be an absolute path.", Reason("""{ "rulesPath": "rules" }"""));
+
+    [Theory]
+    [InlineData(@"C:\cf\rules", @"C:\cf\rules", true)]
+    [InlineData(@"C:\cf\wt\rules", @"C:\cf\wt", true)]
+    [InlineData(@"C:\cf", @"C:\CF\wt", true)]
+    [InlineData(@"C:\cf\rules", @"C:\cf\rules2", false)]
+    [InlineData(@"C:\cf\rules", @"C:\cf\wt", false)]
+    public void Rules_folder_and_worktree_root_must_not_contain_each_other(string rules, string root, bool conflict)
+    {
+        var config = new CFactory.Core.FactoryConfig { RulesPath = rules, WorktreeRoot = root };
+        var message = ConfigLoader.RulesWorktreeConflict(config, _directory);
+        if (conflict)
+            Assert.Equal($"The rules folder '{rules}' and the worktree root '{root}' must not contain each other.", message);
+        else
+            Assert.Null(message);
+    }
+
+    [Fact]
+    public void The_default_locations_do_not_conflict() =>
+        Assert.Null(ConfigLoader.RulesWorktreeConflict(new CFactory.Core.FactoryConfig(), _directory));
 }

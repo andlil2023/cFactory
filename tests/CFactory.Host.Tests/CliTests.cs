@@ -360,6 +360,138 @@ public class CliTests
         Assert.Contains($"Warning: repository 'ghost' path not found: {missing}", stderr.ToString());
     }
 
+    private static (string Directory, string Rules) RulesDirectory(Dictionary<string, RepoConfig>? repos = null)
+    {
+        var rules = Path.Combine(Path.GetTempPath(), "cfactory-rules-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(rules);
+        var config = new FactoryConfig
+        {
+            ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free(), RulesPath = rules,
+            Repos = repos ?? new() { ["c4D_Server"] = new RepoConfig { Path = @"C:\repos\c4d" } },
+        };
+        return (NewDirectory(config), rules);
+    }
+
+    private static void WriteRule(string rules, string id, string content)
+    {
+        var file = Path.Combine(rules, id.Replace('/', Path.DirectorySeparatorChar) + ".md");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, content);
+    }
+
+    [Fact]
+    public async Task Rules_lists_every_rule_with_its_tags()
+    {
+        var (directory, rules) = RulesDirectory();
+        WriteRule(rules, "general", "---\nkind: coding\nseverity: must\n---\nBe good.\n");
+        WriteRule(rules, "server/grpc", "---\nkind: review\nseverity: should\nrepos: [c4D_Server]\npaths: [\"src/Api/**\"]\n---\nGrpc.\n");
+
+        var result = await RunAsync(directory, ["rules"]);
+
+        Assert.Equal(0, result.Exit);
+        var lines = result.Out.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(["general  coding  must  repos: all  paths: all",
+            "server/grpc  review  should  repos: c4D_Server  paths: src/Api/**"], lines);
+    }
+
+    [Fact]
+    public async Task Rules_with_repo_lists_only_what_applies()
+    {
+        var (directory, rules) = RulesDirectory();
+        WriteRule(rules, "general", "---\nkind: coding\n---\nx\n");
+        WriteRule(rules, "other", "---\nkind: coding\nrepos: [elsewhere]\n---\nx\n");
+
+        var result = await RunAsync(directory, ["rules", "--repo", "c4d_server"]);
+
+        Assert.Equal(0, result.Exit);
+        Assert.Contains("general  coding", result.Out);
+        Assert.DoesNotContain("other  coding", result.Out);
+    }
+
+    [Fact]
+    public async Task Rules_with_an_unknown_repo_fails()
+    {
+        var (directory, _) = RulesDirectory();
+        var result = await RunAsync(directory, ["rules", "--repo", "nope"]);
+        Assert.Equal(1, result.Exit);
+        Assert.Contains("Unknown repository 'nope'. Configured repositories: c4D_Server.", result.Err);
+    }
+
+    [Fact]
+    public async Task Rules_reports_malformed_files_and_fails()
+    {
+        var (directory, rules) = RulesDirectory();
+        WriteRule(rules, "good", "---\nkind: coding\n---\nx\n");
+        WriteRule(rules, "bad", "no front matter here\n");
+
+        var result = await RunAsync(directory, ["rules"]);
+
+        Assert.Equal(1, result.Exit);
+        Assert.Contains("Malformed: " + Path.Combine(rules, "bad.md") + ": no front matter", result.Err);
+        Assert.Contains("good  coding", result.Out);
+    }
+
+    [Fact]
+    public async Task Rules_notes_unconfigured_repositories_and_root_only_globs()
+    {
+        var (directory, rules) = RulesDirectory();
+        WriteRule(rules, "a", "---\nkind: coding\nrepos: [other]\npaths: [\"*.proto\"]\n---\nx\n");
+
+        var result = await RunAsync(directory, ["rules"]);
+
+        Assert.Equal(0, result.Exit);
+        Assert.Contains("Note: a: repository 'other' is not configured here.", result.Out);
+        Assert.Contains("Note: a: path '*.proto' matches only in the repository root; use '**/*.proto' for any depth.", result.Out);
+    }
+
+    [Fact]
+    public async Task Rules_in_an_empty_folder_says_so()
+    {
+        var (directory, rules) = RulesDirectory();
+        var result = await RunAsync(directory, ["rules"]);
+        Assert.Equal(0, result.Exit);
+        Assert.Equal($"No rules in {rules}.", result.Out.TrimEnd());
+    }
+
+    [Fact]
+    public async Task Start_refuses_when_the_rules_folder_is_inside_the_worktree_root()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "cfactory-wt-" + Guid.NewGuid().ToString("N"));
+        var config = new FactoryConfig
+        {
+            ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free(),
+            WorktreeRoot = root, RulesPath = Path.Combine(root, "rules"),
+        };
+        var directory = NewDirectory(config);
+
+        var result = await RunAsync(directory, ["start", "--no-dashboard"]);
+
+        Assert.Equal(1, result.Exit);
+        Assert.StartsWith("Refusing to start: The rules folder", result.Err);
+        Assert.False(File.Exists(Path.Combine(directory, "factory.db")));
+    }
+
+    [Fact]
+    public async Task Start_warns_about_a_malformed_rule_file_and_still_starts()
+    {
+        var (directory, rules) = RulesDirectory([]);
+        WriteRule(rules, "bad", "no front matter here\n");
+        var config = ConfigLoader.Load(directory);
+        var stderr = new StringWriter();
+        var context = new CliContext(directory, TextWriter.Null, TextWriter.Synchronized(stderr), new FakeDashboardLauncher(),
+            _ => new FakeAgentRunner(), _ => new CFactory.Core.Tests.FakeWorkspaceProvider(), TimeProvider.System)
+            { CreateCommandRunner = _ => new CFactory.Core.Tests.FakeCommandRunner() };
+
+        var start = Commands.RunAsync(["start", "--no-dashboard"], context);
+        using var client = new FactoryClient(config.ApiPort);
+        var healthy = await Poll.UntilAsync(() => client.IsHealthyAsync(), ok => ok || start.IsCompleted);
+        Assert.True(healthy, stderr.ToString());
+        await client.ShutdownAsync();
+        Assert.Equal(0, await start.WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.Contains("Warning: rule file " + Path.Combine(rules, "bad.md") + ": no front matter", stderr.ToString());
+    }
+
     [Fact]
     public async Task Status_groups_runs()
     {

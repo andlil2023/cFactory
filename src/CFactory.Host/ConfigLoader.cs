@@ -44,6 +44,8 @@ public static class ConfigLoader
         if (config.Models is null) return "models must not be null.";
         foreach (var (role, model) in config.Models)
             if (string.IsNullOrWhiteSpace(model)) return $"models.{role} must not be empty.";
+        if (!string.IsNullOrEmpty(config.RulesPath) && !Path.IsPathFullyQualified(config.RulesPath))
+            return "rulesPath must be an absolute path.";
         if (config.Repos is null) return "repos must not be null.";
         foreach (var (name, repo) in config.Repos)
         {
@@ -55,6 +57,24 @@ public static class ConfigLoader
             if (ValidateVerify(name, repo.Verify) is { } problem) return problem;
         }
         return null;
+    }
+
+    /// <summary>Null when the rules folder and the worktree root are apart, else the reason they must be.</summary>
+    public static string? RulesWorktreeConflict(FactoryConfig config, string stateDirectory)
+    {
+        var rules = config.ResolveRules(stateDirectory).Path;
+        var root = config.ResolveWorktreeRoot(stateDirectory);
+        return IsSameOrInside(rules, root) || IsSameOrInside(root, rules)
+            ? $"The rules folder '{rules}' and the worktree root '{root}' must not contain each other."
+            : null;
+    }
+
+    private static bool IsSameOrInside(string path, string folder)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        return full.Equals(parent, StringComparison.OrdinalIgnoreCase)
+            || full.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? ValidateVerify(string repo, List<VerifyCommand>? verify)

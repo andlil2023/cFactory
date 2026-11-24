@@ -282,6 +282,11 @@ function Write-DefaultConfig {
 '@
     [System.IO.File]::WriteAllText($configPath, $json, (New-Object System.Text.UTF8Encoding($false)))
     Write-Host "[ok] Wrote default $configPath"
+    $rulesDir = Join-Path $StateDir 'rules'
+    if (-not (Test-Path -LiteralPath $rulesDir)) {
+        New-Item -ItemType Directory -Path $rulesDir -Force | Out-Null
+        Write-Host "[ok] Created $rulesDir"
+    }
 }
 
 # ---- main ----
