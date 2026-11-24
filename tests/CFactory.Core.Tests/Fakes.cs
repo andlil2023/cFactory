@@ -565,7 +565,17 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     }
 
     public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1) => inner.AddExecutionAsync(runId, stage, role, model, attempt);
-    public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error) => inner.FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
+    private readonly HashSet<long> _finishFailed = [];
+    /// <summary>While set, the first FinishExecutionAsync call for each execution throws; later calls for it pass.</summary>
+    public bool FailFirstFinishOfEachExecution { get; set; }
+
+    public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
+    {
+        if (FailFirstFinishOfEachExecution)
+            lock (_finishFailed)
+                if (_finishFailed.Add(executionId)) throw new InvalidOperationException("cannot finish execution");
+        return inner.FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
+    }
     public Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text)
     {
         if (Interlocked.Decrement(ref _appendFailures) >= 0) throw new InvalidOperationException("cannot append output");

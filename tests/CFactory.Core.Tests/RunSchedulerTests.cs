@@ -780,6 +780,24 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task An_agent_failure_whose_first_finish_write_fails_still_finishes_the_execution()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(wrapStore: inner => flaky = new FlakyRunStore(inner));
+        h.Runner.Script(new AgentResult(false, "usage limit", 2, 1));
+        flaky.FailFirstFinishOfEachExecution = true;
+
+        var run = await h.Scheduler.SubmitAsync("text", "t", "body");
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Step 'summarise' failed: usage limit", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
+        var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id));
+        Assert.Equal(ExecutionState.Failed, execution.State);
+        Assert.Equal("usage limit", execution.Error);
+    }
+
+    [Fact]
     public async Task A_store_failure_writing_a_factory_header_fails_the_run_and_finishes_the_execution()
     {
         FlakyRunStore flaky = null!;

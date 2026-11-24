@@ -199,12 +199,40 @@ public partial class RunSchedulerTests
         var executions = await h.Store.ListExecutionsAsync(run.Id);
         Assert.Equal(["enter-worktree", "implement", "probe"], executions.Select(e => e.Stage));
         Assert.Equal(ExecutionState.Failed, executions[1].State);
+        Assert.Equal("Step 'probe' failed: usage limit", executions[1].Error);
         Assert.Equal(ExecutionState.Failed, executions[2].State);
         Assert.Equal("usage limit", executions[2].Error);
         Assert.Equal((2, 1), (executions[2].InputTokens, executions[2].OutputTokens));
         Assert.Equal(2, h.Runner.Calls.Count);
         Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
         await AssertNoExecutionRunningAsync(h.Store, run.Id);
+    }
+
+    [Fact]
+    public async Task An_agent_failure_inside_a_check_finishes_both_executions_when_a_first_finish_write_fails()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(steps: [new EnterWorktreeStep(), new ImplementStep([new ProbeCheck()])],
+            wrapStore: inner => flaky = new FlakyRunStore(inner));
+        h.Runner.Handler = (_, index, _) =>
+        {
+            if (index == 0) return Task.FromResult(Ok);
+            // From here on the first finish of the probe and of the implement execution it judges both fail.
+            flaky.FailFirstFinishOfEachExecution = true;
+            return Task.FromResult(new AgentResult(false, "usage limit", 2, 1));
+        };
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Step 'probe' failed: usage limit", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Equal(["enter-worktree", "implement", "probe"], executions.Select(e => e.Stage));
+        Assert.Equal(ExecutionState.Failed, executions[1].State);
+        Assert.Equal("Step 'probe' failed: usage limit", executions[1].Error);
+        Assert.Equal(ExecutionState.Failed, executions[2].State);
+        Assert.Equal("usage limit", executions[2].Error);
     }
 
     [Fact]

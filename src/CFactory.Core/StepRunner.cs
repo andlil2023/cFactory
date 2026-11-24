@@ -150,15 +150,21 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
-            // Once stop was requested the run ends Stopped, whatever the runner or a check threw.
-            await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, inputTokens, outputTokens, null);
-            ct.ThrowIfCancellationRequested();
+            // Once stop was requested the run ends Stopped, whatever the runner, a check or the store threw.
+            try
+            {
+                await FinishOrRetryAsync(execution.Id, ExecutionState.Stopped, inputTokens, outputTokens, null);
+            }
+            finally
+            {
+                ct.ThrowIfCancellationRequested();
+            }
             throw;
         }
         catch (StepFailedException ex)
         {
             // Another execution (the agent a check ran) failed the run: the execution it judged fails with it.
-            await FinishExecutionAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, ex.Message);
+            await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, ex.Message);
             throw;
         }
         catch (Exception ex)
@@ -166,8 +172,24 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             error = ex.Message;
         }
 
-        await FinishExecutionAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, error);
+        await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, error);
         throw new StepFailedException(stage, error ?? "");
+    }
+
+    /// <summary>
+    /// Finishes a row on a path that leaves <see cref="RunExecutionAsync{T}"/>: a failed write is tried once more, so a
+    /// passing store hiccup never leaves the row Running. A second failure is thrown.
+    /// </summary>
+    private async Task FinishOrRetryAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
+    {
+        try
+        {
+            await FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
+        }
+        catch (Exception)
+        {
+            await FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
+        }
     }
 
     /// <summary>The first rejection, or null when every check accepts the attempt.</summary>
