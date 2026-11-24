@@ -1,6 +1,4 @@
-bin/
-obj/
-.git/
-.vs/
-.superpowers/
-global.json
+*
+!artifacts/
+artifacts/*
+!artifacts/dashboard/
