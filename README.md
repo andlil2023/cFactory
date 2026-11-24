@@ -30,10 +30,10 @@ powershell.exe -ExecutionPolicy Bypass -File install.ps1
 The script checks the prerequisites (each prints `[ok]` or `[missing]` with a fix hint), then:
 
 1. publishes `cfactory.exe` to `%LOCALAPPDATA%\cFactory\bin` and adds that folder to your user PATH,
-2. publishes the dashboard on the host and builds the image `cfactory-dashboard:local` with podman,
-3. removes any old `cfactory-dashboard` container, so the next `cfactory start` recreates it from the new image,
-4. copies the skill to `~\.claude\skills\factory-submit`,
-5. writes a default `config.json` if there is none.
+2. copies the skill to `~\.claude\skills\factory-submit`,
+3. writes a default `config.json` if there is none,
+4. publishes the dashboard on the host and builds the image `cfactory-dashboard:local` with podman,
+5. removes any old `cfactory-dashboard` container, so the next `cfactory start` recreates it from the new image.
 
 Open a **new terminal** afterwards so the PATH change takes effect.
 
