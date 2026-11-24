@@ -57,7 +57,7 @@ To submit a PBI, in a Claude Code session type `/factory-submit 12345`. The skil
 (installed next to the skill), which fetches the PBI with `az` (read only), writes a snapshot of its title, type, description and
 acceptance criteria exactly as returned, and runs `cfactory submit --pbi 12345 --snapshot-file <file>`.
 The PBI text never passes through the model or a hand-built command line.
-You can also run the script yourself: `powershell.exe -File ~\.claude\skills\factory-submit\submit-pbi.ps1 -Id 12345`.
+You can also run the script yourself, from PowerShell: `powershell.exe -File $HOME\.claude\skills\factory-submit\submit-pbi.ps1 -Id 12345`.
 `--title` is optional with `--pbi`: without it the run title is taken from the snapshot's first line (`# PBI <id>: <title>`), else `PBI <id>`.
 Open http://localhost:8080 to follow the run: Queue, then Active, then Finished.
 By default one run is active at a time; the rest wait in the queue.
@@ -86,6 +86,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `models` | `{ "summarise": "haiku" }` | Model per role |
 
 Both ports listen on loopback only. Restart the factory after changing the file.
+The dashboard container is created with the port it was first started with: after changing `dashboardPort`, run `podman rm -f cfactory-dashboard` so the next `cfactory start` recreates it.
 
 ## Upgrade
 
@@ -119,8 +120,9 @@ Run this after installing to confirm everything works:
 4. In a Claude Code session: `/factory-submit <a real PBI id>` : the skill runs `submit-pbi.ps1` and reports `Queued run #<n>`; the run appears in Queue, then Active, then Finished; the detail page shows the PBI snapshot and a summary listing its acceptance criteria.
 5. Submit three items quickly : one Active, two in Queue.
 6. `cfactory stop <id>` on the active one : `Stopping run #<id>.` and later `Stopped`; no `claude` process is left (`Get-Process claude` is empty or unchanged from before).
-7. Press Ctrl+C in the factory terminal during a run, then `cfactory start` again : that run is `Failed: factory restarted`; queued runs proceed.
-8. `cfactory shutdown` : the factory exits; the dashboard shows `Factory not connected`.
+7. Press Ctrl+C in the factory terminal during a run : that run ends as `Stopped`; queued runs stay queued and proceed after `cfactory start`.
+8. Start a run, then kill the process hard (`taskkill /F /IM cfactory.exe`) and run `cfactory start` again : that run is `Failed: factory restarted`; queued runs proceed.
+9. `cfactory shutdown` : the factory exits; the dashboard shows `Factory not connected`.
 
 ## Development
 

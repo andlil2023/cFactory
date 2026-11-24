@@ -70,7 +70,7 @@ public sealed class TestFactory : IAsyncDisposable
     {
         var directory = Path.Combine(Path.GetTempPath(), "cfactory-test-" + Guid.NewGuid().ToString("N"));
         System.IO.Directory.CreateDirectory(directory);
-        var config = new FactoryConfig { ApiPort = TestPorts.Free() };
+        var config = new FactoryConfig { ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free() };
         config.Save(ConfigLoader.ConfigPath(directory));
 
         var store = new SqliteRunStore(Path.Combine(directory, "factory.db"), TimeProvider.System);

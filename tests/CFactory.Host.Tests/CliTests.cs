@@ -25,7 +25,7 @@ public class CliTests
     {
         var directory = Path.Combine(Path.GetTempPath(), "cfactory-cli-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        (config ?? new FactoryConfig { ApiPort = TestPorts.Free() }).Save(ConfigLoader.ConfigPath(directory));
+        (config ?? new FactoryConfig { ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free() }).Save(ConfigLoader.ConfigPath(directory));
         return directory;
     }
 
@@ -126,7 +126,7 @@ public class CliTests
     [Fact]
     public async Task Start_no_dashboard_does_not_call_launcher()
     {
-        var config = new FactoryConfig { ApiPort = TestPorts.Free() };
+        var config = new FactoryConfig { ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free() };
         var directory = NewDirectory(config);
         var launcher = new FakeDashboardLauncher();
         var stdout = new StringWriter();

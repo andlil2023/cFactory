@@ -40,7 +40,6 @@ because no user context is injected.
 - `--no-session-persistence`: no session file written under `~/.claude`.
 - Remaining in init: `agents` lists the built-in agent names (`claude`, `Explore`, `general-purpose`, `Plan`, `web-fetch`) and 5 `builtin` plugins (`cc-plugin-sec-default`, `cc-plugin-agents-md`, `cc-plugin-telemetry`, `cc-plugin-privacy`, `cc-plugin-plugin-authoring`). These are built into the CLI, not the developer's; with no tools they cannot act. `permissionMode` is `default`.
 - Not verified: behaviour of `--permission-mode` (irrelevant with no tools). Later slices that need tools will need `--tools "Read,Grep,..."` plus a permission decision; re-verify isolation then.
-- Not verified end-to-end: running the real `claude` through `ClaudeAgentRunner` (tests only use FakeClaude). The same flags were run directly from the shell.
 
 ## Environment variables
 
