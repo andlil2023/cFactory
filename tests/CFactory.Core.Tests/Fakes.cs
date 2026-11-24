@@ -216,6 +216,12 @@ public sealed class FakeAgentRunner : IAgentRunner
         get { lock (_lock) return [.. _calls]; }
     }
 
+    public IReadOnlyList<AgentRequest> Requests => [.. Calls.Select(c => c.Request)];
+
+    /// <summary>Call i returns results[i], repeating the last result.</summary>
+    public void Script(params AgentResult[] results) =>
+        Handler = (_, index, _) => Task.FromResult(results[Math.Min(index, results.Length - 1)]);
+
     public async Task<AgentResult> RunAsync(AgentRequest request, Func<AgentOutput, Task> onOutput, CancellationToken ct)
     {
         var call = new FakeCall(request, onOutput);
@@ -249,6 +255,89 @@ public sealed class FakeAgentRunner : IAgentRunner
         while (_slots.Count <= index)
             _slots.Add(new TaskCompletionSource<FakeCall>(TaskCreationOptions.RunContinuationsAsynchronously));
         return _slots[index];
+    }
+}
+
+/// <summary>
+/// Scriptable workspace provider. Method keys: "create", "changed", "commit", "remove".
+/// ChangedFilesAsync returns ChangedFiles[i] on call i, repeating the last entry.
+/// </summary>
+public sealed class FakeWorkspaceProvider : IWorkspaceProvider
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+    private readonly object _lock = new();
+    private readonly List<string> _calls = [];
+    private readonly Dictionary<string, TaskCompletionSource> _entered = [];
+    private int _changedCalls;
+
+    public List<IReadOnlyList<string>> ChangedFiles { get; set; } = [["a.cs"]];
+    /// <summary>Thrown by the named method once it is called.</summary>
+    public Dictionary<string, Exception> Throws { get; } = [];
+    /// <summary>The named method waits this long first, honouring cancellation (Timeout.InfiniteTimeSpan holds it until cancelled).</summary>
+    public Dictionary<string, TimeSpan> Delays { get; } = [];
+    public string CommitSha { get; set; } = "0123456789abcdef0123456789abcdef01234567";
+
+    /// <summary>Method keys in call order.</summary>
+    public IReadOnlyList<string> Calls
+    {
+        get { lock (_lock) return [.. _calls]; }
+    }
+
+    public List<string> CommitMessages { get; } = [];
+
+    /// <summary>Completes when the named method has been entered.</summary>
+    public Task WaitForCallAsync(string method)
+    {
+        lock (_lock) return Entered(method).Task.WaitAsync(Timeout);
+    }
+
+    public async Task<Workspace> CreateAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
+    {
+        await EnterAsync("create", ct);
+        return new Workspace(repoPath, worktreePath, branch, Path.Combine(repoPath, ".git", "worktrees", Path.GetFileName(worktreePath)),
+            "gitdir: fake");
+    }
+
+    public async Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace workspace, CancellationToken ct)
+    {
+        await EnterAsync("changed", ct);
+        lock (_lock)
+        {
+            var index = Math.Min(_changedCalls++, ChangedFiles.Count - 1);
+            return [.. ChangedFiles[index]];
+        }
+    }
+
+    public async Task<string> CommitAllAsync(Workspace workspace, string message, CancellationToken ct)
+    {
+        await EnterAsync("commit", ct);
+        lock (_lock) CommitMessages.Add(message);
+        return CommitSha;
+    }
+
+    public Task RemoveAsync(string repoPath, string worktreePath, CancellationToken ct) => EnterAsync("remove", ct);
+
+    private async Task EnterAsync(string method, CancellationToken ct)
+    {
+        TimeSpan? delay;
+        Exception? error;
+        lock (_lock)
+        {
+            _calls.Add(method);
+            Entered(method).TrySetResult();
+            delay = Delays.TryGetValue(method, out var d) ? d : null;
+            error = Throws.TryGetValue(method, out var e) ? e : null;
+        }
+        if (delay is { } wait) await Task.Delay(wait, ct);
+        ct.ThrowIfCancellationRequested();
+        if (error is not null) throw error;
+    }
+
+    private TaskCompletionSource Entered(string method)
+    {
+        if (!_entered.TryGetValue(method, out var signal))
+            _entered[method] = signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return signal;
     }
 }
 

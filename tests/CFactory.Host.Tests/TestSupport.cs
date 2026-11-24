@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using CFactory.Core;
+using CFactory.Core.Tests;
 using CFactory.Host;
 using CFactory.Storage;
 using Microsoft.AspNetCore.Builder;
@@ -75,7 +76,7 @@ public sealed class TestFactory : IAsyncDisposable
 
         var store = new SqliteRunStore(Path.Combine(directory, "factory.db"), TimeProvider.System);
         await store.InitializeAsync();
-        var app = FactoryApp.Build(config, store, runner, [], Path.Combine(directory, "work"));
+        var app = FactoryApp.Build(config, store, runner, new FakeWorkspaceProvider(), [], Path.Combine(directory, "work"), directory);
         await app.StartAsync();
         var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{config.ApiPort}") };
         return new TestFactory(directory, config, store, app, http);

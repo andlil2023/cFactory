@@ -5,6 +5,7 @@
     <ProjectReference Include="..\CFactory.Storage\CFactory.Storage.csproj" />
     <ProjectReference Include="..\CFactory.Agents\CFactory.Agents.csproj" />
     <ProjectReference Include="..\CFactory.Contracts\CFactory.Contracts.csproj" />
+    <ProjectReference Include="..\CFactory.Workspaces\CFactory.Workspaces.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -15,7 +15,7 @@ public static class FactoryApp
 {
     /// <summary>Builds the loopback-only API plus the scheduler loop (a hosted service). Does not start it.</summary>
     public static WebApplication Build(FactoryConfig config, IRunStore store, IAgentRunner runner,
-        IEnumerable<IRunNotifier> notifiers, string workRoot)
+        IWorkspaceProvider workspaces, IEnumerable<IRunNotifier> notifiers, string workRoot, string stateDirectory)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         // The port comes only from config.json: no Kestrel endpoints or URLs from environment, appsettings or arguments.
@@ -39,7 +39,8 @@ public static class FactoryApp
         builder.Services.AddSingleton(sp =>
         {
             var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.Scheduler");
-            return new RunScheduler(store, runner, [new SummariseStage()], config, notifier, workRoot,
+            var pipelines = new PipelineSelector(store, workspaces, config, config.ResolveWorktreeRoot(stateDirectory));
+            return new RunScheduler(store, runner, pipelines, config, notifier, workRoot,
                 (context, ex) => logger.LogError(ex, "{Context}", context));
         });
         builder.Services.AddHostedService<SchedulerService>();

@@ -113,10 +113,12 @@ public class ApiTests
         var execution = Assert.Single(detail.Executions);
         Assert.Equal("summarise", execution.Stage);
         Assert.Equal("Succeeded", execution.State);
-        var output = Assert.Single(detail.Output);
-        Assert.Equal(execution.Id, output.ExecutionId);
-        Assert.Equal("text", output.Kind);
-        Assert.Equal("Summary: logout button", output.Text);
+        Assert.Equal(2, detail.Output.Count);
+        Assert.All(detail.Output, o => Assert.Equal(execution.Id, o.ExecutionId));
+        Assert.Equal("system", detail.Output[0].Kind);
+        Assert.Equal("summarise, attempt 1 of 3", detail.Output[0].Text);
+        Assert.Equal("text", detail.Output[1].Kind);
+        Assert.Equal("Summary: logout button", detail.Output[1].Text);
     }
 
     [Fact]

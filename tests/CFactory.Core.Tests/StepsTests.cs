@@ -1,0 +1,96 @@
+using CFactory.Core;
+
+namespace CFactory.Core.Tests;
+
+public class StepsTests
+{
+    private static Run NewRun(long id = 7, string? repo = null) =>
+        new(id, "pbi:42", $"title {id}", PbiSnapshot.Create("the PBI body"), RunState.Running, null,
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null, repo, repo is null ? null : @"C:\repos\r");
+
+    private static FactoryConfig Config() =>
+        new() { Repos = new() { ["r"] = new RepoConfig { Path = @"C:\repos\r", BaseBranch = "develop" } } };
+
+    [Fact]
+    public void The_implement_prompt_holds_the_snapshot_and_the_rules()
+    {
+        var prompt = new ImplementStep([]).BuildPrompt(NewRun(), []);
+
+        Assert.Contains("<pbi>", prompt);
+        Assert.Contains("the PBI body", prompt);
+        Assert.Contains("</pbi>", prompt);
+        Assert.Contains("do not run git", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<previous_attempts>", prompt);
+    }
+
+    [Fact]
+    public void The_implement_prompt_carries_previous_attempts()
+    {
+        var feedback = AttemptFeedback.Create(1, "implement", "no-changes", "The agent finished without changing any file.", "", []);
+
+        var prompt = new ImplementStep([]).BuildPrompt(NewRun(), [feedback]);
+
+        Assert.Contains("<previous_attempts>", prompt);
+        Assert.Contains("</previous_attempts>", prompt);
+        Assert.Contains(AttemptFeedback.ToJsonArray([feedback]), prompt);
+        Assert.True(prompt.IndexOf("<previous_attempts>", StringComparison.Ordinal) > prompt.IndexOf("</pbi>", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_commit_message_names_the_run_and_its_source()
+    {
+        var message = CommitStep.BuildMessage(NewRun(7));
+
+        var lines = message.Split('\n');
+        Assert.Equal("cfactory run 7: title 7", lines[0]);
+        Assert.Equal("", lines[1]);
+        Assert.Contains("Source: pbi:42", message);
+    }
+
+    [Fact]
+    public void The_selector_picks_the_pipeline_by_repository()
+    {
+        var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), Config(), @"C:\wt");
+
+        var plain = selector.For(NewRun());
+        var summarise = Assert.IsAssignableFrom<IAgentStep>(Assert.Single(plain));
+        Assert.Equal("summarise", summarise.Name);
+        Assert.Equal("summarise", summarise.Role);
+        Assert.Equal(ToolProfile.None, summarise.Tools);
+        Assert.Empty(summarise.Checks);
+
+        var repo = selector.For(NewRun(repo: "r"));
+        Assert.Equal(["prepare-workspace", "implement", "commit"], repo.Select(s => s.Name));
+        Assert.IsAssignableFrom<IFactoryStep>(repo[0]);
+        var implement = Assert.IsAssignableFrom<IAgentStep>(repo[1]);
+        Assert.Equal("implement", implement.Role);
+        Assert.Equal(ToolProfile.WorktreeEdit, implement.Tools);
+        Assert.IsType<NoChangesCheck>(Assert.Single(implement.Checks));
+        Assert.IsAssignableFrom<IFactoryStep>(repo[2]);
+    }
+
+    [Fact]
+    public async Task Prepare_uses_the_configured_base_branch_and_fails_for_a_repository_no_longer_configured()
+    {
+        var store = new InMemoryRunStore();
+        var workspaces = new FakeWorkspaceProvider();
+        var run = await store.AddRunAsync("pbi:42", "t", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
+        var step = new PrepareWorkspaceStep(store, workspaces, Config(), @"C:\wt");
+        var lines = new List<string>();
+        var context = new RunContext(run, @"C:\work\run-1");
+
+        var ok = await step.ExecuteAsync(context, (_, text) => { lines.Add(text); return Task.CompletedTask; }, CancellationToken.None);
+
+        Assert.True(ok.Success);
+        Assert.Equal(@"C:\wt\run-1", context.WorkingDirectory);
+        Assert.Equal("cfactory/run-1", context.Workspace!.Branch);
+        Assert.Equal([@"Worktree C:\wt\run-1 on branch cfactory/run-1 from develop"], lines);
+
+        var gone = new RunContext(run with { Repo = "gone" }, @"C:\work\run-1");
+        var failed = await new PrepareWorkspaceStep(store, workspaces, Config(), @"C:\wt")
+            .ExecuteAsync(gone, (_, _) => Task.CompletedTask, CancellationToken.None);
+
+        Assert.False(failed.Success);
+        Assert.Equal("Repository 'gone' is no longer configured.", failed.Error);
+    }
+}

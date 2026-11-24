@@ -13,13 +13,6 @@ public interface IAgentRunner
     Task<AgentResult> RunAsync(AgentRequest request, Func<AgentOutput, Task> onOutput, CancellationToken ct);
 }
 
-public interface IStage
-{
-    string Name { get; }
-    string Role { get; }
-    string BuildPrompt(Run run);
-}
-
 public interface IRunStore
 {
     Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null);

@@ -6,6 +6,7 @@ using CFactory.Agents;
 using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Storage;
+using CFactory.Workspaces;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Logging;
 
@@ -26,6 +27,7 @@ public sealed record CliContext(
     TextWriter Err,
     IDashboardLauncher Dashboard,
     Func<FactoryConfig, IAgentRunner> CreateRunner,
+    Func<FactoryConfig, IWorkspaceProvider> CreateWorkspaces,
     TimeProvider Time)
 {
     public static CliContext Default() => new(
@@ -34,6 +36,7 @@ public sealed record CliContext(
         Console.Error,
         new PodmanDashboardLauncher(),
         config => new ClaudeAgentRunner(config.ClaudePath),
+        _ => new GitWorkspaceProvider(),
         TimeProvider.System);
 }
 
@@ -177,8 +180,8 @@ public static class Commands
         using var logFactory = LoggerFactory.Create(b => b.AddSimpleConsole(o => o.SingleLine = true).SetMinimumLevel(LogLevel.Information));
         if (!noDashboard) notifiers.Add(new DashboardLink(new Uri($"http://127.0.0.1:{config.DashboardPort}"), store,
             logger: logFactory.CreateLogger<DashboardLink>()));
-        var app = FactoryApp.Build(config, store, context.CreateRunner(config), notifiers,
-            Path.Combine(context.StateDirectory, "work"));
+        var app = FactoryApp.Build(config, store, context.CreateRunner(config), context.CreateWorkspaces(config), notifiers,
+            Path.Combine(context.StateDirectory, "work"), context.StateDirectory);
         await using var _ = app;
 
         try

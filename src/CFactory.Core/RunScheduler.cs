@@ -2,7 +2,7 @@ using System.Threading.Channels;
 
 namespace CFactory.Core;
 
-public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnlyList<IStage> stages,
+public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipelineSelector pipelines,
     FactoryConfig config, IRunNotifier notifier, string workRoot,
     Action<string, Exception>? onError = null, TimeSpan? passRetryDelay = null)
 {
@@ -14,12 +14,13 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnly
     private readonly Dictionary<long, CancellationTokenSource> _running = [];
     private readonly Dictionary<long, Task> _tasks = [];
 
-    public async Task<Run> SubmitAsync(string source, string title, string snapshotText)
+    public async Task<Run> SubmitAsync(string source, string title, string snapshotText,
+        string? repo = null, string? repoPath = null)
     {
         if (string.IsNullOrWhiteSpace(title)) throw new ArgumentException("Title is required.", nameof(title));
         if (string.IsNullOrWhiteSpace(snapshotText)) throw new ArgumentException("Snapshot text is required.", nameof(snapshotText));
 
-        var run = await store.AddRunAsync(source, title, PbiSnapshot.Create(snapshotText));
+        var run = await store.AddRunAsync(source, title, PbiSnapshot.Create(snapshotText), repo, repoPath);
         await NotifyAsync(n => n.RunChangedAsync(run));
         _wake.Writer.TryWrite(true);
         return run;
@@ -136,7 +137,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnly
     {
         try
         {
-            await ExecuteStagesAsync(run, ct);
+            await ExecuteStepsAsync(run, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -158,7 +159,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnly
         }
     }
 
-    private async Task ExecuteStagesAsync(Run run, CancellationToken ct)
+    private async Task ExecuteStepsAsync(Run run, CancellationToken ct)
     {
         // The run is already Running here: Queued -> Failed is not a legal transition.
         if (!run.Snapshot.IsIntact())
@@ -169,65 +170,36 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnly
 
         var workDir = Path.Combine(workRoot, $"run-{run.Id}");
         Directory.CreateDirectory(workDir);
+        var context = new RunContext(run, workDir);
+        var steps = new StepRunner(store, runner, config, NotifyAsync);
 
-        foreach (var stage in stages)
+        foreach (var step in pipelines.For(run))
         {
             ct.ThrowIfCancellationRequested();
 
-            var model = config.ModelFor(stage.Role);
-            var execution = await store.AddExecutionAsync(run.Id, stage.Name, stage.Role, model);
-            await NotifyAsync(n => n.ExecutionChangedAsync(execution));
-
-            var request = new AgentRequest(stage.Role, model, stage.BuildPrompt(run), workDir);
-            AgentResult result;
-            try
+            var failure = await steps.RunAsync(step, context, ct);
+            if (failure is not null)
             {
-                result = await runner.RunAsync(request, async output =>
-                {
-                    var stored = await store.AppendOutputAsync(execution.Id, output.Kind, output.Text);
-                    await NotifyAsync(n => n.OutputAppendedAsync(run.Id, stored));
-                }, ct);
-            }
-            catch (Exception) when (ct.IsCancellationRequested)
-            {
-                // Once stop was requested the run ends Stopped, whatever the runner threw.
-                await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, 0, 0, null);
-                ct.ThrowIfCancellationRequested();
-                throw;
-            }
-            catch (Exception ex)
-            {
-                await FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
-                await SetStateAsync(run.Id, RunState.Failed, $"Stage '{stage.Name}' failed: {ex.Message}");
+                await SetStateAsync(run.Id, RunState.Failed, failure);
                 return;
             }
 
-            if (ct.IsCancellationRequested)
-            {
-                // Stop landed while the runner was finishing (or it reported failure after being killed).
-                await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, result.InputTokens, result.OutputTokens, null);
-                ct.ThrowIfCancellationRequested();
-            }
-
-            if (!result.Success)
-            {
-                await FinishExecutionAsync(execution.Id, ExecutionState.Failed, result.InputTokens, result.OutputTokens, result.Error);
-                await SetStateAsync(run.Id, RunState.Failed, $"Stage '{stage.Name}' failed: {result.Error}");
-                return;
-            }
-
-            await FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, result.InputTokens, result.OutputTokens, null);
+            // A step may have recorded a branch, worktree or commit on the run: let the dashboard see it.
+            var before = context.Run;
+            var current = await store.GetRunAsync(run.Id) ?? before;
+            context.Run = current;
+            if (WorkspaceChanged(before, current)) await NotifyAsync(n => n.RunChangedAsync(current));
         }
 
         ct.ThrowIfCancellationRequested();
         await SetStateAsync(run.Id, RunState.Succeeded, null);
     }
 
-    private async Task FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
-    {
-        var finished = await store.FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
-        await NotifyAsync(n => n.ExecutionChangedAsync(finished));
-    }
+    private static bool WorkspaceChanged(Run before, Run after) =>
+        before.Branch != after.Branch
+        || before.WorktreePath != after.WorktreePath
+        || before.CommitSha != after.CommitSha
+        || !(before.ChangedFiles ?? []).SequenceEqual(after.ChangedFiles ?? []);
 
     private async Task SetStateAsync(long runId, RunState state, string? reason)
     {

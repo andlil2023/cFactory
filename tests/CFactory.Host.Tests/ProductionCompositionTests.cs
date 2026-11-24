@@ -1,5 +1,6 @@
 using CFactory.Agents;
 using CFactory.Core;
+using CFactory.Workspaces;
 
 namespace CFactory.Host.Tests;
 
@@ -11,6 +12,12 @@ public class ProductionCompositionTests
         var config = new FactoryConfig { ClaudePath = "some-claude" };
 
         Assert.IsType<ClaudeAgentRunner>(CliContext.Default().CreateRunner(config));
+    }
+
+    [Fact]
+    public void Default_cli_context_builds_the_git_workspace_provider()
+    {
+        Assert.IsType<GitWorkspaceProvider>(CliContext.Default().CreateWorkspaces(new FactoryConfig()));
     }
 
     [Theory]

@@ -6,11 +6,18 @@ public class RunSchedulerTests
 {
     private static readonly AgentResult Ok = new(true, null, 11, 7);
 
-    private sealed class TestStage(string name, string role) : IStage
+    private sealed class TestStep(string name, string role) : IAgentStep
     {
         public string Name { get; } = name;
         public string Role { get; } = role;
-        public string BuildPrompt(Run run) => $"{Name}: {run.Snapshot.Text}";
+        public ToolProfile Tools => ToolProfile.None;
+        public IReadOnlyList<IAttemptCheck> Checks => [];
+        public string BuildPrompt(Run run, IReadOnlyList<AttemptFeedback> previousAttempts) => $"{Name}: {run.Snapshot.Text}";
+    }
+
+    private sealed class FixedPipeline(IReadOnlyList<IStep> steps) : IPipelineSelector
+    {
+        public IReadOnlyList<IStep> For(Run run) => steps;
     }
 
     private sealed class Harness : IAsyncDisposable
@@ -23,23 +30,34 @@ public class RunSchedulerTests
 
         public InMemoryRunStore Store { get; } = new();
         public FakeAgentRunner Runner { get; } = new();
+        public FakeWorkspaceProvider Workspaces { get; } = new();
         public RecordingNotifier Notifier { get; } = new();
         public RunScheduler Scheduler { get; }
         public string WorkRoot => _workRoot;
+        public string WorktreeRoot => Path.Combine(_workRoot, "worktrees");
+        public string RepoPath => Path.Combine(_workRoot, "repo");
 
-        public Harness(int maxActiveRuns = 1, IReadOnlyList<IStage>? stages = null, Action<InMemoryRunStore>? seed = null, bool startLoop = true,
-            Func<IRunStore, IRunStore>? wrapStore = null, Action<string, Exception>? onError = null, TimeSpan? retryDelay = null)
+        public Harness(int maxActiveRuns = 1, IReadOnlyList<IStep>? steps = null, Action<InMemoryRunStore>? seed = null, bool startLoop = true,
+            Func<IRunStore, IRunStore>? wrapStore = null, Action<string, Exception>? onError = null, TimeSpan? retryDelay = null,
+            int maxAttempts = 3)
         {
             seed?.Invoke(Store);
             var config = new FactoryConfig
             {
                 MaxActiveRuns = maxActiveRuns,
+                MaxAttempts = maxAttempts,
                 Models = new() { ["summarise"] = "haiku", ["implement"] = "sonnet" },
+                Repos = new() { ["r"] = new RepoConfig { Path = RepoPath, BaseBranch = "main" } },
             };
-            Scheduler = new RunScheduler(wrapStore?.Invoke(Store) ?? Store, Runner, stages ?? [new SummariseStage()], config, Notifier, _workRoot,
-                onError, retryDelay);
+            var store = wrapStore?.Invoke(Store) ?? Store;
+            IPipelineSelector pipelines = steps is null
+                ? new PipelineSelector(store, Workspaces, config, WorktreeRoot)
+                : new FixedPipeline(steps);
+            Scheduler = new RunScheduler(store, Runner, pipelines, config, Notifier, _workRoot, onError, retryDelay);
             _loop = startLoop ? Scheduler.RunLoopAsync(_cts.Token) : Task.CompletedTask;
         }
+
+        public Task<Run> SubmitRepoRunAsync() => Scheduler.SubmitAsync("pbi:42", "title", "the PBI body", "r", RepoPath);
 
         public Task StopLoopAsync()
         {
@@ -176,10 +194,10 @@ public class RunSchedulerTests
 
         var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id));
         var stored = await h.Store.ListOutputAsync(execution.Id);
-        Assert.Equal(["one", "two", "three"], stored.Select(o => o.Text));
-        Assert.Equal([1, 2, 3], stored.Select(o => o.Seq));
+        Assert.Equal(["summarise, attempt 1 of 3", "one", "two", "three"], stored.Select(o => o.Text));
+        Assert.Equal([1, 2, 3, 4], stored.Select(o => o.Seq));
         var notified = h.Notifier.Outputs;
-        Assert.Equal(["one", "two", "three"], notified.Select(o => o.Output.Text));
+        Assert.Equal(["summarise, attempt 1 of 3", "one", "two", "three"], notified.Select(o => o.Output.Text));
         Assert.All(notified, o => Assert.Equal(run.Id, o.RunId));
     }
 
@@ -265,8 +283,8 @@ public class RunSchedulerTests
     [Fact]
     public async Task Two_stages_run_in_order_and_second_skipped_after_failure()
     {
-        IReadOnlyList<IStage> stages = [new TestStage("first", "summarise"), new TestStage("second", "implement")];
-        await using var h = new Harness(stages: stages);
+        IReadOnlyList<IStep> steps = [new TestStep("first", "summarise"), new TestStep("second", "implement")];
+        await using var h = new Harness(steps: steps);
         h.Runner.Handler = (_, index, _) =>
             Task.FromResult(index == 2 ? new AgentResult(false, "stage one broke", 0, 0) : Ok);
 
@@ -305,7 +323,7 @@ public class RunSchedulerTests
         var run = new Run(1, "text", "t", PbiSnapshot.Create("the PBI body"), RunState.Running, null,
             DateTimeOffset.UtcNow, null, null);
 
-        var prompt = new SummariseStage().BuildPrompt(run);
+        var prompt = new SummariseStep().BuildPrompt(run, []);
 
         Assert.Contains("<pbi>", prompt);
         Assert.Contains("the PBI body", prompt);
@@ -451,5 +469,259 @@ public class RunSchedulerTests
 
         h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(queued.Id, RunState.Succeeded);
+    }
+
+    private const string NoChangesSummary = "The agent finished without changing any file.";
+
+    [Fact]
+    public async Task A_run_without_a_repository_runs_only_summarise_with_no_tools()
+    {
+        await using var h = new Harness();
+        h.Runner.Script(Ok);
+
+        var run = await h.Scheduler.SubmitAsync("text", "t", "body");
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id));
+        Assert.Equal("summarise", execution.Stage);
+        var request = Assert.Single(h.Runner.Requests);
+        Assert.Equal(ToolProfile.None, request.Tools);
+        Assert.Empty(h.Workspaces.Calls);
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Null(stored.Repo);
+        Assert.Null(stored.Branch);
+    }
+
+    [Fact]
+    public async Task A_repository_run_prepares_implements_and_commits()
+    {
+        await using var h = new Harness();
+        h.Runner.Script(Ok);
+        h.Workspaces.ChangedFiles = [["a.cs", "b.cs"]];
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Equal(["prepare-workspace", "implement", "commit"], executions.Select(e => e.Stage));
+        Assert.Equal(["factory", "implement", "factory"], executions.Select(e => e.Role));
+        Assert.Equal(["", "sonnet", ""], executions.Select(e => e.Model));
+        Assert.Equal([1, 1, 1], executions.Select(e => e.Attempt));
+        Assert.All(executions, e => Assert.Equal(ExecutionState.Succeeded, e.State));
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Equal(RunState.Succeeded, stored.State);
+        Assert.Equal("r", stored.Repo);
+        Assert.Equal("cfactory/run-1", stored.Branch);
+        Assert.EndsWith(@"\run-1", stored.WorktreePath);
+        Assert.Equal(Path.Combine(h.WorktreeRoot, "run-1"), stored.WorktreePath);
+        Assert.Equal(h.Workspaces.CommitSha, stored.CommitSha);
+        Assert.Equal(["a.cs", "b.cs"], stored.ChangedFiles);
+
+        var request = Assert.Single(h.Runner.Requests);
+        Assert.Equal("implement", request.Role);
+        Assert.Equal(ToolProfile.WorktreeEdit, request.Tools);
+        Assert.Equal(stored.WorktreePath, request.WorkingDirectory);
+        Assert.Contains("the PBI body", request.Prompt);
+        Assert.DoesNotContain("remove", h.Workspaces.Calls);
+    }
+
+    [Fact]
+    public async Task No_changes_gives_feedback_and_a_second_attempt_that_sees_it()
+    {
+        await using var h = new Harness();
+        h.Runner.Script(Ok);
+        h.Workspaces.ChangedFiles = [[], ["a.cs"]];
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var implements = (await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Stage == "implement").ToList();
+        Assert.Equal([1, 2], implements.Select(e => e.Attempt));
+        Assert.Equal([ExecutionState.Failed, ExecutionState.Succeeded], implements.Select(e => e.State));
+        Assert.Equal(NoChangesSummary, implements[0].Error);
+
+        var (step, feedback) = Assert.Single(await h.Store.ListFeedbackAsync(run.Id));
+        Assert.Equal("implement", step);
+        Assert.Equal(1, feedback.Attempt);
+        Assert.Equal("implement", feedback.Source);
+        Assert.Equal("no-changes", feedback.Reason);
+        Assert.Equal(NoChangesSummary, feedback.Summary);
+        Assert.Equal("", feedback.Details);
+        Assert.Empty(feedback.ChangedFiles);
+
+        var prompts = h.Runner.Requests.Select(r => r.Prompt).ToList();
+        Assert.Equal(2, prompts.Count);
+        Assert.DoesNotContain("<previous_attempts>", prompts[0]);
+        Assert.Contains("<previous_attempts>", prompts[1]);
+        Assert.Contains("\"reason\": \"no-changes\"", prompts[1]);
+    }
+
+    [Fact]
+    public async Task Attempts_used_up_fails_the_run_with_the_last_summary()
+    {
+        await using var h = new Harness(maxAttempts: 2);
+        h.Runner.Script(Ok);
+        h.Workspaces.ChangedFiles = [[]];
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Equal($"Step 'implement' did not succeed after 2 attempts: {NoChangesSummary}", stored.FailureReason);
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Equal(["prepare-workspace", "implement", "implement"], executions.Select(e => e.Stage));
+        Assert.Equal(2, (await h.Store.ListFeedbackAsync(run.Id, "implement")).Count);
+        Assert.Equal(2, h.Runner.Calls.Count);
+        Assert.DoesNotContain("commit", h.Workspaces.Calls);
+    }
+
+    [Fact]
+    public async Task An_agent_error_is_not_retried()
+    {
+        await using var h = new Harness();
+        h.Runner.Script(new AgentResult(false, "boom", 1, 2));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        var implement = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "implement");
+        Assert.Equal(ExecutionState.Failed, implement.State);
+        Assert.Equal("boom", implement.Error);
+        Assert.Equal("Step 'implement' failed: boom", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
+        Assert.Single(h.Runner.Calls);
+    }
+
+    [Fact]
+    public async Task A_failed_prepare_fails_the_run_before_any_agent_runs()
+    {
+        const string message = "Branch 'cfactory/run-1' already exists in 'r'.";
+        await using var h = new Harness();
+        h.Workspaces.Throws["create"] = new WorkspaceException(message);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Contains(message, stored.FailureReason);
+        Assert.Equal($"Step 'prepare-workspace' failed: {message}", stored.FailureReason);
+        Assert.Null(stored.Branch);
+        var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id));
+        Assert.Equal(ExecutionState.Failed, execution.State);
+        Assert.Equal(message, execution.Error);
+        Assert.Empty(h.Runner.Calls);
+    }
+
+    [Fact]
+    public async Task A_failed_commit_fails_the_run_and_keeps_the_worktree()
+    {
+        await using var h = new Harness();
+        h.Runner.Script(Ok);
+        h.Workspaces.Throws["commit"] = new WorkspaceException("workspace tampered: the .git file changed.");
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Equal("Step 'commit' failed: workspace tampered: the .git file changed.", stored.FailureReason);
+        Assert.Null(stored.CommitSha);
+        Assert.NotNull(stored.WorktreePath);
+        Assert.DoesNotContain("remove", h.Workspaces.Calls);
+        Assert.Equal(ExecutionState.Failed, (await h.Store.ListExecutionsAsync(run.Id)).Last().State);
+    }
+
+    [Fact]
+    public async Task Stop_during_prepare_ends_stopped()
+    {
+        await using var h = new Harness();
+        h.Workspaces.Delays["create"] = Timeout.InfiniteTimeSpan;
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Workspaces.WaitForCallAsync("create");
+        Assert.True(await h.Scheduler.StopAsync(run.Id));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Stopped);
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Null(stored.FailureReason);
+        Assert.Equal(ExecutionState.Stopped, Assert.Single(await h.Store.ListExecutionsAsync(run.Id)).State);
+        Assert.Empty(h.Runner.Calls);
+    }
+
+    [Fact]
+    public async Task Stop_during_a_check_ends_stopped()
+    {
+        await using var h = new Harness();
+        h.Runner.Script(Ok);
+        h.Workspaces.Delays["changed"] = Timeout.InfiniteTimeSpan;
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Workspaces.WaitForCallAsync("changed");
+        Assert.True(await h.Scheduler.StopAsync(run.Id));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Stopped);
+
+        Assert.Null((await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        var implement = (await h.Store.ListExecutionsAsync(run.Id)).Last();
+        Assert.Equal("implement", implement.Stage);
+        Assert.Equal(ExecutionState.Stopped, implement.State);
+        Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
+        Assert.Single(h.Runner.Calls);
+    }
+
+    [Fact]
+    public async Task Stop_during_commit_ends_stopped()
+    {
+        await using var h = new Harness();
+        h.Runner.Script(Ok);
+        h.Workspaces.Delays["commit"] = Timeout.InfiniteTimeSpan;
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Workspaces.WaitForCallAsync("commit");
+        Assert.True(await h.Scheduler.StopAsync(run.Id));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Stopped);
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Null(stored.FailureReason);
+        Assert.Null(stored.CommitSha);
+        var commit = (await h.Store.ListExecutionsAsync(run.Id)).Last();
+        Assert.Equal("commit", commit.Stage);
+        Assert.Equal(ExecutionState.Stopped, commit.State);
+    }
+
+    [Fact]
+    public async Task Each_execution_starts_with_a_header_line()
+    {
+        await using var h = new Harness();
+        h.Runner.Script(Ok);
+        h.Workspaces.ChangedFiles = [["a.cs"]];
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        var outputs = new List<IReadOnlyList<OutputEvent>>();
+        foreach (var execution in executions) outputs.Add(await h.Store.ListOutputAsync(execution.Id));
+
+        Assert.Equal(["prepare-workspace", "implement, attempt 1 of 3", "commit"], outputs.Select(o => o[0].Text));
+        Assert.All(outputs, o => Assert.Equal("system", o[0].Kind));
+        var worktree = Path.Combine(h.WorktreeRoot, "run-1");
+        Assert.Equal($"Worktree {worktree} on branch cfactory/run-1 from main", outputs[0][1].Text);
+        Assert.Equal($"Committed {h.Workspaces.CommitSha} (1 files)", outputs[2][1].Text);
+    }
+
+    [Fact]
+    public async Task The_dashboard_is_told_when_the_run_gains_a_branch_and_a_commit()
+    {
+        await using var h = new Harness();
+        h.Runner.Script(Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var changes = h.Notifier.Runs.Where(r => r.Id == run.Id).ToList();
+        var withBranch = changes.FindIndex(r => r.Branch == "cfactory/run-1" && r.CommitSha is null);
+        var withCommit = changes.FindIndex(r => r.CommitSha == h.Workspaces.CommitSha);
+        Assert.True(withBranch >= 0, "no RunChanged carried the branch before the commit");
+        Assert.True(withCommit > withBranch, "no later RunChanged carried the commit");
     }
 }

@@ -1,11 +1,13 @@
 namespace CFactory.Core;
 
-public sealed class SummariseStage : IStage
+public sealed class SummariseStep : IAgentStep
 {
     public string Name => "summarise";
     public string Role => "summarise";
+    public ToolProfile Tools => ToolProfile.None;
+    public IReadOnlyList<IAttemptCheck> Checks => [];
 
-    public string BuildPrompt(Run run) =>
+    public string BuildPrompt(Run run, IReadOnlyList<AttemptFeedback> previousAttempts) =>
         "Summarise the PBI below in at most five lines, then list its acceptance criteria as you find them. " +
         "Do not propose any changes." +
         Environment.NewLine + Environment.NewLine +

@@ -16,7 +16,7 @@ public class CliTests
         var stdout = new StringWriter();
         var stderr = new StringWriter();
         var context = new CliContext(directory, stdout, stderr, launcher ?? new FakeDashboardLauncher(),
-            _ => runner ?? new FakeAgentRunner(), TimeProvider.System);
+            _ => runner ?? new FakeAgentRunner(), _ => new CFactory.Core.Tests.FakeWorkspaceProvider(), TimeProvider.System);
         var exit = await Commands.RunAsync(args, context);
         return new CliResult(exit, stdout.ToString(), stderr.ToString());
     }
@@ -105,7 +105,7 @@ public class CliTests
         var stdout = new StringWriter();
         var stderr = new StringWriter();
         var context = new CliContext(directory, TextWriter.Synchronized(stdout), TextWriter.Synchronized(stderr), launcher,
-            _ => new FakeAgentRunner(), TimeProvider.System);
+            _ => new FakeAgentRunner(), _ => new CFactory.Core.Tests.FakeWorkspaceProvider(), TimeProvider.System);
 
         var start = Commands.RunAsync(["start"], context);
         using var client = new FactoryClient(config.ApiPort);
@@ -131,7 +131,7 @@ public class CliTests
         var launcher = new FakeDashboardLauncher();
         var stdout = new StringWriter();
         var context = new CliContext(directory, TextWriter.Synchronized(stdout), TextWriter.Null, launcher,
-            _ => new FakeAgentRunner(), TimeProvider.System);
+            _ => new FakeAgentRunner(), _ => new CFactory.Core.Tests.FakeWorkspaceProvider(), TimeProvider.System);
 
         var start = Commands.RunAsync(["start", "--no-dashboard"], context);
         using var client = new FactoryClient(config.ApiPort);
@@ -159,7 +159,7 @@ public class CliTests
         using var cts = new CancellationTokenSource();
         var stderr = new StringWriter();
         var context = new CliContext(directory, TextWriter.Null, stderr, new CancellingLauncher(cts),
-            _ => new FakeAgentRunner(), TimeProvider.System);
+            _ => new FakeAgentRunner(), _ => new CFactory.Core.Tests.FakeWorkspaceProvider(), TimeProvider.System);
 
         var exit = await Commands.RunAsync(["start"], context, cts.Token);
         Assert.Equal(0, exit);

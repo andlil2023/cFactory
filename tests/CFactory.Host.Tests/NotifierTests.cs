@@ -62,7 +62,8 @@ public class NotifierTests
         var store = new CFactory.Storage.SqliteRunStore(Path.Combine(directory, "factory.db"), TimeProvider.System);
         await store.InitializeAsync();
         var config = new FactoryConfig { ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free() };
-        var app = FactoryApp.Build(config, store, new FakeAgentRunner(), [notifier], Path.Combine(directory, "work"));
+        var app = FactoryApp.Build(config, store, new FakeAgentRunner(), new CFactory.Core.Tests.FakeWorkspaceProvider(), [notifier],
+            Path.Combine(directory, "work"), directory);
         try
         {
             await app.StartAsync();
