@@ -874,6 +874,26 @@ public class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Stop_while_the_workspace_is_verified_ends_stopped()
+    {
+        await using var h = new Harness();
+        h.Runner.Script(Ok);
+        h.Workspaces.Delays["verify"] = Timeout.InfiniteTimeSpan;
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Workspaces.WaitForCallAsync("verify");
+        Assert.True(await h.Scheduler.StopAsync(run.Id));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Stopped);
+
+        Assert.Null((await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        var implement = (await h.Store.ListExecutionsAsync(run.Id)).Last();
+        Assert.Equal("implement", implement.Stage);
+        Assert.Equal(ExecutionState.Stopped, implement.State);
+        Assert.Empty(h.Runner.Calls);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
+    }
+
+    [Fact]
     public async Task Tampering_reported_by_the_check_fails_the_run_without_another_attempt()
     {
         const string nested = "workspace tampered: a nested git repository was found at 'sub/.git'.";

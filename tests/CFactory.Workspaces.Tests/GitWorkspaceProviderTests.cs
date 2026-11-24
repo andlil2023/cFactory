@@ -591,6 +591,44 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         Assert.True(File.Exists(Path.Combine(other.Path, "a.txt")));
     }
 
+    /// <summary>Moves run 1's worktree to another folder with git itself; returns the new folder.</summary>
+    private string MoveRun1Away(Workspace ws)
+    {
+        var moved = repo.WorktreePath("moved");
+        repo.Git("worktree", "unlock", ws.Path);
+        repo.Git("worktree", "move", ws.Path, moved);
+        Assert.False(Directory.Exists(ws.Path));
+        return moved;
+    }
+
+    [Fact]
+    public async Task Remove_by_branch_leaves_a_worktree_that_was_moved_elsewhere_alone()
+    {
+        var ws = await CreateRun1Async();
+        var moved = MoveRun1Away(ws);
+
+        await provider.RemoveAsync(repo.Path, ws.Path, Branch, CancellationToken.None);
+
+        Assert.True(Directory.Exists(ws.GitDir), "the moved worktree's registration was deleted");
+        Assert.True(File.Exists(Path.Combine(moved, "a.txt")));
+        TempRepo.Run(moved, "status", "--porcelain");
+    }
+
+    [Fact]
+    public async Task Remove_by_branch_refuses_a_foreign_folder_at_the_stored_path()
+    {
+        var ws = await CreateRun1Async();
+        var moved = MoveRun1Away(ws);
+        Directory.CreateDirectory(ws.Path);
+        File.WriteAllText(Path.Combine(ws.Path, "keep.txt"), "mine");
+
+        await ThrowsWorkspaceAsync(() => provider.RemoveAsync(repo.Path, ws.Path, Branch, CancellationToken.None));
+
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(ws.Path, "keep.txt")));
+        Assert.True(Directory.Exists(ws.GitDir), "the moved worktree's registration was deleted");
+        TempRepo.Run(moved, "status", "--porcelain");
+    }
+
     [Fact]
     public async Task Remove_matches_by_path_first_when_a_branch_is_given()
     {

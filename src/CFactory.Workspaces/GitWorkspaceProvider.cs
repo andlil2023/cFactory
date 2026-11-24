@@ -146,8 +146,9 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
     /// The registration is found by its recorded path first. Git records the resolved path (long names, junction
     /// targets), so a <paramref name="worktreePath"/> spelled through a junction, a <c>subst</c> drive or an 8.3 short
     /// name does not match it; then, when <paramref name="branch"/> is given, the single registration whose HEAD is
-    /// on that branch is used. Either way only <paramref name="worktreePath"/> and that one registration folder are
-    /// deleted.
+    /// on that branch is used, but only if <paramref name="worktreePath"/> exists and its own <c>.git</c> file names
+    /// that registration. A worktree whose <c>.git</c> file was rewritten or deleted is therefore removed only through
+    /// the path match. Either way only <paramref name="worktreePath"/> and that one registration folder are deleted.
     /// </remarks>
     public async Task RemoveAsync(string repoPath, string worktreePath, string? branch, CancellationToken ct)
     {
@@ -157,8 +158,14 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         using var _ = await LockRepoAsync(repoPath, ct);
 
         var (_, commonDir) = await ProbeRepositoryAsync(repoPath, ct);
-        var registration = FindRegistration(commonDir, worktreePath)
-            ?? (branch is null ? null : FindRegistrationOnBranch(commonDir, repoPath, branch));
+        var registration = FindRegistration(commonDir, worktreePath);
+        // The branch fallback is used only for the run's own folder: it exists and its .git file names that
+        // registration. Otherwise a worktree moved elsewhere keeps its registration, and a foreign folder at the
+        // stored path is refused below.
+        if (registration is null && branch is not null
+            && FindRegistrationOnBranch(commonDir, repoPath, branch) is { } onBranch
+            && GitFilePointsAt(worktreePath, onBranch))
+            registration = onBranch;
         if (registration is null)
         {
             if (Directory.Exists(worktreePath) || File.Exists(worktreePath))
@@ -336,6 +343,31 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             if (string.Equals(registeredPath, worktreePath, StringComparison.OrdinalIgnoreCase)) return adminDir;
         }
         return null;
+    }
+
+    /// <summary>
+    /// True when <paramref name="worktreePath"/> is a folder whose <c>.git</c> is a file reading
+    /// <c>gitdir: &lt;adminDir&gt;</c> (a relative gitdir resolved against the folder; separators and letter case
+    /// ignored). Reads files only; nothing is followed.
+    /// </summary>
+    private static bool GitFilePointsAt(string worktreePath, string adminDir)
+    {
+        if (!Directory.Exists(worktreePath)) return false;
+        var gitFile = GitFilePath(worktreePath);
+        if (!File.Exists(gitFile)) return false; // missing, or a folder
+        try
+        {
+            var content = File.ReadAllText(gitFile).Trim();
+            const string prefix = "gitdir:";
+            if (!content.StartsWith(prefix, StringComparison.Ordinal)) return false;
+            var named = Path.TrimEndingDirectorySeparator(Path.GetFullPath(content[prefix.Length..].Trim(), worktreePath));
+            return string.Equals(named, Path.TrimEndingDirectorySeparator(Path.GetFullPath(adminDir)),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
