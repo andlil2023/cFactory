@@ -282,11 +282,13 @@ function Write-DefaultConfig {
 '@
     [System.IO.File]::WriteAllText($configPath, $json, (New-Object System.Text.UTF8Encoding($false)))
     Write-Host "[ok] Wrote default $configPath"
+}
+
+function Initialize-RulesFolder {
     $rulesDir = Join-Path $StateDir 'rules'
-    if (-not (Test-Path -LiteralPath $rulesDir)) {
-        New-Item -ItemType Directory -Path $rulesDir -Force | Out-Null
-        Write-Host "[ok] Created $rulesDir"
-    }
+    if (Test-Path -LiteralPath $rulesDir) { return }
+    New-Item -ItemType Directory -Path $rulesDir -Force | Out-Null
+    Write-Host "[ok] Created $rulesDir"
 }
 
 # ---- main ----
@@ -320,6 +322,7 @@ if ($NoPathUpdate) {
 # Skill and config first: they need no podman, so a failed image build does not leave them out.
 Install-Skill
 Write-DefaultConfig
+Initialize-RulesFolder
 
 if ($SkipImage) {
     Write-Host '[skipped] dashboard image (-SkipImage)'

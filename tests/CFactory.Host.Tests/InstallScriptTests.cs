@@ -219,6 +219,18 @@ public class InstallScriptTests : IDisposable
     }
 
     [PowerShellFact]
+    public async Task An_install_over_an_existing_config_creates_the_rules_folder()
+    {
+        Directory.CreateDirectory(_state);
+        File.WriteAllText(Path.Combine(_state, "config.json"), "{ \"apiPort\": 5999 }");
+
+        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, null, "-SkipPrereqChecks", "-SkipImage", "-NoPathUpdate");
+
+        Assert.True(exitCode == 0, output);
+        Assert.True(Directory.Exists(Path.Combine(_state, "rules")), output);
+    }
+
+    [PowerShellFact]
     public async Task Skill_and_config_are_installed_even_when_the_image_step_fails()
     {
         // A stand-in podman that always fails: the real one is never called.
