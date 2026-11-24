@@ -172,6 +172,14 @@ public class FactoryConfigTests
     }
 
     [Fact]
+    public void The_investigate_model_defaults_to_sonnet()
+    {
+        Assert.Equal("sonnet", new FactoryConfig().ModelFor("investigate"));
+        Assert.Equal("opus", new FactoryConfig { Models = new() { ["investigate"] = "opus" } }.ModelFor("investigate"));
+        Assert.True(new RepoConfig().Investigate);
+    }
+
+    [Fact]
     public void A_config_file_without_the_new_keys_loads_with_defaults()
     {
         var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));

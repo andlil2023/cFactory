@@ -9,11 +9,15 @@ using Microsoft.AspNetCore.Builder;
 namespace CFactory.Host.Tests;
 
 /// <summary>
-/// Writes one summary line, then either finishes or (Hold) waits until cancelled. A review agent approves the change.
+/// Writes one summary line, then either finishes or (Hold) waits until cancelled. A review agent approves the change;
+/// an investigator finds the PBI clear.
 /// </summary>
 public sealed class FakeAgentRunner : IAgentRunner
 {
     private const string Approval = "{\"summary\":\"Fine.\",\"findings\":[]}";
+
+    private const string ClearInvestigation =
+        """{"summary":"Investigated.","criteria":[{"id":"AC1","text":"The PBI is done.","check":"review"}],"gaps":[]}""";
 
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -25,7 +29,12 @@ public sealed class FakeAgentRunner : IAgentRunner
         await onOutput(new AgentOutput("text", "Summary: logout button"));
         _started.TrySetResult();
         if (Hold) await Task.Delay(Timeout.Infinite, ct);
-        return new AgentResult(true, null, 11, 22, request.Role == "review" ? Approval : null);
+        return new AgentResult(true, null, 11, 22, request.Role switch
+        {
+            "review" => Approval,
+            "investigate" => ClearInvestigation,
+            _ => null,
+        });
     }
 }
 

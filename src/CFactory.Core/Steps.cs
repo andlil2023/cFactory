@@ -21,10 +21,15 @@ public sealed class RunContext(Run run, string workingDirectory)
 /// <summary>A step other than the one running failed the run: StepRunner returns Message as the run's failure reason.</summary>
 public sealed class StepFailedException(string step, string error) : Exception($"Step '{step}' failed: {error}");
 
-public sealed record StepResult(bool Success, string? Error)
+/// <summary>
+/// How a step ended: Ok, Fail (the run fails with Error), or Clarify (the step succeeded, but the run ends as
+/// NeedsClarification with Error as its reason).
+/// </summary>
+public sealed record StepResult(bool Success, string? Error, bool NeedsClarification = false)
 {
     public static StepResult Ok { get; } = new(true, null);
     public static StepResult Fail(string error) => new(false, error);
+    public static StepResult Clarify(string reason) => new(false, reason, true);
 }
 
 public interface IStep
@@ -76,6 +81,27 @@ public interface IAgentStep : IStep
 
     /// <summary>System lines written after the header of each attempt's execution.</summary>
     IReadOnlyList<string> Notes(RunContext context);
+}
+
+/// <summary>
+/// One agent run whose final message the step judges while the execution is still running.
+/// JudgeAsync returns null when the final message cannot be read: the agent is run once more, and a second
+/// null fails the run with Unreadable.
+/// </summary>
+public interface IJudgedAgentStep : IStep
+{
+    string Role { get; }
+    ToolProfile Tools { get; }
+
+    /// <summary>The run's failure reason after two unreadable results, without the "Step '...' failed: " prefix.</summary>
+    string Unreadable { get; }
+
+    string BuildPrompt(RunContext context);
+
+    /// <param name="executionId">The execution that ran the agent.</param>
+    /// <param name="write">Appends an output line to that execution: (kind, text).</param>
+    Task<StepResult?> JudgeAsync(RunContext context, long executionId, string? finalText,
+        Func<string, string, Task> write, CancellationToken ct);
 }
 
 public interface IPipelineSelector

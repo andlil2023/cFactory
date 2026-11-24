@@ -41,7 +41,7 @@ public partial class RunSchedulerTests
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
         var executions = await h.Store.ListExecutionsAsync(run.Id);
-        Assert.Equal(["load-rules", "prepare-workspace", "implement", "commit"], executions.Select(e => e.Stage));
+        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "commit"], executions.Select(e => e.Stage));
         Assert.Equal(ExecutionState.Succeeded, executions[0].State);
         Assert.Equal("factory", executions[0].Role);
         Assert.Equal([("system", "load-rules"), ("system", "rule general (coding, must)")],

@@ -171,19 +171,20 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         // Only a run without a repository works in <workRoot>\run-<id>; a repository run works in its worktree.
         var workDir = Path.Combine(workRoot, $"run-{run.Id}");
         if (run.Repo is null) Directory.CreateDirectory(workDir);
-        var context = new RunContext(run, workDir);
+        // A proceed run starts with the specification copied to it; any other run has none until it is investigated.
+        var context = new RunContext(run, workDir) { Specification = await store.GetSpecificationAsync(run.Id) };
         var steps = new StepRunner(store, runner, workspaces, config, NotifyAsync);
 
         foreach (var step in pipelines.For(run))
         {
             ct.ThrowIfCancellationRequested();
 
-            var failure = await steps.RunAsync(step, context, ct);
-            if (failure is not null)
+            var end = await steps.RunAsync(step, context, ct);
+            if (end is not null)
             {
-                // Stop wins over a failure recorded while the stop was landing.
+                // Stop wins over a failure or a needs clarification recorded while the stop was landing.
                 ct.ThrowIfCancellationRequested();
-                await SetStateAsync(run.Id, RunState.Failed, failure);
+                await SetStateAsync(run.Id, end.State, end.Reason);
                 return;
             }
 

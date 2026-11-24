@@ -1,8 +1,8 @@
 namespace CFactory.Core;
 
 /// <summary>
-/// A run without a repository only summarises; a repository run loads the rules, prepares a worktree, implements and
-/// commits.
+/// A run without a repository only summarises; a repository run loads the rules, prepares a worktree, investigates
+/// (when the repository has investigate on and the run is not a proceed run), implements and commits.
 /// The implement step's checks are NoChangesCheck, then one VerifyCommandCheck per verify command of the repository,
 /// then ReviewCheck when the repository has review on.
 /// </summary>
@@ -21,13 +21,13 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         var checks = new List<IAttemptCheck> { new NoChangesCheck(workspaces) };
         checks.AddRange(verify.Select(v => new VerifyCommandCheck(v, commands)));
         if (configured && repo.Review) checks.Add(new ReviewCheck(store, workspaces, verify));
-        return
-        [
-            // First: a rule file that cannot be used fails the run before any worktree exists.
-            new LoadRulesStep(rules),
-            new PrepareWorkspaceStep(store, workspaces, config, worktreeRoot),
-            new ImplementStep(checks, verify),
-            new CommitStep(store, workspaces),
-        ];
+
+        // First: a rule file that cannot be used fails the run before any worktree exists.
+        var steps = new List<IStep> { new LoadRulesStep(rules), new PrepareWorkspaceStep(store, workspaces, config, worktreeRoot) };
+        // A proceed run implements a PBI that was already investigated.
+        if (configured && repo.Investigate && run.ProceedsFrom is null) steps.Add(new InvestigateStep(store, workspaces, verify));
+        steps.Add(new ImplementStep(checks, verify));
+        steps.Add(new CommitStep(store, workspaces));
+        return steps;
     }
 }

@@ -27,9 +27,9 @@ public partial class RunSchedulerTests
         var stored = (await h.Store.GetRunAsync(run.Id))!;
         Assert.Equal(h.Workspaces.CommitSha, stored.CommitSha);
         var executions = await h.Store.ListExecutionsAsync(run.Id);
-        Assert.Equal(["load-rules", "prepare-workspace", "implement", "review", "commit"], executions.Select(e => e.Stage));
+        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "review", "commit"], executions.Select(e => e.Stage));
 
-        var review = executions[3];
+        var review = executions[4];
         Assert.Equal("review", review.Role);
         Assert.Equal("sonnet", review.Model);
         Assert.Equal(1, review.Attempt);
@@ -47,7 +47,7 @@ public partial class RunSchedulerTests
         Assert.Equal("ok", storedReview.Summary);
         Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
 
-        Assert.Equal(("system", "review: approved (0 blocking, 0 advisory)"), (await OutputOf(h.Store, executions[2]))[^1]);
+        Assert.Equal(("system", "review: approved (0 blocking, 0 advisory)"), (await OutputOf(h.Store, executions[3]))[^1]);
     }
 
     [Fact]

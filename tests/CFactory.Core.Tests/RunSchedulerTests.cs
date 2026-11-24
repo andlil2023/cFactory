@@ -43,7 +43,8 @@ public partial class RunSchedulerTests
 
         public Harness(int maxActiveRuns = 1, IReadOnlyList<IStep>? steps = null, Action<InMemoryRunStore>? seed = null, bool startLoop = true,
             Func<IRunStore, IRunStore>? wrapStore = null, Action<string, Exception>? onError = null, TimeSpan? retryDelay = null,
-            int maxAttempts = 3, IReadOnlyList<VerifyCommand>? verify = null, bool review = false, string? rulesFolder = null)
+            int maxAttempts = 3, IReadOnlyList<VerifyCommand>? verify = null, bool review = false, string? rulesFolder = null,
+            bool investigate = true)
         {
             seed?.Invoke(Store);
             Config = new FactoryConfig
@@ -53,7 +54,8 @@ public partial class RunSchedulerTests
                 Models = new() { ["summarise"] = "haiku", ["implement"] = "sonnet" },
                 Repos = new()
                 {
-                    ["r"] = new RepoConfig { Path = RepoPath, BaseBranch = "main", Verify = [.. verify ?? []], Review = review },
+                    ["r"] = new RepoConfig { Path = RepoPath, BaseBranch = "main", Verify = [.. verify ?? []], Review = review,
+                        Investigate = investigate },
                 },
             };
             // Without a rules folder the location is a folder that does not exist and is not explicit: no rules.
@@ -530,10 +532,10 @@ public partial class RunSchedulerTests
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
         var executions = await h.Store.ListExecutionsAsync(run.Id);
-        Assert.Equal(["load-rules", "prepare-workspace", "implement", "commit"], executions.Select(e => e.Stage));
-        Assert.Equal(["factory", "factory", "implement", "factory"], executions.Select(e => e.Role));
-        Assert.Equal(["", "", "sonnet", ""], executions.Select(e => e.Model));
-        Assert.Equal([1, 1, 1, 1], executions.Select(e => e.Attempt));
+        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "commit"], executions.Select(e => e.Stage));
+        Assert.Equal(["factory", "factory", "investigate", "implement", "factory"], executions.Select(e => e.Role));
+        Assert.Equal(["", "", "sonnet", "sonnet", ""], executions.Select(e => e.Model));
+        Assert.Equal([1, 1, 1, 1, 1], executions.Select(e => e.Attempt));
         Assert.All(executions, e => Assert.Equal(ExecutionState.Succeeded, e.State));
 
         var stored = (await h.Store.GetRunAsync(run.Id))!;
@@ -598,7 +600,7 @@ public partial class RunSchedulerTests
         var stored = (await h.Store.GetRunAsync(run.Id))!;
         Assert.Equal($"Step 'implement' did not succeed after 2 attempts: {NoChangesSummary}", stored.FailureReason);
         var executions = await h.Store.ListExecutionsAsync(run.Id);
-        Assert.Equal(["load-rules", "prepare-workspace", "implement", "implement"], executions.Select(e => e.Stage));
+        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "implement"], executions.Select(e => e.Stage));
         Assert.Equal(2, (await h.Store.ListFeedbackAsync(run.Id, "implement")).Count);
         Assert.Equal(2, h.Runner.Calls.Count);
         Assert.DoesNotContain("commit", h.Workspaces.Calls);
@@ -734,11 +736,11 @@ public partial class RunSchedulerTests
         var outputs = new List<IReadOnlyList<OutputEvent>>();
         foreach (var execution in executions) outputs.Add(await h.Store.ListOutputAsync(execution.Id));
 
-        Assert.Equal(["load-rules", "prepare-workspace", "implement, attempt 1 of 3", "commit"], outputs.Select(o => o[0].Text));
+        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement, attempt 1 of 3", "commit"], outputs.Select(o => o[0].Text));
         Assert.All(outputs, o => Assert.Equal("system", o[0].Kind));
         var worktree = Path.Combine(h.WorktreeRoot, "run-1");
         Assert.Equal($"Worktree {worktree} on branch cfactory/run-1 from main", outputs[1][1].Text);
-        Assert.Equal($"Committed {h.Workspaces.CommitSha} (1 files)", outputs[3][1].Text);
+        Assert.Equal($"Committed {h.Workspaces.CommitSha} (1 files)", outputs[4][1].Text);
     }
 
     [Fact]

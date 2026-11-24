@@ -237,15 +237,33 @@ public sealed class FakeCall(AgentRequest request, Func<AgentOutput, Task> onOut
     public void Complete(AgentResult result) => Result.TrySetResult(result);
 }
 
-/// <summary>By default each call is held until the test completes it; set Handler to script behaviour.</summary>
+/// <summary>
+/// By default each call is held until the test completes it; set Handler to script behaviour.
+/// While AnswersInvestigation is set (the default), a request with role "investigate" is answered at once with
+/// ClearInvestigation and kept out of Calls, Requests and the call numbering: a test that does not care about the
+/// investigation scripts only the other calls. Clear it to script the investigation like any other call.
+/// </summary>
 public sealed class FakeAgentRunner : IAgentRunner
 {
+    /// <summary>A readable investigation result with one review criterion and no gaps: the run goes on.</summary>
+    public static readonly AgentResult ClearInvestigation = new(true, null, 1, 1,
+        """{"summary":"Investigated.","criteria":[{"id":"AC1","text":"The PBI is done.","check":"review"}],"gaps":[]}""");
+
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
     private readonly object _lock = new();
     private readonly List<FakeCall> _calls = [];
+    private readonly List<AgentRequest> _investigations = [];
     private readonly List<TaskCompletionSource<FakeCall>> _slots = [];
 
     public Func<FakeCall, int, CancellationToken, Task<AgentResult>>? Handler { get; set; }
+
+    public bool AnswersInvestigation { get; set; } = true;
+
+    /// <summary>The investigate requests answered while AnswersInvestigation was set.</summary>
+    public IReadOnlyList<AgentRequest> AnsweredInvestigations
+    {
+        get { lock (_lock) return [.. _investigations]; }
+    }
 
     public IReadOnlyList<FakeCall> Calls
     {
@@ -264,6 +282,11 @@ public sealed class FakeAgentRunner : IAgentRunner
         int index;
         lock (_lock)
         {
+            if (AnswersInvestigation && request.Role == "investigate")
+            {
+                _investigations.Add(request);
+                return ClearInvestigation;
+            }
             index = _calls.Count;
             _calls.Add(call);
             Slot(index).TrySetResult(call);

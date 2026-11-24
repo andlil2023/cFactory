@@ -1,0 +1,81 @@
+namespace CFactory.Core;
+
+/// <summary>
+/// A read-only investigator restates the PBI as a specification before the implement step. The factory reads the
+/// result from the agent's final message, decides the outcome itself and stores the specification. When at least one
+/// gap is blocking the run ends as NeedsClarification and its worktree is removed (the branch is kept), as
+/// cfactory clean does.
+/// </summary>
+public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspaces, IReadOnlyList<VerifyCommand> verify)
+    : IJudgedAgentStep
+{
+    // One step instance per run (PipelineSelector builds the pipeline for each run): counts this run's unreadable results.
+    private int _unreadable;
+
+    public string Name => "investigate";
+    public string Role => "investigate";
+    public ToolProfile Tools => ToolProfile.WorktreeRead;
+    public string Unreadable => "investigation produced no result";
+
+    public string BuildPrompt(RunContext context) => InvestigationPrompt.Build(context.Run, verify);
+
+    public async Task<StepResult?> JudgeAsync(RunContext context, long executionId, string? finalText,
+        Func<string, string, Task> write, CancellationToken ct)
+    {
+        var result = InvestigationResult.Parse(finalText, hasVerifyCommands: verify.Count > 0);
+        if (result is null)
+        {
+            // Only the first unreadable result is followed by another investigation.
+            if (Interlocked.Increment(ref _unreadable) == 1)
+                await write("system", "investigation: result unreadable, running the investigation once more");
+            return null;
+        }
+
+        foreach (var criterion in result.Criteria)
+            await write("system", $"criterion {criterion.Id} [{Lower(criterion.Check)}]: {criterion.Text}");
+        foreach (var gap in result.Gaps)
+        {
+            var about = gap.Criterion is null ? "" : $" {gap.Criterion}";
+            await write("system", $"gap [{Lower(gap.Severity)}]{about}: {gap.Problem}");
+        }
+
+        var specification = result.ToSpecification(executionId);
+        await store.AddSpecificationAsync(context.Run.Id, specification);
+        context.Specification = specification;
+
+        if (!result.NeedsClarification)
+        {
+            var notes = result.Gaps.Count(g => g.Severity == GapSeverity.Note);
+            await write("system", $"investigation: clear ({result.Criteria.Count} criteria, {notes} notes)");
+            return StepResult.Ok;
+        }
+
+        var blocking = result.BlockingCount;
+        await write("system", $"investigation: needs clarification ({blocking} blocking gaps)");
+        await RemoveWorktreeAsync(context, write, ct);
+        return StepResult.Clarify(blocking == 1
+            ? "Needs clarification: 1 blocking gap."
+            : $"Needs clarification: {blocking} blocking gaps.");
+    }
+
+    /// <summary>
+    /// Removes the worktree and clears it on the run; the branch is kept. A removal that fails leaves the worktree and
+    /// says how to remove it later: the run still needs clarification.
+    /// </summary>
+    private async Task RemoveWorktreeAsync(RunContext context, Func<string, string, Task> write, CancellationToken ct)
+    {
+        if (context.Workspace is not { } workspace) return;
+        try
+        {
+            await workspaces.RemoveAsync(workspace.RepoPath, workspace.Path, workspace.Branch, ct);
+        }
+        catch (WorkspaceException ex)
+        {
+            await write("system", $"Worktree could not be removed: {ex.Message}. Remove it later with: cfactory clean {context.Run.Id}");
+            return;
+        }
+        await store.ClearRunWorktreeAsync(context.Run.Id);
+    }
+
+    private static string Lower<T>(T value) where T : Enum => value.ToString().ToLowerInvariant();
+}

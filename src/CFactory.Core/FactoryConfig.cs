@@ -10,6 +10,8 @@ public sealed record RepoConfig
     public List<VerifyCommand> Verify { get; init; } = [];
     /// <summary>Whether a review agent judges an attempt after verify accepted it.</summary>
     public bool Review { get; init; } = true;
+    /// <summary>Whether a read-only investigator restates the PBI as a specification before the implement step.</summary>
+    public bool Investigate { get; init; } = true;
 }
 
 /// <summary>A build or test command the factory runs to judge an attempt. No shell: Command is started directly.</summary>
@@ -74,6 +76,7 @@ public sealed record FactoryConfig
             "implement" => "sonnet",
             "summarise" => "haiku",
             "review" => "sonnet",
+            "investigate" => "sonnet",
             _ => throw new InvalidOperationException($"No model configured for role '{role}'."),
         };
     }

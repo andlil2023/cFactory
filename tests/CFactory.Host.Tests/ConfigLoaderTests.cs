@@ -125,6 +125,19 @@ public sealed class ConfigLoaderTests : IDisposable
     }
 
     [Fact]
+    public void Investigate_is_on_unless_the_repository_turns_it_off()
+    {
+        // A config.json from the previous increment has no "investigate" key.
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory),
+            """{ "repos": { "myrepo": { "path": "C:\\src\\myrepo", "baseBranch": "main", "review": true } } }""");
+        Assert.True(ConfigLoader.Load(_directory).Repos["myrepo"].Investigate);
+
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory),
+            """{ "repos": { "myrepo": { "path": "C:\\src\\myrepo", "baseBranch": "main", "investigate": false } } }""");
+        Assert.False(ConfigLoader.Load(_directory).Repos["myrepo"].Investigate);
+    }
+
+    [Fact]
     public void Verify_commands_load_and_round_trip()
     {
         File.WriteAllText(ConfigLoader.ConfigPath(_directory), """

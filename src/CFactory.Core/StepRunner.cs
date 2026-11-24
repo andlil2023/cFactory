@@ -1,22 +1,36 @@
 namespace CFactory.Core;
 
+/// <summary>How a step ended the run: Failed or NeedsClarification, with the run's reason text.</summary>
+internal sealed record StepEnd(RunState State, string Reason)
+{
+    public static StepEnd? FailedWith(string? reason) => reason is null ? null : new StepEnd(RunState.Failed, reason);
+}
+
 /// <summary>
 /// Executes one step of a run and records its executions and output. Run state belongs to the scheduler:
-/// a step returns null on success or the run's failure reason, and throws OperationCanceledException once stop was requested.
+/// a step returns null when the run goes on, or how it ended the run, and throws OperationCanceledException once stop
+/// was requested.
 /// </summary>
 internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspaceProvider workspaces, FactoryConfig config,
     Func<Func<IRunNotifier, Task>, Task> notify)
 {
     private const string FactoryRole = "factory";
 
-    public Task<string?> RunAsync(IStep step, RunContext context, CancellationToken ct) => step switch
+    /// <summary>The error of a judged step's execution whose final message could not be read.</summary>
+    private const string UnreadableError = "result unreadable";
+
+    /// <summary>A judged step's agent runs at most this often: once, and once more after an unreadable result.</summary>
+    private const int JudgedRuns = 2;
+
+    public async Task<StepEnd?> RunAsync(IStep step, RunContext context, CancellationToken ct) => step switch
     {
-        IFactoryStep factory => RunFactoryStepAsync(factory, context, ct),
-        IAgentStep agent => RunAgentStepAsync(agent, context, ct),
+        IFactoryStep factory => await RunFactoryStepAsync(factory, context, ct),
+        IJudgedAgentStep judged => await RunJudgedStepAsync(judged, context, ct),
+        IAgentStep agent => StepEnd.FailedWith(await RunAgentStepAsync(agent, context, ct)),
         _ => throw new InvalidOperationException($"Step '{step.Name}' is neither a factory step nor an agent step."),
     };
 
-    private async Task<string?> RunFactoryStepAsync(IFactoryStep step, RunContext context, CancellationToken ct)
+    private async Task<StepEnd?> RunFactoryStepAsync(IFactoryStep step, RunContext context, CancellationToken ct)
     {
         var runId = context.Run.Id;
         var execution = await StartExecutionAsync(runId, step.Name, FactoryRole, "", 1);
@@ -28,14 +42,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             var result = await step.ExecuteAsync(context, (kind, text) => WriteAsync(runId, execution.Id, kind, text), ct);
             ct.ThrowIfCancellationRequested();
 
-            if (!result.Success)
-            {
-                await FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, result.Error);
-                return Failed(step, result.Error);
-            }
-
-            await FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
-            return null;
+            var (state, error, end) = Outcome(step, result);
+            await FinishExecutionAsync(execution.Id, state, 0, 0, error);
+            return end;
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
@@ -47,8 +56,66 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         catch (Exception ex)
         {
             await FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
-            return Failed(step, ex.Message);
+            return StepEnd.FailedWith(Failed(step, ex.Message));
         }
+    }
+
+    /// <summary>
+    /// Runs the agent of a judged step as an execution of its own (header the step name, no notes) and lets the step
+    /// judge its final message while the execution is still Running. An unreadable result finishes that execution
+    /// Failed and runs the agent once more, as attempt 2; it is not a rejected attempt and leaves no feedback. A second
+    /// unreadable result fails the run with the step's Unreadable text. An agent error is never retried.
+    /// </summary>
+    private async Task<StepEnd?> RunJudgedStepAsync(IJudgedAgentStep step, RunContext context, CancellationToken ct)
+    {
+        var runId = context.Run.Id;
+        var model = config.ModelFor(step.Role);
+
+        for (var attempt = 1; attempt <= JudgedRuns; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            StepResult? result;
+            try
+            {
+                result = await RunExecutionAsync<StepResult?>(runId, step.Name, step.Role, model, attempt, step.Name, [],
+                    () => Task.FromResult(new AgentRequest(step.Role, model, step.BuildPrompt(context),
+                        context.WorkingDirectory, step.Tools)),
+                    async (execution, agent, _) =>
+                    {
+                        var judged = await step.JudgeAsync(context, execution.Id, agent.FinalText,
+                            (kind, text) => WriteAsync(runId, execution.Id, kind, text), ct);
+                        // Stop wins over whatever the step decided while the stop was landing.
+                        ct.ThrowIfCancellationRequested();
+
+                        if (judged is null) return (null, ExecutionState.Failed, UnreadableError);
+                        var (state, error, _) = Outcome(step, judged);
+                        return (judged, state, error);
+                    },
+                    ct);
+            }
+            catch (StepFailedException ex)
+            {
+                // The agent failed, or judging threw: never retried. The message already names the step that failed.
+                return StepEnd.FailedWith(ex.Message);
+            }
+
+            if (result is not null) return Outcome(step, result).End;
+        }
+
+        return StepEnd.FailedWith(Failed(step, step.Unreadable));
+    }
+
+    /// <summary>
+    /// The state a step's execution finishes with, its error, and how the step ends the run. A step that asks for
+    /// clarification did its work: its execution succeeds, and the run ends as NeedsClarification.
+    /// </summary>
+    private static (ExecutionState State, string? Error, StepEnd? End) Outcome(IStep step, StepResult result)
+    {
+        if (result.NeedsClarification)
+            return (ExecutionState.Succeeded, null, new StepEnd(RunState.NeedsClarification, result.Error ?? ""));
+        if (!result.Success) return (ExecutionState.Failed, result.Error, StepEnd.FailedWith(Failed(step, result.Error)));
+        return (ExecutionState.Succeeded, null, null);
     }
 
     private async Task<string?> RunAgentStepAsync(IAgentStep step, RunContext context, CancellationToken ct)

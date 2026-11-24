@@ -137,15 +137,35 @@ public class StepsTests
         Assert.Empty(summarise.Checks);
 
         var repo = selector.For(NewRun(repo: "r"));
-        Assert.Equal(["load-rules", "prepare-workspace", "implement", "commit"], repo.Select(s => s.Name));
+        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "commit"], repo.Select(s => s.Name));
         Assert.IsType<LoadRulesStep>(repo[0]);
         Assert.IsAssignableFrom<IFactoryStep>(repo[1]);
-        var implement = Assert.IsAssignableFrom<IAgentStep>(repo[2]);
+        // Investigate is on by default: a read-only agent whose result the step judges.
+        var investigate = Assert.IsAssignableFrom<IJudgedAgentStep>(repo[2]);
+        Assert.Equal("investigate", investigate.Role);
+        Assert.Equal(ToolProfile.WorktreeRead, investigate.Tools);
+        Assert.Equal("investigation produced no result", investigate.Unreadable);
+        var implement = Assert.IsAssignableFrom<IAgentStep>(repo[3]);
         Assert.Equal("implement", implement.Role);
         Assert.Equal(ToolProfile.WorktreeEdit, implement.Tools);
         // Review is on by default: the review check comes last.
         Assert.Equal([typeof(NoChangesCheck), typeof(ReviewCheck)], implement.Checks.Select(c => c.GetType()));
-        Assert.IsAssignableFrom<IFactoryStep>(repo[3]);
+        Assert.IsAssignableFrom<IFactoryStep>(repo[4]);
+    }
+
+    [Fact]
+    public void A_repository_with_investigate_off_and_a_proceed_run_get_no_investigate_step()
+    {
+        var off = new FactoryConfig { Repos = new() { ["r"] = new RepoConfig { Path = @"C:\repos\r", Investigate = false } } };
+        var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), off, @"C:\wt",
+            new FakeCommandRunner(), NoRules);
+        Assert.Equal(["load-rules", "prepare-workspace", "implement", "commit"],
+            selector.For(NewRun(repo: "r")).Select(s => s.Name));
+
+        var on = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), Config(), @"C:\wt",
+            new FakeCommandRunner(), NoRules);
+        Assert.Equal(["load-rules", "prepare-workspace", "implement", "commit"],
+            on.For(NewRun(repo: "r") with { ProceedsFrom = 3 }).Select(s => s.Name));
     }
 
     [Fact]
@@ -155,7 +175,7 @@ public class StepsTests
         var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), config, @"C:\wt",
             new FakeCommandRunner(), NoRules);
 
-        var implement = Assert.IsType<ImplementStep>(selector.For(NewRun(repo: "r"))[2]);
+        var implement = Assert.Single(selector.For(NewRun(repo: "r")).OfType<ImplementStep>());
         Assert.IsType<NoChangesCheck>(Assert.Single(implement.Checks));
     }
 
@@ -176,12 +196,12 @@ public class StepsTests
         var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), config, @"C:\wt",
             new FakeCommandRunner(), NoRules);
 
-        var implement = Assert.IsType<ImplementStep>(selector.For(NewRun(repo: "R"))[2]);
+        var implement = Assert.Single(selector.For(NewRun(repo: "R")).OfType<ImplementStep>());
         Assert.Equal([typeof(NoChangesCheck), typeof(VerifyCommandCheck), typeof(VerifyCommandCheck), typeof(ReviewCheck)],
             implement.Checks.Select(c => c.GetType()));
         Assert.Equal(["build", "test"], implement.Verify.Select(v => v.Name));
 
-        var gone = Assert.IsType<ImplementStep>(selector.For(NewRun(repo: "gone"))[2]);
+        var gone = Assert.Single(selector.For(NewRun(repo: "gone")).OfType<ImplementStep>());
         Assert.IsType<NoChangesCheck>(Assert.Single(gone.Checks));
         Assert.Empty(gone.Verify);
     }
