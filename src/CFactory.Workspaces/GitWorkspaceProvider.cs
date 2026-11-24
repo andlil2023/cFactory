@@ -20,6 +20,9 @@ namespace CFactory.Workspaces;
 /// <c>core.fsmonitor=false</c> and <c>submodule.recurse=false</c> stop the child <c>git status</c> git would spawn in a
 /// gitlink, and a commit is refused before <c>add -A</c> if any nested <c>.git</c> exists, or after it if the index
 /// gained a gitlink (mode 160000) HEAD did not have.</item>
+/// <item>Directory links (junctions): Git for Windows follows them in <c>status</c> and <c>add -A</c>, so a commit is
+/// refused if the worktree holds any; the factory's own scans and deletes never follow them. <c>ChangedFilesAsync</c>
+/// does not refuse them, so its listing may include paths reached through a link.</item>
 /// <item><c>.gitmodules</c>: read only by submodule commands, which are never run; <c>submodule.recurse=false</c>
 /// keeps other commands from turning to them.</item>
 /// <item><c>.gitattributes</c>: can name filter, diff and merge drivers, but a driver only runs when its command is
@@ -93,8 +96,8 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
 
         if (!GitFileIsUnchanged(workspace))
             throw new WorkspaceException("workspace tampered: the worktree's .git file was changed.");
-        if (FindNestedGitEntry(workspace.Path) is { } nested)
-            throw NestedRepository(nested);
+        if (FindForbiddenEntry(workspace.Path, ct) is { } forbidden)
+            throw forbidden;
 
         await RunInWorktreeAsync(workspace, ["add", "-A"], ct);
 
@@ -199,27 +202,45 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
     private static WorkspaceException NestedRepository(string relativePath) =>
         new($"workspace tampered: a nested git repository was found at '{relativePath}'.");
 
+    private static WorkspaceException DirectoryLink(string relativePath) =>
+        new($"workspace tampered: a directory link was found at '{relativePath}'.");
+
     /// <summary>
-    /// Any <c>.git</c> file or folder, in any letter case and including hidden ones, below the worktree root (the
-    /// root's own <c>.git</c> file is checked separately). Returns its path relative to the root, with forward slashes.
+    /// Walks the worktree for entries git must never act on, and returns the refusal for the first one found:
+    /// <list type="bullet">
+    /// <item>a <c>.git</c> file, folder or link below the root, in any letter case and including hidden ones (the
+    /// root's own <c>.git</c> file is checked separately);</item>
+    /// <item>a directory link (any reparse-point directory, such as a junction). Git for Windows follows junctions
+    /// in <c>status</c> and <c>add -A</c>: it would stage files from outside the worktree, and a link back into the
+    /// tree makes it recurse until the path length limit.</item>
+    /// </list>
+    /// Links are never followed by the walk itself, and <paramref name="ct"/> is checked for every folder.
     /// </summary>
-    private static string? FindNestedGitEntry(string root)
+    internal static WorkspaceException? FindForbiddenEntry(string root, CancellationToken ct)
     {
-        var options = new EnumerationOptions
-        {
-            RecurseSubdirectories = true,
-            AttributesToSkip = 0,
-            IgnoreInaccessible = false,
-            MatchCasing = MatchCasing.CaseInsensitive,
-            MatchType = MatchType.Simple,
-        };
-        var rootDir = Path.TrimEndingDirectorySeparator(root);
+        var rootDir = new DirectoryInfo(Path.TrimEndingDirectorySeparator(root));
+        var options = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = false };
+        var pending = new Stack<DirectoryInfo>();
+        pending.Push(rootDir);
         try
         {
-            foreach (var entry in Directory.EnumerateFileSystemEntries(rootDir, ".git", options))
+            while (pending.Count > 0)
             {
-                if (string.Equals(Path.GetDirectoryName(entry), rootDir, StringComparison.OrdinalIgnoreCase)) continue;
-                return Path.GetRelativePath(rootDir, entry).Replace('\\', '/');
+                ct.ThrowIfCancellationRequested();
+                var directory = pending.Pop();
+                var atRoot = directory == rootDir;
+                foreach (var entry in directory.EnumerateFileSystemInfos("*", options))
+                {
+                    var relative = Path.GetRelativePath(rootDir.FullName, entry.FullName).Replace('\\', '/');
+                    if (entry.Name.Equals(".git", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!atRoot) return NestedRepository(relative);
+                        continue;
+                    }
+                    if (entry is not DirectoryInfo subdirectory) continue;
+                    if (subdirectory.Attributes.HasFlag(FileAttributes.ReparsePoint)) return DirectoryLink(relative);
+                    pending.Push(subdirectory);
+                }
             }
             return null;
         }
@@ -258,18 +279,27 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         {
             var gitdirFile = Path.Combine(adminDir, "gitdir");
             if (!File.Exists(gitdirFile)) continue;
-            var registeredGitFile = File.ReadAllText(gitdirFile).Trim();
-            if (registeredGitFile.Length == 0) continue;
-            var registeredPath = Path.TrimEndingDirectorySeparator(
-                Path.GetFullPath(Path.GetDirectoryName(Path.GetFullPath(registeredGitFile))!));
+            string registeredPath;
+            try
+            {
+                var registeredGitFile = File.ReadAllText(gitdirFile).Trim();
+                if (registeredGitFile.Length == 0) continue;
+                // A relative gitdir (worktree.useRelativePaths) is relative to the admin folder, not to this process.
+                registeredPath = Path.TrimEndingDirectorySeparator(
+                    Path.GetDirectoryName(Path.GetFullPath(registeredGitFile, adminDir))!);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                throw new WorkspaceException($"could not read the worktree registration '{gitdirFile}': {ex.Message}");
+            }
             if (string.Equals(registeredPath, worktreePath, StringComparison.OrdinalIgnoreCase)) return adminDir;
         }
         return null;
     }
 
     /// <summary>
-    /// Deletes a folder that may hold read-only files (git makes object files read-only). Links inside it are deleted
-    /// as links and never followed.
+    /// Deletes a folder that may hold read-only files (git makes object files read-only). Directory links, inside
+    /// it or the folder itself, are deleted as links and never followed.
     /// </summary>
     private static void DeleteFolder(string path)
     {
@@ -277,22 +307,33 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         if (!folder.Exists) return;
         try
         {
-            ClearReadOnly(folder);
-            folder.Delete(recursive: true);
+            DeleteTree(folder);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             throw new WorkspaceException($"could not delete '{path}': {ex.Message}");
         }
 
-        static void ClearReadOnly(DirectoryInfo directory)
+        static void DeleteTree(DirectoryInfo directory)
         {
+            if (directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                directory.Delete(); // a link, the root included: remove the link, never touch its target
+                return;
+            }
             foreach (var entry in directory.EnumerateFileSystemInfos("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false }))
             {
-                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                if (entry.Attributes.HasFlag(FileAttributes.ReadOnly)) entry.Attributes &= ~FileAttributes.ReadOnly;
-                if (entry is DirectoryInfo subdirectory) ClearReadOnly(subdirectory);
+                if (entry is DirectoryInfo subdirectory)
+                {
+                    DeleteTree(subdirectory);
+                    continue;
+                }
+                if (entry.Attributes.HasFlag(FileAttributes.ReadOnly) && !entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    entry.Attributes &= ~FileAttributes.ReadOnly;
+                entry.Delete();
             }
+            if (directory.Attributes.HasFlag(FileAttributes.ReadOnly)) directory.Attributes &= ~FileAttributes.ReadOnly;
+            directory.Delete();
         }
     }
 

@@ -338,6 +338,111 @@ public sealed class GitWorkspaceProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task Remove_of_a_worktree_folder_replaced_by_a_link_deletes_only_the_link()
+    {
+        var ws = await CreateRun1Async();
+        var outside = Path.Combine(repo.Root, "outside");
+        Directory.CreateDirectory(outside);
+        var keep = Path.Combine(outside, "read-only.txt");
+        File.WriteAllText(keep, "keep\n");
+        File.SetAttributes(keep, FileAttributes.ReadOnly);
+        TempRepo.DeleteFolder(ws.Path);
+        TempRepo.CreateJunction(ws.Path, outside);
+
+        await provider.RemoveAsync(repo.Path, ws.Path, CancellationToken.None);
+
+        Assert.False(Directory.Exists(ws.Path));
+        Assert.Equal("keep\n", File.ReadAllText(keep));
+        Assert.True(File.GetAttributes(keep).HasFlag(FileAttributes.ReadOnly), "the read-only bit outside the tree was cleared");
+        File.SetAttributes(keep, FileAttributes.Normal);
+    }
+
+    [Fact]
+    public async Task Remove_finds_a_registration_written_with_relative_paths()
+    {
+        repo.Git("config", "worktree.useRelativePaths", "true");
+        var ws = await CreateRun1Async();
+        var registered = File.ReadAllText(Path.Combine(ws.GitDir, "gitdir")).Trim();
+        Assert.False(Path.IsPathRooted(registered),
+            $"git wrote an absolute gitdir ('{registered}'): this git does not support worktree.useRelativePaths (needs git 2.48 or later)");
+
+        await provider.RemoveAsync(repo.Path, ws.Path, CancellationToken.None);
+
+        Assert.False(Directory.Exists(ws.Path));
+        Assert.False(Directory.Exists(ws.GitDir));
+        Assert.Contains(Branch, repo.Git("branch", "--list", Branch));
+    }
+
+    [Fact]
+    public async Task Remove_reports_an_unreadable_registration_as_a_workspace_error()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.GitDir, "gitdir"), "C:/bad\0path/.git\n");
+
+        await ThrowsWorkspaceAsync(() =>
+            provider.RemoveAsync(repo.Path, repo.WorktreePath("run-9"), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Commit_refuses_a_directory_link_that_loops_back_to_the_worktree()
+    {
+        var ws = await CreateRun1Async();
+        var runHead = repo.Git("rev-parse", Branch);
+        TempRepo.CreateJunction(Path.Combine(ws.Path, "loop"), ws.Path);
+        TempRepo.CreateJunction(Path.Combine(ws.Path, "a dir", "loop2"), ws.Path);
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+
+        var commit = Task.Run(() => provider.CommitAllAsync(ws, "links", CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<WorkspaceException>(() => commit.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.StartsWith("workspace tampered: a directory link was found at '", ex.Message);
+        Assert.Equal(runHead, repo.Git("rev-parse", Branch));
+        Assert.Equal("", TempRepo.Run(repo.Path, "--git-dir=" + ws.GitDir, "diff", "--cached", "--name-only"));
+    }
+
+    [Fact]
+    public async Task Commit_refuses_a_directory_link_to_an_outside_folder()
+    {
+        // Git for Windows follows junctions in add -A: without the refusal it would commit the outside files.
+        var outside = Path.Combine(repo.Root, "outside");
+        Directory.CreateDirectory(Path.Combine(outside, "repo", ".git"));
+        File.WriteAllText(Path.Combine(outside, "secret.txt"), "secret\n");
+        var outsideBefore = DescribeFolder(outside);
+        var ws = await CreateRun1Async();
+        var runHead = repo.Git("rev-parse", Branch);
+        TempRepo.CreateJunction(Path.Combine(ws.Path, "j"), outside);
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+
+        var ex = await ThrowsWorkspaceAsync(() => provider.CommitAllAsync(ws, "links", CancellationToken.None));
+
+        Assert.Equal("workspace tampered: a directory link was found at 'j'.", ex.Message);
+        Assert.Equal(runHead, repo.Git("rev-parse", Branch));
+        Assert.Equal("", TempRepo.Run(repo.Path, "--git-dir=" + ws.GitDir, "diff", "--cached", "--name-only"));
+        Assert.Equal(outsideBefore, DescribeFolder(outside));
+
+        // Removing the run deletes the link, never the folder it points at.
+        await provider.RemoveAsync(repo.Path, ws.Path, CancellationToken.None);
+        Assert.False(Directory.Exists(ws.Path));
+        Assert.Equal(outsideBefore, DescribeFolder(outside));
+    }
+
+    [Fact]
+    public void The_worktree_scan_observes_cancellation()
+    {
+        var root = Path.Combine(repo.Root, "scan");
+        Directory.CreateDirectory(Path.Combine(root, "a", "b"));
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.ThrowsAny<OperationCanceledException>(() => GitWorkspaceProvider.FindForbiddenEntry(root, cts.Token));
+    }
+
+    private static string DescribeFolder(string path) => string.Join("\n",
+        Directory.EnumerateFileSystemEntries(path, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
+            .Order(StringComparer.Ordinal)
+            .Select(e => $"{Path.GetRelativePath(path, e)} {File.GetAttributes(e)} {(File.Exists(e) ? File.ReadAllText(e) : "")}"));
+
+    [Fact]
     public async Task Remove_refuses_a_folder_that_is_not_a_worktree_of_the_repository()
     {
         var folder = repo.WorktreePath("run-1");

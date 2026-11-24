@@ -84,7 +84,10 @@ internal sealed class TempRepo : IDisposable
 
     public void Dispose() => DeleteFolder(Root);
 
-    /// <summary>Deletes a folder that may hold read-only files (git makes object files read-only).</summary>
+    /// <summary>
+    /// Deletes a folder that may hold read-only files (git makes object files read-only). Directory links (junctions)
+    /// are deleted as links, never followed.
+    /// </summary>
     public static void DeleteFolder(string path)
     {
         if (!Directory.Exists(path)) return;
@@ -92,9 +95,7 @@ internal sealed class TempRepo : IDisposable
         {
             try
             {
-                foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
-                    File.SetAttributes(file, FileAttributes.Normal);
-                Directory.Delete(path, recursive: true);
+                DeleteTree(new DirectoryInfo(path));
                 return;
             }
             catch (Exception ex) when (attempt < 5 && ex is IOException or UnauthorizedAccessException)
@@ -103,5 +104,49 @@ internal sealed class TempRepo : IDisposable
                 Thread.Sleep(200);
             }
         }
+    }
+
+    private static void DeleteTree(DirectoryInfo directory)
+    {
+        if (directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            directory.Delete(); // removes the link only
+            return;
+        }
+        foreach (var entry in directory.EnumerateFileSystemInfos("*", new EnumerationOptions { AttributesToSkip = 0 }))
+        {
+            if (entry is DirectoryInfo subdirectory)
+            {
+                DeleteTree(subdirectory);
+            }
+            else
+            {
+                entry.Attributes = FileAttributes.Normal;
+                entry.Delete();
+            }
+        }
+        directory.Attributes = FileAttributes.Directory;
+        directory.Delete();
+    }
+
+    /// <summary>Creates a directory junction (needs no admin rights, unlike a symbolic link).</summary>
+    public static void CreateJunction(string link, string target)
+    {
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(link)!);
+        var psi = new ProcessStartInfo("cmd.exe")
+        {
+            // /s: cmd strips only the outer pair of quotes, so the quoted paths survive.
+            Arguments = $"/s /c \"mklink /J \"{link}\" \"{target}\"\"",
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        using var process = Process.Start(psi)!;
+        var stderr = process.StandardError.ReadToEndAsync();
+        process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0 || !Directory.Exists(link))
+            throw new InvalidOperationException($"mklink /J failed ({process.ExitCode}): {stderr.Result}");
     }
 }
