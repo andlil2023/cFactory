@@ -263,3 +263,33 @@ public sealed class RecordingNotifier : IRunNotifier
         }
     }
 }
+
+/// <summary>Delegating store that can be told to throw, to exercise scheduler error paths.</summary>
+public sealed class FlakyRunStore(IRunStore inner) : IRunStore
+{
+    private int _listFailures;
+    public void FailListRunsTimes(int count) => _listFailures = count;
+    public RunState? FailSetStateTo { get; set; }
+
+    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot) => inner.AddRunAsync(source, title, snapshot);
+    public Task<Run?> GetRunAsync(long id) => inner.GetRunAsync(id);
+
+    public Task<IReadOnlyList<Run>> ListRunsAsync()
+    {
+        if (Interlocked.Decrement(ref _listFailures) >= 0) throw new InvalidOperationException("database is busy");
+        return inner.ListRunsAsync();
+    }
+
+    public Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null)
+    {
+        if (state == FailSetStateTo) throw new InvalidOperationException("cannot write state");
+        return inner.SetRunStateAsync(id, state, failureReason);
+    }
+
+    public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model) => inner.AddExecutionAsync(runId, stage, role, model);
+    public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error) => inner.FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
+    public Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text) => inner.AppendOutputAsync(executionId, kind, text);
+    public Task<IReadOnlyList<AgentExecution>> ListExecutionsAsync(long runId) => inner.ListExecutionsAsync(runId);
+    public Task<IReadOnlyList<OutputEvent>> ListOutputAsync(long executionId) => inner.ListOutputAsync(executionId);
+    public Task<int> FailInterruptedRunsAsync(string reason) => inner.FailInterruptedRunsAsync(reason);
+}

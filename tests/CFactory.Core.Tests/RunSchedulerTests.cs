@@ -17,7 +17,9 @@ public class RunSchedulerTests
     {
         private readonly CancellationTokenSource _cts = new();
         private readonly string _workRoot = Path.Combine(Path.GetTempPath(), "cfactory-tests-" + Guid.NewGuid().ToString("N"));
-        private readonly Task _loop;
+        private Task _loop;
+        public CancellationToken LoopToken => _cts.Token;
+        public void AttachLoop(Task loop) => _loop = loop;
 
         public InMemoryRunStore Store { get; } = new();
         public FakeAgentRunner Runner { get; } = new();
@@ -25,7 +27,8 @@ public class RunSchedulerTests
         public RunScheduler Scheduler { get; }
         public string WorkRoot => _workRoot;
 
-        public Harness(int maxActiveRuns = 1, IReadOnlyList<IStage>? stages = null, Action<InMemoryRunStore>? seed = null, bool startLoop = true)
+        public Harness(int maxActiveRuns = 1, IReadOnlyList<IStage>? stages = null, Action<InMemoryRunStore>? seed = null, bool startLoop = true,
+            Func<IRunStore, IRunStore>? wrapStore = null, Action<string, Exception>? onError = null, TimeSpan? retryDelay = null)
         {
             seed?.Invoke(Store);
             var config = new FactoryConfig
@@ -33,7 +36,8 @@ public class RunSchedulerTests
                 MaxActiveRuns = maxActiveRuns,
                 Models = new() { ["summarise"] = "haiku", ["implement"] = "sonnet" },
             };
-            Scheduler = new RunScheduler(Store, Runner, stages ?? [new SummariseStage()], config, Notifier, _workRoot);
+            Scheduler = new RunScheduler(wrapStore?.Invoke(Store) ?? Store, Runner, stages ?? [new SummariseStage()], config, Notifier, _workRoot,
+                onError, retryDelay);
             _loop = startLoop ? Scheduler.RunLoopAsync(_cts.Token) : Task.CompletedTask;
         }
 
@@ -338,5 +342,114 @@ public class RunSchedulerTests
         Assert.Equal(RunState.Stopped, (await h.Store.GetRunAsync(a.Id))!.State);
         Assert.Equal(RunState.Queued, (await h.Store.GetRunAsync(b.Id))!.State);
         Assert.Single(h.Runner.Calls);
+    }
+
+    [Theory]
+    [InlineData("fail")]
+    [InlineData("throw")]
+    [InlineData("succeed")]
+    public async Task Stop_wins_when_runner_does_not_throw_cancellation(string behaviour)
+    {
+        await using var h = new Harness();
+        h.Runner.Handler = async (_, _, ct) =>
+        {
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            return behaviour switch
+            {
+                "fail" => new AgentResult(false, "claude exited with code -1", 0, 0),
+                "throw" => throw new InvalidOperationException("process killed"),
+                _ => Ok,
+            };
+        };
+
+        var run = await h.Scheduler.SubmitAsync("text", "t", "body");
+        await h.Runner.WaitForCallAsync(0);
+        Assert.True(await h.Scheduler.StopAsync(run.Id));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Stopped);
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Equal(RunState.Stopped, stored.State);
+        Assert.Null(stored.FailureReason);
+        Assert.Equal(ExecutionState.Stopped, Assert.Single(await h.Store.ListExecutionsAsync(run.Id)).State);
+    }
+
+    [Fact]
+    public async Task Stop_after_last_stage_returned_still_ends_Stopped()
+    {
+        await using var h = new Harness();
+        h.Runner.Handler = async (_, _, _) =>
+        {
+            Assert.True(await h.Scheduler.StopAsync(1));
+            return Ok;
+        };
+
+        var run = await h.Scheduler.SubmitAsync("text", "t", "body");
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Stopped);
+
+        Assert.Equal(RunState.Stopped, (await h.Store.GetRunAsync(run.Id))!.State);
+    }
+
+    [Fact]
+    public async Task Failed_pass_is_retried_without_new_wake_and_reported()
+    {
+        var errors = new List<string>();
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(
+            startLoop: false,
+            wrapStore: inner => flaky = new FlakyRunStore(inner),
+            onError: (context, _) => { lock (errors) errors.Add(context); },
+            retryDelay: TimeSpan.FromMilliseconds(10));
+        flaky.FailListRunsTimes(1);
+        var queued = h.Store.SeedRun("q", "body", RunState.Queued);
+        h.Runner.Handler = (_, _, _) => Task.FromResult(Ok);
+
+        var loop = h.Scheduler.RunLoopAsync(h.LoopToken);
+        h.AttachLoop(loop);
+        await h.Notifier.WaitForRunStateAsync(queued.Id, RunState.Succeeded);
+
+        lock (errors) Assert.Single(errors);
+    }
+
+    [Fact]
+    public async Task Failure_recording_final_state_reaches_onError()
+    {
+        var reported = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(
+            wrapStore: inner => flaky = new FlakyRunStore(inner),
+            onError: (context, ex) => reported.TrySetResult(context + ": " + ex.Message));
+        flaky.FailSetStateTo = RunState.Stopped;
+
+        var run = await h.Scheduler.SubmitAsync("text", "t", "body");
+        var call = await h.Runner.WaitForCallAsync(0);
+        await h.Scheduler.StopAsync(run.Id);
+
+        var message = await reported.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Contains("cannot write state", message);
+        Assert.True(call.SawCancellation);
+    }
+
+    [Fact]
+    public async Task Throwing_onError_is_swallowed()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(
+            startLoop: false,
+            wrapStore: inner => flaky = new FlakyRunStore(inner),
+            onError: (_, _) => throw new InvalidOperationException("sink broke"),
+            retryDelay: TimeSpan.FromMilliseconds(10));
+        flaky.FailListRunsTimes(1);
+        var queued = h.Store.SeedRun("q", "body", RunState.Queued);
+        h.Runner.Handler = (_, _, _) => Task.FromResult(Ok);
+
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
+        await h.Notifier.WaitForRunStateAsync(queued.Id, RunState.Succeeded);
     }
 }

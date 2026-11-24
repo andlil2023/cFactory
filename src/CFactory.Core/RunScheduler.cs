@@ -3,8 +3,10 @@ using System.Threading.Channels;
 namespace CFactory.Core;
 
 public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnlyList<IStage> stages,
-    FactoryConfig config, IRunNotifier notifier, string workRoot)
+    FactoryConfig config, IRunNotifier notifier, string workRoot,
+    Action<string, Exception>? onError = null, TimeSpan? passRetryDelay = null)
 {
+    private readonly TimeSpan _passRetryDelay = passRetryDelay ?? TimeSpan.FromSeconds(2);
     private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(
         new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -60,15 +62,19 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnly
             await store.FailInterruptedRunsAsync("factory restarted");
             while (true)
             {
+                var passFailed = false;
                 try
                 {
                     await StartQueuedRunsAsync();
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    // A failing store pass must not end the loop; the next wake retries.
+                    // A failing store pass must not end the loop or strand queued runs: retry after a delay.
+                    Report("scheduler pass failed", ex);
+                    passFailed = true;
                 }
-                await _wake.Reader.ReadAsync(ct);
+                if (passFailed) await Task.Delay(_passRetryDelay, ct);
+                else await _wake.Reader.ReadAsync(ct);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -138,6 +144,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnly
         }
         catch (Exception ex)
         {
+            Report($"run {run.Id} failed unexpectedly", ex);
             await TrySetStateAsync(run.Id, RunState.Failed, $"Unexpected error: {ex.Message}");
         }
         finally
@@ -181,9 +188,11 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnly
                     await NotifyAsync(n => n.OutputAppendedAsync(run.Id, stored));
                 }, ct);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (Exception) when (ct.IsCancellationRequested)
             {
+                // Once stop was requested the run ends Stopped, whatever the runner threw.
                 await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, 0, 0, null);
+                ct.ThrowIfCancellationRequested();
                 throw;
             }
             catch (Exception ex)
@@ -191,6 +200,13 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnly
                 await FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
                 await SetStateAsync(run.Id, RunState.Failed, $"Stage '{stage.Name}' failed: {ex.Message}");
                 return;
+            }
+
+            if (ct.IsCancellationRequested)
+            {
+                // Stop landed while the runner was finishing (or it reported failure after being killed).
+                await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, result.InputTokens, result.OutputTokens, null);
+                ct.ThrowIfCancellationRequested();
             }
 
             if (!result.Success)
@@ -203,6 +219,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnly
             await FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, result.InputTokens, result.OutputTokens, null);
         }
 
+        ct.ThrowIfCancellationRequested();
         await SetStateAsync(run.Id, RunState.Succeeded, null);
     }
 
@@ -224,9 +241,10 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnly
         {
             await SetStateAsync(runId, state, reason);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // Store unavailable: nothing more this run can record; the loop must survive.
+            Report($"could not record state {state} for run {runId}", ex);
         }
     }
 
@@ -237,8 +255,21 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IReadOnly
         {
             await call(notifier);
         }
+        catch (Exception ex)
+        {
+            Report("notifier failed", ex);
+        }
+    }
+
+    private void Report(string context, Exception ex)
+    {
+        try
+        {
+            onError?.Invoke(context, ex);
+        }
         catch (Exception)
         {
+            // The error sink must never affect the scheduler.
         }
     }
 }
