@@ -1,0 +1,101 @@
+using CFactory.Contracts;
+using Microsoft.AspNetCore.SignalR;
+
+namespace CFactory.Dashboard;
+
+/// <summary>In-memory picture of the factory, fed by <see cref="FactoryHub"/>. Nothing here is durable.</summary>
+public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null)
+{
+    private static readonly TimeSpan DetailTimeout = TimeSpan.FromSeconds(15);
+
+    private readonly object _lock = new();
+    private readonly Dictionary<long, RunDto> _runs = [];
+    private string? _connectionId;
+    private string? _machineName;
+
+    public bool FactoryConnected
+    {
+        get { lock (_lock) return _connectionId is not null; }
+    }
+
+    public string? MachineName
+    {
+        get { lock (_lock) return _machineName; }
+    }
+
+    /// <summary>Queued runs, oldest first.</summary>
+    public IReadOnlyList<RunDto> Queue => Snapshot(r => r.State == "Queued", r => r.CreatedAt, descending: false);
+
+    /// <summary>Running runs, oldest first.</summary>
+    public IReadOnlyList<RunDto> Active => Snapshot(r => r.State == "Running", r => r.StartedAt ?? r.CreatedAt, descending: false);
+
+    /// <summary>Succeeded, failed and stopped runs, newest first.</summary>
+    public IReadOnlyList<RunDto> Finished =>
+        Snapshot(r => r.State is "Succeeded" or "Failed" or "Stopped", r => r.FinishedAt ?? r.CreatedAt, descending: true);
+
+    public event Action? Changed;
+    public event Action<long, OutputEventDto>? OutputAppended;
+
+    /// <summary>A newer connection replaces the older one and its full state replaces everything held.</summary>
+    public void SetConnected(string connectionId, FactoryStateDto state)
+    {
+        lock (_lock)
+        {
+            _connectionId = connectionId;
+            _machineName = state.MachineName;
+            _runs.Clear();
+            foreach (var run in state.Runs) _runs[run.Id] = run;
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>Keeps the last known runs. Ignored when the connection has already been replaced.</summary>
+    public void SetDisconnected(string connectionId)
+    {
+        lock (_lock)
+        {
+            if (_connectionId != connectionId) return;
+            _connectionId = null;
+        }
+        Changed?.Invoke();
+    }
+
+    public void Apply(RunDto run)
+    {
+        lock (_lock) _runs[run.Id] = run;
+        Changed?.Invoke();
+    }
+
+    public void Append(long runId, OutputEventDto output) => OutputAppended?.Invoke(runId, output);
+
+    /// <summary>Asks the connected factory for a run's detail. Null when no factory is connected, the run is unknown or the factory does not answer.</summary>
+    public async Task<RunDetailDto?> GetRunDetailAsync(long runId)
+    {
+        string? connectionId;
+        lock (_lock) connectionId = _connectionId;
+        if (connectionId is null || hub is null) return null;
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(DetailTimeout);
+            return await hub.Clients.Client(connectionId)
+                .InvokeAsync<RunDetailDto?>(HubContract.GetRunDetail, runId, timeout.Token);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or HubException)
+        {
+            // The factory went away or did not answer: the page shows "not available".
+            return null;
+        }
+    }
+
+    private List<RunDto> Snapshot<TKey>(Func<RunDto, bool> include, Func<RunDto, TKey> key, bool descending)
+    {
+        lock (_lock)
+        {
+            var runs = _runs.Values.Where(include);
+            return descending
+                ? [.. runs.OrderByDescending(key).ThenByDescending(r => r.Id)]
+                : [.. runs.OrderBy(key).ThenBy(r => r.Id)];
+        }
+    }
+}

@@ -1,0 +1,125 @@
+using CFactory.Contracts;
+using CFactory.Dashboard;
+
+namespace CFactory.Dashboard.Tests;
+
+public class FactoryStateStoreTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
+    private static RunDto Run(long id, string state, int minute = 0, bool finished = false) =>
+        new(id, "text", $"run {id}", state, null, "sha", T0.AddMinutes(id), null,
+            finished ? T0.AddMinutes(minute) : null, null, 0, 0);
+
+    [Fact]
+    public void Starts_disconnected_and_empty()
+    {
+        var store = new FactoryStateStore();
+
+        Assert.False(store.FactoryConnected);
+        Assert.Null(store.MachineName);
+        Assert.Empty(store.Queue);
+        Assert.Empty(store.Active);
+        Assert.Empty(store.Finished);
+    }
+
+    [Fact]
+    public void SetConnected_partitions_runs_into_three_lists_in_order()
+    {
+        var store = new FactoryStateStore();
+        var state = new FactoryStateDto("BOX", [
+            Run(1, "Succeeded", minute: 10, finished: true),
+            Run(2, "Queued"),
+            Run(3, "Running"),
+            Run(4, "Failed", minute: 30, finished: true),
+            Run(5, "Queued"),
+            Run(6, "Stopped", minute: 20, finished: true),
+        ]);
+
+        store.SetConnected("c1", state);
+
+        Assert.True(store.FactoryConnected);
+        Assert.Equal("BOX", store.MachineName);
+        Assert.Equal([2L, 5L], store.Queue.Select(r => r.Id));
+        Assert.Equal([3L], store.Active.Select(r => r.Id));
+        Assert.Equal([4L, 6L, 1L], store.Finished.Select(r => r.Id));
+    }
+
+    [Fact]
+    public void Apply_moves_run_between_lists_and_raises_Changed()
+    {
+        var store = new FactoryStateStore();
+        store.SetConnected("c1", new FactoryStateDto("BOX", [Run(1, "Queued")]));
+        var changed = 0;
+        store.Changed += () => changed++;
+
+        store.Apply(Run(1, "Running"));
+        Assert.Empty(store.Queue);
+        Assert.Equal([1L], store.Active.Select(r => r.Id));
+
+        store.Apply(Run(1, "Succeeded", minute: 5, finished: true));
+        Assert.Empty(store.Active);
+        Assert.Equal([1L], store.Finished.Select(r => r.Id));
+        Assert.Equal(2, changed);
+    }
+
+    [Fact]
+    public void Apply_unknown_run_adds_it()
+    {
+        var store = new FactoryStateStore();
+        store.SetConnected("c1", new FactoryStateDto("BOX", []));
+
+        store.Apply(Run(7, "Queued"));
+
+        Assert.Equal([7L], store.Queue.Select(r => r.Id));
+    }
+
+    [Fact]
+    public void Append_raises_OutputAppended()
+    {
+        var store = new FactoryStateStore();
+        (long, OutputEventDto)? seen = null;
+        store.OutputAppended += (id, o) => seen = (id, o);
+        var output = new OutputEventDto(3, 1, T0, "text", "hello");
+
+        store.Append(9, output);
+
+        Assert.Equal((9L, output), seen);
+    }
+
+    [Fact]
+    public void SetDisconnected_keeps_last_runs_but_flags_disconnected()
+    {
+        var store = new FactoryStateStore();
+        store.SetConnected("c1", new FactoryStateDto("BOX", [Run(1, "Queued")]));
+        var changed = 0;
+        store.Changed += () => changed++;
+
+        store.SetDisconnected("c1");
+
+        Assert.False(store.FactoryConnected);
+        Assert.Equal([1L], store.Queue.Select(r => r.Id));
+        Assert.Equal(1, changed);
+    }
+
+    [Fact]
+    public void SetDisconnected_from_stale_connection_is_ignored()
+    {
+        var store = new FactoryStateStore();
+        store.SetConnected("old", new FactoryStateDto("BOX", []));
+        store.SetConnected("new", new FactoryStateDto("BOX", [Run(1, "Queued")]));
+
+        store.SetDisconnected("old");
+
+        Assert.True(store.FactoryConnected);
+        Assert.Equal([1L], store.Queue.Select(r => r.Id));
+    }
+
+    [Fact]
+    public async Task GetRunDetail_returns_null_when_disconnected()
+    {
+        var store = new FactoryStateStore();
+
+        Assert.Null(await store.GetRunDetailAsync(1));
+    }
+}

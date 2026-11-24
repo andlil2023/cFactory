@@ -20,6 +20,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\CFactory.Host\CFactory.Host.csproj" />
+    <ProjectReference Include="..\..\src\CFactory.Dashboard\CFactory.Dashboard.csproj" />
+    <ProjectReference Include="..\CFactory.Core.Tests\CFactory.Core.Tests.csproj" />
   </ItemGroup>
 
 </Project>

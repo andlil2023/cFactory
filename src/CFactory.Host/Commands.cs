@@ -170,6 +170,8 @@ public static class Commands
 
         // Read once by FactoryApp.Build; a notifier that is also an IHostedService is started with the app.
         List<IRunNotifier> notifiers = [];
+        // --no-dashboard means no container and no link.
+        if (!noDashboard) notifiers.Add(new DashboardLink(new Uri($"http://localhost:{config.DashboardPort}"), store));
         var app = FactoryApp.Build(config, store, context.CreateRunner(config), notifiers,
             Path.Combine(context.StateDirectory, "work"));
         await using var _ = app;

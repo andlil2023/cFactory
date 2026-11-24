@@ -84,16 +84,8 @@ public static class FactoryApp
 
         api.MapGet("/runs/{id:long}", async (long id, IRunStore store, DtoMapper mapper) =>
         {
-            var run = await store.GetRunAsync(id);
-            if (run is null) return Results.NotFound();
-
-            var executions = await store.ListExecutionsAsync(id);
-            var output = new List<OutputEventDto>();
-            foreach (var execution in executions.OrderBy(e => e.Id))
-                output.AddRange((await store.ListOutputAsync(execution.Id)).OrderBy(o => o.Seq).Select(mapper.ToDto));
-
-            return Results.Ok(new RunDetailDto(mapper.ToDto(run, executions), run.Snapshot.Text,
-                [.. executions.Select(mapper.ToDto)], output));
+            var detail = await mapper.BuildDetailAsync(store, id);
+            return detail is null ? Results.NotFound() : Results.Ok(detail);
         });
 
         api.MapPost("/runs/{id:long}/stop", async (long id, IRunStore store, RunScheduler scheduler) =>
