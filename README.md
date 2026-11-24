@@ -432,25 +432,27 @@ With rules and review (use a repository that has `verify` commands):
 ## Manual end-to-end check for investigation
 
 Use a temporary state folder and free ports, so a factory that already runs on this machine is not touched. Use a repository you can spare, here called `myrepo`.
-In PowerShell, in every terminal you use for this check:
+Create the folder `%TEMP%\cfactory-check` first. In PowerShell, in every terminal you use for this check:
 
 ```
 $env:CFACTORY_HOME = "$env:TEMP\cfactory-check"
 ```
 
-1. Create `%TEMP%\cfactory-check\config.json` with `{ "apiPort": 5180, "dashboardPort": 8180, "repos": { "myrepo": { "path": "<your clone>", "baseBranch": "main" } } }`.
+1. In that folder, create `config.json` with `{ "apiPort": 5180, "dashboardPort": 8180, "repos": { "myrepo": { "path": "<your clone>", "baseBranch": "main" } } }`.
    Then `cfactory start --no-dashboard` : prints the API URL for port 5180. (Without `--no-dashboard` it starts a dashboard container named `cfactory-dashboard`, which an existing factory may already use.)
 2. In a second terminal with the same `CFACTORY_HOME`: `cfactory submit --text "Make the greeting friendlier" --repo myrepo` : prints `Queued run #<id>`. The text is vague on purpose.
-3. `cfactory status` shows the run finish. The output of the run (the dashboard, or the run's execution log) shows an `investigate` step before `implement`, with a `criterion` line per criterion and a `gap [note]` line per assumption, then `investigation: clear`. The branch `cfactory/run-<id>` has one commit.
+3. `cfactory status` shows the run finish. No command prints the output of a run, so read the run from the API: `Invoke-RestMethod http://127.0.0.1:5180/api/runs/<id> | ConvertTo-Json -Depth 6` (or open that address in a browser).
+   `executions` lists `investigate` before `implement`. `output` holds the `system` lines of the investigation: a `criterion` line per criterion, a `gap [note]` line per assumption, then `investigation: clear`.
+   `specification` holds the outcome, criteria, gaps and areas. The branch `cfactory/run-<id>` has one commit.
 4. `cfactory submit --text "The page must show the total in euros. The page must never show any currency." --repo myrepo` : the two criteria contradict each other.
-5. The run ends `NeedsClarification` with the reason `Needs clarification: 1 blocking gap.` (or more gaps). `cfactory status` shows the state. The worktree is gone and no commit was made on the branch.
-6. `cfactory proceed <id>` : prints `Queued run #<n>: <title>`. The new run has no `investigate` step, finishes, and has one commit.
+5. The run ends `NeedsClarification` with the reason `Needs clarification: 1 blocking gap.` (or more gaps). `cfactory status` shows the state. In the API JSON, `run.state` is `NeedsClarification` and `specification.outcome` is `needs-clarification`. The worktree is gone and no commit was made on the branch.
+6. `cfactory proceed <id>` : prints `Queued run #<n>: <title>`. The new run has no `investigate` step, finishes, and has one commit. In its API JSON, `run.proceedsFrom` is `<id>` and `specification.outcome` is `proceeded`.
 7. `cfactory proceed <n>` for the new run once it is `Succeeded` : `Run #<n> is Succeeded. Only a run that needs clarification can be proceeded.` Nothing is queued.
 8. `cfactory clean <id>` for each run that still has a worktree, then `cfactory shutdown`, then delete the folder `%TEMP%\cfactory-check`, and delete the `cfactory/run-<id>` branches in `myrepo` with `git branch -D`.
 
-To see the Specification block, start the factory without `--no-dashboard` and a `dashboardPort` that no other container uses, and open http://localhost:8180 for steps 3 to 6. The block shows the outcome, criteria, gaps, "For you to check" and the hint lines. The proceed run says "Proceeds from run #<id>" and marks the blocking gaps accepted.
+The dashboard container has a fixed name, `cfactory-dashboard`, so a temporary factory cannot have its own dashboard beside a running factory. To see the Specification block on the run page, do steps 2 to 7 on your normal factory instead, or on a machine where no `cfactory-dashboard` container exists, and open http://localhost:8080. The block shows the outcome, criteria, gaps, "For you to check" and the hint lines. The proceed run says "Proceeds from run #<id>" and marks the blocking gaps accepted. Do not remove the container of a factory that is running.
 
-With a real PBI. Use a PBI where a wrong Acceptance Criteria field does no harm, because this is the first real write to Azure DevOps. Use your normal factory, or a temporary one as above:
+With a real PBI. Use a PBI where a wrong Acceptance Criteria field does no harm, because this is the first real write to Azure DevOps. The skill scripts run `cfactory` from the Claude Code session, so they use that session's environment. With the temporary factory, `CFACTORY_HOME` must be set in the terminal where Claude Code was started. Without it the skill talks to your normal factory. Using the normal factory is the simpler choice:
 
 9. `/factory-submit <pbi id> myrepo` : wait until the run is finished or needs clarification. The run needs at least one gap to have a proposal, so use a PBI with some vague wording.
 10. `/factory-update-pbi <run id>` : the skill prints the current and the proposed acceptance criteria, and the open blocking gaps if there are any. Nothing is written yet. Check the preview.
