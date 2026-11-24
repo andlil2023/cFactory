@@ -489,7 +489,7 @@ details.snapshot pre {
 dl.meta .meta-path { flex-basis: 100%; }
 dl.meta .meta-path dd { overflow-wrap: anywhere; }
 
-.attempts, .changed-files { margin-top: 1.5rem; }
+.attempts, .reviews, .changed-files { margin-top: 1.5rem; }
 
 .attempt {
     margin-top: 0.5rem;
@@ -513,6 +513,32 @@ dl.meta .meta-path dd { overflow-wrap: anywhere; }
     border: 1px solid var(--border-soft);
     border-radius: var(--radius);
 }
+
+.review {
+    margin-top: 0.5rem;
+    padding: 0.6rem 0.9rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+.review-head { margin: 0; font-weight: 600; }
+.review-outcome {
+    margin-left: 0.4rem;
+    padding: 0.05rem 0.5rem;
+    border-radius: 999px;
+    font-size: 0.85em;
+    font-weight: 600;
+}
+.review-outcome.outcome-approved { color: var(--ok); background: var(--ok-bg); }
+.review-outcome.outcome-rejected { color: var(--bad); background: var(--bad-bg); }
+.review-summary { margin: 0.2rem 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.review .table-scroll { margin-top: 0.5rem; }
+table.findings { border-collapse: collapse; width: 100%; }
+table.findings th, table.findings td { padding: 0.4rem 0.7rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+table.findings th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+table.findings td { border-top: 1px solid var(--border-soft); }
+table.findings tr.finding-must td:first-child { color: var(--bad); font-weight: 700; }
+table.findings tr.finding-should td:first-child { color: var(--muted); font-weight: 700; }
 
 .file-list {
     list-style: none;

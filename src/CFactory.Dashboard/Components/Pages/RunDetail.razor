@@ -72,6 +72,42 @@
                 </section>
             }
 
+            @if (_detail.Reviews is { Count: > 0 } reviews)
+            {
+                <section class="reviews" data-section="reviews">
+                    <h2>Reviews</h2>
+                    @foreach (var review in reviews.OrderBy(r => r.Attempt).ThenBy(r => r.At))
+                    {
+                        <article class="review">
+                            <p class="review-head">Attempt @review.Attempt <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
+                            <p class="review-summary">@review.Summary</p>
+                            @if (review.Findings.Count > 0)
+                            {
+                                <div class="table-scroll">
+                                    <table class="findings">
+                                        <thead>
+                                            <tr><th>Severity</th><th>Rule</th><th>Location</th><th>Problem</th><th>Fix</th></tr>
+                                        </thead>
+                                        <tbody>
+                                            @foreach (var finding in review.Findings)
+                                            {
+                                                <tr class="finding-@finding.Severity">
+                                                    <td>@finding.Severity</td>
+                                                    <td>@finding.Rule</td>
+                                                    <td>@Location(finding)</td>
+                                                    <td>@finding.Problem</td>
+                                                    <td>@finding.Fix</td>
+                                                </tr>
+                                            }
+                                        </tbody>
+                                    </table>
+                                </div>
+                            }
+                        </article>
+                    }
+                </section>
+            }
+
             @if (_detail.ChangedFiles is { Count: > 0 } changedFiles)
             {
                 <section class="changed-files" data-section="changed-files">
@@ -307,6 +343,9 @@
     private bool RunMovedOn() =>
         _run is { } run && _detail?.Run is { } loaded &&
         (run.Branch != loaded.Branch || run.CommitSha != loaded.CommitSha || run.State != loaded.State);
+
+    private static string Location(ReviewFindingDto f) =>
+        f.File is null ? "" : f.Line is { } line ? $"{f.File}:{line}" : f.File;
 
     private static string Hash(string sha) => sha.Length <= 12 ? sha : sha[..12];
 

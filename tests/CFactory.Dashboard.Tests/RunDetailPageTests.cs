@@ -487,6 +487,137 @@ public class RunDetailPageTests : BunitContext
         cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-section=\"changed-files\"]")));
     }
 
+    private static ReviewDto Review(int attempt, string outcome, string summary, params ReviewFindingDto[] findings) =>
+        new(attempt, 100 + attempt, outcome, summary, ["server/grpc"], findings, T0);
+
+    private IRenderedComponent<RunDetail> RenderWithReviews(params ReviewDto[] reviews)
+    {
+        var run = RepoRun(7, "cfactory/run-7");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { Reviews = reviews };
+        return RenderDetail(7);
+    }
+
+    [Fact]
+    public void Reviews_block_is_absent_without_reviews()
+    {
+        var run = RepoRun(7, "cfactory/run-7");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run);
+        Assert.Empty(RenderDetail(7).FindAll("[data-section=\"reviews\"]"));
+
+        var empty = RenderWithReviews();
+        Assert.Empty(empty.FindAll("[data-section=\"reviews\"]"));
+        Assert.DoesNotContain("Reviews", empty.Markup);
+    }
+
+    [Fact]
+    public void A_review_shows_attempt_outcome_and_summary()
+    {
+        var cut = RenderWithReviews(Review(1, "rejected", "Renumbered a field.",
+            new ReviewFindingDto("must", "server/grpc", "src/Api/orders.proto", 42, "Field 7 was renumbered.", "Restore 7.")));
+
+        Assert.Equal("Reviews", cut.Find("[data-section=\"reviews\"] h2").TextContent);
+        var review = cut.Find(".review");
+        Assert.Contains("Attempt 1", review.QuerySelector(".review-head")!.TextContent);
+        Assert.Equal("rejected", review.QuerySelector(".review-outcome")!.TextContent.Trim());
+        Assert.Contains("Renumbered a field.", review.QuerySelector(".review-summary")!.TextContent);
+    }
+
+    [Fact]
+    public void Findings_show_severity_rule_location_problem_and_fix()
+    {
+        var cut = RenderWithReviews(Review(1, "rejected", "s",
+            new ReviewFindingDto("must", "server/grpc", "src/Api/orders.proto", 42, "Field 7 was renumbered.", "Restore 7.")));
+
+        Assert.Equal(["Severity", "Rule", "Location", "Problem", "Fix"], cut.FindAll(".findings th").Select(h => h.TextContent));
+        var row = cut.Find("tr.finding-must");
+        Assert.Equal(["must", "server/grpc", "src/Api/orders.proto:42", "Field 7 was renumbered.", "Restore 7."],
+            row.QuerySelectorAll("td").Select(c => c.TextContent.Trim()));
+    }
+
+    [Fact]
+    public void A_finding_without_rule_file_line_or_fix_renders()
+    {
+        var cut = RenderWithReviews(Review(1, "approved", "s",
+            new ReviewFindingDto("should", null, null, null, "Consider a test.", null)));
+
+        var row = cut.Find("tr.finding-should");
+        var cells = row.QuerySelectorAll("td").Select(c => c.TextContent.Trim()).ToArray();
+        Assert.Equal(["should", "", "", "Consider a test.", ""], cells);
+        Assert.DoesNotContain("null", row.TextContent);
+        Assert.DoesNotContain(":", row.TextContent);
+    }
+
+    [Fact]
+    public void A_finding_with_a_file_but_no_line_shows_the_file_only()
+    {
+        var cut = RenderWithReviews(Review(1, "approved", "s",
+            new ReviewFindingDto("should", null, "src/a.cs", null, "p", null)));
+
+        Assert.Equal("src/a.cs", cut.Find("tr.finding-should td:nth-child(3)").TextContent.Trim());
+    }
+
+    [Fact]
+    public void An_approved_review_without_findings_shows_no_table()
+    {
+        var cut = RenderWithReviews(Review(1, "approved", "All good."));
+
+        Assert.Equal("approved", cut.Find(".review-outcome").TextContent.Trim());
+        Assert.Contains("All good.", cut.Find(".review").TextContent);
+        Assert.Empty(cut.FindAll(".review table"));
+    }
+
+    [Fact]
+    public void Reviews_are_listed_oldest_first()
+    {
+        var cut = RenderWithReviews(Review(2, "approved", "second"), Review(1, "rejected", "first"));
+
+        var heads = cut.FindAll(".review .review-head").Select(h => h.TextContent).ToArray();
+        Assert.Contains("Attempt 1", heads[0]);
+        Assert.Contains("Attempt 2", heads[1]);
+    }
+
+    [Fact]
+    public void Problem_text_is_rendered_as_text_not_markup()
+    {
+        var cut = RenderWithReviews(Review(1, "rejected", "s",
+            new ReviewFindingDto("must", null, null, null, "<script>x</script>", null)));
+
+        Assert.Contains("&lt;script&gt;x&lt;/script&gt;", cut.Markup);
+        Assert.DoesNotContain("<script>x", cut.Markup);
+    }
+
+    [Fact]
+    public void The_reviews_block_sits_between_attempts_and_changed_files()
+    {
+        var run = RepoRun(7, "cfactory/run-7", "0123456789abcdef");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with
+        {
+            ChangedFiles = ["a.cs"],
+            Feedback = [new AttemptFeedbackDto("implement", 1, "implement", "no-changes", "x", "", [])],
+            Reviews = [Review(1, "approved", "ok")],
+        };
+
+        var sections = RenderDetail(7).FindAll("section[data-section]").Select(s => s.GetAttribute("data-section")!).ToArray();
+
+        Assert.Equal(["attempts", "reviews", "changed-files"], sections);
+    }
+
+    [Fact]
+    public void Two_running_executions_of_one_run_render_the_output_of_both()
+    {
+        var run = RepoRun(7, "cfactory/run-7");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "s", Out(0, "implement line", exec: 1), Out(0, "review line", exec: 2));
+        var cut = RenderDetail(7);
+
+        Assert.Equal(["implement line", "review line"], Lines(cut));
+        _store.Append(7, Out(1, "review again", exec: 2));
+        cut.WaitForAssertion(() => Assert.Equal(["implement line", "review line", "review again"], Lines(cut)));
+    }
+
     private sealed class FakeDetailSource : IRunDetailSource
     {
         public RunDetailDto? Detail { get; set; }
