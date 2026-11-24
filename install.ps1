@@ -45,6 +45,8 @@ $BinDir = Join-Path $StateDir 'bin'
 
 $script:RequiredMissing = $false
 
+. (Join-Path $RepoRoot 'scripts\PathMerge.ps1')
+
 function Write-Check {
     param([string]$Status, [string]$Name, [string]$Detail)
     Write-Host ('[{0}] {1}: {2}' -f $Status, $Name, $Detail)
@@ -169,23 +171,37 @@ function Invoke-PrereqChecks {
     Test-AzureCli
 }
 
+function Send-EnvironmentChange {
+    # Tell running programs (Explorer, new terminals) that the environment changed.
+    if (-not ('CFactory.NativeMethods' -as [type])) {
+        Add-Type -Namespace CFactory -Name NativeMethods -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessageTimeout(System.IntPtr hWnd, uint Msg, System.UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out System.UIntPtr lpdwResult);
+'@
+    }
+    $result = [System.UIntPtr]::Zero
+    [void][CFactory.NativeMethods]::SendMessageTimeout([System.IntPtr]0xffff, 0x1A, [System.UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
+}
+
 function Update-UserPath {
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if ($null -eq $userPath) { $userPath = '' }
+    # Read and write the raw registry value: the .NET environment API would expand %VAR% entries into literal paths.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    try {
+        $raw = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($null -ne $raw) { $kind = $key.GetValueKind('Path') }
+        $merged = Merge-PathEntry -RawPath $raw -BinDir $BinDir
+        if ($null -eq $merged) {
+            Write-Host "[ok] $BinDir is already on the user PATH"
+        } else {
+            $key.SetValue('Path', $merged, $kind)
+            Send-EnvironmentChange
+            Write-Host "[ok] Added $BinDir to the user PATH (open a new terminal to use cfactory)"
+        }
+    } finally {
+        $key.Close()
+    }
     $wanted = $BinDir.TrimEnd('\')
-    $present = $false
-    foreach ($entry in $userPath.Split(';')) {
-        if ($entry.Trim().TrimEnd('\') -ieq $wanted) { $present = $true }
-    }
-    if ($present) {
-        Write-Host "[ok] $BinDir is already on the user PATH"
-    } else {
-        $newPath = $userPath.TrimEnd(';')
-        if ($newPath.Length -gt 0) { $newPath += ';' }
-        $newPath += $BinDir
-        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-        Write-Host "[ok] Added $BinDir to the user PATH (open a new terminal to use cfactory)"
-    }
     if (-not (($env:Path).Split(';') | Where-Object { $_.TrimEnd('\') -ieq $wanted })) {
         $env:Path = $env:Path + ';' + $BinDir
     }

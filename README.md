@@ -53,8 +53,12 @@ cfactory stop <run-id>         # stop a queued or running run
 cfactory shutdown              # stop agents and exit the factory
 ```
 
-To submit a PBI, in a Claude Code session type `/factory-submit 12345`. The skill fetches the PBI (read only),
-writes a snapshot of its title, description and acceptance criteria exactly as returned, and runs `cfactory submit` for you.
+To submit a PBI, in a Claude Code session type `/factory-submit 12345`. The skill runs its script `submit-pbi.ps1`
+(installed next to the skill), which fetches the PBI with `az` (read only), writes a snapshot of its title, type, description and
+acceptance criteria exactly as returned, and runs `cfactory submit --pbi 12345 --snapshot-file <file>`.
+The PBI text never passes through the model or a hand-built command line.
+You can also run the script yourself: `powershell.exe -File ~\.claude\skills\factory-submit\submit-pbi.ps1 -Id 12345`.
+`--title` is optional with `--pbi`: without it the run title is taken from the snapshot's first line (`# PBI <id>: <title>`), else `PBI <id>`.
 Open http://localhost:8080 to follow the run: Queue, then Active, then Finished.
 By default one run is active at a time; the rest wait in the queue.
 
@@ -112,7 +116,7 @@ Run this after installing to confirm everything works:
 1. `powershell.exe -ExecutionPolicy Bypass -File install.ps1` : all `[ok]`.
 2. New terminal: `cfactory start` : prints the API and dashboard URLs.
 3. `cfactory submit --text "say hello"` : prints `Queued run #1`; the dashboard shows it finish.
-4. In a Claude Code session: `/factory-submit <a real PBI id>` : the run appears in Queue, then Active, then Finished; the detail page shows the PBI snapshot and a summary listing its acceptance criteria.
+4. In a Claude Code session: `/factory-submit <a real PBI id>` : the skill runs `submit-pbi.ps1` and reports `Queued run #<n>`; the run appears in Queue, then Active, then Finished; the detail page shows the PBI snapshot and a summary listing its acceptance criteria.
 5. Submit three items quickly : one Active, two in Queue.
 6. `cfactory stop <id>` on the active one : `Stopping run #<id>.` and later `Stopped`; no `claude` process is left (`Get-Process claude` is empty or unchanged from before).
 7. Press Ctrl+C in the factory terminal during a run, then `cfactory start` again : that run is `Failed: factory restarted`; queued runs proceed.
@@ -120,4 +124,4 @@ Run this after installing to confirm everything works:
 
 ## Development
 
-`dotnet build` and `dotnet test` at the repository root. `InstallScriptTests` shell out to `install.ps1` with temporary directories and `-SkipPrereqChecks -SkipImage -NoPathUpdate`; they are slow because they publish the host.
+`dotnet build` and `dotnet test` at the repository root. `InstallScriptTests` and `SubmitPbiScriptTests` shell out to `install.ps1` and `submit-pbi.ps1` with temporary directories (the installer tests pass `-SkipPrereqChecks -SkipImage -NoPathUpdate`); the installer tests are slow because they publish the host.

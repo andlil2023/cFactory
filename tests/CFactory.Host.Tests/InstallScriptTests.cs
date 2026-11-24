@@ -12,6 +12,14 @@ public sealed class PowerShellFactAttribute : FactAttribute
     }
 }
 
+public sealed class PowerShellTheoryAttribute : TheoryAttribute
+{
+    public PowerShellTheoryAttribute()
+    {
+        if (InstallScript.FindPowerShell() is null) Skip = "No PowerShell executable (pwsh or powershell.exe) found on PATH.";
+    }
+}
+
 internal static class InstallScript
 {
     public static string RepoRoot { get; } = FindRepoRoot();
@@ -74,6 +82,29 @@ internal static class InstallScript
         return (process.ExitCode, await stdout + await stderr);
     }
 
+    public static async Task<string> MergePathAsync(string? raw, string bin)
+    {
+        var startInfo = new ProcessStartInfo(FindPowerShell()!)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        startInfo.ArgumentList.Add("-NoProfile");
+        startInfo.ArgumentList.Add("-Command");
+        startInfo.ArgumentList.Add($". '{Path.Combine(RepoRoot, "scripts", "PathMerge.ps1")}'; " +
+            "$r = Merge-PathEntry -RawPath $env:T_RAW -BinDir $env:T_BIN; if ($null -eq $r) { '<nochange>' } else { $r }");
+        startInfo.Environment.Remove("T_RAW");
+        if (raw is not null) startInfo.Environment["T_RAW"] = raw;
+        startInfo.Environment["T_BIN"] = bin;
+        using var process = Process.Start(startInfo)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.True(process.ExitCode == 0, await stderr);
+        return (await stdout).TrimEnd('\r', '\n');
+    }
+
     public static string TempDirectory() => Path.Combine(Path.GetTempPath(), "cfactory-install-" + Guid.NewGuid().ToString("N"));
 }
 
@@ -98,6 +129,46 @@ public class InstallScriptTests : IDisposable
         }
     }
 
+    private static readonly string LocalBin = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "cFactory", "bin");
+
+    [PowerShellFact]
+    public async Task PathMerge_appends_and_keeps_unexpanded_entries_untouched()
+    {
+        var merged = await InstallScript.MergePathAsync(@"C:\a;%USERPROFILE%\.dotnet\tools;C:\b", LocalBin);
+        Assert.Equal(@"C:\a;%USERPROFILE%\.dotnet\tools;C:\b;" + LocalBin, merged);
+    }
+
+    [PowerShellTheory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task PathMerge_empty_or_missing_path_becomes_just_the_bin_dir(string? raw)
+    {
+        Assert.Equal(LocalBin, await InstallScript.MergePathAsync(raw, LocalBin));
+    }
+
+    [PowerShellTheory]
+    [InlineData(@"C:\a;{bin};C:\b")]
+    [InlineData(@"C:\a;{bin}\;C:\b")]
+    [InlineData(@"C:\a;{binUpper};C:\b")]
+    [InlineData(@"C:\a;%LOCALAPPDATA%\cFactory\bin;C:\b")]
+    [InlineData(@"%LOCALAPPDATA%\CFACTORY\BIN\")]
+    public async Task PathMerge_recognises_an_existing_entry_in_any_spelling(string template)
+    {
+        var raw = template.Replace("{bin}", LocalBin).Replace("{binUpper}", LocalBin.ToUpperInvariant());
+        Assert.Equal("<nochange>", await InstallScript.MergePathAsync(raw, LocalBin));
+    }
+
+    [PowerShellTheory]
+    [InlineData(@"C:\a;", @"C:\a;")]
+    [InlineData(@"C:\a;;", @"C:\a;")]
+    [InlineData(";", "")]
+    public async Task PathMerge_does_not_introduce_stray_semicolons(string raw, string expectedPrefix)
+    {
+        var merged = await InstallScript.MergePathAsync(raw, LocalBin);
+        Assert.Equal(expectedPrefix + LocalBin, merged);
+        Assert.DoesNotContain(";;", merged);
+    }
+
     [PowerShellFact]
     public async Task CheckOnly_changes_nothing_and_reports_each_prerequisite()
     {
@@ -118,6 +189,7 @@ public class InstallScriptTests : IDisposable
         Assert.True(exitCode == 0, output);
         Assert.True(File.Exists(Path.Combine(_state, "bin", "cfactory.dll")), output);
         Assert.True(File.Exists(Path.Combine(_skills, "factory-submit", "SKILL.md")), output);
+        Assert.True(File.Exists(Path.Combine(_skills, "factory-submit", "submit-pbi.ps1")), output);
         var configPath = Path.Combine(_state, "config.json");
         Assert.True(File.Exists(configPath), output);
         var config = FactoryConfig.Load(configPath);

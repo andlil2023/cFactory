@@ -206,6 +206,37 @@ public class CliTests
         Assert.Equal(text, detail.SnapshotText);
     }
 
+    [Theory]
+    [InlineData("# PBI 77: Fix \"x\" for $env:USERNAME `tick` 100% Åke\nType: Bug\n", "Fix \"x\" for $env:USERNAME `tick` 100% Åke")]
+    [InlineData("# PBI 77:   Spaced title  \r\nType: Bug", "Spaced title")]
+    [InlineData("Some other first line\nbody", "PBI 77")]
+    [InlineData("# PBI 78: other id still gives a title\n", "other id still gives a title")]
+    public async Task Submit_pbi_without_title_takes_it_from_snapshot_first_line(string snapshot, string expectedTitle)
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var file = Path.Combine(factory.Directory, "pbi.md");
+        await File.WriteAllTextAsync(file, snapshot, new UTF8Encoding(false));
+
+        var result = await RunAsync(factory.Directory, ["submit", "--pbi", "77", "--snapshot-file", file]);
+        Assert.Equal(0, result.Exit);
+        Assert.Equal($"Queued run #1: {expectedTitle}", result.Out.TrimEnd());
+
+        var detail = (await factory.Http.GetFromJsonAsyncRun(1))!;
+        Assert.Equal(expectedTitle, detail.Run.Title);
+        Assert.Equal(snapshot, detail.SnapshotText);
+    }
+
+    [Fact]
+    public async Task Submit_pbi_explicit_title_wins_over_snapshot_first_line()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var file = Path.Combine(factory.Directory, "pbi.md");
+        await File.WriteAllTextAsync(file, "# PBI 5: From file\n", new UTF8Encoding(false));
+
+        var result = await RunAsync(factory.Directory, ["submit", "--pbi", "5", "--title", "Explicit", "--snapshot-file", file]);
+        Assert.Equal("Queued run #1: Explicit", result.Out.TrimEnd());
+    }
+
     [Fact]
     public async Task Submit_missing_snapshot_file_exits_1()
     {
@@ -222,7 +253,7 @@ public class CliTests
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
         var result = await RunAsync(factory.Directory, ["submit", "--pbi", "1"]);
         Assert.Equal(1, result.Exit);
-        Assert.Equal("Use either --text, or --pbi with --title and --snapshot-file.", result.Err.TrimEnd());
+        Assert.Equal("Use either --text, or --pbi with --snapshot-file (and optionally --title).", result.Err.TrimEnd());
     }
 
     [Fact]

@@ -6,55 +6,31 @@ description: Submit an Azure DevOps PBI to the local cFactory software factory. 
 # factory-submit
 
 Sends one Azure DevOps PBI to the local cFactory, which queues a run and shows it on the dashboard.
-You only read the work item. Never edit, update, comment on or change the state of a work item.
+The work item is only read. It is never edited, updated, commented on or moved to another state.
+
+A script does all the work, so the PBI text never passes through you and is never retyped or put on a command line.
 
 ## Steps
 
 1. **PBI id.** Take the numeric PBI id from the arguments (`/factory-submit 12345`). If none was given, ask the user for it. Do not guess one from the branch name.
 
-2. **Fetch the work item (read only).** Run:
+2. **Run the script** `submit-pbi.ps1`, which is in the same folder as this SKILL.md:
 
    ```
-   az boards work-item show --id <id> --output json
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<folder of this SKILL.md>\submit-pbi.ps1" -Id <id>
    ```
 
-   This uses the developer's `az` login and `az devops` defaults (organization and project). If the command fails because no organization or project is set, tell the user to run
-   `az devops configure --defaults organization=<url> project=<name>`, or to sign in with `az login` / set `AZURE_DEVOPS_EXT_PAT`, and stop.
-   From the JSON read these fields under `fields`:
-   `System.Title`, `System.Description`, `Microsoft.VSTS.Common.AcceptanceCriteria`, `System.WorkItemType`.
-   If `System.Description` or the acceptance criteria field is missing or empty, leave that section empty.
+   The script calls `az boards work-item show --id <id> --output json` (read only, with the developer's `az` login and `az devops` defaults),
+   writes the snapshot file with the fields exactly as returned, and runs `cfactory submit --pbi <id> --snapshot-file <path>`.
+   Do not fetch the work item yourself, do not write the snapshot yourself and do not build any `cfactory` command line.
 
-3. **Write the snapshot file.** The factory freezes and hashes this file, so copy each field value exactly as returned:
-   no summarising, no reformatting, no HTML stripping, no trimming, no translation.
-   Write the file in the system temp folder (for example `$env:TEMP\cfactory-pbi-<id>.md`), UTF-8 without a byte order mark, in exactly this layout:
-
-   ```
-   # PBI <id>: <title>
-   Type: <work item type>
-
-   ## Description
-   <description as returned>
-
-   ## Acceptance Criteria
-   <acceptance criteria as returned>
-   ```
-
-   Write it with a method that does not alter the text (a file write tool, or PowerShell `[System.IO.File]::WriteAllText` with `[System.Text.UTF8Encoding]::new($false)`). Do not pass the field text through shell quoting that could change it.
-
-4. **Submit.** Run:
-
-   ```
-   cfactory submit --pbi <id> --title "<title>" --snapshot-file "<path>"
-   ```
-
-   `<title>` is `System.Title` unchanged (escape any double quote for the shell).
-
-5. **Report.** Tell the user the queued run number from the output (`Queued run #<n>: <title>`) and that progress is at http://localhost:8080.
-   If the command prints an error, show that line unchanged. Do not retry and do not try to start the factory yourself.
+3. **Report.** On success the script prints `Queued run #<n>: <title>`. Tell the user the run number and that progress is at http://localhost:8080.
+   On failure, show the script's output unchanged and stop. Do not retry and do not try to start the factory yourself.
    For example `Factory is not running. Start it with: cfactory start` means the user must run `cfactory start` in a terminal.
+   If `az` reports that no organization or project is set, tell the user to run
+   `az devops configure --defaults organization=<url> project=<name>` (and `az login`), then try again.
 
 ## Rules
 
 - Read only: never run `az boards work-item update`, `create`, or anything else that changes Azure DevOps.
-- Never edit the snapshot after writing it.
 - One PBI per invocation.

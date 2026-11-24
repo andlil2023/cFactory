@@ -41,6 +41,7 @@ public static class Commands
 {
     private const string NotRunningMessage = "Factory is not running. Start it with: cfactory start";
     private const int TitleLength = 60;
+    private static readonly System.Text.RegularExpressions.Regex PbiHeading = new(@"^# PBI \d+:\s*(.*)$");
 
     public static async Task<int> RunAsync(string[] args, CliContext context, CancellationToken ct = default)
     {
@@ -223,18 +224,19 @@ public static class Commands
             }
             request = new SubmitRequest("text", FirstLineTitle(text), text);
         }
-        else if (pbi is not null && title is not null && snapshotFile is not null && text is null)
+        else if (pbi is not null && snapshotFile is not null && text is null)
         {
             if (!File.Exists(snapshotFile))
             {
                 context.Err.WriteLine($"Snapshot file not found: {snapshotFile}");
                 return ExitCodes.Error;
             }
-            request = new SubmitRequest($"pbi:{pbi}", title, await File.ReadAllTextAsync(snapshotFile, new UTF8Encoding(false), ct));
+            var snapshot = await File.ReadAllTextAsync(snapshotFile, new UTF8Encoding(false), ct);
+            request = new SubmitRequest($"pbi:{pbi}", title ?? PbiTitle(pbi.Value, snapshot), snapshot);
         }
         else
         {
-            context.Err.WriteLine("Use either --text, or --pbi with --title and --snapshot-file.");
+            context.Err.WriteLine("Use either --text, or --pbi with --snapshot-file (and optionally --title).");
             return ExitCodes.Error;
         }
 
@@ -287,6 +289,14 @@ public static class Commands
         await client.ShutdownAsync(ct);
         context.Out.WriteLine("Factory is shutting down.");
         return ExitCodes.Ok;
+    }
+
+    /// <summary>The title from a "# PBI &lt;id&gt;: &lt;title&gt;" first line, else "PBI &lt;id&gt;".</summary>
+    private static string PbiTitle(int pbi, string snapshot)
+    {
+        var firstLine = snapshot.Split('\n')[0].Trim();
+        var match = PbiHeading.Match(firstLine);
+        return match.Success && match.Groups[1].Value.Length > 0 ? match.Groups[1].Value : $"PBI {pbi}";
     }
 
     private static string FirstLineTitle(string text)

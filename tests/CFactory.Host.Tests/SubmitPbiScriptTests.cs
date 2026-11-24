@@ -1,0 +1,142 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+
+namespace CFactory.Host.Tests;
+
+/// <summary>Runs skills/factory-submit/submit-pbi.ps1 against invented work items and a stand-in for cfactory.</summary>
+[Collection("environment")]
+public class SubmitPbiScriptTests : IDisposable
+{
+    private const string Title = "Fix \"quoted\" title for $env:USERNAME with `tick` and 100% Åke";
+    private const string Description = "<div>First line</div>\nSecond line with <b>bold</b> &amp; \"quotes\" $(whoami) `x` Å\r\nThird";
+    private const string Criteria = "<ul><li>Returns to login</li></ul>";
+
+    private readonly string _directory = InstallScript.TempDirectory();
+    private readonly string _temp;
+    private readonly string _recordFile;
+    private readonly string _copyFile;
+    private readonly string _standIn;
+
+    public SubmitPbiScriptTests()
+    {
+        _temp = Path.Combine(_directory, "tmp");
+        Directory.CreateDirectory(_temp);
+        _recordFile = Path.Combine(_directory, "args.txt");
+        _copyFile = Path.Combine(_directory, "snapshot-copy.md");
+        _standIn = Path.Combine(_directory, "fake-cfactory.cmd");
+        File.WriteAllText(_standIn,
+            "@echo off\r\n" +
+            ">\"%T_RECORD%\" echo %1 %2 %3 %4 %~5\r\n" +
+            "copy /y \"%~5\" \"%T_COPY%\" >NUL\r\n" +
+            "echo Queued run #1: stand-in\r\n" +
+            "if defined T_EXIT exit /b %T_EXIT%\r\n");
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_directory, true);
+        }
+        catch (IOException)
+        {
+            // Temp cleanup must not fail the test.
+        }
+    }
+
+    private string WriteWorkItem(Dictionary<string, object?> fields)
+    {
+        var path = Path.Combine(_directory, "work-item.json");
+        var json = JsonSerializer.Serialize(new { id = 1234, fields },
+            new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        File.WriteAllText(path, json, new UTF8Encoding(false));
+        return path;
+    }
+
+    private async Task<(int ExitCode, string Output)> RunAsync(string jsonFile, string? exitCode = null)
+    {
+        var startInfo = new ProcessStartInfo(InstallScript.FindPowerShell()!)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            StandardOutputEncoding = Encoding.UTF8,
+        };
+        foreach (var argument in new[]
+                 {
+                     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                     Path.Combine(InstallScript.RepoRoot, "skills", "factory-submit", "submit-pbi.ps1"),
+                     "-Id", "1234", "-WorkItemJsonFile", jsonFile, "-CFactoryPath", _standIn,
+                 })
+            startInfo.ArgumentList.Add(argument);
+        startInfo.Environment["TEMP"] = _temp;
+        startInfo.Environment["TMP"] = _temp;
+        startInfo.Environment["T_RECORD"] = _recordFile;
+        startInfo.Environment["T_COPY"] = _copyFile;
+        startInfo.Environment.Remove("T_EXIT");
+        if (exitCode is not null) startInfo.Environment["T_EXIT"] = exitCode;
+
+        using var process = Process.Start(startInfo)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        return (process.ExitCode, await stdout + await stderr);
+    }
+
+    private static string Snapshot(string description, string criteria) =>
+        $"# PBI 1234: {Title}\nType: Product Backlog Item\n\n## Description\n{description}\n\n## Acceptance Criteria\n{criteria}\n";
+
+    [PowerShellFact]
+    public async Task Awkward_characters_reach_cfactory_unchanged_through_an_argument_array()
+    {
+        var json = WriteWorkItem(new()
+        {
+            ["System.Title"] = Title,
+            ["System.WorkItemType"] = "Product Backlog Item",
+            ["System.Description"] = Description,
+            ["Microsoft.VSTS.Common.AcceptanceCriteria"] = Criteria,
+        });
+
+        var (exitCode, output) = await RunAsync(json);
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("Queued run #1: stand-in", output);
+        var snapshotPath = Path.Combine(_temp, "cfactory-pbi-1234.md");
+        Assert.Equal($"submit --pbi 1234 --snapshot-file {snapshotPath}", (await File.ReadAllTextAsync(_recordFile)).TrimEnd());
+        var expected = new UTF8Encoding(false).GetBytes(Snapshot(Description, Criteria));
+        Assert.Equal(expected, await File.ReadAllBytesAsync(_copyFile));
+    }
+
+    [PowerShellFact]
+    public async Task Missing_or_null_fields_give_empty_sections()
+    {
+        var json = WriteWorkItem(new()
+        {
+            ["System.Title"] = Title,
+            ["System.WorkItemType"] = "Product Backlog Item",
+            ["System.Description"] = null,
+        });
+
+        var (exitCode, output) = await RunAsync(json);
+
+        Assert.True(exitCode == 0, output);
+        var expected = new UTF8Encoding(false).GetBytes(Snapshot("", ""));
+        Assert.Equal(expected, await File.ReadAllBytesAsync(_copyFile));
+    }
+
+    [PowerShellFact]
+    public async Task Exit_code_of_cfactory_is_passed_through()
+    {
+        var json = WriteWorkItem(new()
+        {
+            ["System.Title"] = Title,
+            ["System.WorkItemType"] = "Product Backlog Item",
+        });
+
+        var (exitCode, _) = await RunAsync(json, exitCode: "7");
+
+        Assert.Equal(7, exitCode);
+    }
+}
