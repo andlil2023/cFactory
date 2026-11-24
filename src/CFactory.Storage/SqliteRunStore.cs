@@ -35,17 +35,24 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 
     private static async Task UpgradeAsync(SqliteConnection conn)
     {
-        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
-        await using var version = Cmd(conn, "PRAGMA user_version");
-        version.Transaction = tx;
-        if ((long)(await version.ExecuteScalarAsync())! == 0)
+        // IMMEDIATE takes the write lock up front, so a second process waits on the busy timeout,
+        // then reads user_version 1 and skips the upgrade instead of failing with SQLITE_BUSY_SNAPSHOT.
+        await ExecAsync(conn, "BEGIN IMMEDIATE");
+        try
         {
-            // A fresh database was just created from the slice-1 DDL, so the same upgrade applies to both.
-            await using var upgrade = Cmd(conn, Schema.UpgradeToV1 + "\nPRAGMA user_version = 1;");
-            upgrade.Transaction = tx;
-            await upgrade.ExecuteNonQueryAsync();
+            await using var version = Cmd(conn, "PRAGMA user_version");
+            if ((long)(await version.ExecuteScalarAsync())! == 0)
+            {
+                // A fresh database was just created from the slice-1 DDL, so the same upgrade applies to both.
+                await ExecAsync(conn, Schema.UpgradeToV1 + "\nPRAGMA user_version = 1;");
+            }
+            await ExecAsync(conn, "COMMIT");
         }
-        await tx.CommitAsync();
+        catch
+        {
+            await ExecAsync(conn, "ROLLBACK");
+            throw;
+        }
     }
 
     public async Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot,

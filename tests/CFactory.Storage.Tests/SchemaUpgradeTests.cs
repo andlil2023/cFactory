@@ -124,6 +124,50 @@ public sealed class SchemaUpgradeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_failed_upgrade_rolls_back_and_leaves_the_database_at_version_0()
+    {
+        await CreateSlice1DatabaseAsync();
+        await using (var conn = RawConnection())
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "ALTER TABLE runs ADD COLUMN repo TEXT NULL"; // makes the upgrade's first ALTER fail
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var store = new SqliteRunStore(DbPath, _time);
+        _stores.Add(store);
+        await Assert.ThrowsAsync<SqliteException>(() => store.InitializeAsync());
+
+        Assert.Equal(0, await UserVersionAsync());
+        await using var check = RawConnection();
+        await check.OpenAsync();
+        await using var q = check.CreateCommand();
+        q.CommandText = "SELECT COUNT(*) FROM runs";
+        Assert.Equal(1L, (long)(await q.ExecuteScalarAsync())!);
+        q.CommandText = "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = 'branch'";
+        Assert.Equal(0L, (long)(await q.ExecuteScalarAsync())!);
+        q.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'attempt_feedback'";
+        Assert.Equal(0L, (long)(await q.ExecuteScalarAsync())!);
+    }
+
+    [Fact]
+    public async Task Two_stores_upgrading_the_same_slice1_file_at_once_both_succeed()
+    {
+        await CreateSlice1DatabaseAsync();
+        var a = new SqliteRunStore(DbPath, _time);
+        var b = new SqliteRunStore(DbPath, _time);
+        _stores.Add(a);
+        _stores.Add(b);
+
+        await Task.WhenAll(Task.Run(a.InitializeAsync), Task.Run(b.InitializeAsync));
+
+        Assert.Equal(1, await UserVersionAsync());
+        Assert.Equal("Old run", (await a.GetRunAsync(1))!.Title);
+        Assert.Single(await b.ListRunsAsync());
+    }
+
+    [Fact]
     public async Task A_fresh_database_is_at_version_1()
     {
         await OpenAsync();
