@@ -16,6 +16,7 @@ public static class FactoryHubExtensions
     {
         services.AddSignalR(o => o.MaximumReceiveMessageSize = MaxMessageBytes);
         services.AddSingleton<FactoryStateStore>();
+        services.AddSingleton<IRunDetailSource>(sp => sp.GetRequiredService<FactoryStateStore>());
         return services;
     }
 

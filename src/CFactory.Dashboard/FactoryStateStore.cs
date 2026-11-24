@@ -1,10 +1,12 @@
 using CFactory.Contracts;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Logging;
 
 namespace CFactory.Dashboard;
 
 /// <summary>In-memory picture of the factory, fed by <see cref="FactoryHub"/>. Nothing here is durable.</summary>
-public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null)
+public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogger<FactoryStateStore>? logger = null)
+    : IRunDetailSource
 {
     private static readonly TimeSpan DetailTimeout = TimeSpan.FromSeconds(15);
 
@@ -46,7 +48,7 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null)
             _runs.Clear();
             foreach (var run in state.Runs) _runs[run.Id] = run;
         }
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     /// <summary>Keeps the last known runs. Ignored when the connection has already been replaced.</summary>
@@ -57,16 +59,34 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null)
             if (_connectionId != connectionId) return;
             _connectionId = null;
         }
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     public void Apply(RunDto run)
     {
         lock (_lock) _runs[run.Id] = run;
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
-    public void Append(long runId, OutputEventDto output) => OutputAppended?.Invoke(runId, output);
+    public void Append(long runId, OutputEventDto output)
+    {
+        foreach (var handler in OutputAppended?.GetInvocationList() ?? [])
+        {
+            try { ((Action<long, OutputEventDto>)handler)(runId, output); }
+            catch (Exception ex) { logger?.LogDebug(ex, "An output subscriber failed."); }
+        }
+    }
+
+    // Each subscriber runs on its own: a failing one (a disposed component, say) must not starve the others
+    // or surface in the hub method that raised the event.
+    private void RaiseChanged()
+    {
+        foreach (var handler in Changed?.GetInvocationList() ?? [])
+        {
+            try { ((Action)handler)(); }
+            catch (Exception ex) { logger?.LogDebug(ex, "A change subscriber failed."); }
+        }
+    }
 
     /// <summary>Asks the connected factory for a run's detail. Null when no factory is connected, the run is unknown or the factory does not answer.</summary>
     public async Task<RunDetailDto?> GetRunDetailAsync(long runId)

@@ -17,11 +17,13 @@ namespace CFactory.Host;
 /// </summary>
 /// <param name="retryInterval">Fixed delay between connection attempts; null uses 0, 2, 4, ... capped at 10 s.</param>
 /// <param name="queueCapacity">Messages held while the sender is busy; further ones are dropped and repaired by a full-state resend.</param>
+/// <param name="warnAfter">How long connecting must keep failing before it is worth a warning (the container is normally still starting); null uses 15 s.</param>
 public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? retryInterval = null,
-    ILogger<DashboardLink>? logger = null, int queueCapacity = 1000)
+    ILogger<DashboardLink>? logger = null, int queueCapacity = 1000, TimeSpan? warnAfter = null)
     : BackgroundService, IRunNotifier
 {
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan DefaultWarnAfter = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan DefaultResendDelay = TimeSpan.FromSeconds(2);
 
     private readonly ILogger _log = logger ?? NullLogger<DashboardLink>.Instance;
@@ -39,7 +41,7 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
     private bool _dirty;
     private HubConnection? _connection;
     private CancellationTokenSource? _session;
-    private volatile bool _connectFailing;
+    private bool _connectWarned; // only touched by the connect loop
 
     public Task RunChangedAsync(Run run)
     {
@@ -120,17 +122,21 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         return connection;
     }
 
-    /// <summary>Retries until connected; false when cancelled first. Logs once per failing spell, and once on recovery.</summary>
+    /// <summary>
+    /// Retries until connected; false when cancelled first. Stays silent while the dashboard is merely starting:
+    /// one warning (no stack trace) once failing has lasted <c>warnAfter</c>, and one line on recovery only if that warning was shown.
+    /// </summary>
     private async Task<bool> ConnectAsync(HubConnection connection, CancellationToken ct)
     {
+        var failingSince = DateTime.UtcNow;
         while (!ct.IsCancellationRequested)
         {
             try
             {
                 await connection.StartAsync(ct);
-                if (_connectFailing)
+                if (_connectWarned)
                 {
-                    _connectFailing = false;
+                    _connectWarned = false;
                     _log.LogInformation("Dashboard link connected to {Url}.", dashboardUrl);
                 }
                 return true;
@@ -139,12 +145,12 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
             {
                 return false;
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                if (!_connectFailing)
+                if (!_connectWarned && DateTime.UtcNow - failingSince > (warnAfter ?? DefaultWarnAfter))
                 {
-                    _connectFailing = true;
-                    _log.LogWarning(ex, "Dashboard link cannot connect to {Url}; retrying in the background.", dashboardUrl);
+                    _connectWarned = true;
+                    _log.LogWarning("Dashboard link cannot reach the dashboard at {Url}; retrying in the background.", dashboardUrl);
                 }
             }
             try

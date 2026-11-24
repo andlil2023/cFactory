@@ -1,0 +1,193 @@
+@page "/runs/{Id:long}"
+@implements IDisposable
+@inject FactoryStateStore Store
+@inject IRunDetailSource Source
+@inject IJSRuntime JS
+
+<PageTitle>@(_run is null ? $"Run #{Id}" : $"#{_run.Id} {_run.Title}") - cFactory</PageTitle>
+
+<p class="crumb"><a href="/">&larr; All runs</a></p>
+
+@if (_run is null)
+{
+    <h1>Run #@Id</h1>
+    <p class="empty">Run not found.</p>
+}
+else
+{
+    <header class="run-header">
+        <h1>#@_run.Id @_run.Title</h1>
+        <StateBadge State="@_run.State" />
+    </header>
+    @if (!string.IsNullOrEmpty(_run.FailureReason))
+    {
+        <p class="failure"><strong>Failure reason:</strong> @_run.FailureReason</p>
+    }
+    <dl class="meta">
+        <div><dt>Source</dt><dd>@RunFormat.Source(_run.Source)</dd></div>
+        <div><dt>Snapshot</dt><dd><code>@Hash(_run.SnapshotSha256)</code></dd></div>
+        <div><dt>Model</dt><dd>@RunFormat.Model(_run)</dd></div>
+        <div><dt>Tokens</dt><dd>@RunFormat.Tokens(_run)</dd></div>
+        <div><dt>Time</dt><dd>@(RunFormat.Duration(_run, _now) is { Length: > 0 } d ? d : RunFormat.None)</dd></div>
+    </dl>
+
+    @if (_detail is null)
+    {
+        <p class="note">Detail unavailable while the factory is not connected.</p>
+    }
+    else
+    {
+        <details class="snapshot">
+            <summary>PBI snapshot</summary>
+            <pre>@_detail.SnapshotText</pre>
+        </details>
+
+        <section>
+            <h2>Agent output</h2>
+            <div class="output-log" @ref="_log" tabindex="0" role="log" aria-label="Agent output">
+                @foreach (var line in _output)
+                {
+                    <div class="line line-@KindClass(line.Kind)">
+                        <span class="time">@line.At.ToLocalTime().ToString("HH:mm:ss")</span>
+                        <span class="kind">@line.Kind</span>
+                        <span class="text">@line.Text</span>
+                    </div>
+                }
+                @if (_output.Count == 0)
+                {
+                    <div class="line line-empty">No output yet</div>
+                }
+            </div>
+        </section>
+    }
+}
+
+@code {
+    [Parameter] public long Id { get; set; }
+
+    private RunDto? _run;
+    private RunDetailDto? _detail;
+    private readonly List<OutputEventDto> _output = [];
+    private readonly HashSet<(long ExecutionId, int Seq)> _seen = [];
+    private ElementReference _log;
+    private long _currentId = -1;
+    private int _followedCount = -1;
+    private bool _loading;
+    private bool _disposed;
+    private Timer? _ticker;
+    private DateTimeOffset _now = DateTimeOffset.UtcNow;
+
+    protected override void OnInitialized()
+    {
+        Store.Changed += OnStoreChanged;
+        Store.OutputAppended += OnOutputAppended;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_currentId == Id) return;
+        _currentId = Id;
+        _detail = null;
+        _output.Clear();
+        _seen.Clear();
+        _followedCount = -1;
+        _run = FindRun();
+        await TryLoadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            _ticker = new Timer(_ => Refresh(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+
+        if (_log.Id is not null && _output.Count != _followedCount)
+        {
+            _followedCount = _output.Count;
+            try
+            {
+                await JS.InvokeVoidAsync("cfactoryLog.follow", _log);
+            }
+            catch (Exception ex) when (ex is JSDisconnectedException or ObjectDisposedException or InvalidOperationException)
+            {
+                // The circuit is gone: nothing left to scroll.
+            }
+        }
+    }
+
+    private RunDto? FindRun() =>
+        Store.Active.Concat(Store.Queue).Concat(Store.Finished).FirstOrDefault(r => r.Id == Id);
+
+    private async Task TryLoadAsync()
+    {
+        if (_loading) return;
+        _loading = true;
+        var id = Id;
+        try
+        {
+            var detail = await Source.GetRunDetailAsync(id);
+            if (id != Id || _disposed) return;
+            if (detail is not null)
+            {
+                _detail = detail;
+                var merged = false;
+                foreach (var line in detail.Output) merged |= AddOutput(line);
+                if (merged) _output.Sort((a, b) => a.ExecutionId != b.ExecutionId
+                    ? a.ExecutionId.CompareTo(b.ExecutionId)
+                    : a.Seq.CompareTo(b.Seq));
+            }
+            _run = FindRun() ?? _detail?.Run ?? _run;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private bool AddOutput(OutputEventDto line)
+    {
+        if (!_seen.Add((line.ExecutionId, line.Seq))) return false;
+        _output.Add(line);
+        return true;
+    }
+
+    private void OnStoreChanged() => _ = InvokeAsync(async () =>
+    {
+        if (_disposed) return;
+        _run = FindRun() ?? _detail?.Run;
+        if (_detail is null && Store.FactoryConnected) await TryLoadAsync();
+        StateHasChanged();
+    });
+
+    private void OnOutputAppended(long runId, OutputEventDto line)
+    {
+        if (runId != Id) return;
+        _ = InvokeAsync(() =>
+        {
+            if (!_disposed && AddOutput(line)) StateHasChanged();
+        });
+    }
+
+    private void Refresh() => _ = InvokeAsync(() =>
+    {
+        if (_disposed || _run?.State != "Running") return;
+        _now = DateTimeOffset.UtcNow;
+        StateHasChanged();
+    });
+
+    private static string Hash(string sha) => sha.Length <= 12 ? sha : sha[..12];
+
+    private static string KindClass(string kind) => kind switch
+    {
+        "error" => "error",
+        "system" => "system",
+        _ => "normal",
+    };
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Store.Changed -= OnStoreChanged;
+        Store.OutputAppended -= OnOutputAppended;
+        _ticker?.Dispose();
+    }
+}

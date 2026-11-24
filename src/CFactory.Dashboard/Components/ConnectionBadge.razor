@@ -1,0 +1,12 @@
+@if (Connected)
+{
+    <span class="conn conn-up" role="status">&#9679; Factory connected</span>
+}
+else
+{
+    <span class="conn conn-down" role="status">&#9675; Factory not connected</span>
+}
+
+@code {
+    [Parameter] public bool Connected { get; set; }
+}

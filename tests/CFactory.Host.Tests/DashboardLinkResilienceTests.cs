@@ -23,9 +23,9 @@ public class DashboardLinkResilienceTests
     }
 
     private static async Task<DashboardLink> StartAsync(Uri url, IRunStore store, ILogger<DashboardLink>? log = null,
-        int queueCapacity = 1000)
+        int queueCapacity = 1000, TimeSpan? warnAfter = null)
     {
-        var link = new DashboardLink(url, store, FastRetry, log, queueCapacity);
+        var link = new DashboardLink(url, store, FastRetry, log, queueCapacity, warnAfter);
         await link.StartAsync(CancellationToken.None);
         return link;
     }
@@ -81,21 +81,50 @@ public class DashboardLinkResilienceTests
     }
 
     [Fact]
-    public async Task Connect_failures_are_logged_once_and_recovery_once()
+    public async Task Connect_failures_are_silent_at_first_then_warned_once_without_stack_and_recovery_logged_once()
     {
         var log = new ListLogger();
         var port = TestPorts.Free();
-        var link = await StartAsync(new Uri($"http://127.0.0.1:{port}"), new InMemoryRunStore(), log);
+        var link = await StartAsync(new Uri($"http://127.0.0.1:{port}"), new InMemoryRunStore(), log,
+            warnAfter: TimeSpan.FromSeconds(1));
         HubHost? hub = null;
         try
         {
-            await WaitForAsync(() => log.Entries.Any(e => e.Level == LogLevel.Warning), "failure logged");
+            await Task.Delay(400);
+            Assert.DoesNotContain(log.Entries, e => e.Level >= LogLevel.Warning);
+
+            await WaitForAsync(() => log.Entries.Any(e => e.Level == LogLevel.Warning), "failure warned");
             await Task.Delay(600);
-            Assert.Single(log.Entries, e => e.Level == LogLevel.Warning);
+            var warning = Assert.Single(log.Entries, e => e.Level == LogLevel.Warning);
+            Assert.False(warning.HasException);
 
             hub = await HubHost.StartAsync(port);
             await WaitForAsync(() => hub.Store.FactoryConnected, "factory connected");
             Assert.Single(log.Entries, e => e.Level == LogLevel.Information);
+        }
+        finally
+        {
+            await link.StopAsync(CancellationToken.None);
+            if (hub is not null) await hub.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Connecting_after_a_short_failing_spell_logs_nothing()
+    {
+        var log = new ListLogger();
+        var port = TestPorts.Free();
+        var link = await StartAsync(new Uri($"http://127.0.0.1:{port}"), new InMemoryRunStore(), log,
+            warnAfter: TimeSpan.FromSeconds(30));
+        HubHost? hub = null;
+        try
+        {
+            await Task.Delay(400);
+            hub = await HubHost.StartAsync(port);
+            await WaitForAsync(() => hub.Store.FactoryConnected, "factory connected");
+
+            Assert.DoesNotContain(log.Entries, e => e.Level >= LogLevel.Warning);
+            Assert.DoesNotContain(log.Entries, e => e.Message.Contains("connected to"));
         }
         finally
         {
@@ -188,9 +217,9 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
 public sealed class ListLogger : ILogger<DashboardLink>
 {
     private readonly object _lock = new();
-    private readonly List<(LogLevel Level, string Message)> _entries = [];
+    private readonly List<(LogLevel Level, string Message, bool HasException)> _entries = [];
 
-    public IReadOnlyList<(LogLevel Level, string Message)> Entries
+    public IReadOnlyList<(LogLevel Level, string Message, bool HasException)> Entries
     {
         get { lock (_lock) return [.. _entries]; }
     }
@@ -202,6 +231,6 @@ public sealed class ListLogger : ILogger<DashboardLink>
         Func<TState, Exception?, string> formatter)
     {
         var text = formatter(state, exception) + (exception is null ? "" : " " + exception.Message);
-        lock (_lock) _entries.Add((logLevel, text));
+        lock (_lock) _entries.Add((logLevel, text, exception is not null));
     }
 }

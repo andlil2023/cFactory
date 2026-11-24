@@ -1,7 +1,75 @@
 ﻿@page "/"
+@implements IDisposable
+@inject FactoryStateStore Store
 
-<PageTitle>Home</PageTitle>
+<PageTitle>cFactory</PageTitle>
 
-<h1>Hello, world!</h1>
+<header class="topbar">
+    <h1>cFactory@(Store.MachineName is { } name ? $" — {name}" : "")</h1>
+    <ConnectionBadge Connected="Store.FactoryConnected" />
+</header>
 
-Welcome to your new app.
+<section data-section="active">
+    <h2>Active runs</h2>
+    @if (Store.Active.Count == 0)
+    {
+        <p class="empty">No active runs</p>
+    }
+    else
+    {
+        <RunTable Runs="Store.Active" Now="_now" />
+    }
+</section>
+
+<section data-section="queue">
+    <h2>Queue</h2>
+    @if (Store.Queue.Count == 0)
+    {
+        <p class="empty">Queue is empty</p>
+    }
+    else
+    {
+        <RunTable Runs="Store.Queue" Now="_now" />
+    }
+</section>
+
+<section data-section="finished">
+    <h2>Finished</h2>
+    @if (Store.Finished.Count == 0)
+    {
+        <p class="empty">Nothing finished yet</p>
+    }
+    else
+    {
+        <RunTable Runs="Store.Finished" Now="_now" ShowTokens="true" />
+    }
+</section>
+
+@code {
+    private Timer? _ticker;
+    private DateTimeOffset _now = DateTimeOffset.UtcNow;
+    private bool _disposed;
+
+    protected override void OnInitialized() => Store.Changed += Refresh;
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // Running durations tick once per second (this does not run while prerendering).
+        if (firstRender)
+            _ticker = new Timer(_ => Refresh(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    private void Refresh() => _ = InvokeAsync(() =>
+    {
+        if (_disposed) return;
+        _now = DateTimeOffset.UtcNow;
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Store.Changed -= Refresh;
+        _ticker?.Dispose();
+    }
+}

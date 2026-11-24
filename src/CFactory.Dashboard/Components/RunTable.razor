@@ -1,0 +1,43 @@
+@using CFactory.Contracts
+
+<div class="table-scroll">
+    <table class="runs">
+        <thead>
+            <tr>
+                <th scope="col">#</th>
+                <th scope="col">Source</th>
+                <th scope="col">Title</th>
+                <th scope="col">Model</th>
+                <th scope="col">State</th>
+                <th scope="col" class="num">Time</th>
+                @if (ShowTokens)
+                {
+                    <th scope="col" class="num">Tokens</th>
+                }
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var run in Runs)
+            {
+                <tr>
+                    <td class="id"><a href="/runs/@run.Id">#@run.Id</a></td>
+                    <td>@RunFormat.Source(run.Source)</td>
+                    <td class="title"><a href="/runs/@run.Id">@run.Title</a></td>
+                    <td>@RunFormat.Model(run)</td>
+                    <td><StateBadge State="@run.State" /></td>
+                    <td class="num">@RunFormat.Duration(run, Now)</td>
+                    @if (ShowTokens)
+                    {
+                        <td class="num">@RunFormat.Tokens(run)</td>
+                    }
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<RunDto> Runs { get; set; } = [];
+    [Parameter] public bool ShowTokens { get; set; }
+    [Parameter] public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+}

@@ -1,0 +1,40 @@
+using System.Globalization;
+using CFactory.Contracts;
+
+namespace CFactory.Dashboard;
+
+/// <summary>Text forms of run data shared by the pages.</summary>
+public static class RunFormat
+{
+    public const string None = "—";
+
+    private static readonly NumberFormatInfo Grouped = new()
+    {
+        NumberGroupSeparator = " ",
+        NumberDecimalDigits = 0,
+    };
+
+    /// <summary><c>PBI 123</c> for a source of the form <c>pbi:123</c>, otherwise <c>text</c>.</summary>
+    public static string Source(string source) =>
+        source.StartsWith("pbi:", StringComparison.Ordinal) && source.Length > 4 ? $"PBI {source[4..]}" : "text";
+
+    public static string Model(RunDto run) => string.IsNullOrEmpty(run.Model) ? None : run.Model;
+
+    public static string Tokens(RunDto run) => $"{((long)run.InputTokens + run.OutputTokens).ToString("N", Grouped)} tokens";
+
+    public static string StateClass(string state) => "state-" + state.ToLowerInvariant();
+
+    /// <summary>m:ss (h:mm:ss from an hour up). Running runs count up to <paramref name="now"/>; queued runs show nothing.</summary>
+    public static string Duration(RunDto run, DateTimeOffset now)
+    {
+        if (run.State == "Queued") return "";
+        if (run.StartedAt is not { } started) return None;
+        var end = run.FinishedAt ?? (run.State == "Running" ? now : (DateTimeOffset?)null);
+        if (end is null) return None;
+        var span = end.Value - started;
+        if (span < TimeSpan.Zero) span = TimeSpan.Zero;
+        return span.TotalHours >= 1
+            ? $"{(int)span.TotalHours}:{span.Minutes:00}:{span.Seconds:00}"
+            : $"{span.Minutes}:{span.Seconds:00}";
+    }
+}

@@ -122,4 +122,32 @@ public class FactoryStateStoreTests
 
         Assert.Null(await store.GetRunDetailAsync(1));
     }
+
+    [Fact]
+    public void A_throwing_Changed_subscriber_does_not_starve_the_others_or_escape()
+    {
+        var store = new FactoryStateStore();
+        var reached = 0;
+        store.Changed += () => throw new ObjectDisposedException("component");
+        store.Changed += () => reached++;
+
+        store.SetConnected("c1", new FactoryStateDto("BOX", []));
+        store.Apply(Run(1, "Queued"));
+        store.SetDisconnected("c1");
+
+        Assert.Equal(3, reached);
+    }
+
+    [Fact]
+    public void A_throwing_OutputAppended_subscriber_does_not_starve_the_others_or_escape()
+    {
+        var store = new FactoryStateStore();
+        var received = new List<long>();
+        store.OutputAppended += (_, _) => throw new ObjectDisposedException("component");
+        store.OutputAppended += (runId, _) => received.Add(runId);
+
+        store.Append(7, new OutputEventDto(1, 0, T0, "text", "hi"));
+
+        Assert.Equal([7L], received);
+    }
 }
