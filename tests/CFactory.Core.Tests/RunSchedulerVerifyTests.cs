@@ -42,6 +42,7 @@ public partial class RunSchedulerTests
         var output = await OutputOf(h.Store, implement);
         Assert.Equal(
         [
+            ("system", "rules: none"),
             ("system", "verify build: dotnet build --nologo"),
             ("verify", "Build succeeded."),
             ("system", "verify build: passed in 1:05"),

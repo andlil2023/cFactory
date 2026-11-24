@@ -13,11 +13,11 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
 
     public VerifyCommand Command { get; } = command;
 
-    public async Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt,
-        Func<string, string, Task> write, CancellationToken ct)
+    public async Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt, IAttemptServices services,
+        CancellationToken ct)
     {
         var name = Command.Name;
-        await write("system", $"verify {name}: {string.Join(" ", [Command.Command, .. Command.Args])}");
+        await services.WriteAsync("system", $"verify {name}: {string.Join(" ", [Command.Command, .. Command.Args])}");
 
         var tail = new OutputTail(AttemptFeedback.MaxDetails);
         var lines = 0;
@@ -30,7 +30,7 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
             {
                 if (line.Length > MaxLineLength) line = line[..MaxLineLength] + TruncatedMarker;
                 tail.Add(line);
-                if (++lines <= MaxStoredLines) await write("verify", line);
+                if (++lines <= MaxStoredLines) await services.WriteAsync("verify", line);
             }, ct);
         }
         catch (CommandStartException ex)
@@ -38,11 +38,11 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
             throw new CommandStartException($"verify '{name}': {ex.Message}");
         }
 
-        if (lines > MaxStoredLines) await write("system", $"verify {name}: {lines - MaxStoredLines} more lines not shown");
+        if (lines > MaxStoredLines) await services.WriteAsync("system", $"verify {name}: {lines - MaxStoredLines} more lines not shown");
 
         if (result.TimedOut)
         {
-            await write("system", $"verify {name}: timed out after {Command.TimeoutMinutes} min");
+            await services.WriteAsync("system", $"verify {name}: timed out after {Command.TimeoutMinutes} min");
             return AttemptFeedback.Create(attempt.Number, name, "timeout",
                 $"{name} did not finish within {Command.TimeoutMinutes} minutes.", tail.ToString(), []);
         }
@@ -50,11 +50,11 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
         var duration = Format(result.Duration);
         if (result.ExitCode == 0)
         {
-            await write("system", $"verify {name}: passed in {duration}");
+            await services.WriteAsync("system", $"verify {name}: passed in {duration}");
             return null;
         }
 
-        await write("system", $"verify {name}: failed with exit code {result.ExitCode} after {duration}");
+        await services.WriteAsync("system", $"verify {name}: failed with exit code {result.ExitCode} after {duration}");
         return AttemptFeedback.Create(attempt.Number, name, "exit-code",
             $"{name} failed with exit code {result.ExitCode}.", tail.ToString(), []);
     }

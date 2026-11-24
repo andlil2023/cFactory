@@ -12,7 +12,9 @@ public partial class RunSchedulerTests
         public string Role { get; } = role;
         public ToolProfile Tools => ToolProfile.None;
         public IReadOnlyList<IAttemptCheck> Checks => [];
-        public string BuildPrompt(Run run, IReadOnlyList<AttemptFeedback> previousAttempts) => $"{Name}: {run.Snapshot.Text}";
+        public string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts) =>
+            $"{Name}: {context.Run.Snapshot.Text}";
+        public IReadOnlyList<string> Notes(RunContext context) => [];
     }
 
     private sealed class FixedPipeline(IReadOnlyList<IStep> steps) : IPipelineSelector
@@ -34,27 +36,35 @@ public partial class RunSchedulerTests
         public FakeCommandRunner Commands { get; } = new();
         public RecordingNotifier Notifier { get; } = new();
         public RunScheduler Scheduler { get; }
+        public FactoryConfig Config { get; }
         public string WorkRoot => _workRoot;
         public string WorktreeRoot => Path.Combine(_workRoot, "worktrees");
         public string RepoPath => Path.Combine(_workRoot, "repo");
 
         public Harness(int maxActiveRuns = 1, IReadOnlyList<IStep>? steps = null, Action<InMemoryRunStore>? seed = null, bool startLoop = true,
             Func<IRunStore, IRunStore>? wrapStore = null, Action<string, Exception>? onError = null, TimeSpan? retryDelay = null,
-            int maxAttempts = 3, IReadOnlyList<VerifyCommand>? verify = null)
+            int maxAttempts = 3, IReadOnlyList<VerifyCommand>? verify = null, bool review = false, string? rulesFolder = null)
         {
             seed?.Invoke(Store);
-            var config = new FactoryConfig
+            Config = new FactoryConfig
             {
                 MaxActiveRuns = maxActiveRuns,
                 MaxAttempts = maxAttempts,
                 Models = new() { ["summarise"] = "haiku", ["implement"] = "sonnet" },
-                Repos = new() { ["r"] = new RepoConfig { Path = RepoPath, BaseBranch = "main", Verify = [.. verify ?? []] } },
+                Repos = new()
+                {
+                    ["r"] = new RepoConfig { Path = RepoPath, BaseBranch = "main", Verify = [.. verify ?? []], Review = review },
+                },
             };
+            // Without a rules folder the location is a folder that does not exist and is not explicit: no rules.
+            var rules = rulesFolder is null
+                ? new RulesLocation(Path.Combine(_workRoot, "rules"), false)
+                : new RulesLocation(rulesFolder, true);
             var store = wrapStore?.Invoke(Store) ?? Store;
             IPipelineSelector pipelines = steps is null
-                ? new PipelineSelector(store, Workspaces, config, WorktreeRoot, Commands)
+                ? new PipelineSelector(store, Workspaces, Config, WorktreeRoot, Commands, rules)
                 : new FixedPipeline(steps);
-            Scheduler = new RunScheduler(store, Runner, pipelines, Workspaces, config, Notifier, _workRoot, onError, retryDelay);
+            Scheduler = new RunScheduler(store, Runner, pipelines, Workspaces, Config, Notifier, _workRoot, onError, retryDelay);
             _loop = startLoop ? Scheduler.RunLoopAsync(_cts.Token) : Task.CompletedTask;
         }
 
@@ -324,7 +334,7 @@ public partial class RunSchedulerTests
         var run = new Run(1, "text", "t", PbiSnapshot.Create("the PBI body"), RunState.Running, null,
             DateTimeOffset.UtcNow, null, null);
 
-        var prompt = new SummariseStep().BuildPrompt(run, []);
+        var prompt = new SummariseStep().BuildPrompt(new RunContext(run, @"C:\work\run-1"), []);
 
         Assert.Contains("<pbi>", prompt);
         Assert.Contains("the PBI body", prompt);
@@ -520,10 +530,10 @@ public partial class RunSchedulerTests
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
         var executions = await h.Store.ListExecutionsAsync(run.Id);
-        Assert.Equal(["prepare-workspace", "implement", "commit"], executions.Select(e => e.Stage));
-        Assert.Equal(["factory", "implement", "factory"], executions.Select(e => e.Role));
-        Assert.Equal(["", "sonnet", ""], executions.Select(e => e.Model));
-        Assert.Equal([1, 1, 1], executions.Select(e => e.Attempt));
+        Assert.Equal(["load-rules", "prepare-workspace", "implement", "commit"], executions.Select(e => e.Stage));
+        Assert.Equal(["factory", "factory", "implement", "factory"], executions.Select(e => e.Role));
+        Assert.Equal(["", "", "sonnet", ""], executions.Select(e => e.Model));
+        Assert.Equal([1, 1, 1, 1], executions.Select(e => e.Attempt));
         Assert.All(executions, e => Assert.Equal(ExecutionState.Succeeded, e.State));
 
         var stored = (await h.Store.GetRunAsync(run.Id))!;
@@ -588,7 +598,7 @@ public partial class RunSchedulerTests
         var stored = (await h.Store.GetRunAsync(run.Id))!;
         Assert.Equal($"Step 'implement' did not succeed after 2 attempts: {NoChangesSummary}", stored.FailureReason);
         var executions = await h.Store.ListExecutionsAsync(run.Id);
-        Assert.Equal(["prepare-workspace", "implement", "implement"], executions.Select(e => e.Stage));
+        Assert.Equal(["load-rules", "prepare-workspace", "implement", "implement"], executions.Select(e => e.Stage));
         Assert.Equal(2, (await h.Store.ListFeedbackAsync(run.Id, "implement")).Count);
         Assert.Equal(2, h.Runner.Calls.Count);
         Assert.DoesNotContain("commit", h.Workspaces.Calls);
@@ -625,7 +635,9 @@ public partial class RunSchedulerTests
         Assert.Contains(message, stored.FailureReason);
         Assert.Equal($"Step 'prepare-workspace' failed: {message}", stored.FailureReason);
         Assert.Null(stored.Branch);
-        var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id));
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Equal(["load-rules", "prepare-workspace"], executions.Select(e => e.Stage));
+        var execution = executions[1];
         Assert.Equal(ExecutionState.Failed, execution.State);
         Assert.Equal(message, execution.Error);
         Assert.Empty(h.Runner.Calls);
@@ -662,7 +674,9 @@ public partial class RunSchedulerTests
 
         var stored = (await h.Store.GetRunAsync(run.Id))!;
         Assert.Null(stored.FailureReason);
-        Assert.Equal(ExecutionState.Stopped, Assert.Single(await h.Store.ListExecutionsAsync(run.Id)).State);
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Equal(["load-rules", "prepare-workspace"], executions.Select(e => e.Stage));
+        Assert.Equal(ExecutionState.Stopped, executions[1].State);
         Assert.Empty(h.Runner.Calls);
     }
 
@@ -720,11 +734,11 @@ public partial class RunSchedulerTests
         var outputs = new List<IReadOnlyList<OutputEvent>>();
         foreach (var execution in executions) outputs.Add(await h.Store.ListOutputAsync(execution.Id));
 
-        Assert.Equal(["prepare-workspace", "implement, attempt 1 of 3", "commit"], outputs.Select(o => o[0].Text));
+        Assert.Equal(["load-rules", "prepare-workspace", "implement, attempt 1 of 3", "commit"], outputs.Select(o => o[0].Text));
         Assert.All(outputs, o => Assert.Equal("system", o[0].Kind));
         var worktree = Path.Combine(h.WorktreeRoot, "run-1");
-        Assert.Equal($"Worktree {worktree} on branch cfactory/run-1 from main", outputs[0][1].Text);
-        Assert.Equal($"Committed {h.Workspaces.CommitSha} (1 files)", outputs[2][1].Text);
+        Assert.Equal($"Worktree {worktree} on branch cfactory/run-1 from main", outputs[1][1].Text);
+        Assert.Equal($"Committed {h.Workspaces.CommitSha} (1 files)", outputs[3][1].Text);
     }
 
     [Fact]
@@ -775,7 +789,8 @@ public partial class RunSchedulerTests
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal("Step 'prepare-workspace' failed: cannot append output", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        // load-rules is the first factory step of a repository run: its header is the first line written.
+        Assert.Equal("Step 'load-rules' failed: cannot append output", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
         Assert.Equal(ExecutionState.Failed, Assert.Single(await h.Store.ListExecutionsAsync(run.Id)).State);
         Assert.Empty(h.Runner.Calls);
     }
@@ -949,9 +964,9 @@ public partial class RunSchedulerTests
     private sealed class WritingCheck : IAttemptCheck
     {
         public async Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt,
-            Func<string, string, Task> write, CancellationToken ct)
+            IAttemptServices services, CancellationToken ct)
         {
-            await write("check", $"checked attempt {attempt.Number} with {attempt.Output.Count} output lines");
+            await services.WriteAsync("check", $"checked attempt {attempt.Number} with {attempt.Output.Count} output lines");
             return null;
         }
     }
@@ -962,7 +977,8 @@ public partial class RunSchedulerTests
         public string Role => "summarise";
         public ToolProfile Tools => ToolProfile.None;
         public IReadOnlyList<IAttemptCheck> Checks { get; } = [new WritingCheck()];
-        public string BuildPrompt(Run run, IReadOnlyList<AttemptFeedback> previousAttempts) => run.Snapshot.Text;
+        public string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts) => context.Run.Snapshot.Text;
+        public IReadOnlyList<string> Notes(RunContext context) => [];
     }
 
     [Fact]

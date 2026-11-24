@@ -12,8 +12,11 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
     public IReadOnlyList<IAttemptCheck> Checks { get; } = checks;
     public IReadOnlyList<VerifyCommand> Verify { get; } = verify ?? [];
 
-    public string BuildPrompt(Run run, IReadOnlyList<AttemptFeedback> previousAttempts)
+    public IReadOnlyList<string> Notes(RunContext context) => [RulePrompt.Note(Rules(context))];
+
+    public string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts)
     {
+        var run = context.Run;
         var nl = Environment.NewLine;
         var prompt =
             "Implement the PBI below in the current directory. " +
@@ -21,6 +24,7 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             "When you are done, finish with a short summary of what you changed." +
             nl + nl +
             VerifySection(nl) +
+            RulesSection(Rules(context), nl) +
             "<pbi>" + nl +
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
             run.Snapshot.Text.Replace("</pbi>", @"<\/pbi>", StringComparison.Ordinal) + nl +
@@ -41,4 +45,14 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         ? ""
         : "After you finish, the factory runs these commands in this directory; the attempt is accepted only if all succeed:" +
           nl + string.Join(nl, Verify.Select(v => $"- {v.Name}: {string.Join(" ", [v.Command, .. v.Args])}")) + nl + nl;
+
+    /// <summary>Empty without rules; else the sentence, a blank line, the rules block and a blank line.</summary>
+    private static string RulesSection(IReadOnlyList<Rule> rules, string nl) => rules.Count == 0
+        ? ""
+        : "Follow the rules below. A reviewer will check your change against them and against the PBI." +
+          nl + nl + RulePrompt.Block(rules) + nl + nl;
+
+    /// <summary>The coding rules that apply to the run's repository.</summary>
+    private static IReadOnlyList<Rule> Rules(RunContext context) =>
+        context.Run.Repo is { } repo ? context.Rules.ForImplement(repo) : [];
 }

@@ -7,11 +7,13 @@ public sealed class SummariseStep : IAgentStep
     public ToolProfile Tools => ToolProfile.None;
     public IReadOnlyList<IAttemptCheck> Checks => [];
 
-    public string BuildPrompt(Run run, IReadOnlyList<AttemptFeedback> previousAttempts) =>
+    public IReadOnlyList<string> Notes(RunContext context) => [];
+
+    public string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts) =>
         "Summarise the PBI below in at most five lines, then list its acceptance criteria as you find them. " +
         "Do not propose any changes." +
         Environment.NewLine + Environment.NewLine +
         "<pbi>" + Environment.NewLine +
-        run.Snapshot.Text + Environment.NewLine +
+        context.Run.Snapshot.Text + Environment.NewLine +
         "</pbi>";
 }

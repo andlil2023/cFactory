@@ -42,7 +42,7 @@ public static class FactoryApp
         {
             var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.Scheduler");
             var pipelines = new PipelineSelector(store, workspaces, config, config.ResolveWorktreeRoot(stateDirectory),
-                commands);
+                commands, config.ResolveRules(stateDirectory));
             return new RunScheduler(store, runner, pipelines, workspaces, config, notifier, workRoot,
                 (context, ex) => logger.LogError(ex, "{Context}", context));
         });

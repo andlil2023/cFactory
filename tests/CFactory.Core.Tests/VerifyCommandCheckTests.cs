@@ -14,11 +14,10 @@ public class VerifyCommandCheckTests
     private static async Task<(AttemptFeedback? Feedback, List<(string Kind, string Text)> Lines)> CheckAsync(
         FakeCommandRunner runner, VerifyCommand? command = null)
     {
-        var lines = new List<(string Kind, string Text)>();
+        var services = new FakeAttemptServices();
         var check = new VerifyCommandCheck(command ?? BuildCommand, runner);
-        var feedback = await check.CheckAsync(Context(), new AttemptInfo(2, []),
-            (kind, text) => { lines.Add((kind, text)); return Task.CompletedTask; }, CancellationToken.None);
-        return (feedback, lines);
+        var feedback = await check.CheckAsync(Context(), new AttemptInfo(2, []), services, CancellationToken.None);
+        return (feedback, services.Lines);
     }
 
     [Fact]

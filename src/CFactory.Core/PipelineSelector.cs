@@ -1,11 +1,12 @@
 namespace CFactory.Core;
 
 /// <summary>
-/// A run without a repository only summarises; a repository run prepares a worktree, implements and commits.
+/// A run without a repository only summarises; a repository run loads the rules, prepares a worktree, implements and
+/// commits.
 /// The implement step's checks are NoChangesCheck, then one VerifyCommandCheck per verify command of the repository.
 /// </summary>
 public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspaces, FactoryConfig config,
-    string worktreeRoot, ICommandRunner commands) : IPipelineSelector
+    string worktreeRoot, ICommandRunner commands, RulesLocation rules) : IPipelineSelector
 {
     public IReadOnlyList<IStep> For(Run run)
     {
@@ -18,6 +19,8 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
             [new NoChangesCheck(workspaces), .. verify.Select(v => new VerifyCommandCheck(v, commands))];
         return
         [
+            // First: a rule file that cannot be used fails the run before any worktree exists.
+            new LoadRulesStep(rules),
             new PrepareWorkspaceStep(store, workspaces, config, worktreeRoot),
             new ImplementStep(checks, verify),
             new CommitStep(store, workspaces),

@@ -63,92 +63,146 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         {
             ct.ThrowIfCancellationRequested();
 
-            var execution = await StartExecutionAsync(runId, step.Name, step.Role, model, attempt);
-            var (inputTokens, outputTokens) = (0, 0);
-
-            // Every failure after the execution row exists finishes it: it is never left Running.
+            var header = retried ? $"{step.Name}, attempt {attempt} of {maxAttempts}" : step.Name;
+            var current = attempt;
+            AttemptFeedback? feedback;
             try
             {
-                await WriteAsync(runId, execution.Id, "system",
-                    retried ? $"{step.Name}, attempt {attempt} of {maxAttempts}" : step.Name);
-
-                // An earlier attempt may have tampered with the worktree in a way its check did not judge (a check
-                // that found no changes, say): the agent never starts in a worktree that fails the checks. Not a
-                // rejected attempt: a WorkspaceException here fails the run.
-                if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
-
-                var previous = (await store.ListFeedbackAsync(runId, step.Name)).Select(f => f.Feedback).ToList();
-                var request = new AgentRequest(step.Role, model, step.BuildPrompt(context.Run, previous),
-                    context.WorkingDirectory, step.Tools);
-                var output = new List<AgentOutput>();
-                AgentResult result;
-                try
-                {
-                    result = await runner.RunAsync(request, async line =>
+                feedback = await RunExecutionAsync<AttemptFeedback?>(runId, step.Name, step.Role, model, attempt, header, step.Notes(context),
+                    async () =>
                     {
-                        await WriteAsync(runId, execution.Id, line.Kind, line.Text);
-                        output.Add(line);
-                    }, ct);
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested)
-                {
-                    await FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
-                    return Failed(step, ex.Message);
-                }
-                (inputTokens, outputTokens) = (result.InputTokens, result.OutputTokens);
+                        // An earlier attempt may have tampered with the worktree in a way its check did not judge (a
+                        // check that found no changes, say): the agent never starts in a worktree that fails the
+                        // checks. Not a rejected attempt: a WorkspaceException here fails the run.
+                        if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
 
-                // Stop landed while the runner was finishing (or it reported failure after being killed).
-                ct.ThrowIfCancellationRequested();
+                        var previous = (await store.ListFeedbackAsync(runId, step.Name)).Select(f => f.Feedback).ToList();
+                        return new AgentRequest(step.Role, model, step.BuildPrompt(context, previous),
+                            context.WorkingDirectory, step.Tools);
+                    },
+                    async (execution, _, output) =>
+                    {
+                        var services = new AttemptServices(this, context, execution.Id, current, maxAttempts);
+                        var rejection = await CheckAsync(step, context, new AttemptInfo(current, output), services, ct);
+                        ct.ThrowIfCancellationRequested();
 
-                if (!result.Success)
-                {
-                    // An agent error is not a rejected attempt: it is not retried.
-                    await FinishExecutionAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, result.Error);
-                    return Failed(step, result.Error);
-                }
-
-                var feedback = await CheckAsync(step, context, new AttemptInfo(attempt, output),
-                    (kind, text) => WriteAsync(runId, execution.Id, kind, text), ct);
-                ct.ThrowIfCancellationRequested();
-
-                if (feedback is null)
-                {
-                    await FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, inputTokens, outputTokens, null);
-                    return null;
-                }
-
-                await store.AddFeedbackAsync(runId, step.Name, feedback);
-                await FinishExecutionAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, feedback.Summary);
-                if (attempt >= maxAttempts)
-                    return $"Step '{step.Name}' did not succeed after {attempt} attempts: {feedback.Summary}";
+                        if (rejection is null) return (null, ExecutionState.Succeeded, null);
+                        await store.AddFeedbackAsync(runId, step.Name, rejection);
+                        return (rejection, ExecutionState.Failed, rejection.Summary);
+                    },
+                    ct);
             }
-            catch (Exception) when (ct.IsCancellationRequested)
+            catch (StepFailedException ex)
             {
-                // Once stop was requested the run ends Stopped, whatever the runner or a check threw.
-                await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, inputTokens, outputTokens, null);
-                ct.ThrowIfCancellationRequested();
-                throw;
+                // The agent of this step or of a check failed. An agent error is not a rejected attempt: it is not
+                // retried. The message already names the step that failed.
+                return ex.Message;
             }
-            catch (Exception ex)
-            {
-                await FinishExecutionAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, ex.Message);
-                return Failed(step, ex.Message);
-            }
+
+            if (feedback is null) return null;
+            if (attempt >= maxAttempts)
+                return $"Step '{step.Name}' did not succeed after {attempt} attempts: {feedback.Summary}";
         }
+    }
+
+    /// <summary>
+    /// Runs one agent as its own execution: starts the row, writes the header and the notes, builds the request with
+    /// <paramref name="prepare"/> and runs the agent, streaming its output to the row. On success <paramref name="judge"/>
+    /// decides, while the row is still Running, the state the row finishes with (with the agent's tokens).
+    /// Any failure (the agent's error, or anything thrown) finishes the row Failed and throws StepFailedException naming
+    /// <paramref name="stage"/>; a StepFailedException thrown by another execution fails this row too and is rethrown.
+    /// Once stop was requested the row finishes Stopped and OperationCanceledException is thrown.
+    /// </summary>
+    private async Task<T> RunExecutionAsync<T>(long runId, string stage, string role, string model, int attempt,
+        string header, IReadOnlyList<string> notes, Func<Task<AgentRequest>> prepare,
+        Func<AgentExecution, AgentResult, IReadOnlyList<AgentOutput>, Task<(T Value, ExecutionState State, string? Error)>> judge,
+        CancellationToken ct)
+    {
+        var execution = await StartExecutionAsync(runId, stage, role, model, attempt);
+        var (inputTokens, outputTokens) = (0, 0);
+        string? error;
+
+        // Every failure after the execution row exists finishes it: it is never left Running.
+        try
+        {
+            await WriteAsync(runId, execution.Id, "system", header);
+            foreach (var note in notes) await WriteAsync(runId, execution.Id, "system", note);
+
+            var request = await prepare();
+            var output = new List<AgentOutput>();
+            var result = await runner.RunAsync(request, async line =>
+            {
+                await WriteAsync(runId, execution.Id, line.Kind, line.Text);
+                output.Add(line);
+            }, ct);
+            (inputTokens, outputTokens) = (result.InputTokens, result.OutputTokens);
+
+            // Stop landed while the runner was finishing (or it reported failure after being killed).
+            ct.ThrowIfCancellationRequested();
+
+            if (result.Success)
+            {
+                var (value, state, judged) = await judge(execution, result, output);
+                await FinishExecutionAsync(execution.Id, state, inputTokens, outputTokens, judged);
+                return value;
+            }
+            error = result.Error;
+        }
+        catch (Exception) when (ct.IsCancellationRequested)
+        {
+            // Once stop was requested the run ends Stopped, whatever the runner or a check threw.
+            await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, inputTokens, outputTokens, null);
+            ct.ThrowIfCancellationRequested();
+            throw;
+        }
+        catch (StepFailedException ex)
+        {
+            // Another execution (the agent a check ran) failed the run: the execution it judged fails with it.
+            await FinishExecutionAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, ex.Message);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+
+        await FinishExecutionAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, error);
+        throw new StepFailedException(stage, error ?? "");
     }
 
     /// <summary>The first rejection, or null when every check accepts the attempt.</summary>
     private static async Task<AttemptFeedback?> CheckAsync(IAgentStep step, RunContext context, AttemptInfo attempt,
-        Func<string, string, Task> write, CancellationToken ct)
+        IAttemptServices services, CancellationToken ct)
     {
         foreach (var check in step.Checks)
         {
-            if (await check.CheckAsync(context, attempt, write, ct) is { } feedback) return feedback;
+            if (await check.CheckAsync(context, attempt, services, ct) is { } feedback) return feedback;
         }
         return null;
     }
 
+    /// <summary>What the checks of one attempt can do: write to its execution, run an agent as an execution of its own.</summary>
+    private sealed class AttemptServices(StepRunner owner, RunContext context, long executionId, int attempt, int maxAttempts)
+        : IAttemptServices
+    {
+        public Task WriteAsync(string kind, string text) => owner.WriteAsync(context.Run.Id, executionId, kind, text);
+
+        public Task<CheckAgentRun> RunAgentAsync(string stepName, string role, ToolProfile tools, string prompt,
+            IReadOnlyList<string> notes, CancellationToken ct)
+        {
+            var model = owner.ModelFor(role);
+            var request = new AgentRequest(role, model, prompt, context.WorkingDirectory, tools);
+            return owner.RunExecutionAsync(context.Run.Id, stepName, role, model, attempt,
+                $"{stepName}, attempt {attempt} of {maxAttempts}", notes, () => Task.FromResult(request),
+                (execution, result, output) => Task.FromResult(
+                    (new CheckAgentRun(execution.Id, result.FinalText, output), ExecutionState.Succeeded, (string?)null)),
+                ct);
+        }
+    }
+
     private static string Failed(IStep step, string? error) => $"Step '{step.Name}' failed: {error}";
+
+    private string ModelFor(string role) => config.ModelFor(role);
 
     private async Task<AgentExecution> StartExecutionAsync(long runId, string name, string role, string model, int attempt)
     {

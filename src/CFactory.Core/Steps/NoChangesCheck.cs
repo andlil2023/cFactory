@@ -5,8 +5,8 @@ public sealed class NoChangesCheck(IWorkspaceProvider workspaces) : IAttemptChec
 {
     public const string Summary = "The agent finished without changing any file.";
 
-    public async Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt,
-        Func<string, string, Task> write, CancellationToken ct)
+    public async Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt, IAttemptServices services,
+        CancellationToken ct)
     {
         var workspace = context.Workspace
             ?? throw new InvalidOperationException("The run has no workspace to check.");

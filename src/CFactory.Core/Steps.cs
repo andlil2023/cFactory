@@ -10,7 +10,13 @@ public sealed class RunContext(Run run, string workingDirectory)
     public string WorkingDirectory { get; set; } = workingDirectory;
 
     public Workspace? Workspace { get; set; }
+
+    /// <summary>Set by LoadRulesStep; empty for a run without a repository.</summary>
+    public RuleSet Rules { get; set; } = RuleSet.Empty;
 }
+
+/// <summary>A step other than the one running failed the run: StepRunner returns Message as the run's failure reason.</summary>
+public sealed class StepFailedException(string step, string error) : Exception($"Step '{step}' failed: {error}");
 
 public sealed record StepResult(bool Success, string? Error)
 {
@@ -33,12 +39,28 @@ public interface IFactoryStep : IStep
 /// <summary>One finished attempt of an agent step: its number and every output line the runner produced, in order.</summary>
 public sealed record AttemptInfo(int Number, IReadOnlyList<AgentOutput> Output);
 
+/// <summary>An agent a check ran as its own execution: that execution's id, the agent's final text and its output lines.</summary>
+public sealed record CheckAgentRun(long ExecutionId, string? FinalText, IReadOnlyList<AgentOutput> Output);
+
+/// <summary>What the runner offers a check while it judges an attempt.</summary>
+public interface IAttemptServices
+{
+    /// <summary>Appends an output line to the judged attempt's execution.</summary>
+    Task WriteAsync(string kind, string text);
+
+    /// <summary>
+    /// Runs an agent as its own execution: stage = stepName, model from config for role, the judged attempt's number.
+    /// Writes the header line "&lt;stepName&gt;, attempt &lt;n&gt; of &lt;max&gt;", then each of notes as a system line.
+    /// An agent failure finishes that execution Failed and throws StepFailedException(stepName, error).
+    /// </summary>
+    Task<CheckAgentRun> RunAgentAsync(string stepName, string role, ToolProfile tools, string prompt,
+        IReadOnlyList<string> notes, CancellationToken ct);
+}
+
 public interface IAttemptCheck
 {
     /// <summary>Null when the attempt is accepted.</summary>
-    /// <param name="write">Appends an output line (kind, text) to this attempt's execution.</param>
-    Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt,
-        Func<string, string, Task> write, CancellationToken ct);
+    Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, CancellationToken ct);
 }
 
 /// <summary>An agent run, retried while a check rejects the attempt.</summary>
@@ -47,7 +69,10 @@ public interface IAgentStep : IStep
     string Role { get; }
     ToolProfile Tools { get; }
     IReadOnlyList<IAttemptCheck> Checks { get; }
-    string BuildPrompt(Run run, IReadOnlyList<AttemptFeedback> previousAttempts);
+    string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts);
+
+    /// <summary>System lines written after the header of each attempt's execution.</summary>
+    IReadOnlyList<string> Notes(RunContext context);
 }
 
 public interface IPipelineSelector

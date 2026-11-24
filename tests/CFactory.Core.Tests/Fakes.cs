@@ -465,6 +465,22 @@ public sealed class FakeCommandRunner : ICommandRunner
     }
 }
 
+/// <summary>Records the lines a check writes; a check that runs an agent is tested through the scheduler instead.</summary>
+public sealed class FakeAttemptServices : IAttemptServices
+{
+    public List<(string Kind, string Text)> Lines { get; } = [];
+
+    public Task WriteAsync(string kind, string text)
+    {
+        Lines.Add((kind, text));
+        return Task.CompletedTask;
+    }
+
+    public Task<CheckAgentRun> RunAgentAsync(string stepName, string role, ToolProfile tools, string prompt,
+        IReadOnlyList<string> notes, CancellationToken ct) =>
+        throw new NotSupportedException("FakeAttemptServices does not run agents.");
+}
+
 public sealed class RecordingNotifier : IRunNotifier
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
