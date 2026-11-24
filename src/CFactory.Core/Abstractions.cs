@@ -35,6 +35,9 @@ public interface IRunStore
     Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback);
     /// <summary>Oldest first; all steps when step is null.</summary>
     Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null);
+    Task AddReviewAsync(long runId, Review review);
+    /// <summary>Oldest first.</summary>
+    Task<IReadOnlyList<Review>> ListReviewsAsync(long runId);
     /// <summary>Running to Failed; returns count.</summary>
     Task<int> FailInterruptedRunsAsync(string reason);
 }

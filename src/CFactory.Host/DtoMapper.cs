@@ -34,7 +34,14 @@ public sealed class DtoMapper
                 f.Feedback.Summary, f.Feedback.Details, f.Feedback.ChangedFiles))
             .ToList();
 
+        var reviews = (await store.ListReviewsAsync(runId))
+            .Select(r => new ReviewDto(r.Attempt, r.ExecutionId, r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
+                [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix))],
+                r.At))
+            .ToList();
+
         return new RunDetailDto(ToDto(run, executions), run.Snapshot.Text, [.. executions.Select(ToDto)], output,
-            run.WorktreePath, run.ChangedFiles ?? [], feedback);
+            run.WorktreePath, run.ChangedFiles ?? [], feedback, reviews);
     }
 }

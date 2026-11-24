@@ -14,6 +14,10 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
     private const string ExecutionColumns =
         "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt";
 
+    private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
+
+    private sealed record StoredFinding(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix);
+
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly string _connectionString = new SqliteConnectionStringBuilder { DataSource = dbPath }.ToString();
 
@@ -41,11 +45,13 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         try
         {
             await using var version = Cmd(conn, "PRAGMA user_version");
-            if ((long)(await version.ExecuteScalarAsync())! == 0)
+            var current = (long)(await version.ExecuteScalarAsync())!;
+            if (current < 1)
             {
                 // A fresh database was just created from the slice-1 DDL, so the same upgrade applies to both.
                 await ExecAsync(conn, Schema.UpgradeToV1 + "\nPRAGMA user_version = 1;");
             }
+            if (current < 2) await ExecAsync(conn, Schema.UpgradeToV2 + "\nPRAGMA user_version = 2;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -199,6 +205,54 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         var list = new List<(string, AttemptFeedback)>();
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync()) list.Add((r.GetString(0), AttemptFeedback.FromJson(r.GetString(1))));
+        return list;
+    }
+
+    public async Task AddReviewAsync(long runId, Review review)
+    {
+        await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn,
+                """
+                INSERT INTO reviews (run_id, attempt, execution_id, approved, summary, rules, findings, created_at)
+                VALUES ($run, $attempt, $execution, $approved, $summary, $rules, $findings, $now)
+                """);
+            cmd.Parameters.AddWithValue("$run", runId);
+            cmd.Parameters.AddWithValue("$attempt", review.Attempt);
+            cmd.Parameters.AddWithValue("$execution", review.ExecutionId);
+            cmd.Parameters.AddWithValue("$approved", review.Approved ? 1 : 0);
+            cmd.Parameters.AddWithValue("$summary", review.Summary);
+            cmd.Parameters.AddWithValue("$rules", JsonSerializer.Serialize(review.Rules));
+            cmd.Parameters.AddWithValue("$findings", JsonSerializer.Serialize(
+                review.Findings.Select(f => new StoredFinding(f.Severity.ToString().ToLowerInvariant(),
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix)), FindingJson));
+            cmd.Parameters.AddWithValue("$now", Now());
+            try { await cmd.ExecuteNonQueryAsync(); }
+            catch (SqliteException e) when (e.SqliteErrorCode == 19)
+            {
+                throw new KeyNotFoundException($"Run {runId} not found.", e);
+            }
+            return 0;
+        });
+    }
+
+    public async Task<IReadOnlyList<Review>> ListReviewsAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn,
+            "SELECT attempt, execution_id, approved, summary, rules, findings, created_at FROM reviews WHERE run_id = $run ORDER BY id");
+        cmd.Parameters.AddWithValue("$run", runId);
+        var list = new List<Review>();
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+        {
+            var findings = JsonSerializer.Deserialize<StoredFinding[]>(r.GetString(5), FindingJson)!
+                .Select(f => new ReviewFinding(Enum.Parse<RuleSeverity>(f.Severity, ignoreCase: true),
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix))
+                .ToList();
+            list.Add(new Review(r.GetInt32(0), r.GetInt64(1), r.GetInt64(2) != 0, r.GetString(3),
+                JsonSerializer.Deserialize<string[]>(r.GetString(4))!, findings, ParseTime(r.GetString(6))));
+        }
         return list;
     }
 

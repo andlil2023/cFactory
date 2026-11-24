@@ -61,4 +61,20 @@ internal static class Schema
         );
         CREATE INDEX ix_attempt_feedback_run ON attempt_feedback(run_id);
         """;
+
+    /// <summary>User_version 1 to 2: stored reviews; rules and findings are JSON text.</summary>
+    public const string UpgradeToV2 = """
+        CREATE TABLE reviews (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id       INTEGER NOT NULL REFERENCES runs(id),
+            attempt      INTEGER NOT NULL,
+            execution_id INTEGER NOT NULL,
+            approved     INTEGER NOT NULL,
+            summary      TEXT NOT NULL,
+            rules        TEXT NOT NULL,
+            findings     TEXT NOT NULL,
+            created_at   TEXT NOT NULL
+        );
+        CREATE INDEX ix_reviews_run ON reviews(run_id);
+        """;
 }

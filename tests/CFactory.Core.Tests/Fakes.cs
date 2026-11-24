@@ -9,6 +9,7 @@ public sealed class InMemoryRunStore : IRunStore
     private readonly List<AgentExecution> _executions = [];
     private readonly List<OutputEvent> _outputs = [];
     private readonly List<(long RunId, string Step, AttemptFeedback Feedback)> _feedback = [];
+    private readonly List<(long RunId, Review Review)> _reviews = [];
     private long _nextRunId = 1;
     private long _nextExecutionId = 1;
 
@@ -126,6 +127,22 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock)
             return Task.FromResult<IReadOnlyList<(string Step, AttemptFeedback Feedback)>>(
                 [.. _feedback.Where(f => f.RunId == runId && (step is null || f.Step == step)).Select(f => (f.Step, f.Feedback))]);
+    }
+
+    public Task AddReviewAsync(long runId, Review review)
+    {
+        lock (_lock)
+        {
+            if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
+            _reviews.Add((runId, review with { At = DateTimeOffset.UtcNow }));
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId)
+    {
+        lock (_lock)
+            return Task.FromResult<IReadOnlyList<Review>>([.. _reviews.Where(r => r.RunId == runId).Select(r => r.Review)]);
     }
 
     public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
@@ -554,5 +571,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
         return inner.ListFeedbackAsync(runId, step);
     }
 
+    public Task AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
+    public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
     public Task<int> FailInterruptedRunsAsync(string reason) => inner.FailInterruptedRunsAsync(reason);
 }

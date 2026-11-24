@@ -93,6 +93,21 @@ public class ApiTests
     }
 
     [Fact]
+    public async Task Run_detail_carries_the_reviews()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await factory.Store.AddReviewAsync(run.Id, new Review(1, 7, false, "bad", ["a"],
+            [new ReviewFinding(RuleSeverity.Must, "a", "x.cs", 3, "p", "f")]));
+
+        var review = Assert.Single((await DetailAsync(factory, run.Id)).Reviews!);
+        Assert.Equal("rejected", review.Outcome);
+        Assert.Equal(7, review.ExecutionId);
+        Assert.Equal("must", review.Findings[0].Severity);
+        Assert.Equal("x.cs", review.Findings[0].File);
+    }
+
+    [Fact]
     public async Task Clean_removes_the_worktree_of_a_finished_run()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);

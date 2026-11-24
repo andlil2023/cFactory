@@ -65,6 +65,7 @@ public sealed class TestFactory : IAsyncDisposable
     public string Directory { get; }
     public FactoryConfig Config { get; }
     public FakeWorkspaceProvider Workspaces { get; private init; } = new();
+    public IRunStore Store => _store;
     public WebApplication App { get; }
     public HttpClient Http { get; }
 

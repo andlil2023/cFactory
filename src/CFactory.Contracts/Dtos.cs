@@ -14,9 +14,15 @@ public sealed record OutputEventDto(long ExecutionId, int Seq, DateTimeOffset At
 public sealed record AttemptFeedbackDto(string Step, int Attempt, string Source, string Reason, string Summary,
     string Details, IReadOnlyList<string> ChangedFiles);
 
+public sealed record ReviewFindingDto(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix); // "must" | "should"
+
+public sealed record ReviewDto(int Attempt, long ExecutionId, string Outcome, string Summary,
+    IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset At); // "approved" | "rejected"
+
 public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList<ExecutionDto> Executions,
     IReadOnlyList<OutputEventDto> Output, string? WorktreePath = null,
-    IReadOnlyList<string>? ChangedFiles = null, IReadOnlyList<AttemptFeedbackDto>? Feedback = null);
+    IReadOnlyList<string>? ChangedFiles = null, IReadOnlyList<AttemptFeedbackDto>? Feedback = null,
+    IReadOnlyList<ReviewDto>? Reviews = null);
 
 public sealed record SubmitRequest(string Source, string Title, string SnapshotText, string? Repo = null);
 

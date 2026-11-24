@@ -29,6 +29,47 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Reviews_round_trip_oldest_first()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        var first = new Review(1, 10, false, "needs work", ["a"],
+        [
+            new ReviewFinding(RuleSeverity.Must, "a", "x.cs", 3, "p", "f"),
+            new ReviewFinding(RuleSeverity.Should, null, null, null, "q", null),
+        ]);
+        var second = new Review(2, 11, true, "good", ["a", "b"], []);
+
+        await store.AddReviewAsync(run.Id, first);
+        await store.AddReviewAsync(run.Id, second);
+
+        var got = await store.ListReviewsAsync(run.Id);
+        Assert.Equal(2, got.Count);
+        AssertSame(first, got[0]);
+        AssertSame(second, got[1]);
+        Assert.Equal(_time.GetUtcNow(), got[0].At);
+        Assert.Equal(_time.GetUtcNow(), got[1].At);
+    }
+
+    private static void AssertSame(Review expected, Review actual)
+    {
+        Assert.Equal(expected.Attempt, actual.Attempt);
+        Assert.Equal(expected.ExecutionId, actual.ExecutionId);
+        Assert.Equal(expected.Approved, actual.Approved);
+        Assert.Equal(expected.Summary, actual.Summary);
+        Assert.Equal(expected.Rules, actual.Rules);
+        Assert.Equal(expected.Findings, actual.Findings);
+    }
+
+    [Fact]
+    public async Task A_run_without_reviews_lists_none()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        Assert.Empty(await store.ListReviewsAsync(run.Id));
+    }
+
+    [Fact]
     public async Task A_run_keeps_its_repository()
     {
         var store = await OpenAsync();
