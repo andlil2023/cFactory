@@ -61,6 +61,10 @@
                                     <span class="sr-only">@run.State</span>
                                     <span class="run-id">#@run.Id</span>
                                     <span class="run-title">@run.Title</span>
+                                    @if (run.Repo is not null)
+                                    {
+                                        <span class="run-repo">@run.Repo</span>
+                                    }
                                     <span class="run-time">@RunFormat.Duration(run, _now)</span>
                                 </NavLink>
                             </li>

@@ -57,6 +57,17 @@ public class RunSidebarTests : BunitContext
     }
 
     [Fact]
+    public void Sidebar_item_shows_the_repository_of_a_run()
+    {
+        Seed(Run(5, "Queued") with { Repo = "cfactory" }, Run(6, "Queued"));
+
+        var cut = Render<RunSidebar>();
+
+        Assert.Equal("cfactory", cut.Find(".run-repo").TextContent);
+        Assert.Single(cut.FindAll(".run-repo"));
+    }
+
+    [Fact]
     public void Sidebar_items_link_to_the_run_and_carry_the_full_title()
     {
         Seed(Run(5, "Queued"));

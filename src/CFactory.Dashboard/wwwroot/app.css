@@ -87,7 +87,7 @@ code, pre { font-family: var(--mono); font-size: 0.92em; }
     grid-template-rows: auto minmax(0, 1fr);
 }
 
-.sidebar, .main, .output-log, details.snapshot pre, .table-scroll {
+.sidebar, .main, .output-log, details.snapshot pre, .attempt pre, .file-list, .table-scroll {
     scrollbar-width: thin;
     scrollbar-color: var(--border) transparent;
 }
@@ -261,6 +261,21 @@ code, pre { font-family: var(--mono); font-size: 0.92em; }
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.run-repo {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 8rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0 0.45rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 0.7rem;
 }
 
 .run-time {
@@ -470,6 +485,46 @@ details.snapshot pre {
     overflow-wrap: anywhere;
     border-top: 1px solid var(--border);
 }
+
+dl.meta .meta-path { flex-basis: 100%; }
+dl.meta .meta-path dd { overflow-wrap: anywhere; }
+
+.attempts, .changed-files { margin-top: 1.5rem; }
+
+.attempt {
+    margin-top: 0.5rem;
+    padding: 0.6rem 0.9rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+.attempt-head { margin: 0; font-weight: 600; }
+.attempt-summary { margin: 0.2rem 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.attempt details { margin-top: 0.5rem; }
+.attempt summary { cursor: pointer; color: var(--accent); }
+.attempt pre {
+    margin: 0.4rem 0 0;
+    padding: 0.6rem 0.9rem;
+    max-height: 16rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: var(--bg);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius);
+}
+
+.file-list {
+    list-style: none;
+    margin: 0;
+    padding: 0.4rem 0.9rem;
+    max-height: 12rem;
+    overflow: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+.file-list li { padding: 0.1rem 0; overflow-wrap: anywhere; }
 
 .output-section {
     flex: 1;

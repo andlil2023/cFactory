@@ -24,6 +24,16 @@
         }
         <dl class="meta">
             <div><dt>Source</dt><dd>@RunFormat.Source(_run.Source)</dd></div>
+            @if (_run.Repo is not null)
+            {
+                <div><dt>Repository</dt><dd>@_run.Repo</dd></div>
+                <div><dt>Branch</dt><dd><code>@(_run.Branch ?? RunFormat.None)</code></dd></div>
+                <div><dt>Commit</dt><dd><code>@(_run.CommitSha is { } sha ? Hash(sha) : RunFormat.None)</code></dd></div>
+            }
+            @if (_detail?.WorktreePath is { } worktree)
+            {
+                <div class="meta-path"><dt>Worktree</dt><dd><code>@worktree</code></dd></div>
+            }
             <div><dt>Snapshot</dt><dd><code>@Hash(_run.SnapshotSha256)</code></dd></div>
             <div><dt>Model</dt><dd>@RunFormat.Model(_run)</dd></div>
             <div><dt>Tokens</dt><dd>@RunFormat.Tokens(_run)</dd></div>
@@ -40,6 +50,40 @@
                 <summary>PBI snapshot</summary>
                 <pre>@_detail.SnapshotText</pre>
             </details>
+
+            @if (_detail.Feedback is { Count: > 0 } feedback)
+            {
+                <section class="attempts" data-section="attempts">
+                    <h2>Attempts</h2>
+                    @foreach (var item in feedback)
+                    {
+                        <article class="attempt">
+                            <p class="attempt-head">Attempt @item.Attempt · @item.Step · @item.Reason</p>
+                            <p class="attempt-summary">@item.Summary</p>
+                            @if (!string.IsNullOrEmpty(item.Details))
+                            {
+                                <details>
+                                    <summary>Details</summary>
+                                    <pre>@item.Details</pre>
+                                </details>
+                            }
+                        </article>
+                    }
+                </section>
+            }
+
+            @if (_detail.ChangedFiles is { Count: > 0 } changedFiles)
+            {
+                <section class="changed-files" data-section="changed-files">
+                    <h2>Changed files (@changedFiles.Count)</h2>
+                    <ul class="file-list">
+                        @foreach (var file in changedFiles)
+                        {
+                            <li><code>@file</code></li>
+                        }
+                    </ul>
+                </section>
+            }
 
             <section class="output-section">
                 <h2>Agent output</h2>
@@ -218,8 +262,9 @@
         if (_disposed) return;
         _run = FindRun() ?? _detail?.Run;
         // Load when detail is missing, and again under every new connection generation (a reconnect or a
-        // replacement connection) to back-fill what was produced during the gap.
-        if (Store.FactoryConnected && (_detail is null || Store.ConnectionGeneration != _loadedGeneration))
+        // replacement connection) to back-fill what was produced during the gap. Also load when the run gained
+        // a branch or commit or changed state: the changed files and attempt feedback belong to those.
+        if (Store.FactoryConnected && (_detail is null || Store.ConnectionGeneration != _loadedGeneration || RunMovedOn()))
             await TryLoadAsync();
         StateHasChanged();
     });
@@ -241,6 +286,10 @@
         _now = DateTimeOffset.UtcNow;
         StateHasChanged();
     });
+
+    private bool RunMovedOn() =>
+        _run is { } run && _detail?.Run is { } loaded &&
+        (run.Branch != loaded.Branch || run.CommitSha != loaded.CommitSha || run.State != loaded.State);
 
     private static string Hash(string sha) => sha.Length <= 12 ? sha : sha[..12];
 

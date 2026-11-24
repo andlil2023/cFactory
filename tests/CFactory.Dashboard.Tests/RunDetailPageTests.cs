@@ -313,6 +313,95 @@ public class RunDetailPageTests : BunitContext
         cut.WaitForAssertion(() => Assert.Equal(["first", "second", "third"], Lines(cut)));
     }
 
+    private static RunDto RepoRun(long id, string? branch = null, string? commit = null) =>
+        Run(id) with { Repo = "cfactory", Branch = branch, CommitSha = commit };
+
+    [Fact]
+    public void Detail_shows_repository_branch_commit_and_worktree()
+    {
+        var run = RepoRun(7, "cfactory/run-7", "0123456789abcdef");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { WorktreePath = @"C:\w\run-7" };
+
+        var cut = RenderDetail(7);
+
+        var meta = cut.Find("dl.meta").TextContent;
+        Assert.Contains("cfactory", meta);
+        Assert.Contains("cfactory/run-7", meta);
+        Assert.Contains("0123456789ab", meta);
+        Assert.DoesNotContain("0123456789abc", meta);
+        Assert.Contains(@"C:\w\run-7", meta);
+    }
+
+    [Fact]
+    public void Detail_for_a_summarise_run_shows_no_repository_fields()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run);
+
+        var cut = RenderDetail(7);
+
+        Assert.DoesNotContain("Repository", cut.Markup);
+        Assert.Empty(cut.FindAll("[data-section=\"attempts\"]"));
+        Assert.Empty(cut.FindAll("[data-section=\"changed-files\"]"));
+    }
+
+    [Fact]
+    public void Detail_lists_attempt_feedback()
+    {
+        var run = RepoRun(7, "cfactory/run-7");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with
+        {
+            Feedback =
+            [
+                new AttemptFeedbackDto("implement", 1, "implement", "no-changes", "Agent changed nothing.", "tail of output", []),
+                new AttemptFeedbackDto("implement", 2, "implement", "no-changes", "Still nothing.", "", []),
+            ],
+        };
+
+        var cut = RenderDetail(7);
+
+        var attempts = cut.FindAll(".attempt");
+        Assert.Equal(2, attempts.Count);
+        Assert.Equal("Attempt 1 · implement · no-changes", attempts[0].QuerySelector(".attempt-head")!.TextContent.Trim());
+        Assert.Contains("Agent changed nothing.", attempts[0].QuerySelector(".attempt-summary")!.TextContent);
+        Assert.Contains("tail of output", attempts[0].QuerySelector("details pre")!.TextContent);
+        Assert.Empty(attempts[1].QuerySelectorAll("details"));
+    }
+
+    [Fact]
+    public void Detail_lists_changed_files()
+    {
+        var run = RepoRun(7, "cfactory/run-7", "0123456789abcdef");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { ChangedFiles = ["src/a.cs", "src/<b>.cs"] };
+
+        var cut = RenderDetail(7);
+
+        Assert.Equal("Changed files (2)", cut.Find("[data-section=\"changed-files\"] h2").TextContent);
+        var items = cut.FindAll("[data-section=\"changed-files\"] ul.file-list li");
+        Assert.Equal(["src/a.cs", "src/<b>.cs"], items.Select(i => i.TextContent));
+        Assert.Contains("src/&lt;b&gt;.cs", cut.Markup);
+    }
+
+    [Fact]
+    public void Detail_reloads_when_the_run_gains_a_commit()
+    {
+        var before = RepoRun(7, "cfactory/run-7");
+        var after = RepoRun(7, "cfactory/run-7", "0123456789abcdef");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [before]));
+        _source.Detail = Detail(before);
+        var cut = RenderDetail(7);
+        Assert.Empty(cut.FindAll("[data-section=\"changed-files\"]"));
+
+        _source.Detail = Detail(after) with { ChangedFiles = ["src/a.cs"] };
+        _store.Apply(after);
+
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-section=\"changed-files\"]")));
+    }
+
     private sealed class FakeDetailSource : IRunDetailSource
     {
         public RunDetailDto? Detail { get; set; }
