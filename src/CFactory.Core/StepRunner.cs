@@ -20,15 +20,26 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, FactoryCo
     {
         var runId = context.Run.Id;
         var execution = await StartExecutionAsync(runId, step.Name, FactoryRole, "", 1);
-        await WriteAsync(runId, execution.Id, "system", step.Name);
 
-        StepResult result;
+        // Every failure after the execution row exists finishes it: it is never left Running.
         try
         {
-            result = await step.ExecuteAsync(context, (kind, text) => WriteAsync(runId, execution.Id, kind, text), ct);
+            await WriteAsync(runId, execution.Id, "system", step.Name);
+            var result = await step.ExecuteAsync(context, (kind, text) => WriteAsync(runId, execution.Id, kind, text), ct);
+            ct.ThrowIfCancellationRequested();
+
+            if (!result.Success)
+            {
+                await FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, result.Error);
+                return Failed(step, result.Error);
+            }
+
+            await FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
+            return null;
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
+            // Once stop was requested the run ends Stopped, whatever the step threw or returned.
             await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, 0, 0, null);
             ct.ThrowIfCancellationRequested();
             throw;
@@ -38,104 +49,80 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, FactoryCo
             await FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
             return Failed(step, ex.Message);
         }
-
-        if (ct.IsCancellationRequested)
-        {
-            await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, 0, 0, null);
-            ct.ThrowIfCancellationRequested();
-        }
-
-        if (!result.Success)
-        {
-            await FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, result.Error);
-            return Failed(step, result.Error);
-        }
-
-        await FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
-        return null;
     }
 
     private async Task<string?> RunAgentStepAsync(IAgentStep step, RunContext context, CancellationToken ct)
     {
         var runId = context.Run.Id;
         var model = config.ModelFor(step.Role);
-        var maxAttempts = Math.Max(1, config.MaxAttempts);
+        // Without checks nothing can reject an attempt, so there is exactly one.
+        var retried = step.Checks.Count > 0;
+        var maxAttempts = retried ? Math.Max(1, config.MaxAttempts) : 1;
 
         for (var attempt = 1; ; attempt++)
         {
             ct.ThrowIfCancellationRequested();
 
             var execution = await StartExecutionAsync(runId, step.Name, step.Role, model, attempt);
-            await WriteAsync(runId, execution.Id, "system", $"{step.Name}, attempt {attempt} of {maxAttempts}");
+            var (inputTokens, outputTokens) = (0, 0);
 
-            var previous = (await store.ListFeedbackAsync(runId, step.Name)).Select(f => f.Feedback).ToList();
-            var request = new AgentRequest(step.Role, model, step.BuildPrompt(context.Run, previous),
-                context.WorkingDirectory, step.Tools);
-            AgentResult result;
+            // Every failure after the execution row exists finishes it: it is never left Running.
             try
             {
-                result = await runner.RunAsync(request, output => WriteAsync(runId, execution.Id, output.Kind, output.Text), ct);
-            }
-            catch (Exception) when (ct.IsCancellationRequested)
-            {
-                // Once stop was requested the run ends Stopped, whatever the runner threw.
-                await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, 0, 0, null);
-                ct.ThrowIfCancellationRequested();
-                throw;
-            }
-            catch (Exception ex)
-            {
-                await FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
-                return Failed(step, ex.Message);
-            }
+                await WriteAsync(runId, execution.Id, "system",
+                    retried ? $"{step.Name}, attempt {attempt} of {maxAttempts}" : step.Name);
 
-            if (ct.IsCancellationRequested)
-            {
+                var previous = (await store.ListFeedbackAsync(runId, step.Name)).Select(f => f.Feedback).ToList();
+                var request = new AgentRequest(step.Role, model, step.BuildPrompt(context.Run, previous),
+                    context.WorkingDirectory, step.Tools);
+                AgentResult result;
+                try
+                {
+                    result = await runner.RunAsync(request, output => WriteAsync(runId, execution.Id, output.Kind, output.Text), ct);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    await FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
+                    return Failed(step, ex.Message);
+                }
+                (inputTokens, outputTokens) = (result.InputTokens, result.OutputTokens);
+
                 // Stop landed while the runner was finishing (or it reported failure after being killed).
-                await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, result.InputTokens, result.OutputTokens, null);
                 ct.ThrowIfCancellationRequested();
-            }
 
-            if (!result.Success)
-            {
-                // An agent error is not a rejected attempt: it is not retried.
-                await FinishExecutionAsync(execution.Id, ExecutionState.Failed, result.InputTokens, result.OutputTokens, result.Error);
-                return Failed(step, result.Error);
-            }
+                if (!result.Success)
+                {
+                    // An agent error is not a rejected attempt: it is not retried.
+                    await FinishExecutionAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, result.Error);
+                    return Failed(step, result.Error);
+                }
 
-            AttemptFeedback? feedback;
-            try
-            {
-                feedback = await CheckAsync(step, context, attempt, ct);
+                var feedback = await CheckAsync(step, context, attempt, ct);
+                ct.ThrowIfCancellationRequested();
+
+                if (feedback is null)
+                {
+                    await FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, inputTokens, outputTokens, null);
+                    return null;
+                }
+
+                await store.AddFeedbackAsync(runId, step.Name, feedback);
+                await FinishExecutionAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, feedback.Summary);
+                if (attempt >= maxAttempts)
+                    return $"Step '{step.Name}' did not succeed after {attempt} attempts: {feedback.Summary}";
             }
             catch (Exception) when (ct.IsCancellationRequested)
             {
-                await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, result.InputTokens, result.OutputTokens, null);
+                // Once stop was requested the run ends Stopped, whatever the runner or a check threw.
+                await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, inputTokens, outputTokens, null);
                 ct.ThrowIfCancellationRequested();
                 throw;
             }
             catch (Exception ex)
             {
-                await FinishExecutionAsync(execution.Id, ExecutionState.Failed, result.InputTokens, result.OutputTokens, ex.Message);
+                await FinishExecutionAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, ex.Message);
                 return Failed(step, ex.Message);
             }
-
-            if (ct.IsCancellationRequested)
-            {
-                await FinishExecutionAsync(execution.Id, ExecutionState.Stopped, result.InputTokens, result.OutputTokens, null);
-                ct.ThrowIfCancellationRequested();
-            }
-
-            if (feedback is null)
-            {
-                await FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, result.InputTokens, result.OutputTokens, null);
-                return null;
-            }
-
-            await store.AddFeedbackAsync(runId, step.Name, feedback);
-            await FinishExecutionAsync(execution.Id, ExecutionState.Failed, result.InputTokens, result.OutputTokens, feedback.Summary);
-            if (attempt >= maxAttempts)
-                return $"Step '{step.Name}' did not succeed after {attempt} attempts: {feedback.Summary}";
         }
     }
 

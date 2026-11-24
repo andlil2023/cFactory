@@ -194,10 +194,10 @@ public class RunSchedulerTests
 
         var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id));
         var stored = await h.Store.ListOutputAsync(execution.Id);
-        Assert.Equal(["summarise, attempt 1 of 3", "one", "two", "three"], stored.Select(o => o.Text));
+        Assert.Equal(["summarise", "one", "two", "three"], stored.Select(o => o.Text));
         Assert.Equal([1, 2, 3, 4], stored.Select(o => o.Seq));
         var notified = h.Notifier.Outputs;
-        Assert.Equal(["summarise, attempt 1 of 3", "one", "two", "three"], notified.Select(o => o.Output.Text));
+        Assert.Equal(["summarise", "one", "two", "three"], notified.Select(o => o.Output.Text));
         Assert.All(notified, o => Assert.Equal(run.Id, o.RunId));
     }
 
@@ -490,6 +490,22 @@ public class RunSchedulerTests
         var stored = (await h.Store.GetRunAsync(run.Id))!;
         Assert.Null(stored.Repo);
         Assert.Null(stored.Branch);
+        var header = (await h.Store.ListOutputAsync(execution.Id))[0];
+        Assert.Equal(("system", "summarise"), (header.Kind, header.Text));
+        Assert.True(Directory.Exists(Path.Combine(h.WorkRoot, $"run-{run.Id}")));
+    }
+
+    [Fact]
+    public async Task A_step_without_checks_runs_once_whatever_MaxAttempts_is()
+    {
+        await using var h = new Harness(maxAttempts: 5);
+        h.Runner.Script(Ok);
+
+        var run = await h.Scheduler.SubmitAsync("text", "t", "body");
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        Assert.Equal(1, Assert.Single(await h.Store.ListExecutionsAsync(run.Id)).Attempt);
+        Assert.Single(h.Runner.Calls);
     }
 
     [Fact]
@@ -524,6 +540,7 @@ public class RunSchedulerTests
         Assert.Equal(stored.WorktreePath, request.WorkingDirectory);
         Assert.Contains("the PBI body", request.Prompt);
         Assert.DoesNotContain("remove", h.Workspaces.Calls);
+        Assert.False(Directory.Exists(Path.Combine(h.WorkRoot, $"run-{run.Id}")));
     }
 
     [Fact]
@@ -723,5 +740,97 @@ public class RunSchedulerTests
         var withCommit = changes.FindIndex(r => r.CommitSha == h.Workspaces.CommitSha);
         Assert.True(withBranch >= 0, "no RunChanged carried the branch before the commit");
         Assert.True(withCommit > withBranch, "no later RunChanged carried the commit");
+    }
+    private static async Task AssertNoExecutionRunningAsync(InMemoryRunStore store, long runId)
+    {
+        var executions = await store.ListExecutionsAsync(runId);
+        Assert.NotEmpty(executions);
+        Assert.All(executions, e => Assert.NotEqual(ExecutionState.Running, e.State));
+    }
+
+    [Fact]
+    public async Task A_store_failure_writing_an_agent_header_fails_the_run_and_finishes_the_execution()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(wrapStore: inner => flaky = new FlakyRunStore(inner));
+        h.Runner.Script(Ok);
+        flaky.FailAppendOutputTimes(1);
+
+        var run = await h.Scheduler.SubmitAsync("text", "t", "body");
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Step 'summarise' failed: cannot append output", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
+        Assert.Equal(ExecutionState.Failed, Assert.Single(await h.Store.ListExecutionsAsync(run.Id)).State);
+    }
+
+    [Fact]
+    public async Task A_store_failure_writing_a_factory_header_fails_the_run_and_finishes_the_execution()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(wrapStore: inner => flaky = new FlakyRunStore(inner));
+        flaky.FailAppendOutputTimes(1);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Step 'prepare-workspace' failed: cannot append output", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Equal(ExecutionState.Failed, Assert.Single(await h.Store.ListExecutionsAsync(run.Id)).State);
+        Assert.Empty(h.Runner.Calls);
+    }
+
+    [Fact]
+    public async Task A_store_failure_listing_feedback_fails_the_run_and_finishes_the_execution()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(wrapStore: inner => flaky = new FlakyRunStore(inner));
+        h.Runner.Script(Ok);
+        flaky.FailListFeedback = true;
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Step 'implement' failed: cannot list feedback", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
+        Assert.Empty(h.Runner.Calls);
+    }
+
+    [Fact]
+    public async Task A_store_failure_adding_feedback_fails_the_run_and_finishes_the_execution()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(wrapStore: inner => flaky = new FlakyRunStore(inner));
+        h.Runner.Script(Ok);
+        h.Workspaces.ChangedFiles = [[]];
+        flaky.FailAddFeedback = true;
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Step 'implement' failed: cannot add feedback", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
+        Assert.Single(h.Runner.Calls);
+    }
+
+    [Fact]
+    public async Task Stop_while_the_last_rejection_is_recorded_ends_stopped()
+    {
+        FlakyRunStore flaky = null!;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var h = new Harness(maxAttempts: 1, wrapStore: inner => flaky = new FlakyRunStore(inner));
+        h.Runner.Script(Ok);
+        h.Workspaces.ChangedFiles = [[]];
+        flaky.HoldAddFeedback = release.Task;
+
+        var run = await h.SubmitRepoRunAsync();
+        await flaky.FeedbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(await h.Scheduler.StopAsync(run.Id));
+        release.SetResult();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Stopped);
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Equal(RunState.Stopped, stored.State);
+        Assert.Null(stored.FailureReason);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
     }
 }

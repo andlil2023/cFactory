@@ -116,7 +116,7 @@ public class ApiTests
         Assert.Equal(2, detail.Output.Count);
         Assert.All(detail.Output, o => Assert.Equal(execution.Id, o.ExecutionId));
         Assert.Equal("system", detail.Output[0].Kind);
-        Assert.Equal("summarise, attempt 1 of 3", detail.Output[0].Text);
+        Assert.Equal("summarise", detail.Output[0].Text);
         Assert.Equal("text", detail.Output[1].Kind);
         Assert.Equal("Summary: logout button", detail.Output[1].Text);
     }

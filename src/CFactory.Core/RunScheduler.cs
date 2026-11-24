@@ -168,8 +168,9 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             return;
         }
 
+        // Only a run without a repository works in <workRoot>\run-<id>; a repository run works in its worktree.
         var workDir = Path.Combine(workRoot, $"run-{run.Id}");
-        Directory.CreateDirectory(workDir);
+        if (run.Repo is null) Directory.CreateDirectory(workDir);
         var context = new RunContext(run, workDir);
         var steps = new StepRunner(store, runner, config, NotifyAsync);
 
@@ -180,6 +181,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             var failure = await steps.RunAsync(step, context, ct);
             if (failure is not null)
             {
+                // Stop wins over a failure recorded while the stop was landing.
+                ct.ThrowIfCancellationRequested();
                 await SetStateAsync(run.Id, RunState.Failed, failure);
                 return;
             }
