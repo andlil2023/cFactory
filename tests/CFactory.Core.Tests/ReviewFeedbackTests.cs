@@ -81,4 +81,14 @@ public class ReviewFeedbackTests
 
         Assert.Equal("(1 more blocking finding not shown)", feedback.Details.Split('\n')[^1]);
     }
+
+    [Fact]
+    public void The_details_name_the_criterion_of_a_finding()
+    {
+        var verdict = new ReviewVerdict("s", [new ReviewFinding(RuleSeverity.Must, null, "a.cs", 3, "No test.", "Add one.", "AC1")]);
+
+        var feedback = ReviewFeedback.Create(1, verdict, ["a.cs"]);
+
+        Assert.Equal("[no rule] a.cs:3\nCriterion: AC1\nProblem: No test.\nFix: Add one.",feedback.Details);
+    }
 }

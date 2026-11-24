@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace CFactory.Core;
 
@@ -56,17 +57,57 @@ public static class ReviewPrompt
         EndSentence,
     ];
 
+    // Added after the previous_reviews line, only when the run has a specification.
+    private static readonly string[] SpecificationLines =
+    [
+        "- When a specification block is present, it restates the PBI as criteria. Judge the change against the " +
+            "criteria of the specification. Where the specification and the PBI conflict, the PBI wins.",
+        "- Do not raise a finding against an assumption recorded in the specification. The developer sees those on " +
+            "the run page.",
+        "- A criterion marked \"test\" that no unit test proves is a \"must\" finding.",
+        "- Do not raise findings about whether a \"manual\" criterion is met. A person checks those.",
+    ];
+
+    private const string AcceptedGapsLine =
+        "- Do not raise findings about the accepted gaps of the specification. The developer accepted them.";
+
+    private const string CriterionSentence =
+        "When a finding concerns a criterion of the specification, criterion is its id; otherwise it is null.";
+
+    /// <summary>
+    /// The instructions. Without a specification they are exactly <see cref="InstructionLines"/>; with one they gain the
+    /// specification lines and the "criterion" member of the verdict.
+    /// </summary>
+    private static IEnumerable<string> Instructions(Specification? specification)
+    {
+        if (specification is null) return InstructionLines;
+
+        var lines = new List<string>(InstructionLines);
+        var blank = lines.IndexOf("");
+        lines.InsertRange(blank, SpecificationLines);
+        if (specification.Outcome == SpecificationOutcome.Proceeded) lines.Insert(blank + SpecificationLines.Length, AcceptedGapsLine);
+
+        var fix = lines.FindIndex(l => l.Contains("\"fix\":", StringComparison.Ordinal));
+        lines[fix] += ",";
+        lines.Insert(fix + 1, "      \"criterion\": \"AC1\"");
+
+        var severity = lines.FindIndex(l => l.StartsWith("severity is ", StringComparison.Ordinal));
+        lines[severity] += " " + CriterionSentence;
+        return lines;
+    }
+
     public static string Build(Run run, IReadOnlyList<Rule> rules, IReadOnlyList<VerifyCommand> verify,
-        IReadOnlyList<string> changedFiles, string diff, IReadOnlyList<Review> previous)
+        IReadOnlyList<string> changedFiles, string diff, IReadOnlyList<Review> previous, Specification? specification = null)
     {
         var nl = Environment.NewLine;
         var (shown, omitted) = Cap(diff);
         var parts = new List<string>
         {
-            string.Join(nl, InstructionLines),
+            string.Join(nl, Instructions(specification)),
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
             Block("pbi", run.Snapshot.Text.Replace("</pbi>", @"<\/pbi>", StringComparison.Ordinal), nl),
         };
+        if (specification is not null) parts.Add(SpecificationPrompt.Block(specification));
         if (rules.Count > 0) parts.Add(RulePrompt.Block(rules));
         if (verify.Count > 0)
             parts.Add(Block("verify",
@@ -125,22 +166,21 @@ public static class ReviewPrompt
         return (end < 0 ? chunk : chunk[..end]).TrimEnd('\r');
     }
 
-    /// <summary>Attempt, outcome, summary and findings of each review, as indented JSON.</summary>
+    /// <summary>
+    /// Attempt, outcome, summary and findings of each review, as indented JSON. A finding's criterion is shown only when
+    /// it has one, so that a run without a specification reads as before.
+    /// </summary>
     private static string PreviousJson(IReadOnlyList<Review> previous) => JsonSerializer.Serialize(
         previous.Select(r => new
         {
             attempt = r.Attempt,
             outcome = r.Approved ? "approved" : "rejected",
             summary = r.Summary,
-            findings = r.Findings.Select(f => new
-            {
-                severity = RulePrompt.Lower(f.Severity),
-                rule = f.Rule,
-                file = f.File,
-                line = f.Line,
-                problem = f.Problem,
-                fix = f.Fix,
-            }),
+            findings = r.Findings.Select(f => new PreviousFinding(RulePrompt.Lower(f.Severity), f.Rule, f.File, f.Line,
+                f.Problem, f.Fix, f.Criterion)),
         }),
         Indented);
+
+    private sealed record PreviousFinding(string Severity, string? Rule, string? File, int? Line, string Problem,
+        string? Fix, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Criterion);
 }

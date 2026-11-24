@@ -16,7 +16,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 
     private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
 
-    private sealed record StoredFinding(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix);
+    private sealed record StoredFinding(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
+        string? Criterion = null);
 
     private sealed record StoredCriterion(string Id, string Text, string? Source, string Check, string? How);
 
@@ -231,7 +232,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             cmd.Parameters.AddWithValue("$rules", JsonSerializer.Serialize(review.Rules));
             cmd.Parameters.AddWithValue("$findings", JsonSerializer.Serialize(
                 review.Findings.Select(f => new StoredFinding(f.Severity.ToString().ToLowerInvariant(),
-                    f.Rule, f.File, f.Line, f.Problem, f.Fix)), FindingJson));
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion)), FindingJson));
             cmd.Parameters.AddWithValue("$now", Now());
             try { await cmd.ExecuteNonQueryAsync(); }
             catch (SqliteException e) when (e.SqliteErrorCode == 19)
@@ -254,7 +255,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         {
             var findings = JsonSerializer.Deserialize<StoredFinding[]>(r.GetString(5), FindingJson)!
                 .Select(f => new ReviewFinding(Enum.Parse<RuleSeverity>(f.Severity, ignoreCase: true),
-                    f.Rule, f.File, f.Line, f.Problem, f.Fix))
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion))
                 .ToList();
             list.Add(new Review(r.GetInt32(0), r.GetInt64(1), r.GetInt64(2) != 0, r.GetString(3),
                 JsonSerializer.Deserialize<string[]>(r.GetString(4))!, findings, ParseTime(r.GetString(6))));

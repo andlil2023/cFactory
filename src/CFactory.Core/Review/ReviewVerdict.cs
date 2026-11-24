@@ -52,7 +52,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
             severity = known.Severity;
             rule = known.Id;
         }
-        return new ReviewFinding(severity, rule, Text(item, "file"), Line(item), problem, Text(item, "fix"));
+        return new ReviewFinding(severity, rule, Text(item, "file"), Line(item), problem, Text(item, "fix"), Text(item, "criterion"));
     }
 
     /// <summary>The member when it is a JSON string; null when it is missing or of another type.</summary>

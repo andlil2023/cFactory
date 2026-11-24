@@ -23,7 +23,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var diff = await workspaces.DiffAsync(workspace, ct);
         var rules = context.Rules.ForReview(repo, changed);
         var previous = await store.ListReviewsAsync(run.Id);
-        var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff, previous);
+        var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff, previous, context.Specification);
 
         var review = await ReviewAsync(services, prompt, rules, ct);
         var verdict = ReviewVerdict.Parse(review.FinalText, rules);

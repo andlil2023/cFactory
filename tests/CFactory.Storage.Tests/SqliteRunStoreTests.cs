@@ -431,4 +431,44 @@ public sealed class SqliteRunStoreTests : IDisposable
         Assert.Equal("keep", loaded!.Title);
         Assert.Equal("kept", loaded.Snapshot.Text);
     }
+
+    [Fact]
+    public async Task A_finding_keeps_its_criterion()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await store.AddReviewAsync(run.Id, new Review(1, 10, false, "s", [],
+        [
+            new ReviewFinding(RuleSeverity.Must, null, "x.cs", 3, "p", "f", "AC2"),
+            new ReviewFinding(RuleSeverity.Should, null, null, null, "q", null),
+        ]));
+
+        var findings = (await store.ListReviewsAsync(run.Id)).Single().Findings;
+
+        Assert.Equal("AC2", findings[0].Criterion);
+        Assert.Null(findings[1].Criterion);
+    }
+
+    [Fact]
+    public async Task A_review_stored_before_this_increment_reads_with_no_criterion()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await store.AddReviewAsync(run.Id, new Review(1, 10, false, "s", [], []));
+        SqliteConnection.ClearAllPools();
+        await using (var conn = new SqliteConnection($"Data Source={DbPath}"))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE reviews SET findings = $f";
+            cmd.Parameters.AddWithValue("$f",
+                "[{\"severity\":\"must\",\"rule\":\"a\",\"file\":\"x.cs\",\"line\":3,\"problem\":\"p\",\"fix\":\"f\"}]");
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var finding = Assert.Single((await store.ListReviewsAsync(run.Id)).Single().Findings);
+
+        Assert.Equal("p", finding.Problem);
+        Assert.Null(finding.Criterion);
+    }
 }

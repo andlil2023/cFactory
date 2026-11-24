@@ -50,7 +50,8 @@ public static class ReviewFeedback
     private static string Block(ReviewFinding finding)
     {
         var location = (finding.File ?? "no file") + (finding.Line is { } line ? $":{line}" : "");
-        var block = $"[{finding.Rule ?? "no rule"}] {location}\nProblem: {Cut(finding.Problem)}";
+        var criterion = finding.Criterion is { } id ? $"\nCriterion: {Cut(id)}" : "";
+        var block = $"[{finding.Rule ?? "no rule"}] {location}{criterion}\nProblem: {Cut(finding.Problem)}";
         return string.IsNullOrWhiteSpace(finding.Fix) ? block : block + $"\nFix: {Cut(finding.Fix)}";
     }
 

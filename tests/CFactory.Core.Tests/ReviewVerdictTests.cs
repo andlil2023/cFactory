@@ -139,4 +139,17 @@ public class ReviewVerdictTests
     {
         Assert.Null(ReviewVerdict.Parse(text, Given));
     }
+
+    [Fact]
+    public void A_finding_may_name_a_criterion()
+    {
+        static ReviewFinding One(string member) => Assert.Single(Parse(
+            "{\"summary\":\"s\",\"findings\":[{\"severity\":\"should\"," + member + "\"problem\":\"p\"}]}").Findings);
+
+        Assert.Equal("AC2", One("\"criterion\":\"AC2\",").Criterion);
+        Assert.Equal("AC99", One("\"criterion\":\"AC99\",").Criterion);
+        Assert.Null(One("").Criterion);
+        Assert.Null(One("\"criterion\":null,").Criterion);
+        Assert.Null(One("\"criterion\":2,").Criterion);
+    }
 }
