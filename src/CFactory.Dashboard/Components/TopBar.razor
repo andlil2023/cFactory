@@ -1,0 +1,29 @@
+@implements IDisposable
+@inject FactoryStateStore Store
+
+<header class="topbar">
+    <a class="brand" href="/">cFactory</a>
+    @if (Store.MachineName is { } name)
+    {
+        <span class="machine">@name</span>
+    }
+    <ConnectionBadge Connected="Store.FactoryConnected" />
+</header>
+
+@code {
+    private bool _disposed;
+
+    protected override void OnInitialized() => Store.Changed += Refresh;
+
+    private void Refresh() => _ = InvokeAsync(() =>
+    {
+        if (_disposed) return;
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Store.Changed -= Refresh;
+    }
+}

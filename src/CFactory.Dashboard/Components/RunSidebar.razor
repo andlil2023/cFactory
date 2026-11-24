@@ -1,0 +1,79 @@
+@implements IDisposable
+@inject FactoryStateStore Store
+
+<nav class="sidebar" aria-label="Runs">
+    @RenderGroup("queue", "Queue", Store.Queue, "Queue is empty")
+    @RenderGroup("active", "Active runs", Store.Active, "No active runs")
+    @RenderGroup("finished", "Finished", Store.Finished, "Nothing finished yet")
+</nav>
+
+@code {
+    private readonly HashSet<string> _collapsed = [];
+    private Timer? _ticker;
+    private DateTimeOffset _now = DateTimeOffset.UtcNow;
+    private bool _disposed;
+
+    protected override void OnInitialized() => Store.Changed += Refresh;
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // Running durations tick once per second, only while a run is active (this does not run while prerendering).
+        if (firstRender)
+            _ticker = new Timer(_ => { if (Store.Active.Count > 0) Refresh(); }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    private void Refresh() => _ = InvokeAsync(() =>
+    {
+        if (_disposed) return;
+        _now = DateTimeOffset.UtcNow;
+        StateHasChanged();
+    });
+
+    private void Toggle(string group)
+    {
+        if (!_collapsed.Remove(group))
+            _collapsed.Add(group);
+    }
+
+    private RenderFragment RenderGroup(string key, string name, IReadOnlyList<RunDto> runs, string emptyNote) => __builder =>
+    {
+        var expanded = !_collapsed.Contains(key);
+        <section class="group" data-group="@key">
+            <button type="button" class="group-header" aria-expanded="@(expanded ? "true" : "false")" @onclick="() => Toggle(key)">
+                <span class="chevron" aria-hidden="true">@(expanded ? "▾" : "▸")</span>
+                <span class="group-name">@name</span>
+                <span class="count">@runs.Count</span>
+            </button>
+            @if (expanded)
+            {
+                if (runs.Count == 0)
+                {
+                    <p class="group-empty">@emptyNote</p>
+                }
+                else
+                {
+                    <ul class="group-items">
+                        @foreach (var run in runs)
+                        {
+                            <li>
+                                <NavLink class="run-item" href="@($"/runs/{run.Id}")" title="@run.Title" Match="NavLinkMatch.All">
+                                    <span class="dot @RunFormat.StateClass(run.State)"></span>
+                                    <span class="run-id">#@run.Id</span>
+                                    <span class="run-title">@run.Title</span>
+                                    <span class="run-time">@RunFormat.Duration(run, _now)</span>
+                                </NavLink>
+                            </li>
+                        }
+                    </ul>
+                }
+            }
+        </section>
+    };
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Store.Changed -= Refresh;
+        _ticker?.Dispose();
+    }
+}
