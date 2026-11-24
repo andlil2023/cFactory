@@ -5,6 +5,7 @@
 .DESCRIPTION
   Gets the work item JSON (az boards work-item show), writes a snapshot file in the temp folder
   (UTF-8 without BOM, field contents exactly as returned), then runs: cfactory submit --pbi <id> --snapshot-file <path>
+  With -Repo, the call also gets: --repo <name>
   cfactory's output and exit code are passed through unchanged.
 
 .PARAMETER Id
@@ -13,6 +14,10 @@
 .PARAMETER WorkItemJsonFile
   Read the work item JSON from this file instead of calling az (used by tests).
 
+.PARAMETER Repo
+  The name of a configured repository. The run then implements the PBI in a worktree of that repository.
+  Without it the run only summarises the PBI.
+
 .PARAMETER CFactoryPath
   The cfactory executable. Default: cfactory on PATH.
 #>
@@ -20,6 +25,7 @@
 param(
     [Parameter(Mandatory = $true)][int]$Id,
     [string]$WorkItemJsonFile,
+    [string]$Repo,
     [string]$CFactoryPath = 'cfactory'
 )
 
@@ -104,7 +110,9 @@ $snapshotPath = Join-Path ([System.IO.Path]::GetTempPath()) "cfactory-pbi-$Id.md
 
 $exitCode = 0
 try {
-    & $CFactoryPath submit --pbi $Id --snapshot-file $snapshotPath
+    $submitArguments = @('submit', '--pbi', $Id, '--snapshot-file', $snapshotPath)
+    if ($Repo) { $submitArguments += @('--repo', $Repo) }
+    & $CFactoryPath @submitArguments
     $exitCode = $LASTEXITCODE
 } catch [System.Management.Automation.CommandNotFoundException] {
     [Console]::Error.WriteLine("cfactory was not found. Run install.ps1 and open a new terminal.")

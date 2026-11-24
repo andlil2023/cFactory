@@ -4,14 +4,16 @@ cFactory is a local "software factory". You hand it a PBI, and it runs Claude Co
 A dashboard at http://localhost:8080 shows the queue, the active run, finished runs and live agent output.
 Everything runs on your machine, with your own Claude Code login. No API keys are used or stored.
 
-**Slice 1 limits.** This first slice is the infrastructure only. A submitted PBI is queued, snapshotted (frozen and hashed)
-and *summarised* by an agent. There is no implementation, review, evidence report or pull request yet.
+**Limits.** A submitted PBI is queued, snapshotted (frozen and hashed) and *summarised* by an agent.
+If you also name a repository, an agent implements the PBI in a git worktree and the factory commits the result
+(see "Running against a repository"). The result is not built or tested, and there is no review, evidence report or pull request yet.
 For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-design.md`.
 
 ## Prerequisites
 
 - Windows 11, a normal user account (the installer needs no admin rights).
 - .NET SDK 10.
+- Git (`git` on PATH). Needed to run against a repository.
 - Podman, with a running podman machine (`podman machine start`). Needed for the dashboard.
 - Claude Code (`claude` on PATH), logged in.
 - Azure CLI with the `azure-devops` extension (`az extension add --name azure-devops`). Only the `/factory-submit` skill needs it.
@@ -48,16 +50,19 @@ The first build pulls `mcr.microsoft.com/dotnet/aspnet:10.0`; the podman machine
 cfactory start                 # run the factory (keep this terminal open); starts the dashboard container
 cfactory start --no-dashboard  # factory only, no container
 cfactory submit --text "say hello"
+cfactory submit --text "<prompt>" --repo <name>   # implement in a repository, see below
+cfactory submit --pbi <id> --snapshot-file <file> --repo <name>
 cfactory status                # queued, active and recent runs
 cfactory stop <run-id>         # stop a queued or running run
+cfactory clean <run-id>        # remove the worktree of a finished repository run
 cfactory shutdown              # stop agents and exit the factory
 ```
 
-To submit a PBI, in a Claude Code session type `/factory-submit 12345`. The skill runs its script `submit-pbi.ps1`
+To submit a PBI, in a Claude Code session type `/factory-submit 12345`. To run it against a configured repository, add its name: `/factory-submit 12345 cfactory`. The skill runs its script `submit-pbi.ps1`
 (installed next to the skill), which fetches the PBI with `az` (read only), writes a snapshot of its title, type, description and
 acceptance criteria exactly as returned, and runs `cfactory submit --pbi 12345 --snapshot-file <file>`.
 The PBI text never passes through the model or a hand-built command line.
-You can also run the script yourself, from PowerShell: `powershell.exe -File $HOME\.claude\skills\factory-submit\submit-pbi.ps1 -Id 12345`.
+You can also run the script yourself, from PowerShell: `powershell.exe -File $HOME\.claude\skills\factory-submit\submit-pbi.ps1 -Id 12345` (add `-Repo <name>` for a repository run).
 `--title` is optional with `--pbi`: without it the run title is taken from the snapshot's first line (`# PBI <id>: <title>`), else `PBI <id>`.
 Open http://localhost:8080 to follow the run: Queue, then Active, then Finished.
 By default one run is active at a time; the rest wait in the queue.
@@ -83,10 +88,71 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `dashboardPort` | `8080` | Dashboard port on 127.0.0.1 |
 | `maxActiveRuns` | `1` | Runs at the same time |
 | `claudePath` | `"claude"` | The `claude` executable |
-| `models` | `{ "summarise": "haiku" }` | Model per role |
+| `models` | `{ "summarise": "haiku", "implement": "sonnet" }` | Model per role |
+| `repos` | `{}` | Repositories a run can target, below |
+| `maxAttempts` | `3` | Attempts per agent step, at least 1 |
+| `worktreeRoot` | `null` | Where worktrees are created, below |
 
 Both ports listen on loopback only. Restart the factory after changing the file.
 The dashboard container is created with the port it was first started with: after changing `dashboardPort`, run `podman rm -f cfactory-dashboard` so the next `cfactory start` recreates it.
+
+## Running against a repository
+
+Add the repositories the factory may work on to `config.json`, each with the path of your local clone and the branch new work is cut from:
+
+```json
+{
+  "repos": {
+    "cfactory": { "path": "C:\Users\me\source\repos\cFactory", "baseBranch": "main" }
+  },
+  "maxAttempts": 3,
+  "worktreeRoot": null,
+  "models": { "summarise": "haiku", "implement": "sonnet" }
+}
+```
+
+- `repos`: name, local clone path and base branch. Empty by default.
+- `maxAttempts`: how many times the implement step may run (default 3, at least 1). Today the only reason for another attempt is that the agent changed no file.
+- `worktreeRoot`: where worktrees are created. `null` means `%LOCALAPPDATA%\cFactory\worktrees`. A short path such as `C:\cf` helps against Windows path limits.
+  Do not put it in a OneDrive-style synced folder: the run fails with `workspace tampered`.
+- Restart the factory after changing the file. `cfactory start` warns about a repository whose path does not exist.
+
+Submit against a repository with `--repo`:
+
+```
+cfactory submit --text "Add a line 'hello' to README.md" --repo cfactory
+cfactory submit --pbi 12345 --snapshot-file <file> --repo cfactory
+```
+
+Or `/factory-submit 12345 cfactory` in Claude Code. An unknown name is refused and the configured names are listed.
+Without `--repo` a run only summarises, as before. `cfactory status` shows `[<repo>]` after the run id.
+
+A repository run has three steps: `prepare-workspace`, `implement` and `commit`.
+
+- The worktree is `<worktreeRoot>\run-<id>` and the branch is `cfactory/run-<id>`.
+- The branch is cut from `baseBranch` as it is in your local clone. The factory does not fetch, push or open a pull request.
+  Your own checkout is not touched.
+- The implement agent only has the tools Read, Grep, Glob, Edit and Write. It cannot run commands. It uses `sonnet` by default.
+- The factory makes one commit on the branch, with your git identity. The run page on the dashboard shows the repository, attempts and changed files.
+- The result is **not built or tested** in this increment. Review it yourself.
+- Commit hooks do not run on the factory's commit, and no hook of the repository ever runs on the factory's git commands.
+- A run fails with `workspace tampered: ...` if the worktree's `.git` file was changed, a nested git repository appeared, or the worktree contains a directory link (junction or symlink).
+  So a repository that legitimately contains directory symlinks cannot be committed by the factory.
+- A `claude` error or a usage limit fails the run. It is not retried.
+
+When you are done with a run, remove its worktree. The branch is kept:
+
+```
+cfactory clean <run-id>     # Removed worktree of run #<id>. Branch cfactory/run-<id> was kept.
+git -C <repo> branch -D cfactory/run-<id>     # when you no longer need the branch
+```
+
+Known limits:
+
+- The agent's own tools refuse to write or edit outside the worktree, and refuse to read outside it (checked with claude 2.1.331, see `docs/claude-cli-notes.md`).
+  That check did not cover symlinks or junctions, Windows 8.3 short names or UNC paths.
+- The repository's own `CLAUDE.md` is not given to the agent.
+- A git-lfs filter set up globally for your user still runs, and reads the `.lfsconfig` in the repository.
 
 ## Upgrade
 
@@ -123,6 +189,15 @@ Run this after installing to confirm everything works:
 7. Press Ctrl+C in the factory terminal during a run : that run ends as `Stopped`; queued runs stay queued and proceed after `cfactory start`.
 8. Start a run, then kill the process hard (`taskkill /F /IM cfactory.exe`) and run `cfactory start` again : that run is `Failed: factory restarted`; queued runs proceed.
 9. `cfactory shutdown` : the factory exits; the dashboard shows `Factory not connected`.
+
+## Manual end-to-end check for a repository run
+
+1. Add this repository to `repos` in `config.json` (name `cfactory`, your clone path, base branch `main`), then restart the factory with `cfactory start`.
+2. `cfactory submit --text "Add a line 'hello' to README.md" --repo cfactory` : prints `Queued run #<id>`.
+3. Open http://localhost:8080 and watch the tool calls and the commit.
+4. `git -C <repo> log cfactory/run-<id> -1` : one commit with `README.md` changed.
+5. `cfactory clean <id>` : prints `Removed worktree of run #<id>. Branch cfactory/run-<id> was kept.`
+6. `git -C <repo> branch -D cfactory/run-<id>`
 
 ## Development
 

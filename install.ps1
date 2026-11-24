@@ -3,7 +3,7 @@
   Installs or upgrades cFactory for the current user. Needs no admin rights.
 
 .DESCRIPTION
-  Checks prerequisites, publishes cfactory.exe to <state dir>\bin, adds that folder to the user PATH,
+  Checks prerequisites (.NET SDK, git, podman, claude, az), publishes cfactory.exe to <state dir>\bin, adds that folder to the user PATH,
   builds the dashboard image, installs the factory-submit skill, and writes a default config.json
   if none exists. Existing factory.db and config.json are never touched.
   The state dir is %LOCALAPPDATA%\cFactory, or the folder named by the CFACTORY_HOME environment variable.
@@ -72,6 +72,21 @@ function Test-Dotnet {
         # fall through to the missing report
     }
     Write-Missing 'dotnet' '.NET SDK 10 not found' 'Install the .NET 10 SDK from https://dotnet.microsoft.com/download'
+}
+
+function Test-Git {
+    $found = $false
+    try {
+        & git --version | Out-Null
+        $found = ($LASTEXITCODE -eq 0)
+    } catch {
+        $found = $false
+    }
+    if ($found) {
+        Write-Check 'ok' 'git' 'git found'
+    } else {
+        Write-Missing 'git' 'git not found on PATH' 'Install Git for Windows (https://git-scm.com)'
+    }
 }
 
 function Test-Podman {
@@ -156,12 +171,13 @@ function Test-AzureCli {
 
 function Invoke-PrereqChecks {
     if ($SkipPrereqChecks) {
-        foreach ($name in 'dotnet', 'podman', 'claude', 'az') {
+        foreach ($name in 'dotnet', 'git', 'podman', 'claude', 'az') {
             Write-Check 'skipped' $name 'prerequisite check skipped (-SkipPrereqChecks)'
         }
         return
     }
     Test-Dotnet
+    Test-Git
     if ($SkipImage) {
         Write-Check 'skipped' 'podman' 'not needed with -SkipImage'
     } else {

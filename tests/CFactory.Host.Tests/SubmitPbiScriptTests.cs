@@ -28,7 +28,7 @@ public class SubmitPbiScriptTests : IDisposable
         _standIn = Path.Combine(_directory, "fake-cfactory.cmd");
         File.WriteAllText(_standIn,
             "@echo off\r\n" +
-            ">\"%T_RECORD%\" echo %1 %2 %3 %4 %~5\r\n" +
+            ">\"%T_RECORD%\" echo %1 %2 %3 %4 %~5 %6 %7 %8 %9\r\n" +
             "copy /y \"%~5\" \"%T_COPY%\" >NUL\r\n" +
             "echo Queued run #1: stand-in\r\n" +
             "if defined T_EXIT exit /b %T_EXIT%\r\n");
@@ -55,7 +55,7 @@ public class SubmitPbiScriptTests : IDisposable
         return path;
     }
 
-    private async Task<(int ExitCode, string Output)> RunAsync(string shell, string jsonFile, string? exitCode = null)
+    private async Task<(int ExitCode, string Output)> RunAsync(string shell, string jsonFile, string? exitCode = null, string? repo = null)
     {
         var startInfo = new ProcessStartInfo(shell)
         {
@@ -71,6 +71,11 @@ public class SubmitPbiScriptTests : IDisposable
                      "-Id", "1234", "-WorkItemJsonFile", jsonFile, "-CFactoryPath", _standIn,
                  })
             startInfo.ArgumentList.Add(argument);
+        if (repo is not null)
+        {
+            startInfo.ArgumentList.Add("-Repo");
+            startInfo.ArgumentList.Add(repo);
+        }
         startInfo.Environment["TEMP"] = _temp;
         startInfo.Environment["TMP"] = _temp;
         startInfo.Environment["T_RECORD"] = _recordFile;
@@ -149,6 +154,43 @@ public class SubmitPbiScriptTests : IDisposable
 
             Assert.True(exitCode == 7, $"{shell}: exit code {exitCode}");
             Assert.False(File.Exists(Path.Combine(_temp, "cfactory-pbi-1234.md")), $"{shell}: the snapshot temp file was left behind");
+        }
+    }
+
+    [PowerShellFact]
+    public async Task The_repository_is_passed_to_cfactory()
+    {
+        var json = WriteWorkItem(new()
+        {
+            ["System.Title"] = Title,
+            ["System.WorkItemType"] = "Product Backlog Item",
+        });
+
+        foreach (var shell in InstallScript.FindPowerShells())
+        {
+            var (exitCode, output) = await RunAsync(shell, json, repo: "cfactory");
+
+            Assert.True(exitCode == 0, $"{shell}: {output}");
+            var snapshotPath = Path.Combine(_temp, "cfactory-pbi-1234.md");
+            Assert.Equal($"submit --pbi 1234 --snapshot-file {snapshotPath} --repo cfactory", (await File.ReadAllTextAsync(_recordFile)).TrimEnd());
+        }
+    }
+
+    [PowerShellFact]
+    public async Task Without_a_repository_the_command_line_is_unchanged()
+    {
+        var json = WriteWorkItem(new()
+        {
+            ["System.Title"] = Title,
+            ["System.WorkItemType"] = "Product Backlog Item",
+        });
+
+        foreach (var shell in InstallScript.FindPowerShells())
+        {
+            var (exitCode, output) = await RunAsync(shell, json);
+
+            Assert.True(exitCode == 0, $"{shell}: {output}");
+            Assert.DoesNotContain("--repo", await File.ReadAllTextAsync(_recordFile));
         }
     }
 }

@@ -186,7 +186,7 @@ public class InstallScriptTests : IDisposable
         var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, null, "-CheckOnly", "-SkipPrereqChecks", "-NoPathUpdate");
 
         Assert.Equal(0, exitCode);
-        foreach (var name in new[] { "dotnet", "podman", "claude", "az" })
+        foreach (var name in new[] { "dotnet", "git", "podman", "claude", "az" })
             Assert.Contains(output.Split('\n'), line => line.StartsWith('[') && line.Contains(name + ":"));
         Assert.False(Directory.Exists(_state), "CheckOnly must not create the state directory.");
         Assert.False(Directory.Exists(_skills), "CheckOnly must not create the skills directory.");
