@@ -6,65 +6,65 @@
 
 <PageTitle>@(_run is null ? $"Run #{Id}" : $"#{_run.Id} {_run.Title}") - cFactory</PageTitle>
 
-<p class="crumb"><a href="/">&larr; All runs</a></p>
-
-@if (_run is null)
-{
-    <h1>Run #@Id</h1>
-    <p class="empty">Run not found.</p>
-}
-else
-{
-    <header class="run-header">
-        <h1>#@_run.Id @_run.Title</h1>
-        <StateBadge State="@_run.State" />
-    </header>
-    @if (!string.IsNullOrEmpty(_run.FailureReason))
+<div class="run-view">
+    @if (_run is null)
     {
-        <p class="failure"><strong>Failure reason:</strong> @_run.FailureReason</p>
-    }
-    <dl class="meta">
-        <div><dt>Source</dt><dd>@RunFormat.Source(_run.Source)</dd></div>
-        <div><dt>Snapshot</dt><dd><code>@Hash(_run.SnapshotSha256)</code></dd></div>
-        <div><dt>Model</dt><dd>@RunFormat.Model(_run)</dd></div>
-        <div><dt>Tokens</dt><dd>@RunFormat.Tokens(_run)</dd></div>
-        <div><dt>Time</dt><dd>@(RunFormat.Duration(_run, _now) is { Length: > 0 } d ? d : RunFormat.None)</dd></div>
-    </dl>
-
-    @if (_detail is null)
-    {
-        <p class="note">Detail unavailable while the factory is not connected.</p>
+        <h1>Run #@Id</h1>
+        <p class="empty">Run not found.</p>
     }
     else
     {
-        <details class="snapshot">
-            <summary>PBI snapshot</summary>
-            <pre>@_detail.SnapshotText</pre>
-        </details>
+        <header class="run-header">
+            <h1>#@_run.Id @_run.Title</h1>
+            <StateBadge State="@_run.State" />
+        </header>
+        @if (!string.IsNullOrEmpty(_run.FailureReason))
+        {
+            <p class="failure"><strong>Failure reason:</strong> @_run.FailureReason</p>
+        }
+        <dl class="meta">
+            <div><dt>Source</dt><dd>@RunFormat.Source(_run.Source)</dd></div>
+            <div><dt>Snapshot</dt><dd><code>@Hash(_run.SnapshotSha256)</code></dd></div>
+            <div><dt>Model</dt><dd>@RunFormat.Model(_run)</dd></div>
+            <div><dt>Tokens</dt><dd>@RunFormat.Tokens(_run)</dd></div>
+            <div><dt>Time</dt><dd>@(RunFormat.Duration(_run, _now) is { Length: > 0 } d ? d : RunFormat.None)</dd></div>
+        </dl>
 
-        <section>
-            <h2>Agent output</h2>
-            @if (_hidden > 0)
-            {
-                <p class="output-hidden">@_hidden earlier lines hidden</p>
-            }
-            <div class="output-log" @ref="_log" tabindex="0" role="log" aria-label="Agent output">
-                @foreach (var line in _output)
+        @if (_detail is null)
+        {
+            <p class="note">Detail unavailable while the factory is not connected.</p>
+        }
+        else
+        {
+            <details class="snapshot">
+                <summary>PBI snapshot</summary>
+                <pre>@_detail.SnapshotText</pre>
+            </details>
+
+            <section class="output-section">
+                <h2>Agent output</h2>
+                @if (_hidden > 0)
                 {
-                    <div class="line line-@KindClass(line.Kind)" @key="(line.ExecutionId, line.Seq)">
-                        <span class="time">@line.At.ToLocalTime().ToString("HH:mm:ss")</span>
-                        <span class="kind">@line.Kind</span>
-                        <span class="text">@line.Text</span>
-                    </div>
+                    <p class="output-hidden">@_hidden earlier lines hidden</p>
                 }
-                @if (_output.Count == 0)
-                {
-                    <div class="line line-empty">No output yet</div>
-                }
-            </div>
-        </section>
+                <div class="output-log" @ref="_log" tabindex="0" role="log" aria-label="Agent output">
+                    @foreach (var line in _output)
+                    {
+                        <div class="line line-@KindClass(line.Kind)" @key="(line.ExecutionId, line.Seq)">
+                            <span class="time">@line.At.ToLocalTime().ToString("HH:mm:ss")</span>
+                            <span class="kind">@line.Kind</span>
+                            <span class="text">@line.Text</span>
+                        </div>
+                    }
+                    @if (_output.Count == 0)
+                    {
+                        <div class="line line-empty">No output yet</div>
+                    }
+                </div>
+            </section>
+        }
     }
-}
+</div>
 
 @code {
     [Parameter] public long Id { get; set; }

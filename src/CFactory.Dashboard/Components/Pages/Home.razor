@@ -4,60 +4,42 @@
 
 <PageTitle>cFactory</PageTitle>
 
-<header class="topbar">
-    <h1>cFactory@(Store.MachineName is { } name ? $" — {name}" : "")</h1>
-    <ConnectionBadge Connected="Store.FactoryConnected" />
-</header>
+<div class="overview">
+    <h1>Overview</h1>
 
-<section data-section="active">
-    <h2>Active runs</h2>
-    @if (Store.Active.Count == 0)
-    {
-        <p class="empty">No active runs</p>
-    }
-    else
-    {
-        <RunTable Runs="Store.Active" Now="_now" />
-    }
-</section>
+    <div class="tiles">
+        <div class="tile" data-tile="queued">
+            <span class="tile-value">@Store.Queue.Count</span>
+            <span class="tile-label">Queued</span>
+        </div>
+        <div class="tile" data-tile="active">
+            <span class="tile-value">@Store.Active.Count</span>
+            <span class="tile-label">Active</span>
+        </div>
+        <div class="tile" data-tile="finished">
+            <span class="tile-value">@Store.Finished.Count</span>
+            <span class="tile-label">Finished</span>
+        </div>
+    </div>
 
-<section data-section="queue">
-    <h2>Queue</h2>
-    @if (Store.Queue.Count == 0)
-    {
-        <p class="empty">Queue is empty</p>
-    }
-    else
-    {
-        <RunTable Runs="Store.Queue" Now="_now" />
-    }
-</section>
-
-<section data-section="finished">
-    <h2>Finished</h2>
-    @if (Store.Finished.Count == 0)
-    {
-        <p class="empty">Nothing finished yet</p>
-    }
-    else
-    {
-        <RunTable Runs="Store.Finished" Now="_now" ShowTokens="true" />
-    }
-</section>
+    <section data-section="recent">
+        <h2>Recently finished</h2>
+        @if (Store.Finished.Count == 0)
+        {
+            <p class="empty">Nothing finished yet</p>
+        }
+        else
+        {
+            <RunTable Runs="Store.Finished.Take(20).ToList()" Now="_now" ShowTokens="true" />
+        }
+    </section>
+</div>
 
 @code {
-    private Timer? _ticker;
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
     private bool _disposed;
 
     protected override void OnInitialized() => Store.Changed += Refresh;
-
-    protected override void OnAfterRender(bool firstRender)
-    {
-        // Running durations tick once per second (this does not run while prerendering).
-        if (firstRender)
-            _ticker = new Timer(_ => Refresh(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
-    }
 
     private void Refresh() => _ = InvokeAsync(() =>
     {
@@ -70,6 +52,5 @@
     {
         _disposed = true;
         Store.Changed -= Refresh;
-        _ticker?.Dispose();
     }
 }

@@ -120,13 +120,26 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
-    public void Detail_unknown_run_shows_not_found()
+    public void Detail_for_an_unknown_run_says_not_found()
     {
         _store.SetConnected("c1", new FactoryStateDto("BOX", []));
 
-        var cut = RenderDetail(99);
+        var cut = RenderDetail(999);
 
         Assert.Contains("Run not found.", cut.Markup);
+    }
+
+    [Fact]
+    public void Detail_has_no_back_link()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run);
+
+        var cut = RenderDetail(7);
+
+        Assert.Empty(cut.FindAll(".crumb"));
+        Assert.DoesNotContain("All runs", cut.Markup);
     }
 
     [Fact]
