@@ -2,7 +2,7 @@ namespace CFactory.Core;
 
 public sealed record RulesLocation(string Path, bool Explicit);
 
-/// <summary>File is the full path of the rule file.</summary>
+/// <summary>File is the full path of the rule file, or of a folder that cannot be read.</summary>
 public sealed record RuleProblem(string File, string Reason);
 
 public sealed record RuleSet(IReadOnlyList<Rule> Rules, IReadOnlyList<RuleProblem> Problems)
@@ -16,7 +16,9 @@ public sealed record RuleSet(IReadOnlyList<Rule> Rules, IReadOnlyList<RuleProble
 
         var rules = new List<Rule>();
         var problems = new List<RuleProblem>();
-        foreach (var file in RuleFiles(location.Path))
+        var files = new List<string>();
+        CollectRuleFiles(location.Path, files, problems);
+        foreach (var file in files)
         {
             var id = Path.ChangeExtension(Path.GetRelativePath(location.Path, file), null).Replace('\\', '/');
             try
@@ -43,14 +45,31 @@ public sealed record RuleSet(IReadOnlyList<Rule> Rules, IReadOnlyList<RuleProble
     public IReadOnlyList<Rule> ForReview(string repo, IReadOnlyList<string> changedFiles) =>
         Rules.Where(r => r.AppliesTo(repo) && r.MatchesAny(changedFiles)).OrderBy(r => r.Id, StringComparer.Ordinal).ToList();
 
-    private static IEnumerable<string> RuleFiles(string folder)
+    /// <summary>
+    /// The rule files of the folder, then of each subfolder. A folder that cannot be read is a problem and the others
+    /// still load. Dot folders and linked folders (junctions, symbolic links) are not entered: a link cycle never ends.
+    /// </summary>
+    private static void CollectRuleFiles(string folder, List<string> files, List<RuleProblem> problems)
     {
-        foreach (var file in Directory.EnumerateFiles(folder, "*.md"))
-            if (!string.Equals(Path.GetFileName(file), "README.md", StringComparison.OrdinalIgnoreCase))
-                yield return file;
-        foreach (var sub in Directory.EnumerateDirectories(folder))
-            if (!Path.GetFileName(sub).StartsWith('.'))
-                foreach (var file in RuleFiles(sub))
-                    yield return file;
+        List<string> found;
+        List<string> subfolders;
+        try
+        {
+            var directory = new DirectoryInfo(folder);
+            found = [.. directory.EnumerateFiles("*.md")
+                .Where(f => !string.Equals(f.Name, "README.md", StringComparison.OrdinalIgnoreCase))
+                .Select(f => Path.Combine(folder, f.Name))];
+            subfolders = [.. directory.EnumerateDirectories()
+                .Where(d => !d.Name.StartsWith('.') && !d.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                .Select(d => Path.Combine(folder, d.Name))];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            problems.Add(new RuleProblem(folder, $"cannot be read: {e.Message}"));
+            return;
+        }
+
+        files.AddRange(found);
+        foreach (var sub in subfolders) CollectRuleFiles(sub, files, problems);
     }
 }

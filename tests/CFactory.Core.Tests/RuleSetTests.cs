@@ -1,4 +1,67 @@
+using System.Diagnostics;
+
 namespace CFactory.Core.Tests;
+
+/// <summary>Creates a directory junction (a symbolic link when allowed, else <c>mklink /J</c>).</summary>
+internal static class Junctions
+{
+    public static bool TryCreate(string link, string target)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(link, target);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Symbolic links need a privilege; a junction does not.
+        }
+        try
+        {
+            using var mklink = Process.Start(new ProcessStartInfo("cmd.exe", ["/c", "mklink", "/J", link, target])
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            })!;
+            mklink.StandardOutput.ReadToEnd();
+            mklink.StandardError.ReadToEnd();
+            mklink.WaitForExit();
+            return mklink.ExitCode == 0 && Directory.Exists(link);
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Null when a directory link can be created here, else why not.</summary>
+    public static string? Unavailable()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "cfactory-junction-probe-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "target"));
+            return TryCreate(Path.Combine(root, "link"), Path.Combine(root, "target"))
+                ? null
+                : "Neither a symbolic link nor a junction can be created in this environment.";
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch (IOException) { }
+        }
+    }
+}
+
+/// <summary>A fact that is reported as skipped, with a reason, when no directory link can be created.</summary>
+public sealed class JunctionFactAttribute : FactAttribute
+{
+    public JunctionFactAttribute()
+    {
+        if (Junctions.Unavailable() is { } reason) Skip = reason;
+    }
+}
 
 public sealed class RuleSetTests : IDisposable
 {
@@ -65,6 +128,43 @@ public sealed class RuleSetTests : IDisposable
 
         Assert.Equal(["good"], set.Rules.Select(r => r.Id));
         Assert.Equal([new RuleProblem(bad, "no front matter")], set.Problems);
+    }
+
+    [Fact]
+    public void A_file_that_cannot_be_read_is_a_problem_and_the_others_still_load()
+    {
+        Write("good.md", Rule("coding"));
+        var locked = Write("locked.md", Rule("coding"));
+        using var hold = new FileStream(locked, FileMode.Open, FileAccess.Read, FileShare.None);
+
+        var set = RuleSet.Load(new RulesLocation(_dir, false));
+
+        Assert.Equal(["good"], set.Rules.Select(r => r.Id));
+        var problem = Assert.Single(set.Problems);
+        Assert.Equal(locked, problem.File);
+        Assert.StartsWith("cannot be read: ", problem.Reason);
+    }
+
+    [JunctionFact]
+    public void A_linked_folder_is_not_followed()
+    {
+        var outside = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(outside);
+            File.WriteAllText(Path.Combine(outside, "elsewhere.md"), Rule("coding"));
+            Write("general.md", Rule("coding"));
+            Assert.True(Junctions.TryCreate(Path.Combine(_dir, "linked"), outside), "could not create the junction");
+
+            var set = RuleSet.Load(new RulesLocation(_dir, false));
+
+            Assert.Equal(["general"], set.Rules.Select(r => r.Id));
+            Assert.Empty(set.Problems);
+        }
+        finally
+        {
+            if (Directory.Exists(outside)) Directory.Delete(outside, true);
+        }
     }
 
     [Fact]
