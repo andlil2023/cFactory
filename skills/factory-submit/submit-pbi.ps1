@@ -32,12 +32,14 @@ function Get-WorkItemJson {
     }
 
     # Decode az output as UTF-8 (Windows PowerShell 5.1 would use the console code page).
-    $savedEncoding = [Console]::OutputEncoding
+    # A missing console (no attached stdout, for example) must not stop the submit: the encoding set is best effort.
+    $savedEncoding = $null
+    try { $savedEncoding = [Console]::OutputEncoding } catch { }
     $savedPython = $env:PYTHONIOENCODING
     $savedPreference = $ErrorActionPreference
     $errorFile = [System.IO.Path]::GetTempFileName()
     try {
-        [Console]::OutputEncoding = $utf8
+        try { [Console]::OutputEncoding = $utf8 } catch { }
         $env:PYTHONIOENCODING = 'utf-8'
         $ErrorActionPreference = 'Continue'
         $lines = & az boards work-item show --id $Id --output json 2> $errorFile
@@ -55,7 +57,9 @@ function Get-WorkItemJson {
         [Console]::Error.WriteLine("Could not run az: $($_.Exception.Message)")
         exit 1
     } finally {
-        [Console]::OutputEncoding = $savedEncoding
+        if ($null -ne $savedEncoding) {
+            try { [Console]::OutputEncoding = $savedEncoding } catch { }
+        }
         $env:PYTHONIOENCODING = $savedPython
         Remove-Item -LiteralPath $errorFile -Force -ErrorAction SilentlyContinue
     }
@@ -98,10 +102,14 @@ $snapshot = "# PBI ${Id}: $title`n" +
 $snapshotPath = Join-Path ([System.IO.Path]::GetTempPath()) "cfactory-pbi-$Id.md"
 [System.IO.File]::WriteAllText($snapshotPath, $snapshot, $utf8)
 
+$exitCode = 0
 try {
     & $CFactoryPath submit --pbi $Id --snapshot-file $snapshotPath
+    $exitCode = $LASTEXITCODE
 } catch [System.Management.Automation.CommandNotFoundException] {
     [Console]::Error.WriteLine("cfactory was not found. Run install.ps1 and open a new terminal.")
-    exit 1
+    $exitCode = 1
+} finally {
+    Remove-Item -LiteralPath $snapshotPath -Force -ErrorAction SilentlyContinue
 }
-exit $LASTEXITCODE
+exit $exitCode

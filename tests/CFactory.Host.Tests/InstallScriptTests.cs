@@ -24,10 +24,14 @@ internal static class InstallScript
 {
     public static string RepoRoot { get; } = FindRepoRoot();
 
-    public static string? FindPowerShell()
+    public static string? FindPowerShell() => FindPowerShells().FirstOrDefault();
+
+    /// <summary>Every PowerShell on PATH: pwsh first, then Windows PowerShell 5.1 (powershell.exe), which the skill invokes.</summary>
+    public static IReadOnlyList<string> FindPowerShells()
     {
         var names = OperatingSystem.IsWindows() ? new[] { "pwsh.exe", "powershell.exe" } : new[] { "pwsh" };
         var directories = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        var found = new List<string>();
         foreach (var name in names)
         {
             foreach (var directory in directories)
@@ -35,7 +39,11 @@ internal static class InstallScript
                 try
                 {
                     var candidate = Path.Combine(directory.Trim('"'), name);
-                    if (File.Exists(candidate)) return candidate;
+                    if (File.Exists(candidate))
+                    {
+                        found.Add(candidate);
+                        break;
+                    }
                 }
                 catch (ArgumentException)
                 {
@@ -43,7 +51,7 @@ internal static class InstallScript
                 }
             }
         }
-        return null;
+        return found;
     }
 
     private static string FindRepoRoot()

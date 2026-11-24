@@ -55,9 +55,9 @@ public class SubmitPbiScriptTests : IDisposable
         return path;
     }
 
-    private async Task<(int ExitCode, string Output)> RunAsync(string jsonFile, string? exitCode = null)
+    private async Task<(int ExitCode, string Output)> RunAsync(string shell, string jsonFile, string? exitCode = null)
     {
-        var startInfo = new ProcessStartInfo(InstallScript.FindPowerShell()!)
+        var startInfo = new ProcessStartInfo(shell)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -99,14 +99,19 @@ public class SubmitPbiScriptTests : IDisposable
             ["Microsoft.VSTS.Common.AcceptanceCriteria"] = Criteria,
         });
 
-        var (exitCode, output) = await RunAsync(json);
+        foreach (var shell in InstallScript.FindPowerShells())
+        {
+            File.Delete(_copyFile);
+            var (exitCode, output) = await RunAsync(shell, json);
 
-        Assert.True(exitCode == 0, output);
-        Assert.Contains("Queued run #1: stand-in", output);
-        var snapshotPath = Path.Combine(_temp, "cfactory-pbi-1234.md");
-        Assert.Equal($"submit --pbi 1234 --snapshot-file {snapshotPath}", (await File.ReadAllTextAsync(_recordFile)).TrimEnd());
-        var expected = new UTF8Encoding(false).GetBytes(Snapshot(Description, Criteria));
-        Assert.Equal(expected, await File.ReadAllBytesAsync(_copyFile));
+            Assert.True(exitCode == 0, $"{shell}: {output}");
+            Assert.Contains("Queued run #1: stand-in", output);
+            var snapshotPath = Path.Combine(_temp, "cfactory-pbi-1234.md");
+            Assert.Equal($"submit --pbi 1234 --snapshot-file {snapshotPath}", (await File.ReadAllTextAsync(_recordFile)).TrimEnd());
+            var expected = new UTF8Encoding(false).GetBytes(Snapshot(Description, Criteria));
+            Assert.Equal(expected, await File.ReadAllBytesAsync(_copyFile));
+            Assert.False(File.Exists(snapshotPath), $"{shell}: the snapshot temp file was left behind");
+        }
     }
 
     [PowerShellFact]
@@ -119,11 +124,14 @@ public class SubmitPbiScriptTests : IDisposable
             ["System.Description"] = null,
         });
 
-        var (exitCode, output) = await RunAsync(json);
+        foreach (var shell in InstallScript.FindPowerShells())
+        {
+            var (exitCode, output) = await RunAsync(shell, json);
 
-        Assert.True(exitCode == 0, output);
-        var expected = new UTF8Encoding(false).GetBytes(Snapshot("", ""));
-        Assert.Equal(expected, await File.ReadAllBytesAsync(_copyFile));
+            Assert.True(exitCode == 0, $"{shell}: {output}");
+            var expected = new UTF8Encoding(false).GetBytes(Snapshot("", ""));
+            Assert.Equal(expected, await File.ReadAllBytesAsync(_copyFile));
+        }
     }
 
     [PowerShellFact]
@@ -135,8 +143,12 @@ public class SubmitPbiScriptTests : IDisposable
             ["System.WorkItemType"] = "Product Backlog Item",
         });
 
-        var (exitCode, _) = await RunAsync(json, exitCode: "7");
+        foreach (var shell in InstallScript.FindPowerShells())
+        {
+            var (exitCode, _) = await RunAsync(shell, json, exitCode: "7");
 
-        Assert.Equal(7, exitCode);
+            Assert.True(exitCode == 7, $"{shell}: exit code {exitCode}");
+            Assert.False(File.Exists(Path.Combine(_temp, "cfactory-pbi-1234.md")), $"{shell}: the snapshot temp file was left behind");
+        }
     }
 }
