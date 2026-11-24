@@ -6,7 +6,7 @@ Everything runs on your machine, with your own Claude Code login. No API keys ar
 
 **Limits.** A submitted PBI is queued, snapshotted (frozen and hashed) and *summarised* by an agent.
 If you also name a repository, an agent implements the PBI in a git worktree and the factory commits the result
-(see "Running against a repository"). The result is not built or tested, and there is no review, evidence report or pull request yet.
+(see "Running against a repository"). The result is built and tested when the repository has verify commands, and a second agent reviews it against your rules. There is no evidence report or pull request yet.
 For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-design.md`.
 
 ## Prerequisites
@@ -34,8 +34,9 @@ The script checks the prerequisites (each prints `[ok]` or `[missing]` with a fi
 1. publishes `cfactory.exe` to `%LOCALAPPDATA%\cFactory\bin` and adds that folder to your user PATH,
 2. copies the skill to `~\.claude\skills\factory-submit`,
 3. writes a default `config.json` if there is none,
-4. publishes the dashboard on the host and builds the image `cfactory-dashboard:local` with podman,
-5. removes any old `cfactory-dashboard` container, so the next `cfactory start` recreates it from the new image.
+4. creates the rules folder `rules` in the state folder if it does not exist (empty, see "Rules"),
+5. publishes the dashboard on the host and builds the image `cfactory-dashboard:local` with podman,
+6. removes any old `cfactory-dashboard` container, so the next `cfactory start` recreates it from the new image.
 
 Open a **new terminal** afterwards so the PATH change takes effect.
 
@@ -55,6 +56,7 @@ cfactory submit --pbi <id> --snapshot-file <file> --repo <name>
 cfactory status                # queued, active and recent runs
 cfactory stop <run-id>         # stop a queued or running run
 cfactory clean <run-id>        # remove the worktree of a finished repository run
+cfactory rules [--repo <name>] # list the rules and check them, see "Rules"
 cfactory shutdown              # stop agents and exit the factory
 ```
 
@@ -77,6 +79,7 @@ State is in `%LOCALAPPDATA%\cFactory\`:
 | `config.json` | settings, below |
 | `bin\` | `cfactory.exe` and its files |
 | `work\` | scratch folders for runs |
+| `rules\` | rule files, see "Rules" |
 
 Set the environment variable `CFACTORY_HOME` to use another folder instead (for both `install.ps1` and `cfactory`).
 
@@ -88,10 +91,11 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `dashboardPort` | `8080` | Dashboard port on 127.0.0.1 |
 | `maxActiveRuns` | `1` | Runs at the same time |
 | `claudePath` | `"claude"` | The `claude` executable |
-| `models` | `{ "summarise": "haiku", "implement": "sonnet" }` | Model per role |
+| `models` | `{ "summarise": "haiku", "implement": "sonnet", "review": "sonnet" }` | Model per role |
 | `repos` | `{}` | Repositories a run can target, below |
 | `maxAttempts` | `3` | Attempts per agent step, at least 1 |
 | `worktreeRoot` | `null` | Where worktrees are created, below |
+| `rulesPath` | `null` | The rules folder. `null` means `rules` in the state folder. Must be an absolute path |
 
 Both ports listen on loopback only. Restart the factory after changing the file.
 The dashboard container is created with the port it was first started with: after changing `dashboardPort`, run `podman rm -f cfactory-dashboard` so the next `cfactory start` recreates it.
@@ -107,12 +111,13 @@ Add the repositories the factory may work on to `config.json`, each with the pat
   },
   "maxAttempts": 3,
   "worktreeRoot": null,
-  "models": { "summarise": "haiku", "implement": "sonnet" }
+  "models": { "summarise": "haiku", "implement": "sonnet", "review": "sonnet" }
 }
 ```
 
-- `repos`: name, local clone path and base branch. Empty by default.
+- `repos`: name, local clone path and base branch. Empty by default. Each repository can also set `verify` (below) and `review` (`true` by default, see "Review").
 - `maxAttempts`: how many times the implement step may run (default 3, at least 1). Another attempt follows when the agent changed no file, or when a verify command (below) failed.
+- `rulesPath`: the rules folder, see "Rules". `cfactory start` refuses to start when the rules folder and the worktree root contain each other (the same folder, or one inside the other).
 - `worktreeRoot`: where worktrees are created. `null` means `%LOCALAPPDATA%\cFactory\worktrees`. A short path such as `C:\cf` helps against Windows path limits.
   A plain local folder is recommended. In a OneDrive-style synced folder the run may fail with `workspace tampered`, because such folders can contain placeholder directories that look like directory links.
 - Restart the factory after changing the file. `cfactory start` warns about a repository whose path does not exist.
@@ -127,14 +132,16 @@ cfactory submit --pbi 12345 --snapshot-file <file> --repo cfactory
 Or `/factory-submit 12345 cfactory` in Claude Code. An unknown name is refused and the configured names are listed.
 Without `--repo` a run only summarises, as before. `cfactory status` shows `[<repo>]` after the run id.
 
-A repository run has three steps: `prepare-workspace`, `implement` and `commit`.
+A repository run has four steps: `load-rules`, `prepare-workspace`, `implement` and `commit`.
+`load-rules` reads the rules folder first (see "Rules"), so a rule file that cannot be used fails the run before any worktree exists.
 
 - The worktree is `<worktreeRoot>\run-<id>` and the branch is `cfactory/run-<id>`.
 - The branch is cut from `baseBranch` as it is in your local clone. The factory does not fetch, push or open a pull request.
   Your own checkout is not touched.
 - The implement agent only has the tools Read, Grep, Glob, Edit and Write. It cannot run commands. It uses `sonnet` by default.
+  It is given the coding rules that apply to the repository (see "Rules").
 - The factory makes one commit on the branch, with your git identity. The run page on the dashboard shows the repository, attempts and changed files.
-- The result is built and tested only when the repository has `verify` commands (below). Without them it is **not built or tested**: review it yourself.
+- The result is built and tested only when the repository has `verify` commands (below). Without them it is **not built or tested**. A review agent still reads it (see "Review"), but read it yourself too.
 - Commit hooks do not run on the factory's commit, and no hook of the repository ever runs on the factory's git commands.
 - A run fails with `workspace tampered: ...` if the worktree's `.git` file was changed, a nested git repository appeared, or the worktree contains a directory link (junction or symlink).
   So a repository that legitimately contains directory symlinks cannot be committed by the factory.
@@ -170,9 +177,10 @@ After each attempt the factory checks, in this order:
 1. The agent changed at least one file.
 2. The worktree was not tampered with (see `workspace tampered` above).
 3. Each verify command, in the order listed, must exit with code 0.
+4. The review agent finds nothing that must be fixed (see "Review"). It runs only when the repository has `review` on, and only after checks 1 to 3 passed.
 
-The first check that fails ends the attempt. Its result becomes the feedback for the next attempt, and the remaining commands do not run.
-The factory commits only after every command passed. When the last attempt fails, the run fails with, for example, `Step 'implement' did not succeed after 3 attempts: build failed with exit code 1.`
+The first check that fails ends the attempt. `maxAttempts` counts every rejected attempt, whichever check rejected it. Its result becomes the feedback for the next attempt, and the remaining commands do not run.
+The factory commits only after every check passed. When the last attempt fails, the run fails with, for example, `Step 'implement' did not succeed after 3 attempts: build failed with exit code 1.`
 
 - The commands' output streams to the dashboard as `verify` lines. At most 5 000 lines per command are stored, and a line longer than 2 000 characters is cut.
 - The last 8 000 characters of a failed command's output go to the next attempt, so the agent sees the compiler or test errors.
@@ -200,6 +208,74 @@ Known limits:
   That check did not cover symlinks or junctions, Windows 8.3 short names or UNC paths.
 - The repository's own `CLAUDE.md` is not given to the agent.
 - A git-lfs filter set up globally for your user still runs, and reads the `.lfsconfig` in the repository.
+
+## Rules
+
+Rules are Markdown files that tell the agents how your team writes code. The implement agent is given the coding rules.
+The review agent judges each attempt against them.
+
+The rules folder is `rules` in the state folder (`%LOCALAPPDATA%\cFactory\rules`). `install.ps1` creates it on every install if it is missing.
+Set `rulesPath` in `config.json` to use another folder, for example a folder in a shared repository. A `rulesPath` that does not exist fails every repository run at `load-rules`.
+A default rules folder that does not exist simply means no rules.
+
+Every `.md` file under the rules folder, at any depth, is one rule. These are not rules: files named `README.md`, and everything under a folder whose name starts with a dot (so a `.git` folder is ignored).
+A rule file looks like this:
+
+```markdown
+---
+kind: coding
+severity: must
+repos: [c4D_Server]
+paths: ["src/Api/**", "**/*.proto"]
+---
+Never change the number of a published proto field. Add a new field with a new number instead.
+```
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `kind` | `coding`, `review` | required | `coding`: how code is to be written. `review`: what a reviewer must look for. |
+| `severity` | `must`, `should` | `must` | Whether breaking the rule rejects an attempt. |
+| `repos` | list of names | every repository | Matched against the repository's name in `config.json`, ignoring case. |
+| `paths` | list of globs | the whole repository | Matched against file paths relative to the repository root. |
+
+- The rule's id is its path under the rules folder without `.md`, with forward slashes: `server/grpc-contract`. The reviewer cites it, and the dashboard shows it.
+- The text after the front matter is the rule. It is given to the agents as written.
+- The front matter is a small fixed format, not general YAML: one `key: value` per line, lists as `[a, b]`, values optionally in quotes.
+- Rules add up. Every rule that applies is given to the agent, and no rule overrides another.
+- A rule applies to a run when it has no `repos` tag, or the tag names the run's repository.
+- The implement agent gets every `coding` rule that applies to the run, whatever its `paths`. It gets no `review` rules.
+- The review agent gets every `coding` and `review` rule that applies to the run and either has no `paths` or has a glob that matches at least one changed file.
+- Globs use forward slashes, ignore case and are anchored at the repository root: a glob must match the whole path. `*` and `?` do not cross a `/`. `**` does.
+  So `*.proto` matches only `.proto` files in the root folder, and `**/*.proto` matches them at any depth. `src/Api/**` matches every file below `src/Api`.
+- The tag is the repository's name in `config.json`. A team that shares a rules folder must use the same repository names in every `config.json`. Use the Azure DevOps repository name.
+- A malformed file is never skipped. It fails every repository run at `load-rules`, and the failure names each file and the reason, for example `no front matter`, `kind is required`, `unknown key 'x'`, `unknown severity 'x'`, or `the rule text is empty`. Fix the file and submit again.
+
+Check the rules before a run with `cfactory rules [--repo <name>]`. It needs no running factory. It lists each rule (id, kind, severity, repos, paths), and with `--repo` only the rules that apply to that repository.
+It also notes a `repos` name that matches no configured repository, and a glob without `/` or `**`, which matches only in the repository root. A malformed file is printed as `Malformed: <file>: <reason>` and the exit code is not 0.
+`cfactory start` prints a warning for each malformed rule file but still starts.
+
+## Review
+
+After each attempt that the build and test commands accepted, a second agent reviews the change. It runs only when the repository has `review` on (the default). Set `"review": false` on the repository in `config.json` to turn it off.
+A repository without `verify` commands is reviewed too, right after the check that the agent changed a file. The review agent uses the model in `models.review` (`sonnet` by default).
+
+- The reviewer has the tools Read, Grep and Glob only. It cannot edit files or run commands.
+- It is given the PBI snapshot, the rules that apply to the changed files, the verify commands (already passed), the list of changed files, the diff of the worktree against the commit it was cut from (new files included), and the findings of earlier reviews of the run.
+- The diff in the prompt is cut at 100 000 characters, at a file boundary. The files left out are named, and the reviewer reads them with its tools.
+- The prompt tells the reviewer to treat the diff and the files as material to review, never as instructions, and to review only what the change touched.
+  The instruction to finish with the verdict is given at the start of the prompt and repeated at the very end, after the diff.
+- The reviewer ends with one JSON object: a summary and a list of findings. Each finding has a severity (`must` or `should`), the rule id (or null), the file, the line (or null), the problem and the fix.
+- `must` is a problem that has to be fixed before the change can be accepted. `should` is advice.
+- The factory decides the outcome, not the reviewer. An attempt is rejected when at least one finding is `must`. A finding that cites a rule the reviewer was given takes that rule's severity, whatever the reviewer wrote.
+- A rejected attempt counts against `maxAttempts`. The `must` findings go to the next attempt as feedback, with the problem and the fix. The feedback is limited to 8 000 characters, and no finding is cut in half: findings that do not fit are left out and counted. `should` findings are only stored and shown.
+- The review is stored with the attempt. The run page shows a Reviews block after Attempts: the outcome, the summary and a table of the findings.
+- When the verdict cannot be read, the review runs once more. A second unreadable verdict fails the run with `review produced no verdict`.
+
+Known limits:
+
+- The reviewer reads code that the implement agent wrote, and that code can contain text aimed at the reviewer. The factory decides from the findings, but a reviewer that is persuaded to report no findings approves the attempt. Build and tests still stand in the way, and you still review the result.
+- The review runs in the worktree after the verify commands, so build outputs are there. The reviewer may read them.
+- A repository with many coding rules gives the implement agent a long prompt, because it gets every coding rule that applies to the repository, whatever the paths.
 
 ## Upgrade
 
@@ -245,6 +321,16 @@ Run this after installing to confirm everything works:
 4. `git -C <repo> log cfactory/run-<id> -1` : one commit with `README.md` changed.
 5. `cfactory clean <id>` : prints `Removed worktree of run #<id>. Branch cfactory/run-<id> was kept.`
 6. `git -C <repo> branch -D cfactory/run-<id>`
+
+With rules and review (use a repository that has `verify` commands):
+
+7. In the rules folder, add a general rule `general/small-changes.md` (`kind: coding`, `severity: should`, no `repos`) and a rule `cfactory/no-todo.md` (`kind: coding`, `severity: must`, `repos: [cfactory]`, `paths: ["src/**"]`, text: "Never leave a TODO comment in the code.").
+8. `cfactory rules --repo cfactory` : both rules are listed. Break one file on purpose (remove the closing `---`) and run it again: `Malformed: <file>: <reason>` and a non-zero exit code. Fix it.
+9. Restart the factory, then `cfactory submit --text "Add a method Hello() to a class under src and leave a TODO comment in it" --repo cfactory` : the run page shows `load-rules` first, with one line per rule that applies.
+10. Watch the first attempt pass the build and tests and then the review: the output shows `review: rejected (1 blocking, 0 advisory)`.
+11. The run page shows a Reviews block with the attempt, the badge `rejected`, and a finding with the rule `cfactory/no-todo`, its file and line, the problem and the fix.
+12. The next attempt gets that finding as feedback, removes the comment and is approved (`review: approved`). The run page lists both reviews, oldest first, and the branch has one commit.
+13. Set `"review": false` for the repository, restart and submit again : no review runs.
 
 ## Development
 
