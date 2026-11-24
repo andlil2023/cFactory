@@ -57,5 +57,10 @@ public class InvestigationPromptTests
 
         foreach (var word in new[] { "c4D", "C#", "dotnet", "csharp" })
             Assert.DoesNotContain(word, prompt, StringComparison.OrdinalIgnoreCase);
+        // The example path carries no file extension of one language.
+        Assert.DoesNotContain(".cs\"", prompt, StringComparison.Ordinal);
+        Assert.Contains("\"path\": \"src/orders/order_query\"", prompt);
+        Assert.Contains("- List the files and folders you expect to change, each with a reason. " +
+            "Give each path as it is in the repository, relative to its root, with the file's extension.", prompt);
     }
 }
