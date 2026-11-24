@@ -11,6 +11,7 @@
     <Project Path="tests/CFactory.Agents.Tests/CFactory.Agents.Tests.csproj" />
     <Project Path="tests/CFactory.Core.Tests/CFactory.Core.Tests.csproj" />
     <Project Path="tests/CFactory.Dashboard.Tests/CFactory.Dashboard.Tests.csproj" />
+    <Project Path="tests/FakeClaude/FakeClaude.csproj" />
     <Project Path="tests/CFactory.Host.Tests/CFactory.Host.Tests.csproj" />
     <Project Path="tests/CFactory.Storage.Tests/CFactory.Storage.Tests.csproj" />
   </Folder>

@@ -1,0 +1,155 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text;
+using CFactory.Core;
+
+namespace CFactory.Agents;
+
+/// <summary>Runs one headless `claude -p` process per request. The prompt goes in on stdin.</summary>
+public sealed class ClaudeAgentRunner(string claudePath, IReadOnlyList<string> extraArgs) : IAgentRunner
+{
+    private static readonly UTF8Encoding Utf8NoBom = new(false);
+
+    /// <summary>
+    /// Variables a parent Claude Code session sets for its children. The factory may itself be started from
+    /// a Claude Code terminal; the agent must not look like a child of that session or reuse its messaging socket.
+    /// </summary>
+    private static readonly string[] InheritedSessionVariables =
+    [
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_EXECPATH",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_CHILD_NOTES_DIR",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_PID",
+        "CLAUDE_EFFORT",
+    ];
+
+    public async Task<AgentResult> RunAsync(AgentRequest request, Func<AgentOutput, Task> onOutput, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        using var process = new Process { StartInfo = BuildStartInfo(request) };
+        try
+        {
+            process.Start();
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode is 2 or 3)
+        {
+            return Failure($"claude executable not found: {claudePath}");
+        }
+        catch (Win32Exception ex)
+        {
+            return Failure($"could not start claude ({claudePath}): {ex.Message}");
+        }
+
+        try
+        {
+            using var killOnCancel = ct.Register(() => KillTree(process));
+
+            var stderrTask = process.StandardError.ReadToEndAsync(ct);
+            await WritePromptAsync(process, request.Prompt, ct);
+
+            ClaudeResult? result = null;
+            while (await process.StandardOutput.ReadLineAsync(ct) is { } line)
+            {
+                foreach (var ev in ClaudeStreamParser.ParseLine(line))
+                {
+                    if (ev is ClaudeOutput output) await onOutput(output.Output);
+                    else if (ev is ClaudeResult r) result = r;
+                }
+            }
+
+            await process.WaitForExitAsync(ct);
+            var stderr = (await stderrTask).Trim();
+
+            if (result is not null)
+                return new AgentResult(!result.IsError, result.ErrorText, result.InputTokens, result.OutputTokens);
+
+            var detail = stderr.Length > 0 ? $": {stderr}" : "";
+            return process.ExitCode == 0
+                ? Failure("claude finished without a result" + detail)
+                : Failure($"claude exited with code {process.ExitCode}{detail}");
+        }
+        finally
+        {
+            // Covers cancellation, exceptions from onOutput and early returns: nothing may outlive the call.
+            KillTree(process);
+        }
+    }
+
+    private ProcessStartInfo BuildStartInfo(AgentRequest request)
+    {
+        var (fileName, prefix) = ExecutableResolver.Resolve(claudePath);
+        var args = new List<string> { "-p", "--output-format", "stream-json", "--verbose", "--model", request.Model };
+        args.AddRange(extraArgs);
+
+        var psi = new ProcessStartInfo(fileName)
+        {
+            WorkingDirectory = request.WorkingDirectory,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = Utf8NoBom,
+            StandardOutputEncoding = Utf8NoBom,
+            StandardErrorEncoding = Utf8NoBom,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+
+        if (prefix.Length == 0)
+        {
+            foreach (var arg in args) psi.ArgumentList.Add(arg);
+        }
+        else
+        {
+            // cmd.exe /c needs the whole command wrapped in one more pair of quotes: /s /c ""path" args"
+            var quotedPath = prefix["/c ".Length..];
+            psi.Arguments = $"/s /c \"{quotedPath} {string.Join(' ', args.Select(QuoteForCmd))}\"";
+        }
+
+        foreach (var name in InheritedSessionVariables) psi.Environment.Remove(name);
+        return psi;
+    }
+
+    private static string QuoteForCmd(string arg) =>
+        arg.Length > 0 && arg.IndexOfAny([' ', '\t', '"', '&', '|', '<', '>', '^', '%']) < 0
+            ? arg
+            : "\"" + arg.Replace("\"", "\\\"") + "\"";
+
+    private static async Task WritePromptAsync(Process process, string prompt, CancellationToken ct)
+    {
+        try
+        {
+            await process.StandardInput.WriteAsync(prompt.AsMemory(), ct);
+            await process.StandardInput.FlushAsync(ct);
+            process.StandardInput.Close();
+        }
+        catch (IOException)
+        {
+            // The process exited before reading its input; its exit code and stderr explain why.
+        }
+    }
+
+    private static void KillTree(Process process)
+    {
+        try
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+        }
+        catch (InvalidOperationException)
+        {
+            // Already exited.
+        }
+        catch (Win32Exception)
+        {
+            // Exited or access denied while exiting; nothing more to do.
+        }
+    }
+
+    private static AgentResult Failure(string error) => new(false, error, 0, 0);
+}
