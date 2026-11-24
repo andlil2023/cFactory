@@ -85,26 +85,35 @@
                 </section>
             }
 
-            <section class="output-section">
-                <h2>Agent output</h2>
-                @if (_hidden > 0)
+            <section class="output-section @(_outputOpen ? "open" : "collapsed")">
+                <h2 class="output-header">
+                    <button type="button" class="output-toggle" aria-expanded="@(_outputOpen ? "true" : "false")" @onclick="ToggleOutput">
+                        <span class="output-chevron" aria-hidden="true">@(_outputOpen ? "▾" : "▸")</span>
+                        <span class="output-title">Agent output</span>
+                        <span class="output-count">@_output.Count @(_output.Count == 1 ? "line" : "lines")</span>
+                    </button>
+                </h2>
+                @if (_outputOpen)
                 {
-                    <p class="output-hidden">@_hidden earlier lines hidden</p>
+                    @if (_hidden > 0)
+                    {
+                        <p class="output-hidden">@_hidden earlier lines hidden</p>
+                    }
+                    <div class="output-log" @ref="_log" tabindex="0" role="log" aria-label="Agent output">
+                        @foreach (var line in _output)
+                        {
+                            <div class="line line-@KindClass(line.Kind)" @key="(line.ExecutionId, line.Seq)">
+                                <span class="time">@line.At.ToLocalTime().ToString("HH:mm:ss")</span>
+                                <span class="kind">@line.Kind</span>
+                                <span class="text">@line.Text</span>
+                            </div>
+                        }
+                        @if (_output.Count == 0)
+                        {
+                            <div class="line line-empty">No output yet</div>
+                        }
+                    </div>
                 }
-                <div class="output-log" @ref="_log" tabindex="0" role="log" aria-label="Agent output">
-                    @foreach (var line in _output)
-                    {
-                        <div class="line line-@KindClass(line.Kind)" @key="(line.ExecutionId, line.Seq)">
-                            <span class="time">@line.At.ToLocalTime().ToString("HH:mm:ss")</span>
-                            <span class="kind">@line.Kind</span>
-                            <span class="text">@line.Text</span>
-                        </div>
-                    }
-                    @if (_output.Count == 0)
-                    {
-                        <div class="line line-empty">No output yet</div>
-                    }
-                </div>
             </section>
         }
     }
@@ -124,6 +133,7 @@
     private readonly HashSet<(long ExecutionId, int Seq)> _seen = [];
     private readonly Dictionary<long, int> _hiddenUpTo = [];
     private int _hidden;
+    private bool _outputOpen;
     private int _version;
     private int _followedVersion = -1;
     private bool _renderPending;
@@ -151,6 +161,7 @@
         _seen.Clear();
         _hiddenUpTo.Clear();
         _hidden = 0;
+        _outputOpen = false;
         _version++;
         _run = FindRun();
         await TryLoadAsync();
@@ -161,7 +172,7 @@
         if (firstRender)
             _ticker = new Timer(_ => Refresh(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
 
-        if (_log.Id is not null && _version != _followedVersion)
+        if (_outputOpen && _log.Id is not null && _version != _followedVersion)
         {
             _followedVersion = _version;
             try
@@ -173,6 +184,12 @@
                 // The circuit is gone: nothing left to scroll.
             }
         }
+    }
+
+    private void ToggleOutput()
+    {
+        _outputOpen = !_outputOpen;
+        _followedVersion = -1; // a log opened later is a new element: follow it to its end
     }
 
     private RunDto? FindRun() =>

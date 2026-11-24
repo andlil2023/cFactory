@@ -31,8 +31,92 @@ public class RunDetailPageTests : BunitContext
 
     private IRenderedComponent<RunDetail> RenderDetail(long id) => Render<RunDetail>(p => p.Add(c => c.Id, id));
 
-    private static string[] Lines(IRenderedComponent<RunDetail> cut) =>
-        [.. cut.FindAll(".output-log .line .text").Select(e => e.TextContent)];
+    private static void Expand(IRenderedComponent<RunDetail> cut)
+    {
+        if (cut.Find(".output-toggle").GetAttribute("aria-expanded") != "true")
+            cut.Find(".output-toggle").Click();
+    }
+
+    // Reads the output lines, expanding the section first when it is collapsed.
+    private static string[] Lines(IRenderedComponent<RunDetail> cut)
+    {
+        Expand(cut);
+        return [.. cut.FindAll(".output-log .line .text").Select(e => e.TextContent)];
+    }
+
+    [Fact]
+    public void Output_is_collapsed_by_default_and_the_header_shows_the_count()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "s", Out(0, "first"), Out(1, "second"));
+
+        var cut = RenderDetail(7);
+
+        Assert.Empty(cut.FindAll(".output-log"));
+        Assert.Equal("false", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
+        var header = cut.Find(".output-section .output-header").TextContent;
+        Assert.Contains("Agent output", header);
+        Assert.Contains("2 lines", header);
+    }
+
+    [Fact]
+    public void Output_toggle_expands_and_collapses()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "s", Out(0, "first"));
+        var cut = RenderDetail(7);
+
+        cut.Find(".output-toggle").Click();
+        Assert.Equal(["first"], [.. cut.FindAll(".output-log .line .text").Select(e => e.TextContent)]);
+        Assert.Equal("true", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
+
+        cut.Find(".output-toggle").Click();
+        Assert.Empty(cut.FindAll(".output-log"));
+    }
+
+    [Fact]
+    public void Live_output_while_collapsed_updates_the_count_and_stays_collapsed()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "s", Out(0, "first"));
+        var cut = RenderDetail(7);
+
+        _store.Append(7, Out(1, "live line"));
+
+        cut.WaitForAssertion(() => Assert.Contains("2 lines", cut.Find(".output-header").TextContent));
+        Assert.Empty(cut.FindAll(".output-log"));
+        _store.Apply(Run(7, "Failed", failure: "it broke"));
+        cut.WaitForAssertion(() => Assert.Contains("it broke", cut.Markup));
+        Assert.Empty(cut.FindAll(".output-log"));
+    }
+
+    [Fact]
+    public void Expanded_state_survives_new_output_and_resets_when_the_id_changes()
+    {
+        var one = Run(1);
+        var two = Run(2);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [one, two]));
+        _source.Details[1] = Detail(one, "s", Out(0, "from one"));
+        _source.Details[2] = Detail(two, "s", Out(0, "from two", exec: 2));
+        var cut = RenderDetail(1);
+        Expand(cut);
+
+        _store.Append(1, Out(1, "more"));
+        cut.WaitForAssertion(() => Assert.Equal(["from one", "more"],
+            [.. cut.FindAll(".output-log .line .text").Select(e => e.TextContent)]));
+
+        cut.Render(p => p.Add(c => c.Id, 2));
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("title 2", cut.Markup);
+            Assert.Empty(cut.FindAll(".output-log"));
+            Assert.Contains("1 line", cut.Find(".output-header").TextContent);
+        });
+    }
 
     [Fact]
     public void Detail_shows_header_fields()
@@ -112,6 +196,7 @@ public class RunDetailPageTests : BunitContext
         _source.Detail = Detail(run, "s", Out(0, "boom", "error"), Out(1, "note", "system"));
 
         var cut = RenderDetail(7);
+        Expand(cut);
 
         var error = cut.Find(".line-error");
         Assert.Contains("error", error.QuerySelector(".kind")!.TextContent);
@@ -185,7 +270,7 @@ public class RunDetailPageTests : BunitContext
         cut.WaitForAssertion(() =>
         {
             Assert.DoesNotContain("Detail unavailable", cut.Markup);
-            Assert.Contains("now visible", cut.Markup);
+            Assert.Contains("now visible", string.Join("|", Lines(cut)));
             Assert.Contains("the snapshot", cut.Markup);
         });
     }
@@ -216,7 +301,7 @@ public class RunDetailPageTests : BunitContext
 
         var cut = RenderDetail(7);
 
-        var lines = Lines(cut);
+        var lines = Lines(cut); // expands the section
         Assert.Equal(2000, lines.Length);
         Assert.Equal("line 500", lines[0]);
         Assert.Equal("line 2499", lines[^1]);

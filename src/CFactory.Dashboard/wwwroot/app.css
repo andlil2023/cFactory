@@ -534,6 +534,30 @@ dl.meta .meta-path dd { overflow-wrap: anywhere; }
     margin-top: 1.5rem;
 }
 
+/* Collapsed: only the header's height; expanded keeps the flex-fill above. */
+.output-section.collapsed { flex: none; min-height: 0; }
+.output-header { margin: 0 0 0.4rem; font-size: inherit; }
+.output-section.collapsed .output-header { margin-bottom: 0; }
+.output-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    padding: 0.55rem 0.9rem;
+    font: inherit;
+    font-weight: 600;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+.output-toggle:hover { background: var(--hover); }
+.output-toggle:focus-visible { outline-offset: -2px; }
+.output-chevron { flex: none; width: 1rem; color: var(--muted); }
+.output-count { margin-left: auto; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+
 .output-hidden { margin: 0 0 0.4rem; color: var(--muted); font-size: 0.8rem; }
 
 /* The log is the scrolling element log-follow.js keeps at its end. A zero basis keeps its content
@@ -585,6 +609,7 @@ dl.meta .meta-path dd { overflow-wrap: anywhere; }
 
     .run-view { min-height: 0; }
     .output-section { flex: none; height: 70vh; }
+    .output-section.collapsed { height: auto; }
 }
 
 @media (max-width: 520px) {
