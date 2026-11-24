@@ -151,8 +151,8 @@ A repository can list build and test commands under `verify`. The factory runs t
       "path": "C:\\Users\\me\\source\\repos\\cFactory",
       "baseBranch": "main",
       "verify": [
-        { "name": "build", "command": "dotnet", "args": ["build", "CFactory.slnx", "--nologo"], "timeoutMinutes": 15 },
-        { "name": "test", "command": "dotnet", "args": ["test", "--nologo"] }
+        { "name": "build", "command": "dotnet", "args": ["build", "CFactory.slnx", "--nologo", "-nodeReuse:false", "-p:UseSharedCompilation=false"], "timeoutMinutes": 15 },
+        { "name": "test", "command": "dotnet", "args": ["test", "--nologo", "-nodeReuse:false", "-p:UseSharedCompilation=false"] }
       ]
     }
   }
@@ -179,6 +179,7 @@ The factory commits only after every command passed. When the last attempt fails
 - A command that runs longer than `timeoutMinutes` is killed with all its child processes. That counts as a failed attempt.
 - A command that cannot be started (for example, the program is not installed) fails the run at once. It is not retried, because the agent cannot fix it.
 - `cfactory stop <id>` and Ctrl+C kill a running command and its child processes. The run ends `Stopped`.
+- For `dotnet` commands, pass `-nodeReuse:false` and `-p:UseSharedCompilation=false` as in the example. Without them MSBuild and the compiler leave background processes running after the command ends. Those keep the command's output open (the factory then waits up to 10 seconds more per command) and can keep files in the worktree locked, which makes `cfactory clean` fail until they exit.
 - Build outputs must be covered by the repository's `.gitignore`, otherwise the factory commits them (`bin/`, `obj/` and similar).
 - A build that creates directory links (junctions or symlinks) inside the worktree makes the commit fail as `workspace tampered`.
 
