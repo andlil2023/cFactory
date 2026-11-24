@@ -190,7 +190,7 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
         public void Release() => Released.TrySetResult();
     }
 
-    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot) => inner.AddRunAsync(source, title, snapshot);
+    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null) => inner.AddRunAsync(source, title, snapshot, repo, repoPath);
 
     public async Task<Run?> GetRunAsync(long id)
     {
@@ -200,7 +200,7 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
 
     public Task<IReadOnlyList<Run>> ListRunsAsync() => inner.ListRunsAsync();
     public Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null) => inner.SetRunStateAsync(id, state, failureReason);
-    public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model) => inner.AddExecutionAsync(runId, stage, role, model);
+    public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1) => inner.AddExecutionAsync(runId, stage, role, model, attempt);
     public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error) => inner.FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
     public Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text) => inner.AppendOutputAsync(executionId, kind, text);
 
@@ -211,6 +211,11 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
     }
 
     public Task<IReadOnlyList<OutputEvent>> ListOutputAsync(long executionId) => inner.ListOutputAsync(executionId);
+    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath) => inner.SetRunWorkspaceAsync(id, branch, worktreePath);
+    public Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetRunCommitAsync(id, commitSha, changedFiles);
+    public Task<Run> ClearRunWorktreeAsync(long id) => inner.ClearRunWorktreeAsync(id);
+    public Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback) => inner.AddFeedbackAsync(runId, step, feedback);
+    public Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null) => inner.ListFeedbackAsync(runId, step);
     public Task<int> FailInterruptedRunsAsync(string reason) => inner.FailInterruptedRunsAsync(reason);
 }
 

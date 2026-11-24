@@ -40,4 +40,25 @@ internal static class Schema
             PRIMARY KEY (execution_id, seq)
         );
         """;
+
+    /// <summary>Slice 1 (user_version 0) to this increment (user_version 1); run in one transaction.</summary>
+    public const string UpgradeToV1 = """
+        ALTER TABLE runs ADD COLUMN repo TEXT NULL;
+        ALTER TABLE runs ADD COLUMN repo_path TEXT NULL;
+        ALTER TABLE runs ADD COLUMN branch TEXT NULL;
+        ALTER TABLE runs ADD COLUMN worktree_path TEXT NULL;
+        ALTER TABLE runs ADD COLUMN commit_sha TEXT NULL;
+        ALTER TABLE runs ADD COLUMN changed_files TEXT NULL;
+        ALTER TABLE executions ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
+
+        CREATE TABLE attempt_feedback (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id     INTEGER NOT NULL REFERENCES runs(id),
+            step       TEXT NOT NULL,
+            attempt    INTEGER NOT NULL,
+            json       TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX ix_attempt_feedback_run ON attempt_feedback(run_id);
+        """;
 }

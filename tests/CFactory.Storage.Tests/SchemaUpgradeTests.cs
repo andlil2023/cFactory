@@ -1,0 +1,132 @@
+using CFactory.Core;
+using CFactory.Storage;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Time.Testing;
+
+namespace CFactory.Storage.Tests;
+
+public sealed class SchemaUpgradeTests : IDisposable
+{
+    // The slice-1 DDL, verbatim.
+    private const string Slice1Ddl = """
+        CREATE TABLE IF NOT EXISTS runs (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            source          TEXT NOT NULL,
+            title           TEXT NOT NULL,
+            snapshot_text   TEXT NOT NULL,
+            snapshot_sha256 TEXT NOT NULL,
+            state           TEXT NOT NULL,
+            failure_reason  TEXT NULL,
+            created_at      TEXT NOT NULL,
+            started_at      TEXT NULL,
+            finished_at     TEXT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS executions (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id        INTEGER NOT NULL REFERENCES runs(id),
+            stage         TEXT NOT NULL,
+            role          TEXT NOT NULL,
+            model         TEXT NOT NULL,
+            state         TEXT NOT NULL,
+            started_at    TEXT NOT NULL,
+            finished_at   TEXT NULL,
+            input_tokens  INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            error         TEXT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_executions_run ON executions(run_id);
+
+        CREATE TABLE IF NOT EXISTS output_events (
+            execution_id INTEGER NOT NULL REFERENCES executions(id),
+            seq          INTEGER NOT NULL,
+            at           TEXT NOT NULL,
+            kind         TEXT NOT NULL,
+            text         TEXT NOT NULL,
+            PRIMARY KEY (execution_id, seq)
+        );
+        """;
+
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "cfactory-upgrade-" + Guid.NewGuid().ToString("N"));
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
+    private readonly List<SqliteRunStore> _stores = [];
+
+    private string DbPath => Path.Combine(_dir, "factory.db");
+
+    public void Dispose()
+    {
+        foreach (var s in _stores) s.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        SqliteConnection.ClearAllPools();
+        if (Directory.Exists(_dir)) Directory.Delete(_dir, true);
+    }
+
+    private SqliteConnection RawConnection() =>
+        new(new SqliteConnectionStringBuilder { DataSource = DbPath }.ToString());
+
+    private async Task CreateSlice1DatabaseAsync()
+    {
+        Directory.CreateDirectory(_dir);
+        await using var conn = RawConnection();
+        await conn.OpenAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = Slice1Ddl + """
+
+            INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at)
+            VALUES ('text', 'Old run', 'body', 'abc', 'Succeeded', '2026-01-01T00:00:00.0000000+00:00');
+            INSERT INTO executions (run_id, stage, role, model, state, started_at)
+            VALUES (1, 'summarise', 'summariser', 'haiku', 'Succeeded', '2026-01-01T00:00:00.0000000+00:00');
+            """;
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private async Task<SqliteRunStore> OpenAsync()
+    {
+        var store = new SqliteRunStore(DbPath, _time);
+        _stores.Add(store);
+        await store.InitializeAsync();
+        return store;
+    }
+
+    private async Task<long> UserVersionAsync()
+    {
+        await using var conn = RawConnection();
+        await conn.OpenAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "PRAGMA user_version";
+        return (long)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    [Fact]
+    public async Task A_slice1_database_is_upgraded_and_old_runs_stay_readable()
+    {
+        await CreateSlice1DatabaseAsync();
+        var store = await OpenAsync();
+
+        var run = await store.GetRunAsync(1);
+        Assert.NotNull(run);
+        Assert.Equal("Old run", run.Title);
+        Assert.Null(run.Repo);
+        Assert.Null(run.ChangedFiles);
+        Assert.Equal(1, (await store.ListExecutionsAsync(1))[0].Attempt);
+        await store.AddFeedbackAsync(1, "implement", AttemptFeedback.Create(1, "agent", "r", "s", "d", []));
+        Assert.Single(await store.ListFeedbackAsync(1));
+    }
+
+    [Fact]
+    public async Task Opening_an_upgraded_database_again_changes_nothing()
+    {
+        await CreateSlice1DatabaseAsync();
+        await OpenAsync();
+        var store = await OpenAsync();
+
+        Assert.Equal(1, await UserVersionAsync());
+        Assert.Single(await store.ListRunsAsync());
+    }
+
+    [Fact]
+    public async Task A_fresh_database_is_at_version_1()
+    {
+        await OpenAsync();
+        Assert.Equal(1, await UserVersionAsync());
+    }
+}

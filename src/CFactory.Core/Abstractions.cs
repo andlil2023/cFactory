@@ -22,18 +22,25 @@ public interface IStage
 
 public interface IRunStore
 {
-    Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot);
+    Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null);
     Task<Run?> GetRunAsync(long id);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<Run>> ListRunsAsync();
     /// <summary>Sets StartedAt/FinishedAt as appropriate.</summary>
     Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null);
-    Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model);
+    Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1);
     Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error);
     /// <summary>Assigns the next Seq.</summary>
     Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text);
     Task<IReadOnlyList<AgentExecution>> ListExecutionsAsync(long runId);
     Task<IReadOnlyList<OutputEvent>> ListOutputAsync(long executionId);
+    Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath);
+    Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles);
+    /// <summary>WorktreePath becomes null; branch, commit and changed files are kept.</summary>
+    Task<Run> ClearRunWorktreeAsync(long id);
+    Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback);
+    /// <summary>Oldest first; all steps when step is null.</summary>
+    Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null);
     /// <summary>Running to Failed; returns count.</summary>
     Task<int> FailInterruptedRunsAsync(string reason);
 }

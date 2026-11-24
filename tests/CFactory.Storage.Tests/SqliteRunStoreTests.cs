@@ -29,6 +29,97 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task A_run_keeps_its_repository()
+    {
+        var store = await OpenAsync();
+        var added = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), "cfactory", @"C:\r");
+
+        var got = await store.GetRunAsync(added.Id);
+        Assert.Equal("cfactory", got!.Repo);
+        Assert.Equal(@"C:\r", got.RepoPath);
+        var listed = (await store.ListRunsAsync()).Single();
+        Assert.Equal("cfactory", listed.Repo);
+        Assert.Equal(@"C:\r", listed.RepoPath);
+    }
+
+    [Fact]
+    public async Task A_run_without_a_repository_has_null_fields()
+    {
+        var store = await OpenAsync();
+        var run = await store.GetRunAsync((await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id);
+
+        Assert.Null(run!.Repo);
+        Assert.Null(run.RepoPath);
+        Assert.Null(run.Branch);
+        Assert.Null(run.WorktreePath);
+        Assert.Null(run.CommitSha);
+        Assert.Null(run.ChangedFiles);
+    }
+
+    [Fact]
+    public async Task Workspace_commit_and_clear_round_trip()
+    {
+        var store = await OpenAsync();
+        var id = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), "cfactory", @"C:\r")).Id;
+
+        var ws = await store.SetRunWorkspaceAsync(id, "cfactory/run-1", @"C:\w\run-1");
+        Assert.Equal("cfactory/run-1", ws.Branch);
+        Assert.Equal(@"C:\w\run-1", ws.WorktreePath);
+
+        var committed = await store.SetRunCommitAsync(id, "abc123", ["a.cs", "dir/ö b.cs"]);
+        Assert.Equal("abc123", committed.CommitSha);
+        Assert.Equal(new[] { "a.cs", "dir/ö b.cs" }, committed.ChangedFiles);
+
+        var cleared = await store.ClearRunWorktreeAsync(id);
+        Assert.Null(cleared.WorktreePath);
+        Assert.Equal("cfactory/run-1", cleared.Branch);
+        Assert.Equal("abc123", cleared.CommitSha);
+        Assert.Equal(new[] { "a.cs", "dir/ö b.cs" }, cleared.ChangedFiles);
+        Assert.Equal(@"C:\r", cleared.RepoPath);
+    }
+
+    [Fact]
+    public async Task An_execution_keeps_its_attempt_number()
+    {
+        var store = await OpenAsync();
+        var id = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+
+        var first = await store.AddExecutionAsync(id, "implement", "implement", "sonnet");
+        var third = await store.AddExecutionAsync(id, "implement", "implement", "sonnet", 3);
+
+        Assert.Equal(1, first.Attempt);
+        Assert.Equal(3, third.Attempt);
+        Assert.Equal([1, 3], (await store.ListExecutionsAsync(id)).Select(e => e.Attempt));
+    }
+
+    [Fact]
+    public async Task Feedback_is_appended_and_listed_oldest_first()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        var other = (await store.AddRunAsync("text", "U", PbiSnapshot.Create("c"))).Id;
+
+        await store.AddFeedbackAsync(run, "implement", AttemptFeedback.Create(1, "agent", "r1", "s1", "d1", ["a.cs"]));
+        await store.AddFeedbackAsync(run, "other", AttemptFeedback.Create(1, "agent", "r2", "s2", "d2", []));
+        await store.AddFeedbackAsync(run, "implement", AttemptFeedback.Create(2, "agent", "r3", "s3", "d3", []));
+
+        var all = await store.ListFeedbackAsync(run);
+        Assert.Equal(["r1", "r2", "r3"], all.Select(f => f.Feedback.Reason));
+        Assert.Equal(["implement", "other", "implement"], all.Select(f => f.Step));
+        Assert.Equal(["a.cs"], all[0].Feedback.ChangedFiles);
+        Assert.Equal(2, (await store.ListFeedbackAsync(run, "implement")).Count);
+        Assert.Empty(await store.ListFeedbackAsync(other));
+    }
+
+    [Fact]
+    public async Task Feedback_for_an_unknown_run_throws()
+    {
+        var store = await OpenAsync();
+        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+            store.AddFeedbackAsync(99, "implement", AttemptFeedback.Create(1, "agent", "r", "s", "d", [])));
+    }
+
+    [Fact]
     public async Task AddRun_returns_queued_run_with_snapshot()
     {
         var store = await OpenAsync();
