@@ -507,6 +507,73 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task A_proceed_run_without_its_specification_fails_before_any_step()
+    {
+        await using var h = Investigating();
+        h.Runner.Script(Ok);
+        // As left behind by a proceed whose second write never happened: Queued, ProceedsFrom set, no specification.
+        var run = await h.Store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("the PBI body"), "r", h.RepoPath, proceedsFrom: 4);
+
+        await h.Scheduler.SubmitAsync("text", "wake", "body"); // wakes the loop; the stray run is started first
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Run proceeds from run #4 but has no specification. Run cfactory proceed 4 again.",
+            (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Empty(await h.Store.ListExecutionsAsync(run.Id));
+        Assert.Null((await h.Store.GetRunAsync(run.Id))!.WorktreePath);
+        Assert.DoesNotContain(h.Runner.Requests, r => r.Role is "investigate" or "implement");
+        Assert.Empty(h.Workspaces.Calls);
+    }
+
+    [Fact]
+    public async Task A_proceed_whose_specification_cannot_be_written_leaves_the_new_run_stopped()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(startLoop: false, wrapStore: inner => flaky = new FlakyRunStore(inner));
+        var original = await h.Store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("the PBI body"), "r", h.RepoPath);
+        await h.Store.SetRunStateAsync(original.Id, RunState.Running);
+        await h.Store.SetRunStateAsync(original.Id, RunState.NeedsClarification);
+        await h.Store.AddSpecificationAsync(original.Id, new Specification(1, SpecificationOutcome.NeedsClarification, "S",
+            [new Criterion("AC1", "Logout works.", null, CriterionCheck.Review, null)],
+            [new Gap(GapSeverity.Blocking, "AC1", "Which button?", null)], []));
+        flaky.FailAddSpecification = true;
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => h.Scheduler.ProceedAsync(original.Id));
+        Assert.Equal("cannot add specification", ex.Message);
+
+        var stray = Assert.Single(await h.Store.ListRunsAsync(), r => r.Id != original.Id);
+        Assert.Equal(RunState.Stopped, stray.State);
+        Assert.Equal(original.Id, stray.ProceedsFrom);
+
+        // Once the loop runs, the stopped run is never started.
+        h.Runner.Script(Ok);
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
+        var wake = await h.Scheduler.SubmitAsync("text", "wake", "body");
+        await h.Notifier.WaitForRunStateAsync(wake.Id, RunState.Succeeded);
+        Assert.Equal(RunState.Stopped, (await h.Store.GetRunAsync(stray.Id))!.State);
+        Assert.Empty(await h.Store.ListExecutionsAsync(stray.Id));
+        Assert.DoesNotContain(RunState.Running, h.Notifier.StatesOf(stray.Id));
+    }
+
+    [Fact]
+    public async Task A_proceed_whose_stop_also_fails_rethrows_the_specification_error()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(startLoop: false, wrapStore: inner => flaky = new FlakyRunStore(inner));
+        var original = await h.Store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("the PBI body"), "r", h.RepoPath);
+        await h.Store.SetRunStateAsync(original.Id, RunState.Running);
+        await h.Store.SetRunStateAsync(original.Id, RunState.NeedsClarification);
+        await h.Store.AddSpecificationAsync(original.Id, new Specification(1, SpecificationOutcome.NeedsClarification, "S",
+            [new Criterion("AC1", "Logout works.", null, CriterionCheck.Review, null)], [], []));
+        flaky.FailAddSpecification = true;
+        flaky.FailSetStateTo = RunState.Stopped;
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => h.Scheduler.ProceedAsync(original.Id));
+
+        Assert.Equal("cannot add specification", ex.Message);
+    }
+
+    [Fact]
     public async Task An_unknown_run_gives_null()
     {
         await using var h = new Harness(startLoop: false);

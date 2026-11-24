@@ -46,11 +46,28 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 ?? throw new ProceedRefusedException($"Run #{runId} has no specification.");
 
             proceeded = await store.AddRunAsync(original.Source, original.Title, original.Snapshot, original.Repo, repo.Path, runId);
-            await store.AddSpecificationAsync(proceeded.Id, specification with
+            try
             {
-                Outcome = SpecificationOutcome.Proceeded,
-                Gaps = [.. specification.Gaps.Select(g => g with { Accepted = g.Severity == GapSeverity.Blocking })],
-            });
+                await store.AddSpecificationAsync(proceeded.Id, specification with
+                {
+                    Outcome = SpecificationOutcome.Proceeded,
+                    Gaps = [.. specification.Gaps.Select(g => g with { Accepted = g.Severity == GapSeverity.Blocking })],
+                });
+            }
+            catch (Exception)
+            {
+                // Leave no Queued run without its specification. The loop waits for the gate, so it has not started it.
+                // If the stop fails too, the original error is the one rethrown; ExecuteStepsAsync fails such a run.
+                try
+                {
+                    await store.SetRunStateAsync(proceeded.Id, RunState.Stopped);
+                }
+                catch (Exception stopError)
+                {
+                    Report($"could not stop run {proceeded.Id} after its specification failed to save", stopError);
+                }
+                throw;
+            }
         }
         finally
         {
@@ -209,6 +226,13 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         if (run.Repo is null) Directory.CreateDirectory(workDir);
         // A proceed run starts with the specification copied to it; any other run has none until it is investigated.
         var context = new RunContext(run, workDir) { Specification = await store.GetSpecificationAsync(run.Id) };
+        // A proceed run is never investigated: without its copied specification it would implement uninvestigated.
+        if (run.ProceedsFrom is { } from && context.Specification is null)
+        {
+            await SetStateAsync(run.Id, RunState.Failed,
+                $"Run proceeds from run #{from} but has no specification. Run cfactory proceed {from} again.");
+            return;
+        }
         var steps = new StepRunner(store, runner, workspaces, config, NotifyAsync);
 
         foreach (var step in pipelines.For(run))

@@ -649,7 +649,10 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
 
     public Task AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
-    public Task AddSpecificationAsync(long runId, Specification specification) => inner.AddSpecificationAsync(runId, specification);
+    public bool FailAddSpecification { get; set; }
+
+    public Task AddSpecificationAsync(long runId, Specification specification) =>
+        FailAddSpecification ? throw new InvalidOperationException("cannot add specification") : inner.AddSpecificationAsync(runId, specification);
     public Task<Specification?> GetSpecificationAsync(long runId) => inner.GetSpecificationAsync(runId);
     public Task<int> FailInterruptedRunsAsync(string reason) => inner.FailInterruptedRunsAsync(reason);
 }
