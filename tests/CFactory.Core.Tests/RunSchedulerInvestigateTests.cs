@@ -81,7 +81,7 @@ public partial class RunSchedulerTests
             [
                 ("system", "investigate"),
                 ("system", "criterion AC1 [review]: Logout works."),
-                ("system", "investigation: clear (1 criteria, 0 notes)"),
+                ("system", "investigation: clear (1 criterion, 0 notes)"),
             ],
             (await OutputOf(h.Store, investigate)).Where(o => o.Kind == "system"));
     }
@@ -123,7 +123,7 @@ public partial class RunSchedulerTests
                 ("system", "investigate"),
                 ("system", "criterion AC1 [review]: Logout works."),
                 ("system", "gap [blocking] AC1: Which button?"),
-                ("system", "investigation: needs clarification (1 blocking gaps)"),
+                ("system", "investigation: needs clarification (1 blocking gap)"),
             ],
             lines);
         Assert.Equal(RunState.NeedsClarification, h.Notifier.StatesOf(run.Id)[^1]);
@@ -184,9 +184,25 @@ public partial class RunSchedulerTests
         var lines = await OutputOf(h.Store, investigate);
         Assert.Contains(("system", "criterion AC1 [manual]: The button looks right."), lines);
         Assert.Contains(("system", "gap [note]: Colour not given."), lines);
-        Assert.Equal(("system", "investigation: clear (1 criteria, 1 notes)"), lines[^1]);
+        Assert.Equal(("system", "investigation: clear (1 criterion, 1 note)"), lines[^1]);
         Assert.Empty(h.Workspaces.Removed);
         Assert.Single(await Implements(h.Store, run.Id));
+    }
+
+    [Fact]
+    public async Task The_clear_line_counts_criteria_and_notes_in_the_plural()
+    {
+        await using var h = Investigating();
+        h.Runner.Script(new AgentResult(true, null, 5, 3,
+            """{"summary":"S","criteria":[{"id":"AC1","text":"One.","check":"review"},{"id":"AC2","text":"Two.","check":"review"}]""" +
+            ""","gaps":[{"severity":"note","criterion":null,"problem":"A.","assumption":"a"},""" +
+            """{"severity":"note","criterion":null,"problem":"B.","assumption":"b"}]}"""), Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var investigate = Assert.Single(await Investigations(h.Store, run.Id));
+        Assert.Equal(("system", "investigation: clear (2 criteria, 2 notes)"), (await OutputOf(h.Store, investigate))[^1]);
     }
 
     [Fact]

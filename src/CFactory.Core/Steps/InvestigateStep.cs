@@ -46,17 +46,20 @@ public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspac
         if (!result.NeedsClarification)
         {
             var notes = result.Gaps.Count(g => g.Severity == GapSeverity.Note);
-            await write("system", $"investigation: clear ({result.Criteria.Count} criteria, {notes} notes)");
+            await write("system", $"investigation: clear ({Count(result.Criteria.Count, "criterion", "criteria")}, {Count(notes, "note", "notes")})");
             return StepResult.Ok;
         }
 
         var blocking = result.BlockingCount;
-        await write("system", $"investigation: needs clarification ({blocking} blocking gaps)");
+        await write("system", $"investigation: needs clarification ({Count(blocking, "blocking gap", "blocking gaps")})");
         await RemoveWorktreeAsync(context, write, ct);
         return StepResult.Clarify(blocking == 1
             ? "Needs clarification: 1 blocking gap."
             : $"Needs clarification: {blocking} blocking gaps.");
     }
+
+    /// <summary>"1 note", "0 notes", "2 notes".</summary>
+    private static string Count(int count, string one, string many) => $"{count} {(count == 1 ? one : many)}";
 
     /// <summary>
     /// Removes the worktree and clears it on the run; the branch is kept. A removal that fails leaves the worktree and
