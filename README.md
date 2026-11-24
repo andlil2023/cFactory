@@ -5,8 +5,9 @@ A dashboard at http://localhost:8080 shows the queue, the active run, finished r
 Everything runs on your machine, with your own Claude Code login. No API keys are used or stored.
 
 **Limits.** A submitted PBI is queued, snapshotted (frozen and hashed) and *summarised* by an agent.
-If you also name a repository, an agent implements the PBI in a git worktree and the factory commits the result
-(see "Running against a repository"). The result is built and tested when the repository has verify commands, and a second agent reviews it against your rules unless review is turned off for the repository. There is no evidence report or pull request yet.
+If you also name a repository, an agent first investigates the PBI and restates its acceptance criteria (see "Investigation"). A run can end there as "needs clarification", with no code written.
+Otherwise an agent implements the PBI in a git worktree and the factory commits the result
+(see "Running against a repository"). The result is built and tested when the repository has verify commands, and a second agent reviews it against your rules unless review is turned off for the repository. There is no task splitting, evidence report or pull request yet.
 For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-design.md`.
 
 ## Prerequisites
@@ -16,7 +17,7 @@ For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-d
 - Git (`git` on PATH). Needed to run against a repository.
 - Podman, with a running podman machine (`podman machine start`). Needed for the dashboard.
 - Claude Code (`claude` on PATH), logged in.
-- Azure CLI with the `azure-devops` extension (`az extension add --name azure-devops`). Only the `/factory-submit` skill needs it.
+- Azure CLI with the `azure-devops` extension (`az extension add --name azure-devops`). Only the `/factory-submit` and `/factory-update-pbi` skills need it.
   Set your defaults once, with placeholders replaced by your own values:
   `az devops configure --defaults organization=https://dev.azure.com/<your-org> project=<your-project>`
   and sign in with `az login` (or set `AZURE_DEVOPS_EXT_PAT`).
@@ -32,7 +33,7 @@ powershell.exe -ExecutionPolicy Bypass -File install.ps1
 The script checks the prerequisites (each prints `[ok]` or `[missing]` with a fix hint), then:
 
 1. publishes `cfactory.exe` to `%LOCALAPPDATA%\cFactory\bin` and adds that folder to your user PATH,
-2. copies the skill to `~\.claude\skills\factory-submit`,
+2. copies the skills to `~\.claude\skills\factory-submit` and `~\.claude\skills\factory-update-pbi`,
 3. writes a default `config.json` if there is none,
 4. creates the rules folder `rules` in the state folder if it does not exist (empty, see "Rules"),
 5. publishes the dashboard on the host and builds the image `cfactory-dashboard:local` with podman,
@@ -56,6 +57,8 @@ cfactory submit --pbi <id> --snapshot-file <file> --repo <name>
 cfactory status                # queued, active and recent runs
 cfactory stop <run-id>         # stop a queued or running run
 cfactory clean <run-id>        # remove the worktree of a finished repository run
+cfactory proceed <run-id>      # implement a run that needs clarification anyway, see "Investigation"
+cfactory proposal <run-id> --out <file>   # write the restated criteria of a PBI run to a file, see "Investigation"
 cfactory rules [--repo <name>] # list the rules and check them, see "Rules"
 cfactory shutdown              # stop agents and exit the factory
 ```
@@ -91,7 +94,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `dashboardPort` | `8080` | Dashboard port on 127.0.0.1 |
 | `maxActiveRuns` | `1` | Runs at the same time |
 | `claudePath` | `"claude"` | The `claude` executable |
-| `models` | `{ "summarise": "haiku", "implement": "sonnet", "review": "sonnet" }` | Model per role |
+| `models` | `{ "summarise": "haiku", "implement": "sonnet", "review": "sonnet", "investigate": "sonnet" }` | Model per role |
 | `repos` | `{}` | Repositories a run can target, below |
 | `maxAttempts` | `3` | Attempts per agent step, at least 1 |
 | `worktreeRoot` | `null` | Where worktrees are created, below |
@@ -111,11 +114,11 @@ Add the repositories the factory may work on to `config.json`, each with the pat
   },
   "maxAttempts": 3,
   "worktreeRoot": null,
-  "models": { "summarise": "haiku", "implement": "sonnet", "review": "sonnet" }
+  "models": { "summarise": "haiku", "implement": "sonnet", "review": "sonnet", "investigate": "sonnet" }
 }
 ```
 
-- `repos`: name, local clone path and base branch. Empty by default. Each repository can also set `verify` (below) and `review` (`true` by default, see "Review").
+- `repos`: name, local clone path and base branch. Empty by default. Each repository can also set `verify` (below), `review` (`true` by default, see "Review") and `investigate` (`true` by default, see "Investigation").
 - `maxAttempts`: how many times the implement step may run (default 3, at least 1). Another attempt follows when the agent changed no file, or when a verify command (below) failed.
 - `rulesPath`: the rules folder, see "Rules". `cfactory start` refuses to start when the rules folder and the worktree root contain each other (the same folder, or one inside the other).
 - `worktreeRoot`: where worktrees are created. `null` means `%LOCALAPPDATA%\cFactory\worktrees`. A short path such as `C:\cf` helps against Windows path limits.
@@ -132,7 +135,8 @@ cfactory submit --pbi 12345 --snapshot-file <file> --repo cfactory
 Or `/factory-submit 12345 cfactory` in Claude Code. An unknown name is refused and the configured names are listed.
 Without `--repo` a run only summarises, as before. `cfactory status` shows `[<repo>]` after the run id.
 
-A repository run has four steps: `load-rules`, `prepare-workspace`, `implement` and `commit`.
+A repository run has five steps: `load-rules`, `prepare-workspace`, `investigate`, `implement` and `commit`.
+The `investigate` step is left out when the repository has `"investigate": false`, and on a run started with `cfactory proceed` (see "Investigation").
 `load-rules` reads the rules folder first (see "Rules"), so a rule file that cannot be used fails the run before any worktree exists.
 
 - The worktree is `<worktreeRoot>\run-<id>` and the branch is `cfactory/run-<id>`.
@@ -277,6 +281,99 @@ Known limits:
 - The review runs in the worktree after the verify commands, so build outputs are there. The reviewer may read them.
 - A repository with many coding rules gives the implement agent a long prompt, because it gets every coding rule that applies to the repository, whatever the paths.
 
+## Investigation
+
+Before any code is written, a repository run is investigated. A read-only agent, the investigator, reads the PBI and the repository and restates every acceptance criterion so that it can be checked.
+The result is the run's **specification**. The implement agent and the review agent both work from it. The investigator uses the model in `models.investigate` (`sonnet` by default).
+The run page shows it as an `investigate` execution before `implement`, with its own model and token count.
+
+- The investigator has the tools Read, Grep and Glob only, in the run's worktree. It cannot edit files or run commands. It is given the PBI snapshot and the repository's verify commands, and no rules.
+- It lists every acceptance criterion. When the PBI states none, it derives them from the description.
+- It checks each criterion in one of three ways:
+  - `test`: a unit test run by the verify commands can prove it, whether the test exists or has to be written. The implement agent must write such a test, and the reviewer treats a `test` criterion without one as a `must` finding.
+  - `review`: a reviewer can judge it by reading the change.
+  - `manual`: a person must look, for example because it needs a running application or hardware. Nothing in the factory checks it, and the reviewer raises no finding about it. The run page lists these under "For you to check".
+- A repository without verify commands has no `test` criteria: the factory stores such a criterion as `review` and adds a note that it did.
+- Where the PBI leaves something open, the investigator picks the most reasonable reading and reports it as a **note** with the assumption it made. This is the normal case. A note never stops a run, and the reviewer raises no finding against a recorded assumption.
+- It reports a **blocking** gap only when no defensible reading exists: criteria that contradict each other, no criteria and nothing to derive them from, or work that has to be done outside this repository.
+- It also lists the files and folders it expects to change, each with a reason. Those are a starting point for the implement agent, not a limit.
+- The factory decides the outcome, not the investigator. The run **needs clarification** when at least one gap is blocking, or when the investigator found no criteria at all (the factory then adds the gap "No acceptance criteria could be found or derived."). Otherwise the outcome is `clear` and the run goes on to `implement`.
+- A run that needs clarification is a final state. Its reason is `Needs clarification: <n> blocking gaps.` (`1 blocking gap.` for one), no code was written, and the factory removes its worktree. The branch `cfactory/run-<id>` is kept.
+  If the worktree cannot be removed, the run still needs clarification, a line in the output says so, and `cfactory clean <run-id>` removes it later.
+- The investigator ends with one JSON object. When it cannot be read, the investigation runs once more. A second unreadable result fails the run with `investigation produced no result`.
+  An error from `claude`, a usage limit or an unknown model fails the run. It is not retried.
+- A run that is stopped during the investigation ends `Stopped`.
+
+### The specification on the run page
+
+The run page shows a Specification block above Reviews:
+
+- the outcome (`clear`, `needs-clarification` or `proceeded`) and the summary,
+- on a run that needs clarification, first the blocking gaps, and the hint `cfactory proceed <id>` (with `/factory-update-pbi <id>` when the run has a proposal, below),
+- the criteria: id, the restated criterion, the PBI's own wording when there is one, the check and how,
+- the gaps: severity, criterion, problem and assumption,
+- "For you to check": the `manual` criteria,
+- the expected areas, each with its reason,
+- on a run with a proposal and no blocking gap, the hint `/factory-update-pbi <id>`.
+
+`cfactory status` shows the state `NeedsClarification`, and the run list has its own badge for it. A review finding shows the criterion id when it has one.
+
+### Turning it off
+
+Set `"investigate": false` on a repository in `config.json`. Runs against it then have no `investigate` step and no specification, and behave as before. A run without a repository is never investigated.
+Set the model with `models.investigate`. A `config.json` without these keys loads with the defaults, so after an upgrade every repository run is investigated.
+
+```json
+{
+  "models": { "investigate": "sonnet" },
+  "repos": {
+    "myrepo": { "path": "C:\\src\\myrepo", "baseBranch": "main", "investigate": true }
+  }
+}
+```
+
+### cfactory proceed
+
+```
+cfactory proceed <run-id>     # Queued run #<n>: <title>
+```
+
+`proceed` implements a PBI whose investigation asked for clarification. It queues a new run with the same source, title, repository and snapshot text (so the same hash). The original run stays `NeedsClarification` and is not changed.
+
+- It is allowed only for a run that needs clarification. For a run in another state the message is `Run #<id> is <state>. Only a run that needs clarification can be proceeded.` and nothing is queued.
+- The run's repository must still be configured in `config.json`, else the message is `Repository '<name>' is no longer configured.`
+- The new run has the steps `load-rules`, `prepare-workspace`, `implement` and `commit`. It is not investigated again. The stored specification is copied to it with the outcome `proceeded`, and every blocking gap is marked accepted.
+- The implement agent is told to choose the most reasonable reading of an accepted gap and to say in its summary what it chose. The reviewer raises no finding about an accepted gap.
+- The repository may have moved on since the investigation, so the expected areas are hints only.
+- The run page shows "Proceeds from run #<n>". You can proceed from the same run more than once. Each call is a new run.
+
+### /factory-update-pbi
+
+The other way on is to fix the PBI. `/factory-update-pbi <run-id>` writes the restated criteria of a run back to its PBI in Azure DevOps, so the next run of that PBI does not meet the same gaps.
+Type it in a Claude Code session. It needs the Azure CLI set up as for `/factory-submit`, and the factory running.
+
+- A run has a proposal when it came from a PBI (`--pbi`, not `--text`), has a specification with at least one criterion, and has at least one gap, a note or a blocking gap. The proposal is the list of the restated criterion texts, in order. It is not a separate text from the agent.
+  `cfactory proposal <run-id> --out <file>` writes it as a JSON file (the PBI id, the run's snapshot text, the criteria and the open blocking gaps) and prints `Wrote the proposal of run #<id> to <file>.` An existing file is overwritten. When the run has no proposal it prints the reason, for example `Run #<id> has no specification.`
+  The skill's script calls this command. You rarely run it yourself.
+- First the skill shows a preview: the PBI's current acceptance criteria, the proposed ones, and under them the blocking gaps that are still open, which need your own edit. The preview writes nothing.
+- The skill then asks "Write these acceptance criteria to PBI <id>?". Only a clear yes in the conversation counts. Anything else writes nothing.
+- After a yes the script runs again with `-Apply`. It repeats its checks, replaces the Acceptance Criteria field with the proposed criteria as an HTML ordered list, and adds one discussion comment, `Acceptance criteria updated from cFactory run <n>.`
+  Every criterion is HTML-escaped. Nothing else is written: not the title, the description, the state or any other field.
+- It refuses, and writes nothing, when the PBI's title, type, description or acceptance criteria are no longer what the run was given. The message is `PBI <id> changed after run #<n> was submitted. Nothing was written. Submit the PBI again.` and the exit code is 3. There is no override.
+  A comment, a state change or a move on the board does not change those four fields, so it does not cause a refusal.
+- It refuses a proposal with no criteria (`Run #<n> has no restated criteria. Nothing was written.`), so the field is never replaced by an empty list.
+- The factory itself never writes to Azure DevOps. Only this script does, with your own `az` login.
+- Azure DevOps keeps the earlier field value in the work item's history, so a write can be undone by hand there.
+- `/factory-update-pbi` has been tested only against stand-ins for `az`. Its first real write to Azure DevOps is yours, in the manual check "Manual end-to-end check for investigation". Try it first on a PBI where a wrong Acceptance Criteria field does no harm.
+
+Known limits:
+
+- The investigator reads the PBI and the repository, and both can contain text aimed at it. The prompt marks them as material, and the factory decides the outcome. But an investigator that is persuaded to report no gaps lets a run through. Verify commands, review and you still stand behind it.
+- The specification is written by an agent and then steers two other agents. The implementer follows a wrong assumption, and the reviewer does not challenge it. The run page shows every assumption. Reading them is your check.
+- A proposal that you accept into the PBI carries the investigator's assumptions into a work item that other people read. The preview and your yes are the safeguard.
+- The stale check compares the PBI shortly before it writes. A change made in the seconds between is not noticed.
+- A branch `cfactory/run-<n>` with no commits stays after a run that needs clarification.
+
 ## Upgrade
 
 Pull the latest changes and run `install.ps1` again. If the factory is running, run `cfactory shutdown` first
@@ -287,7 +384,7 @@ Pull the latest changes and run `install.ps1` again. If the factory is running, 
 1. `cfactory shutdown`
 2. Remove `%LOCALAPPDATA%\cFactory\bin` from your user PATH (Settings, System, About, Advanced system settings, Environment Variables).
 3. Delete the state folder `%LOCALAPPDATA%\cFactory` (this removes run history).
-4. Delete `~\.claude\skills\factory-submit`.
+4. Delete `~\.claude\skills\factory-submit` and `~\.claude\skills\factory-update-pbi`.
 5. `podman rm -f cfactory-dashboard` and `podman rmi cfactory-dashboard:local`.
 
 ## Troubleshooting
@@ -331,6 +428,35 @@ With rules and review (use a repository that has `verify` commands):
 11. The run page shows a Reviews block with the attempt, the badge `rejected`, and a finding with the rule `cfactory/no-todo`, its file and line, the problem and the fix.
 12. The next attempt gets that finding as feedback, removes the comment and is approved (`review: approved`). The run page lists both reviews, oldest first, and the branch has one commit.
 13. Set `"review": false` for the repository, restart and submit again : no review runs.
+
+## Manual end-to-end check for investigation
+
+Use a temporary state folder and free ports, so a factory that already runs on this machine is not touched. Use a repository you can spare, here called `myrepo`.
+In PowerShell, in every terminal you use for this check:
+
+```
+$env:CFACTORY_HOME = "$env:TEMP\cfactory-check"
+```
+
+1. Create `%TEMP%\cfactory-check\config.json` with `{ "apiPort": 5180, "dashboardPort": 8180, "repos": { "myrepo": { "path": "<your clone>", "baseBranch": "main" } } }`.
+   Then `cfactory start --no-dashboard` : prints the API URL for port 5180. (Without `--no-dashboard` it starts a dashboard container named `cfactory-dashboard`, which an existing factory may already use.)
+2. In a second terminal with the same `CFACTORY_HOME`: `cfactory submit --text "Make the greeting friendlier" --repo myrepo` : prints `Queued run #<id>`. The text is vague on purpose.
+3. `cfactory status` shows the run finish. The output of the run (the dashboard, or the run's execution log) shows an `investigate` step before `implement`, with a `criterion` line per criterion and a `gap [note]` line per assumption, then `investigation: clear`. The branch `cfactory/run-<id>` has one commit.
+4. `cfactory submit --text "The page must show the total in euros. The page must never show any currency." --repo myrepo` : the two criteria contradict each other.
+5. The run ends `NeedsClarification` with the reason `Needs clarification: 1 blocking gap.` (or more gaps). `cfactory status` shows the state. The worktree is gone and no commit was made on the branch.
+6. `cfactory proceed <id>` : prints `Queued run #<n>: <title>`. The new run has no `investigate` step, finishes, and has one commit.
+7. `cfactory proceed <n>` for the new run once it is `Succeeded` : `Run #<n> is Succeeded. Only a run that needs clarification can be proceeded.` Nothing is queued.
+8. `cfactory clean <id>` for each run that still has a worktree, then `cfactory shutdown`, then delete the folder `%TEMP%\cfactory-check`, and delete the `cfactory/run-<id>` branches in `myrepo` with `git branch -D`.
+
+To see the Specification block, start the factory without `--no-dashboard` and a `dashboardPort` that no other container uses, and open http://localhost:8180 for steps 3 to 6. The block shows the outcome, criteria, gaps, "For you to check" and the hint lines. The proceed run says "Proceeds from run #<id>" and marks the blocking gaps accepted.
+
+With a real PBI. Use a PBI where a wrong Acceptance Criteria field does no harm, because this is the first real write to Azure DevOps. Use your normal factory, or a temporary one as above:
+
+9. `/factory-submit <pbi id> myrepo` : wait until the run is finished or needs clarification. The run needs at least one gap to have a proposal, so use a PBI with some vague wording.
+10. `/factory-update-pbi <run id>` : the skill prints the current and the proposed acceptance criteria, and the open blocking gaps if there are any. Nothing is written yet. Check the preview.
+11. Answer yes. The skill reports `Wrote <n> acceptance criteria to PBI <id> and added a comment.`
+12. In Azure DevOps, look at the PBI: the Acceptance Criteria field is the proposed list, and the discussion has the comment `Acceptance criteria updated from cFactory run <id>.` The History tab holds the earlier value.
+13. `/factory-update-pbi <run id>` again : it refuses with `PBI <id> changed after run #<id> was submitted. Nothing was written. Submit the PBI again.`, because the Acceptance Criteria field is not what the run was given any more.
 
 ## Development
 
