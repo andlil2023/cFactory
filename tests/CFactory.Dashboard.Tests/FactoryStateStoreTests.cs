@@ -46,6 +46,15 @@ public class FactoryStateStoreTests
     }
 
     [Fact]
+    public void A_run_that_needs_clarification_is_listed_as_finished()
+    {
+        var store = new FactoryStateStore();
+        store.SetConnected("c1", new FactoryStateDto("BOX", [Run(1, "NeedsClarification", minute: 2, finished: true)]));
+
+        Assert.Equal([1L], store.Finished.Select(r => r.Id));
+    }
+
+    [Fact]
     public void Apply_moves_run_between_lists_and_raises_Changed()
     {
         var store = new FactoryStateStore();

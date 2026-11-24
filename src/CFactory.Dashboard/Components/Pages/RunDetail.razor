@@ -20,7 +20,11 @@
         </header>
         @if (!string.IsNullOrEmpty(_run.FailureReason))
         {
-            <p class="failure"><strong>Failure reason:</strong> @_run.FailureReason</p>
+            <p class="failure"><strong>@(_run.State == "NeedsClarification" ? "Reason:" : "Failure reason:")</strong> @_run.FailureReason</p>
+        }
+        @if (_run.ProceedsFrom is { } from)
+        {
+            <p class="proceeds"><a class="proceeds-from" href="@($"/runs/{from}")">Proceeds from run #@from</a></p>
         }
         <dl class="meta">
             <div><dt>Source</dt><dd>@RunFormat.Source(_run.Source)</dd></div>
@@ -72,6 +76,11 @@
                 </section>
             }
 
+            @if (_detail.Specification is { } specification)
+            {
+                <SpecificationBlock Specification="specification" RunId="_run.Id" />
+            }
+
             @if (_detail.Reviews is { Count: > 0 } reviews)
             {
                 <section class="reviews" data-section="reviews">
@@ -83,10 +92,15 @@
                             <p class="review-summary">@review.Summary</p>
                             @if (review.Findings.Count > 0)
                             {
+                                var withCriterion = review.Findings.Any(f => f.Criterion is not null);
                                 <div class="table-scroll">
                                     <table class="findings">
                                         <thead>
-                                            <tr><th>Severity</th><th>Rule</th><th>Location</th><th>Problem</th><th>Fix</th></tr>
+                                            <tr>
+                                                <th>Severity</th><th>Rule</th><th>Location</th>
+                                                @if (withCriterion) { <th>Criterion</th> }
+                                                <th>Problem</th><th>Fix</th>
+                                            </tr>
                                         </thead>
                                         <tbody>
                                             @foreach (var finding in review.Findings)
@@ -95,6 +109,7 @@
                                                     <td>@finding.Severity</td>
                                                     <td>@finding.Rule</td>
                                                     <td>@Location(finding)</td>
+                                                    @if (withCriterion) { <td>@finding.Criterion</td> }
                                                     <td>@finding.Problem</td>
                                                     <td>@finding.Fix</td>
                                                 </tr>

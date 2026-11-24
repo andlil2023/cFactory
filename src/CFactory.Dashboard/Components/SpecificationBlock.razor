@@ -1,0 +1,121 @@
+<section class="specification" data-section="specification">
+    <h2>Specification</h2>
+    <p class="spec-head">
+        <span class="spec-outcome outcome-@Specification.Outcome">@Specification.Outcome</span>
+        <span class="spec-summary">@Specification.Summary</span>
+    </p>
+
+    @if (needsClarification)
+    {
+        @if (blocking.Count > 0)
+        {
+            <div class="spec-blocking">
+                <h3>Blocking gaps</h3>
+                <ul>
+                    @foreach (var gap in blocking)
+                    {
+                        <li>
+                            @if (gap.Criterion is not null)
+                            {
+                                <strong>@gap.Criterion</strong>
+                                <span>: </span>
+                            }
+                            @gap.Problem
+                        </li>
+                    }
+                </ul>
+            </div>
+        }
+        <p class="spec-hints">
+            <code>cfactory proceed @RunId</code>
+            @if (Specification.HasProposal)
+            {
+                <code>/factory-update-pbi @RunId</code>
+            }
+        </p>
+    }
+    else if (Specification.HasProposal)
+    {
+        <p class="spec-hints"><code>/factory-update-pbi @RunId</code></p>
+    }
+
+    @if (Specification.Criteria.Count > 0)
+    {
+        <div class="table-scroll">
+            <table class="spec-table spec-criteria">
+                <thead>
+                    <tr><th>Id</th><th>Criterion</th><th>PBI wording</th><th>Check</th><th>How</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var criterion in Specification.Criteria)
+                    {
+                        <tr>
+                            <td>@criterion.Id</td>
+                            <td>@criterion.Text</td>
+                            <td>@(criterion.Source ?? RunFormat.None)</td>
+                            <td>@criterion.Check</td>
+                            <td>@criterion.How</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    @if (Specification.Gaps.Count > 0)
+    {
+        <div class="table-scroll">
+            <table class="spec-table spec-gaps">
+                <thead>
+                    <tr><th>Severity</th><th>Criterion</th><th>Problem</th><th>Assumption</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var gap in Specification.Gaps)
+                    {
+                        <tr class="gap-@gap.Severity">
+                            <td>@gap.Severity@if (gap.Accepted) { <span class="spec-accepted"> accepted</span> }</td>
+                            <td>@gap.Criterion</td>
+                            <td>@gap.Problem</td>
+                            <td>@gap.Assumption</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    @if (manual.Count > 0)
+    {
+        <div class="spec-manual">
+            <h3>For you to check</h3>
+            <ul>
+                @foreach (var criterion in manual)
+                {
+                    <li><strong>@criterion.Id</strong> @criterion.Text@if (!string.IsNullOrEmpty(criterion.How)) { <span class="spec-how"> (@criterion.How)</span> }</li>
+                }
+            </ul>
+        </div>
+    }
+
+    @if (Specification.Areas.Count > 0)
+    {
+        <div class="spec-areas">
+            <h3>Expected areas</h3>
+            <ul>
+                @foreach (var area in Specification.Areas)
+                {
+                    <li><code>@area.Path</code>@if (!string.IsNullOrEmpty(area.Why)) { <span class="spec-why"> @area.Why</span> }</li>
+                }
+            </ul>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public SpecificationDto Specification { get; set; } = null!;
+    [Parameter, EditorRequired] public long RunId { get; set; }
+
+    private bool needsClarification => Specification.Outcome == "needs-clarification";
+    private List<GapDto> blocking => [.. Specification.Gaps.Where(g => g.Severity == "blocking")];
+    private List<CriterionDto> manual => [.. Specification.Criteria.Where(c => c.Check == "manual")];
+}

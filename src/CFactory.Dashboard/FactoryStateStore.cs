@@ -38,9 +38,9 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     /// <summary>Running runs, oldest first.</summary>
     public IReadOnlyList<RunDto> Active => Snapshot(r => r.State == "Running", r => r.StartedAt ?? r.CreatedAt, descending: false);
 
-    /// <summary>Succeeded, failed and stopped runs, newest first.</summary>
+    /// <summary>Succeeded, failed, stopped and needs-clarification runs, newest first.</summary>
     public IReadOnlyList<RunDto> Finished =>
-        Snapshot(r => r.State is "Succeeded" or "Failed" or "Stopped", r => r.FinishedAt ?? r.CreatedAt, descending: true);
+        Snapshot(r => r.State is "Succeeded" or "Failed" or "Stopped" or "NeedsClarification", r => r.FinishedAt ?? r.CreatedAt, descending: true);
 
     public event Action? Changed;
     public event Action<long, OutputEventDto>? OutputAppended;

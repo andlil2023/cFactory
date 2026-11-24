@@ -180,6 +180,21 @@ public class RunSidebarTests : BunitContext
     }
 
     [Fact]
+    public void A_needs_clarification_run_has_its_own_badge()
+    {
+        Seed(Run(1, "NeedsClarification", started: T0, finished: T0));
+
+        var sidebar = Render<RunSidebar>();
+        Assert.Contains("state-needs-clarification", sidebar.Find(".run-item .dot").ClassList);
+        Assert.Equal("Needs clarification", sidebar.Find(".run-item .sr-only").TextContent);
+
+        var badge = Render<StateBadge>(p => p.Add(c => c.State, "NeedsClarification"));
+        Assert.Equal("Needs clarification", badge.Find(".state").TextContent);
+        Assert.Contains("state-needs-clarification", badge.Find(".state").ClassList);
+        Assert.Equal("Failed", Render<StateBadge>(p => p.Add(c => c.State, "Failed")).Find(".state").TextContent);
+    }
+
+    [Fact]
     public void Sidebar_survives_store_changes_after_it_is_disposed()
     {
         var cut = Render<RunSidebar>();

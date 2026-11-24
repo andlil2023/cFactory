@@ -33,6 +33,9 @@
     --stop: #e3b341;
     --stop-bg: #2f240b;
     --stop-dot: #d29922;
+    --clarify: #d2a8ff;
+    --clarify-bg: #2a1d45;
+    --clarify-dot: #a371f7;
 
     --radius: 8px;
     --sidebar-width: 300px;
@@ -301,6 +304,7 @@ code, pre { font-family: var(--mono); font-size: 0.92em; }
 .dot.state-succeeded { background: var(--ok-dot); }
 .dot.state-failed { background: var(--bad-dot); }
 .dot.state-stopped { background: var(--stop-dot); }
+.dot.state-needs-clarification { background: var(--clarify-dot); }
 
 @keyframes dot-pulse {
     0% { box-shadow: 0 0 0 0 rgba(88, 166, 255, 0.6); }
@@ -410,6 +414,7 @@ table.runs td.title a:hover { color: var(--accent); }
 .state.state-succeeded { color: var(--ok); background: var(--ok-bg); }
 .state.state-failed { color: var(--bad); background: var(--bad-bg); }
 .state.state-stopped { color: var(--stop); background: var(--stop-bg); }
+.state.state-needs-clarification { color: var(--clarify); background: var(--clarify-bg); }
 
 /* ---------- Run view: fills the main area; the output log takes what is left ---------- */
 
@@ -489,7 +494,7 @@ details.snapshot pre {
 dl.meta .meta-path { flex-basis: 100%; }
 dl.meta .meta-path dd { overflow-wrap: anywhere; }
 
-.attempts, .reviews, .changed-files { margin-top: 1.5rem; }
+.attempts, .specification, .reviews, .changed-files { margin-top: 1.5rem; }
 
 .attempt {
     margin-top: 0.5rem;
@@ -539,6 +544,39 @@ table.findings th { color: var(--muted); font-weight: 600; white-space: nowrap; 
 table.findings td { border-top: 1px solid var(--border-soft); }
 table.findings tr.finding-must td:first-child { color: var(--bad); font-weight: 700; }
 table.findings tr.finding-should td:first-child { color: var(--muted); font-weight: 700; }
+
+.proceeds { margin: 0.4rem 0 0; }
+.specification {
+    padding: 0.6rem 0.9rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+.specification h3 { margin: 0.8rem 0 0.3rem; font-size: 0.85rem; font-weight: 600; }
+.specification ul { margin: 0; padding-left: 1.2rem; }
+.spec-head { margin: 0; }
+.spec-outcome {
+    margin-right: 0.4rem;
+    padding: 0.05rem 0.5rem;
+    border-radius: 999px;
+    font-size: 0.85em;
+    font-weight: 600;
+    color: var(--ok);
+    background: var(--ok-bg);
+}
+.spec-outcome.outcome-needs-clarification { color: var(--clarify); background: var(--clarify-bg); }
+.spec-outcome.outcome-proceeded { color: var(--stop); background: var(--stop-bg); }
+.spec-summary { color: var(--muted); overflow-wrap: anywhere; }
+.spec-hints { margin: 0.6rem 0 0; display: flex; flex-direction: column; gap: 0.2rem; }
+.spec-hints code { align-self: flex-start; }
+.spec-table { border-collapse: collapse; width: 100%; margin-top: 0.6rem; }
+.spec-table th, .spec-table td { padding: 0.4rem 0.7rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.spec-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.spec-table td { border-top: 1px solid var(--border-soft); }
+.spec-table tr.gap-blocking td:first-child { color: var(--bad); font-weight: 700; }
+.spec-table tr.gap-note td:first-child { color: var(--muted); font-weight: 700; }
+.spec-accepted { color: var(--ok); font-weight: 600; }
+.spec-how, .spec-why { color: var(--muted); }
 
 .file-list {
     list-style: none;

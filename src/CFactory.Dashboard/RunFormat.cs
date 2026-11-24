@@ -22,7 +22,10 @@ public static class RunFormat
 
     public static string Tokens(RunDto run) => $"{((long)run.InputTokens + run.OutputTokens).ToString("N", Grouped)} tokens";
 
-    public static string StateClass(string state) => "state-" + state.ToLowerInvariant();
+    public static string StateClass(string state) =>
+        "state-" + (state == "NeedsClarification" ? "needs-clarification" : state.ToLowerInvariant());
+
+    public static string StateLabel(string state) => state == "NeedsClarification" ? "Needs clarification" : state;
 
     /// <summary>m:ss (h:mm:ss from an hour up). Running runs count up to <paramref name="now"/>; queued runs show nothing.</summary>
     public static string Duration(RunDto run, DateTimeOffset now)

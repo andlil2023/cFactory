@@ -487,6 +487,89 @@ public class RunDetailPageTests : BunitContext
         cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-section=\"changed-files\"]")));
     }
 
+    private static SpecificationDto Spec(string outcome = "clear") =>
+        new(11, outcome, "Spec summary", [], [], [], T0, false);
+
+    [Fact]
+    public void A_run_without_a_specification_has_no_specification_block()
+    {
+        var run = RepoRun(7, "cfactory/run-7");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run);
+
+        var cut = RenderDetail(7);
+
+        Assert.Empty(cut.FindAll("[data-section=\"specification\"]"));
+    }
+
+    [Fact]
+    public void The_specification_block_comes_before_the_reviews()
+    {
+        var run = RepoRun(7, "cfactory/run-7");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { Specification = Spec(), Reviews = [Review(1, "approved", "ok")] };
+
+        var cut = RenderDetail(7);
+
+        var sections = cut.FindAll("section[data-section]").Select(s => s.GetAttribute("data-section")).ToArray();
+        Assert.Contains("specification", sections);
+        Assert.True(Array.IndexOf(sections, "specification") < Array.IndexOf(sections, "reviews"));
+    }
+
+    [Fact]
+    public void A_needs_clarification_run_shows_its_reason_without_calling_it_a_failure()
+    {
+        var run = Run(7, "NeedsClarification", "Two blocking gaps.");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run);
+
+        var cut = RenderDetail(7);
+
+        var reason = cut.Find("p.failure").TextContent;
+        Assert.Contains("Reason:", reason);
+        Assert.DoesNotContain("Failure reason", reason);
+        Assert.Contains("Two blocking gaps.", reason);
+        Assert.Equal("Needs clarification", cut.Find(".run-header .state").TextContent.Trim());
+
+        var failed = Run(8, "Failed", "boom");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [failed]));
+        _source.Detail = Detail(failed);
+        Assert.Contains("Failure reason:", RenderDetail(8).Find("p.failure").TextContent);
+    }
+
+    [Fact]
+    public void A_proceed_run_links_to_the_run_it_proceeds_from()
+    {
+        var run = Run(9) with { ProceedsFrom = 4 };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run);
+
+        var cut = RenderDetail(9);
+
+        var link = cut.Find("a.proceeds-from");
+        Assert.Equal("Proceeds from run #4", link.TextContent.Trim());
+        Assert.Equal("/runs/4", link.GetAttribute("href"));
+
+        var plain = Run(10);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [plain]));
+        _source.Detail = Detail(plain);
+        Assert.Empty(RenderDetail(10).FindAll("a.proceeds-from"));
+    }
+
+    [Fact]
+    public void A_finding_shows_its_criterion()
+    {
+        var cut = RenderWithReviews(Review(1, "rejected", "s",
+            new ReviewFindingDto("must", null, null, null, "Wrong status.", null, "AC2"),
+            new ReviewFindingDto("should", null, null, null, "Other.", null)));
+
+        Assert.Equal(["Severity", "Rule", "Location", "Criterion", "Problem", "Fix"], cut.FindAll(".findings th").Select(h => h.TextContent));
+        Assert.Equal("AC2", cut.Find("tr.finding-must td:nth-child(4)").TextContent.Trim());
+
+        var without = RenderWithReviews(Review(1, "rejected", "s", new ReviewFindingDto("must", null, null, null, "p", null)));
+        Assert.DoesNotContain("Criterion", without.FindAll(".findings th").Select(h => h.TextContent));
+    }
+
     private static ReviewDto Review(int attempt, string outcome, string summary, params ReviewFindingDto[] findings) =>
         new(attempt, 100 + attempt, outcome, summary, ["server/grpc"], findings, T0);
 
