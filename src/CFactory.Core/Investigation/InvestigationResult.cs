@@ -1,0 +1,134 @@
+using System.Text.Json;
+
+namespace CFactory.Core;
+
+/// <summary>
+/// The result read from an investigator's final message. The factory, not the investigator, decides the outcome: a
+/// specification needs clarification when any gap is <see cref="GapSeverity.Blocking"/>.
+/// </summary>
+public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion> Criteria,
+    IReadOnlyList<Gap> Gaps, IReadOnlyList<ExpectedArea> Areas)
+{
+    public const string NoCriteriaProblem = "No acceptance criteria could be found or derived.";
+
+    public bool NeedsClarification => BlockingCount > 0;
+
+    public int BlockingCount => Gaps.Count(g => g.Severity == GapSeverity.Blocking);
+
+    /// <summary>
+    /// Null when the text is unreadable. Ids that are missing or repeated (ignoring case) are renumbered AC1, AC2, ...;
+    /// a test criterion becomes review when the repository has no verify commands; no criteria gives a blocking gap.
+    /// </summary>
+    public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands)
+    {
+        using var document = FinalJson.LastObject(finalText);
+        if (document is null) return null;
+        var root = document.RootElement;
+
+        if (!root.TryGetProperty("criteria", out var criteriaItems) || criteriaItems.ValueKind != JsonValueKind.Array) return null;
+        if (!root.TryGetProperty("gaps", out var gapItems) || gapItems.ValueKind != JsonValueKind.Array) return null;
+
+        var criteria = new List<Criterion>();
+        foreach (var item in criteriaItems.EnumerateArray())
+        {
+            if (ReadCriterion(item) is not { } criterion) return null;
+            criteria.Add(criterion);
+        }
+        var gaps = new List<Gap>();
+        foreach (var item in gapItems.EnumerateArray())
+        {
+            if (ReadGap(item) is not { } gap) return null;
+            gaps.Add(gap);
+        }
+        var areas = new List<ExpectedArea>();
+        if (root.TryGetProperty("areas", out var areaItems) && areaItems.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in areaItems.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object && Text(item, "path") is { } path && !string.IsNullOrWhiteSpace(path))
+                    areas.Add(new ExpectedArea(path, Text(item, "why")));
+            }
+        }
+
+        Renumber(criteria, gaps);
+        if (!hasVerifyCommands) TestToReview(criteria, gaps);
+        if (criteria.Count == 0) gaps.Add(new Gap(GapSeverity.Blocking, null, NoCriteriaProblem, null));
+
+        return new InvestigationResult(Text(root, "summary") ?? "", criteria, gaps, areas);
+    }
+
+    /// <summary>The specification of a run; the outcome is Clear or NeedsClarification.</summary>
+    public Specification ToSpecification(long executionId) =>
+        new(executionId, NeedsClarification ? SpecificationOutcome.NeedsClarification : SpecificationOutcome.Clear,
+            Summary, Criteria, Gaps, Areas);
+
+    private static void Renumber(List<Criterion> criteria, List<Gap> gaps)
+    {
+        var ids = criteria.Select(c => c.Id).ToList();
+        var mustRenumber = ids.Any(string.IsNullOrWhiteSpace)
+            || ids.Distinct(StringComparer.OrdinalIgnoreCase).Count() != ids.Count;
+        if (!mustRenumber) return;
+
+        for (var i = 0; i < gaps.Count; i++)
+        {
+            var reference = gaps[i].Criterion;
+            if (reference is null) continue;
+            var matches = ids.Select((id, index) => (id, index))
+                .Where(x => string.Equals(x.id, reference, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matches.Count == 1) gaps[i] = gaps[i] with { Criterion = $"AC{matches[0].index + 1}" };
+        }
+        for (var i = 0; i < criteria.Count; i++) criteria[i] = criteria[i] with { Id = $"AC{i + 1}" };
+    }
+
+    private static void TestToReview(List<Criterion> criteria, List<Gap> gaps)
+    {
+        for (var i = 0; i < criteria.Count; i++)
+        {
+            if (criteria[i].Check != CriterionCheck.Test) continue;
+            criteria[i] = criteria[i] with { Check = CriterionCheck.Review };
+            gaps.Add(new Gap(GapSeverity.Note, criteria[i].Id,
+                $"Criterion {criteria[i].Id} was marked test, but the repository has no verify commands.",
+                "It is judged by review instead."));
+        }
+    }
+
+    private static Criterion? ReadCriterion(JsonElement item)
+    {
+        if (item.ValueKind != JsonValueKind.Object) return null;
+        var text = Text(item, "text");
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        CriterionCheck check;
+        switch (Text(item, "check")?.ToLowerInvariant())
+        {
+            case "test": check = CriterionCheck.Test; break;
+            case "review": check = CriterionCheck.Review; break;
+            case "manual": check = CriterionCheck.Manual; break;
+            default: return null;
+        }
+        return new Criterion(Text(item, "id") ?? "", text, Text(item, "source"), check, Text(item, "how"));
+    }
+
+    private static Gap? ReadGap(JsonElement item)
+    {
+        if (item.ValueKind != JsonValueKind.Object) return null;
+        var problem = Text(item, "problem");
+        if (string.IsNullOrWhiteSpace(problem)) return null;
+        var assumption = Text(item, "assumption");
+        GapSeverity severity;
+        switch (Text(item, "severity")?.ToLowerInvariant())
+        {
+            case "blocking": severity = GapSeverity.Blocking; break;
+            case "note":
+                if (string.IsNullOrWhiteSpace(assumption)) return null;
+                severity = GapSeverity.Note;
+                break;
+            default: return null;
+        }
+        var criterion = Text(item, "criterion");
+        return new Gap(severity, string.IsNullOrWhiteSpace(criterion) ? null : criterion, problem, assumption);
+    }
+
+    /// <summary>The member when it is a JSON string; null when it is missing or of another type.</summary>
+    private static string? Text(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+}

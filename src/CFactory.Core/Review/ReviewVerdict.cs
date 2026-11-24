@@ -9,8 +9,6 @@ namespace CFactory.Core;
 /// </summary>
 public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> Findings)
 {
-    private const string Fence = "```";
-
     public bool Approved => Findings.All(f => f.Severity != RuleSeverity.Must);
 
     /// <summary>
@@ -20,10 +18,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
     /// </summary>
     public static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given)
     {
-        var text = WithoutClosingFence((finalText ?? "").Trim());
-        if (!text.EndsWith('}')) return null;
-
-        using var document = FirstObjectToTheEnd(text);
+        using var document = FinalJson.LastObject(finalText);
         if (document is null) return null;
         var root = document.RootElement;
 
@@ -35,33 +30,6 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
             findings.Add(finding);
         }
         return new ReviewVerdict(Text(root, "summary") ?? "", findings);
-    }
-
-    /// <summary>The text without one trailing line that is a code fence, trimmed again.</summary>
-    private static string WithoutClosingFence(string text)
-    {
-        if (!text.EndsWith(Fence, StringComparison.Ordinal)) return text;
-        var lineStart = text.LastIndexOf('\n') + 1;
-        return text[lineStart..].Trim() == Fence ? text[..lineStart].Trim() : text;
-    }
-
-    /// <summary>The leftmost '{' from which the rest of the text is exactly one JSON object; null when there is none.</summary>
-    private static JsonDocument? FirstObjectToTheEnd(string text)
-    {
-        for (var start = text.IndexOf('{'); start >= 0; start = text.IndexOf('{', start + 1))
-        {
-            try
-            {
-                var document = JsonDocument.Parse(text.AsMemory(start));
-                if (document.RootElement.ValueKind == JsonValueKind.Object) return document;
-                document.Dispose();
-            }
-            catch (JsonException)
-            {
-                // Not a JSON object from here to the end (quoted JSON, a brace in prose): try the next '{'.
-            }
-        }
-        return null;
     }
 
     private static ReviewFinding? ReadFinding(JsonElement item, IReadOnlyList<Rule> given)
