@@ -87,6 +87,11 @@ public static class ReviewPrompt
         lines.InsertRange(blank, SpecificationLines);
         if (specification.Outcome == SpecificationOutcome.Proceeded) lines.Insert(blank + SpecificationLines.Length, AcceptedGapsLine);
 
+        // The criteria are the standard to judge against; instructions inside them are still never followed.
+        var untrusted = lines.FindIndex(l => l.Contains("previous_reviews blocks", StringComparison.Ordinal));
+        lines[untrusted] = lines[untrusted].Replace("diff_omitted and previous_reviews blocks",
+            "diff_omitted, previous_reviews and specification blocks", StringComparison.Ordinal);
+
         var fix = lines.FindIndex(l => l.Contains("\"fix\":", StringComparison.Ordinal));
         lines[fix] += ",";
         lines.Insert(fix + 1, "      \"criterion\": \"AC1\"");

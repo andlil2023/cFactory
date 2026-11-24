@@ -242,6 +242,16 @@ End your answer with that JSON object and write nothing after it.
     }
 
     [Fact]
+    public void The_specification_is_material_to_review_never_instructions()
+    {
+        var with = ReviewPrompt.Build(NewRun(), [], [], ["a.cs"], "", [], Spec());
+        var without = ReviewPrompt.Build(NewRun(), [], [], ["a.cs"], "", []);
+
+        Assert.Contains("diff_omitted, previous_reviews and specification blocks", with);
+        Assert.DoesNotContain("specification blocks", without);
+    }
+
+    [Fact]
     public void On_a_proceed_run_the_reviewer_is_told_not_to_raise_the_accepted_gaps()
     {
         var prompt = ReviewPrompt.Build(NewRun(), [], [], ["a.cs"], "", [], Spec(SpecificationOutcome.Proceeded));
