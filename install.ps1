@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Checks prerequisites (.NET SDK, git, podman, claude, az), publishes cfactory.exe to <state dir>\bin, adds that folder to the user PATH,
-  builds the dashboard image, installs the factory-submit skill, and writes a default config.json
+  builds the dashboard image, installs the factory-submit and factory-update-pbi skills, and writes a default config.json
   if none exists. Existing factory.db and config.json are never touched.
   The state dir is %LOCALAPPDATA%\cFactory, or the folder named by the CFACTORY_HOME environment variable.
 
@@ -165,7 +165,7 @@ function Test-AzureCli {
     if ($extension) {
         Write-Check 'ok' 'az' 'az found with the azure-devops extension'
     } else {
-        Write-Missing 'az' 'az or its azure-devops extension not found (only the factory-submit skill needs it)' 'Install the Azure CLI, then run: az extension add --name azure-devops' -WarningOnly
+        Write-Missing 'az' 'az or its azure-devops extension not found (only the factory-submit and factory-update-pbi skills need it)' 'Install the Azure CLI, then run: az extension add --name azure-devops' -WarningOnly
     }
 }
 
@@ -253,8 +253,9 @@ function Install-DashboardImage {
 }
 
 function Install-Skill {
-    $source = Join-Path $RepoRoot 'skills\factory-submit'
-    $target = Join-Path $SkillsDir 'factory-submit'
+    param([string]$Name)
+    $source = Join-Path (Join-Path $RepoRoot 'skills') $Name
+    $target = Join-Path $SkillsDir $Name
     if (Test-Path -LiteralPath $target) {
         Remove-Item -LiteralPath $target -Recurse -Force
     }
@@ -319,8 +320,10 @@ if ($NoPathUpdate) {
     Update-UserPath
 }
 
-# Skill and config first: they need no podman, so a failed image build does not leave them out.
-Install-Skill
+# Skills and config first: they need no podman, so a failed image build does not leave them out.
+# factory-update-pbi uses the snapshot code in factory-submit, so both are always installed.
+Install-Skill 'factory-submit'
+Install-Skill 'factory-update-pbi'
 Write-DefaultConfig
 Initialize-RulesFolder
 

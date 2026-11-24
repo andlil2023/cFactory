@@ -39,57 +39,9 @@ if ($PSBoundParameters.ContainsKey('Repo') -and $Repo -cnotmatch '^[A-Za-z0-9][A
 }
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
-function Get-WorkItemJson {
-    if ($WorkItemJsonFile) {
-        return [System.IO.File]::ReadAllText($WorkItemJsonFile, $utf8)
-    }
+. (Join-Path $PSScriptRoot 'pbi-snapshot.ps1')
 
-    # Decode az output as UTF-8 (Windows PowerShell 5.1 would use the console code page).
-    # A missing console (no attached stdout, for example) must not stop the submit: the encoding set is best effort.
-    $savedEncoding = $null
-    try { $savedEncoding = [Console]::OutputEncoding } catch { }
-    $savedPython = $env:PYTHONIOENCODING
-    $savedPreference = $ErrorActionPreference
-    $errorFile = [System.IO.Path]::GetTempFileName()
-    try {
-        try { [Console]::OutputEncoding = $utf8 } catch { }
-        $env:PYTHONIOENCODING = 'utf-8'
-        $ErrorActionPreference = 'Continue'
-        $lines = & az boards work-item show --id $Id --output json 2> $errorFile
-        $azExit = $LASTEXITCODE
-        $ErrorActionPreference = $savedPreference
-        if ($azExit -ne 0) {
-            $message = [System.IO.File]::ReadAllText($errorFile, $utf8).Trim()
-            if (-not $message) { $message = "az exited with code $azExit" }
-            [Console]::Error.WriteLine($message)
-            exit 1
-        }
-        return ($lines -join "`n")
-    } catch {
-        $ErrorActionPreference = $savedPreference
-        [Console]::Error.WriteLine("Could not run az: $($_.Exception.Message)")
-        exit 1
-    } finally {
-        if ($null -ne $savedEncoding) {
-            try { [Console]::OutputEncoding = $savedEncoding } catch { }
-        }
-        $env:PYTHONIOENCODING = $savedPython
-        Remove-Item -LiteralPath $errorFile -Force -ErrorAction SilentlyContinue
-    }
-}
-
-function Get-Field {
-    param($Fields, [string]$Name)
-    $value = $null
-    if ($null -ne $Fields) {
-        $property = $Fields.PSObject.Properties[$Name]
-        if ($null -ne $property) { $value = $property.Value }
-    }
-    if ($null -eq $value) { return '' }
-    return [string]$value
-}
-
-$json = Get-WorkItemJson
+$json = Get-WorkItemJson -Id $Id -WorkItemJsonFile $WorkItemJsonFile
 try {
     $workItem = $json | ConvertFrom-Json
 } catch {
@@ -97,20 +49,7 @@ try {
     exit 1
 }
 
-$fields = $workItem.fields
-$title = Get-Field $fields 'System.Title'
-$type = Get-Field $fields 'System.WorkItemType'
-$description = Get-Field $fields 'System.Description'
-$criteria = Get-Field $fields 'Microsoft.VSTS.Common.AcceptanceCriteria'
-
-$snapshot = "# PBI ${Id}: $title`n" +
-    "Type: $type`n" +
-    "`n" +
-    "## Description`n" +
-    "$description`n" +
-    "`n" +
-    "## Acceptance Criteria`n" +
-    "$criteria`n"
+$snapshot = Get-PbiSnapshotText -Id $Id -WorkItem $workItem
 
 $snapshotPath = Join-Path ([System.IO.Path]::GetTempPath()) "cfactory-pbi-$Id.md"
 [System.IO.File]::WriteAllText($snapshotPath, $snapshot, $utf8)

@@ -210,6 +210,23 @@ public class InstallScriptTests : IDisposable
     }
 
     [PowerShellFact]
+    public async Task Install_copies_both_skills()
+    {
+        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, null, "-SkipPrereqChecks", "-SkipImage", "-NoPathUpdate");
+
+        Assert.True(exitCode == 0, output);
+        foreach (var file in new[]
+                 {
+                     Path.Combine("factory-submit", "SKILL.md"),
+                     Path.Combine("factory-submit", "submit-pbi.ps1"),
+                     Path.Combine("factory-submit", "pbi-snapshot.ps1"),
+                     Path.Combine("factory-update-pbi", "SKILL.md"),
+                     Path.Combine("factory-update-pbi", "update-pbi.ps1"),
+                 })
+            Assert.True(File.Exists(Path.Combine(_skills, file)), $"{file} missing. {output}");
+    }
+
+    [PowerShellFact]
     public async Task The_installer_creates_the_default_rules_folder()
     {
         var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, null, "-SkipPrereqChecks", "-SkipImage", "-NoPathUpdate");
