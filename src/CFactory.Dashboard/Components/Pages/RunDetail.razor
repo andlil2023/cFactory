@@ -84,7 +84,7 @@ else
     private int _followedVersion = -1;
     private bool _renderPending;
     private bool _reload;
-    private bool _wasConnected;
+    private long _loadedGeneration = -1; // the connection generation the current detail was loaded under
     private ElementReference _log;
     private long _currentId = -1;
     private bool _loading;
@@ -94,7 +94,6 @@ else
 
     protected override void OnInitialized()
     {
-        _wasConnected = Store.FactoryConnected;
         Store.Changed += OnStoreChanged;
         Store.OutputAppended += OnOutputAppended;
     }
@@ -150,6 +149,7 @@ else
             {
                 _reload = false;
                 var id = Id;
+                var generation = Store.ConnectionGeneration; // recorded before awaiting
                 var detail = await Source.GetRunDetailAsync(id);
                 if (_disposed) return;
                 if (id != Id)
@@ -165,7 +165,10 @@ else
                         ? x.ExecutionId.CompareTo(y.ExecutionId)
                         : x.Seq.CompareTo(y.Seq));
                     Trim();
+                    _loadedGeneration = generation;
                 }
+                // The factory connected again while this load was in flight: its answer may predate that.
+                if (Store.FactoryConnected && Store.ConnectionGeneration != generation) _reload = true;
                 _run = FindRun() ?? _detail?.Run ?? _run;
             } while (_reload);
         }
@@ -214,10 +217,10 @@ else
     {
         if (_disposed) return;
         _run = FindRun() ?? _detail?.Run;
-        var connected = Store.FactoryConnected;
-        // Load when detail is missing, and again on every reconnect to back-fill what was produced during the gap.
-        if (connected && (_detail is null || !_wasConnected)) await TryLoadAsync();
-        _wasConnected = connected;
+        // Load when detail is missing, and again under every new connection generation (a reconnect or a
+        // replacement connection) to back-fill what was produced during the gap.
+        if (Store.FactoryConnected && (_detail is null || Store.ConnectionGeneration != _loadedGeneration))
+            await TryLoadAsync();
         StateHasChanged();
     });
 

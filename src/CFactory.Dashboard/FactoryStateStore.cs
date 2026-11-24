@@ -14,10 +14,17 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     private readonly Dictionary<long, RunDto> _runs = [];
     private string? _connectionId;
     private string? _machineName;
+    private long _generation;
 
     public bool FactoryConnected
     {
         get { lock (_lock) return _connectionId is not null; }
+    }
+
+    /// <summary>Counts accepted factory connections (first, reconnect or replacement). Never decreases; disconnects do not change it.</summary>
+    public long ConnectionGeneration
+    {
+        get { lock (_lock) return _generation; }
     }
 
     public string? MachineName
@@ -44,6 +51,7 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
         lock (_lock)
         {
             _connectionId = connectionId;
+            _generation++;
             _machineName = state.MachineName;
             _runs.Clear();
             foreach (var run in state.Runs) _runs[run.Id] = run;

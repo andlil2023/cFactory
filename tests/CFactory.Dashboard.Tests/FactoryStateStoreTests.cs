@@ -150,4 +150,25 @@ public class FactoryStateStoreTests
 
         Assert.Equal([7L], received);
     }
+
+    [Fact]
+    public void ConnectionGeneration_increases_on_every_accepted_connection_and_not_on_disconnect()
+    {
+        var store = new FactoryStateStore();
+        var start = store.ConnectionGeneration;
+
+        store.SetConnected("c1", new FactoryStateDto("BOX", []));
+        var first = store.ConnectionGeneration;
+        store.SetConnected("c2", new FactoryStateDto("BOX", [])); // replacement, no disconnect in between
+        var second = store.ConnectionGeneration;
+        store.SetDisconnected("c1"); // stale: ignored
+        store.SetDisconnected("c2");
+        var afterDisconnect = store.ConnectionGeneration;
+        store.SetConnected("c3", new FactoryStateDto("BOX", []));
+
+        Assert.True(first > start);
+        Assert.True(second > first);
+        Assert.Equal(second, afterDisconnect);
+        Assert.True(store.ConnectionGeneration > afterDisconnect);
+    }
 }

@@ -265,6 +265,39 @@ public class RunDetailPageTests : BunitContext
         Assert.Contains("title 2", cut.Markup);
     }
 
+    [Fact]
+    public void Detail_backfills_when_a_new_connection_replaces_the_old_one_without_a_disconnect()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "s", Out(0, "first"));
+        var cut = RenderDetail(7);
+
+        _source.Detail = Detail(run, "s", Out(0, "first"), Out(1, "during the gap"));
+        _store.SetConnected("c2", new FactoryStateDto("BOX", [run]));
+
+        cut.WaitForAssertion(() => Assert.Equal(["first", "during the gap"], Lines(cut)));
+    }
+
+    [Fact]
+    public void Detail_loads_again_when_the_connection_changes_during_a_load()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "s", Out(0, "first"));
+        var cut = RenderDetail(7);
+
+        var gate = new TaskCompletionSource();
+        _source.Gate = gate.Task;
+        _source.Detail = Detail(run, "s", Out(0, "first"), Out(1, "second"));
+        _store.SetConnected("c2", new FactoryStateDto("BOX", [run])); // load starts and waits at the gate
+        _source.Detail = Detail(run, "s", Out(0, "first"), Out(1, "second"), Out(2, "third"));
+        _store.SetConnected("c3", new FactoryStateDto("BOX", [run])); // generation changes in flight
+        gate.SetResult();
+
+        cut.WaitForAssertion(() => Assert.Equal(["first", "second", "third"], Lines(cut)));
+    }
+
     private sealed class FakeDetailSource : IRunDetailSource
     {
         public RunDetailDto? Detail { get; set; }
@@ -273,9 +306,11 @@ public class RunDetailPageTests : BunitContext
 
         public async Task<RunDetailDto?> GetRunDetailAsync(long runId)
         {
+            // The answer is fixed when the request is made, like a real factory's; the gate only delays delivery.
+            var answer = Details.TryGetValue(runId, out var d) ? d
+                : Detail is not null && Detail.Run.Id == runId ? Detail : null;
             if (Gate is { } gate) await gate;
-            if (Details.TryGetValue(runId, out var d)) return d;
-            return Detail is not null && Detail.Run.Id == runId ? Detail : null;
+            return answer;
         }
     }
 }
