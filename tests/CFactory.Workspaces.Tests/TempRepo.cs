@@ -1,0 +1,107 @@
+using System.Diagnostics;
+using System.Text;
+
+namespace CFactory.Workspaces.Tests;
+
+/// <summary>
+/// A throw-away git repository on branch <c>main</c> with one commit, in a temp folder whose name contains a space.
+/// Everything git needs (identity, no signing, no line-ending conversion) is set locally, so the developer's global
+/// git config does not matter. Worktrees made by the tests go under <see cref="WorktreeRoot"/>, outside the repository.
+/// </summary>
+internal sealed class TempRepo : IDisposable
+{
+    public const string UserName = "CFactory Test";
+    public const string UserEmail = "cfactory-test@example.invalid";
+
+    private static readonly UTF8Encoding Utf8NoBom = new(false);
+
+    public string Root { get; }
+    public string Path { get; }
+    public string WorktreeRoot { get; }
+
+    /// <param name="files">Files of the initial commit; each file's content is its own name.</param>
+    public TempRepo(params string[] files)
+    {
+        Root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cfactory ws " + Guid.NewGuid().ToString("N")[..8]);
+        Path = System.IO.Path.Combine(Root, "repo");
+        WorktreeRoot = System.IO.Path.Combine(Root, "worktrees");
+        Directory.CreateDirectory(Path);
+        Directory.CreateDirectory(WorktreeRoot);
+
+        Git("init", "--quiet", "-b", "main");
+        Git("config", "user.name", UserName);
+        Git("config", "user.email", UserEmail);
+        Git("config", "commit.gpgsign", "false");
+        Git("config", "core.autocrlf", "false");
+
+        foreach (var file in files.Length == 0 ? ["a.txt", "b.txt"] : files)
+            WriteFile(file, file + "\n");
+        Git("add", "-A");
+        Git("commit", "--quiet", "-m", "initial");
+    }
+
+    public string WorktreePath(string name) => System.IO.Path.Combine(WorktreeRoot, name);
+
+    public void WriteFile(string relativePath, string content)
+    {
+        var full = System.IO.Path.Combine(Path, relativePath);
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, content, Utf8NoBom);
+    }
+
+    /// <summary>Runs git in this repository and returns its trimmed stdout; throws on a non-zero exit.</summary>
+    public string Git(params string[] args) => Run(Path, args);
+
+    public static string Run(string directory, params string[] args)
+    {
+        var result = TryRun(directory, args);
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException($"git {string.Join(' ', args)} failed ({result.ExitCode}): {result.Stderr}");
+        return result.Stdout.Trim();
+    }
+
+    public static (int ExitCode, string Stdout, string Stderr) TryRun(string directory, params string[] args)
+    {
+        var psi = new ProcessStartInfo("git")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Utf8NoBom,
+            StandardErrorEncoding = Utf8NoBom,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("-C");
+        psi.ArgumentList.Add(directory);
+        foreach (var arg in args) psi.ArgumentList.Add(arg);
+
+        using var process = Process.Start(psi)!;
+        var stderr = process.StandardError.ReadToEndAsync();
+        var stdout = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        return (process.ExitCode, stdout, stderr.Result);
+    }
+
+    public void Dispose() => DeleteFolder(Root);
+
+    /// <summary>Deletes a folder that may hold read-only files (git makes object files read-only).</summary>
+    public static void DeleteFolder(string path)
+    {
+        if (!Directory.Exists(path)) return;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                    File.SetAttributes(file, FileAttributes.Normal);
+                Directory.Delete(path, recursive: true);
+                return;
+            }
+            catch (Exception ex) when (attempt < 5 && ex is IOException or UnauthorizedAccessException)
+            {
+                // A git process that was just killed may still hold a handle for a moment.
+                Thread.Sleep(200);
+            }
+        }
+    }
+}
