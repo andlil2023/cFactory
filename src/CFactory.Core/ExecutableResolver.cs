@@ -1,4 +1,4 @@
-namespace CFactory.Agents;
+namespace CFactory.Core;
 
 public static class ExecutableResolver
 {
@@ -17,6 +17,12 @@ public static class ExecutableResolver
             return ("cmd.exe", $"/c \"{found}\"");
         return (found, "");
     }
+
+    /// <summary>Quotes one argument for the command line of a .cmd/.bat started as <c>cmd.exe /s /c ""path" args"</c>.</summary>
+    public static string QuoteForCmd(string arg) =>
+        arg.Length > 0 && arg.IndexOfAny([' ', '\t', '"', '&', '|', '<', '>', '^', '%']) < 0
+            ? arg
+            : "\"" + arg.Replace("\"", "\\\"") + "\"";
 
     private static string? Find(string nameOrPath)
     {

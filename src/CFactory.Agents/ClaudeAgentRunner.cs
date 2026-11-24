@@ -119,7 +119,7 @@ public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
         {
             // cmd.exe /c needs the whole command wrapped in one more pair of quotes: /s /c ""path" args"
             var quotedPath = prefix["/c ".Length..];
-            psi.Arguments = $"/s /c \"{quotedPath} {string.Join(' ', args.Select(QuoteForCmd))}\"";
+            psi.Arguments = $"/s /c \"{quotedPath} {string.Join(' ', args.Select(ExecutableResolver.QuoteForCmd))}\"";
         }
 
         foreach (var name in InheritedSessionVariables.Concat(ApiCredentialVariables)) psi.Environment.Remove(name);
@@ -128,11 +128,6 @@ public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
         psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
         return psi;
     }
-
-    private static string QuoteForCmd(string arg) =>
-        arg.Length > 0 && arg.IndexOfAny([' ', '\t', '"', '&', '|', '<', '>', '^', '%']) < 0
-            ? arg
-            : "\"" + arg.Replace("\"", "\\\"") + "\"";
 
     private static async Task<ClaudeResult?> PumpStdoutAsync(Process process, Func<AgentOutput, Task> onOutput, CancellationToken ct)
     {

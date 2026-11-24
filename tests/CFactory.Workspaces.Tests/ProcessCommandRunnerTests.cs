@@ -1,0 +1,206 @@
+using System.Diagnostics;
+using CFactory.Core;
+
+namespace CFactory.Workspaces.Tests;
+
+/// <summary>Real processes (cmd.exe, powershell.exe) in temp folders.</summary>
+public sealed class ProcessCommandRunnerTests : IDisposable
+{
+    private static readonly TimeSpan Long = TimeSpan.FromMinutes(1);
+    private readonly string _dir = Directory.CreateDirectory(
+        Path.Combine(Path.GetTempPath(), "cfactory cmd " + Guid.NewGuid().ToString("N")[..8])).FullName;
+    private readonly ProcessCommandRunner _runner = new();
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, true); }
+        catch (IOException) { /* a killed process may still hold the folder for a moment */ }
+    }
+
+    private sealed class Lines
+    {
+        private readonly List<string> _lines = [];
+        private int _inFlight;
+        public int MaxInFlight;
+        public readonly TaskCompletionSource<string> First = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IReadOnlyList<string> All { get { lock (_lines) return [.. _lines]; } }
+
+        public async Task OnLine(string line)
+        {
+            var now = Interlocked.Increment(ref _inFlight);
+            InterlockedMax(ref MaxInFlight, now);
+            lock (_lines) _lines.Add(line);
+            First.TrySetResult(line);
+            await Task.Yield();
+            Interlocked.Decrement(ref _inFlight);
+        }
+
+        private static void InterlockedMax(ref int target, int value)
+        {
+            int current;
+            while ((current = Volatile.Read(ref target)) < value && Interlocked.CompareExchange(ref target, value, current) != current) { }
+        }
+    }
+
+    private Task<CommandResult> Run(string file, IReadOnlyList<string> args, Lines lines, TimeSpan? timeout = null,
+        CancellationToken ct = default) =>
+        _runner.RunAsync(new CommandRequest(file, args, _dir, timeout ?? Long), lines.OnLine, ct);
+
+    private string Script(string body)
+    {
+        var path = Path.Combine(_dir, $"s{Guid.NewGuid():N}.ps1");
+        File.WriteAllText(path, body);
+        return path;
+    }
+
+    private static string[] PowerShell(string script, params string[] args) =>
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, .. args];
+
+    private static async Task AssertGoneAsync(int pid)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (true)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(pid);
+                if (process.HasExited) return;
+            }
+            catch (ArgumentException)
+            {
+                return;
+            }
+            Assert.True(DateTime.UtcNow < deadline, $"process {pid} is still running");
+            await Task.Delay(100);
+        }
+    }
+
+    [Fact]
+    public async Task Exit_code_and_lines_from_stdout_and_stderr_are_reported()
+    {
+        var lines = new Lines();
+
+        var result = await Run("cmd.exe", ["/c", "echo out-line& echo err-line 1>&2& exit /b 3"], lines);
+
+        Assert.Equal(3, result.ExitCode);
+        Assert.False(result.TimedOut);
+        Assert.Contains("out-line", lines.All);
+        Assert.Contains("err-line ", lines.All);
+        Assert.True(result.Duration > TimeSpan.Zero);
+    }
+
+    [Fact]
+    public async Task Lines_are_passed_one_at_a_time()
+    {
+        var lines = new Lines();
+
+        var result = await Run("cmd.exe", ["/c", "for /L %i in (1,1,200) do @(echo o%i& echo e%i 1>&2)"], lines);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(400, lines.All.Count);
+        Assert.Equal(1, lines.MaxInFlight);
+        var stdout = lines.All.Where(l => l.StartsWith('o')).ToList();
+        Assert.Equal(Enumerable.Range(1, 200).Select(i => $"o{i}"), stdout);
+    }
+
+    [Fact]
+    public async Task The_working_directory_and_environment_are_set()
+    {
+        var lines = new Lines();
+
+        var result = await Run("cmd.exe", ["/c", "cd& echo marker=%NoDefaultCurrentDirectoryInExePath%"], lines);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal([_dir, "marker=1"], lines.All);
+    }
+
+    [Fact]
+    public async Task An_argument_with_spaces_and_quotes_arrives_as_one_argument()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var script = Script("""
+            [Console]::Out.WriteLine("count=" + $args.Count)
+            foreach ($a in $args) { [Console]::Out.WriteLine("[" + $a + "]") }
+            """);
+        var lines = new Lines();
+
+        var result = await Run("powershell.exe", PowerShell(script, "a b \"c\" d", "e"), lines);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(["count=2", "[a b \"c\" d]", "[e]"], lines.All);
+    }
+
+    [Fact]
+    public async Task A_missing_executable_throws_CommandStartException()
+    {
+        var ex = await Assert.ThrowsAsync<CommandStartException>(() =>
+            Run("cf-no-such-tool-" + Guid.NewGuid().ToString("N")[..6], [], new Lines()));
+
+        Assert.StartsWith("'cf-no-such-tool-", ex.Message);
+        Assert.Contains("' could not be started: ", ex.Message);
+    }
+
+    [Fact]
+    public async Task A_timeout_kills_the_process_tree_and_reports_TimedOut()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var script = Script("""
+            $child = Start-Process -FilePath ping.exe -ArgumentList '-n','120','127.0.0.1' -PassThru -WindowStyle Hidden
+            [Console]::Out.WriteLine("" + $PID + " " + $child.Id)
+            Start-Sleep -Seconds 120
+            """);
+        var lines = new Lines();
+
+        var result = await Run("powershell.exe", PowerShell(script), lines, timeout: TimeSpan.FromSeconds(8));
+
+        Assert.True(result.TimedOut);
+        Assert.Null(result.ExitCode);
+        Assert.True(result.Duration >= TimeSpan.FromSeconds(7));
+        var pids = lines.All.First().Split(' ').Select(int.Parse).ToList();
+        foreach (var pid in pids) await AssertGoneAsync(pid);
+    }
+
+    [Fact]
+    public async Task Cancellation_throws_and_leaves_no_process()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var script = Script("""
+            $child = Start-Process -FilePath ping.exe -ArgumentList '-n','120','127.0.0.1' -PassThru -WindowStyle Hidden
+            [Console]::Out.WriteLine("" + $PID + " " + $child.Id)
+            Start-Sleep -Seconds 120
+            """);
+        var lines = new Lines();
+        using var cts = new CancellationTokenSource();
+
+        var run = Run("powershell.exe", PowerShell(script), lines, ct: cts.Token);
+        var first = await lines.First.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        foreach (var pid in first.Split(' ').Select(int.Parse)) await AssertGoneAsync(pid);
+    }
+
+    [Fact]
+    public async Task A_cmd_file_on_PATH_can_be_run()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var bin = Directory.CreateDirectory(Path.Combine(_dir, "bin")).FullName;
+        File.WriteAllText(Path.Combine(bin, "cf-verify-tool.cmd"), "@echo off\r\necho tool says %~1\r\nexit /b 4\r\n");
+        var original = Environment.GetEnvironmentVariable("PATH") ?? "";
+        var lines = new Lines();
+        CommandResult result;
+        try
+        {
+            Environment.SetEnvironmentVariable("PATH", bin + Path.PathSeparator + original);
+            result = await Run("cf-verify-tool", ["hello world"], lines);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", original);
+        }
+
+        Assert.Equal(4, result.ExitCode);
+        Assert.Equal(["tool says hello world"], lines.All);
+    }
+}

@@ -1,3 +1,5 @@
+using CFactory.Core;
+
 namespace CFactory.Agents.Tests;
 
 public class ExecutableResolverTests : IDisposable
