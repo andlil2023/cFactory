@@ -772,6 +772,180 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         Assert.False(File.Exists(marker), "a driver or submodule command ran: " + (File.Exists(marker) ? File.ReadAllText(marker) : ""));
     }
 
+    [Fact]
+    public async Task Diff_is_empty_when_nothing_changed()
+    {
+        var ws = await CreateRun1Async();
+
+        Assert.Equal("", await provider.DiffAsync(ws, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Diff_shows_a_modified_tracked_file()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "new\n");
+
+        var diff = await provider.DiffAsync(ws, CancellationToken.None);
+
+        Assert.Contains("diff --git a/a.txt b/a.txt", diff);
+        Assert.Contains("\n-a.txt\n", diff);
+        Assert.Contains("\n+new\n", diff);
+        Assert.DoesNotContain("b.txt", diff);
+    }
+
+    [Fact]
+    public async Task Diff_includes_an_untracked_file_in_full()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, "fresh.txt"), "content\n");
+
+        var diff = await provider.DiffAsync(ws, CancellationToken.None);
+
+        Assert.Contains("diff --git a/fresh.txt b/fresh.txt", diff);
+        Assert.Contains("new file mode", diff);
+        Assert.Contains("+content", diff);
+    }
+
+    [Fact]
+    public async Task Diff_shows_a_deleted_file()
+    {
+        var ws = await CreateRun1Async();
+        File.Delete(Path.Combine(ws.Path, "b.txt"));
+
+        var diff = await provider.DiffAsync(ws, CancellationToken.None);
+
+        Assert.Contains("deleted file mode", diff);
+        Assert.Contains("-b.txt", diff);
+    }
+
+    [Fact]
+    public async Task Diff_shows_a_renamed_file_as_a_rename()
+    {
+        var ws = await CreateRun1Async();
+        File.Move(Path.Combine(ws.Path, "a.txt"), Path.Combine(ws.Path, "renamed.txt"));
+
+        var diff = await provider.DiffAsync(ws, CancellationToken.None);
+
+        Assert.Contains("rename from a.txt", diff);
+        Assert.Contains("rename to renamed.txt", diff);
+    }
+
+    [Fact]
+    public async Task Diff_marks_a_binary_file_without_its_content()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllBytes(Path.Combine(ws.Path, "data.bin"), [0x41, 0x00, 0x42, 0x00, 0x43]);
+
+        var diff = await provider.DiffAsync(ws, CancellationToken.None);
+
+        Assert.Contains("Binary files", diff);
+        Assert.Contains("data.bin", diff);
+        Assert.DoesNotContain('\0', diff);
+        Assert.DoesNotContain("ABC", diff);
+    }
+
+    [Fact]
+    public async Task Diff_names_files_with_spaces_and_non_ascii_characters_unescaped()
+    {
+        var ws = await CreateRun1Async();
+        Directory.CreateDirectory(Path.Combine(ws.Path, "Räk mapp"));
+        File.WriteAllText(Path.Combine(ws.Path, "Räk mapp", "a b.txt"), "x\n");
+
+        var diff = await provider.DiffAsync(ws, CancellationToken.None);
+
+        Assert.Contains("Räk mapp/a b.txt", diff);
+        Assert.DoesNotContain("\\303", diff);
+    }
+
+    [Fact]
+    public async Task Diff_leaves_the_index_and_the_later_commit_unaffected()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+        File.WriteAllText(Path.Combine(ws.Path, "c.txt"), "new\n");
+        File.Delete(Path.Combine(ws.Path, "b.txt"));
+        var statusBefore = TempRepo.Run(ws.Path, "status", "--porcelain");
+        var indexBefore = TempRepo.Run(ws.Path, "ls-files", "--stage");
+        var gitDirBefore = Directory.EnumerateFileSystemEntries(ws.GitDir).Select(Path.GetFileName).Order().ToList();
+
+        await provider.DiffAsync(ws, CancellationToken.None);
+
+        Assert.Equal(statusBefore, TempRepo.Run(ws.Path, "status", "--porcelain"));
+        Assert.Equal(indexBefore, TempRepo.Run(ws.Path, "ls-files", "--stage"));
+        Assert.Equal(gitDirBefore, Directory.EnumerateFileSystemEntries(ws.GitDir).Select(Path.GetFileName).Order().ToList());
+
+        await provider.CommitAllAsync(ws, "change", CancellationToken.None);
+        Assert.Equal("a.txt\nb.txt\nc.txt", repo.Git("diff", "--name-only", "main", Branch));
+    }
+
+    [Fact]
+    public async Task Diff_runs_no_external_diff_program()
+    {
+        var marker = Path.Combine(repo.Root, "external-ran.txt");
+        repo.Git("config", "diff.external", $"sh -c 'echo external >> \"{marker.Replace('\\', '/')}\"' --");
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+
+        // Negative control: a plain git diff runs the program.
+        TempRepo.TryRun(ws.Path, "diff");
+        Assert.True(File.Exists(marker), "plain git diff did not run the external program, so this test would prove nothing");
+        File.Delete(marker);
+
+        var diff = await provider.DiffAsync(ws, CancellationToken.None);
+
+        Assert.False(File.Exists(marker), "the external diff program ran");
+        Assert.Contains("+changed", diff);
+    }
+
+    [Fact]
+    public async Task Diff_runs_no_textconv_program()
+    {
+        var marker = Path.Combine(repo.Root, "textconv-ran.txt");
+        repo.WriteFile(".gitattributes", "*.txt diff=mark\n");
+        repo.Git("add", "-A");
+        repo.Git("commit", "--quiet", "-m", "attributes");
+        repo.Git("config", "diff.mark.textconv", $"sh -c 'echo textconv >> \"{marker.Replace('\\', '/')}\"; cat \"$0\"'");
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+
+        // Negative control: a plain git diff runs the program.
+        TempRepo.TryRun(ws.Path, "diff");
+        Assert.True(File.Exists(marker), "plain git diff did not run the textconv program, so this test would prove nothing");
+        File.Delete(marker);
+
+        var diff = await provider.DiffAsync(ws, CancellationToken.None);
+
+        Assert.False(File.Exists(marker), "the textconv program ran");
+        Assert.Contains("+changed", diff);
+    }
+
+    [Fact]
+    public async Task Diff_runs_no_hook()
+    {
+        var marker = InstallTreeHooks();
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+
+        var diff = await provider.DiffAsync(ws, CancellationToken.None);
+
+        Assert.Contains("+changed", diff);
+        Assert.False(File.Exists(marker), "a hook ran: " + (File.Exists(marker) ? File.ReadAllText(marker) : ""));
+    }
+
+    [Fact]
+    public async Task Diff_refuses_a_tampered_worktree()
+    {
+        var victim = NewRepo("victim.txt");
+        var ws = await CreateRun1Async();
+        PointGitFileAt(ws, victim);
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+
+        var ex = await ThrowsWorkspaceAsync(() => provider.DiffAsync(ws, CancellationToken.None));
+
+        Assert.StartsWith("workspace tampered", ex.Message);
+    }
+
     /// <summary>HEAD, refs, index entries, status and worktrees of a repository, to show that nothing touched it.</summary>
     private static string RepoState(TempRepo r) => string.Join("|",
         r.Git("rev-parse", "HEAD"),

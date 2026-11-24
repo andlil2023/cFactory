@@ -18,6 +18,11 @@ public interface IWorkspaceProvider
     /// <summary>Verifies the worktree first (see <see cref="VerifyAsync"/>); returns the commit id.</summary>
     Task<string> CommitAllAsync(Workspace workspace, string message, CancellationToken ct);
     /// <summary>
+    /// The worktree against the commit it was cut from, as a unified diff: tracked changes and untracked files.
+    /// Empty when nothing changed. Verifies the worktree first (see <see cref="VerifyAsync"/>). Leaves the index and the files untouched.
+    /// </summary>
+    Task<string> DiffAsync(Workspace workspace, CancellationToken ct);
+    /// <summary>
     /// Removes the worktree at <paramref name="worktreePath"/>. When no registration matches that path and
     /// <paramref name="branch"/> is given, the single registration whose HEAD is on that branch is used.
     /// </summary>

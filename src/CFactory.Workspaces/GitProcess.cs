@@ -30,14 +30,17 @@ internal sealed class GitProcess(string gitPath)
     /// <summary>
     /// Runs <c>git &lt;options&gt; &lt;command&gt;</c>. <paramref name="options"/> are git's own options (such as
     /// <c>-C</c> or <c>--git-dir</c>); <paramref name="command"/> starts with the subcommand.
+    /// <paramref name="environment"/> sets variables for this one command only (after the location variables were
+    /// cleared), for example <c>GIT_INDEX_FILE</c>.
     /// On cancellation the whole process tree is killed and <see cref="OperationCanceledException"/> is thrown.
     /// </summary>
     public async Task<GitResult> RunAsync(
-        string? workingDirectory, IReadOnlyList<string> options, IReadOnlyList<string> command, CancellationToken ct)
+        string? workingDirectory, IReadOnlyList<string> options, IReadOnlyList<string> command, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         ct.ThrowIfCancellationRequested();
 
-        using var process = new Process { StartInfo = BuildStartInfo(workingDirectory, options, command) };
+        using var process = new Process { StartInfo = BuildStartInfo(workingDirectory, options, command, environment) };
         try
         {
             process.Start();
@@ -66,9 +69,10 @@ internal sealed class GitProcess(string gitPath)
 
     /// <summary>Like <see cref="RunAsync"/>, but a non-zero exit becomes a <see cref="WorkspaceException"/>.</summary>
     public async Task<string> RunCheckedAsync(
-        string? workingDirectory, IReadOnlyList<string> options, IReadOnlyList<string> command, CancellationToken ct)
+        string? workingDirectory, IReadOnlyList<string> options, IReadOnlyList<string> command, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
-        var result = await RunAsync(workingDirectory, options, command, ct);
+        var result = await RunAsync(workingDirectory, options, command, ct, environment);
         if (result.ExitCode != 0) throw Failure(command, result);
         return result.Stdout;
     }
@@ -82,7 +86,8 @@ internal sealed class GitProcess(string gitPath)
         return new WorkspaceException($"git {command[0]} failed: {firstLine}");
     }
 
-    private ProcessStartInfo BuildStartInfo(string? workingDirectory, IReadOnlyList<string> options, IReadOnlyList<string> command)
+    private ProcessStartInfo BuildStartInfo(string? workingDirectory, IReadOnlyList<string> options, IReadOnlyList<string> command,
+        IReadOnlyDictionary<string, string>? environment)
     {
         var psi = new ProcessStartInfo(gitPath)
         {
@@ -103,6 +108,8 @@ internal sealed class GitProcess(string gitPath)
         psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
         // Programs git starts by bare name (sh, helpers) are never looked up in the current directory.
         psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
+        if (environment is not null)
+            foreach (var (name, value) in environment) psi.Environment[name] = value;
         return psi;
     }
 

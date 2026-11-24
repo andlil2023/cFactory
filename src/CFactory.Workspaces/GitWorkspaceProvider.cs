@@ -10,7 +10,7 @@ namespace CFactory.Workspaces;
 /// <c>--work-tree</c>) instead of letting git follow the worktree's <c>.git</c> file.
 /// </summary>
 /// <remarks>
-/// In-tree files git reads for the commands run here (status, add, diff, commit, rev-parse), and why each is safe:
+/// In-tree files git reads for the commands run here (status, add, diff, commit, rev-parse, read-tree), and why each is safe:
 /// <list type="bullet">
 /// <item><c>.git</c> (the worktree's own file): never used to locate the repository (<c>--git-dir</c> /
 /// <c>--work-tree</c> are explicit); <c>VerifyAsync</c>, <c>ChangedFilesAsync</c> and a commit are refused if it differs
@@ -137,6 +137,33 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         return (await RunInWorktreeAsync(workspace, ["rev-parse", "HEAD"], ct)).Trim();
     }
 
+    public async Task<string> DiffAsync(Workspace workspace, CancellationToken ct)
+    {
+        using var _ = await LockRepoAsync(workspace.RepoPath, ct);
+
+        Verify(workspace, ct);
+
+        // A temporary index: staging the untracked files for the diff must not touch the worktree's real index.
+        var indexFile = Path.Combine(workspace.GitDir, "cfactory-diff-index-" + Guid.NewGuid().ToString("N"));
+        var env = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = indexFile };
+        try
+        {
+            await RunInWorktreeAsync(workspace, ["read-tree", "HEAD"], ct, env);
+            await RunInWorktreeAsync(workspace, ["add", "-A"], ct, env);
+
+            if (await FindNewGitlinkAsync(workspace, ct, env) is { } gitlink)
+                throw NestedRepository(gitlink);
+
+            return await RunInWorktreeAsync(workspace,
+                ["-c", "core.quotepath=false", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "HEAD"],
+                ct, env);
+        }
+        finally
+        {
+            File.Delete(indexFile);
+        }
+    }
+
     /// <summary>
     /// Deletes the worktree folder and that worktree's own registration, and nothing else: no <c>worktree prune</c>
     /// (it would drop every registration whose folder or <c>.git</c> file is missing, including other runs'), and no
@@ -216,8 +243,9 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         "-c", "submodule.recurse=false",
     ];
 
-    private Task<string> RunInWorktreeAsync(Workspace workspace, IReadOnlyList<string> command, CancellationToken ct) =>
-        git.RunCheckedAsync(workspace.Path, WorktreeOptions(workspace), command, ct);
+    private Task<string> RunInWorktreeAsync(
+        Workspace workspace, IReadOnlyList<string> command, CancellationToken ct, IReadOnlyDictionary<string, string>? environment = null) =>
+        git.RunCheckedAsync(workspace.Path, WorktreeOptions(workspace), command, ct, environment);
 
     private static string GitFilePath(string worktreePath) => Path.Combine(worktreePath, ".git");
 
@@ -299,10 +327,11 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
     }
 
     /// <summary>A gitlink (mode 160000) in the index that HEAD does not have, or null.</summary>
-    private async Task<string?> FindNewGitlinkAsync(Workspace workspace, CancellationToken ct)
+    private async Task<string?> FindNewGitlinkAsync(
+        Workspace workspace, CancellationToken ct, IReadOnlyDictionary<string, string>? environment = null)
     {
         // ls-files --stage: "<mode> <object> <stage>\t<path>"; ls-tree -r: "<mode> <type> <object>\t<path>".
-        var staged = Gitlinks(await RunInWorktreeAsync(workspace, ["ls-files", "--stage", "-z"], ct));
+        var staged = Gitlinks(await RunInWorktreeAsync(workspace, ["ls-files", "--stage", "-z"], ct, environment));
         if (staged.Count == 0) return null;
         var committed = Gitlinks(await RunInWorktreeAsync(workspace, ["ls-tree", "-r", "-z", "HEAD"], ct));
         return staged.FirstOrDefault(path => !committed.Contains(path));

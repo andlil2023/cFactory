@@ -276,7 +276,7 @@ public sealed class FakeAgentRunner : IAgentRunner
 }
 
 /// <summary>
-/// Scriptable workspace provider. Method keys: "create", "verify", "changed", "commit", "remove".
+/// Scriptable workspace provider. Method keys: "create", "verify", "changed", "commit", "diff", "remove".
 /// ChangedFilesAsync returns ChangedFiles[i] on call i, repeating the last entry.
 /// </summary>
 public sealed class FakeWorkspaceProvider : IWorkspaceProvider
@@ -295,6 +295,8 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
     /// <summary>The named method waits this long first, honouring cancellation (Timeout.InfiniteTimeSpan holds it until cancelled).</summary>
     public Dictionary<string, TimeSpan> Delays { get; } = [];
     public string CommitSha { get; set; } = "0123456789abcdef0123456789abcdef01234567";
+    /// <summary>Returned by DiffAsync.</summary>
+    public string Diff { get; set; } = "";
 
     /// <summary>Method keys in call order.</summary>
     public IReadOnlyList<string> Calls
@@ -335,6 +337,12 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         await EnterAsync("commit", ct);
         lock (_lock) CommitMessages.Add(message);
         return CommitSha;
+    }
+
+    public async Task<string> DiffAsync(Workspace workspace, CancellationToken ct)
+    {
+        await EnterAsync("diff", ct);
+        return Diff;
     }
 
     public async Task RemoveAsync(string repoPath, string worktreePath, string? branch, CancellationToken ct)
