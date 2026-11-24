@@ -13,6 +13,9 @@ public sealed class RunContext(Run run, string workingDirectory)
 
     /// <summary>Set by LoadRulesStep; empty for a run without a repository.</summary>
     public RuleSet Rules { get; set; } = RuleSet.Empty;
+
+    /// <summary>Set by InvestigateStep, or loaded by the scheduler for a proceed run; null when the run was not investigated.</summary>
+    public Specification? Specification { get; set; }
 }
 
 /// <summary>A step other than the one running failed the run: StepRunner returns Message as the run's failure reason.</summary>

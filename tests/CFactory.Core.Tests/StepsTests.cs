@@ -56,6 +56,62 @@ public class StepsTests
         Assert.True(prompt.IndexOf("<previous_attempts>", StringComparison.Ordinal) > prompt.IndexOf("</pbi>", StringComparison.Ordinal));
     }
 
+    private static Specification SpecFor(SpecificationOutcome outcome = SpecificationOutcome.Clear) =>
+        new(1, outcome, "Summary.",
+            [new Criterion("AC1", "Criterion text.", null, CriterionCheck.Test, "Unit test.")],
+            [new Gap(GapSeverity.Blocking, null, "Contradiction.", null, outcome == SpecificationOutcome.Proceeded)],
+            [new ExpectedArea("src/a.txt", "Why.")]);
+
+    [Fact]
+    public void Without_a_specification_the_implement_prompt_is_unchanged()
+    {
+        var nl = Environment.NewLine;
+        var expected =
+            "Implement the PBI below in the current directory. Change only files in this directory. " +
+            "Do not run git or any other command. When you are done, finish with a short summary of what you changed." +
+            nl + nl + "<pbi>" + nl + "the PBI body" + nl + "</pbi>";
+        var feedback = AttemptFeedback.Create(1, "implement", "no-changes", "The agent finished without changing any file.", "", []);
+
+        Assert.Equal(expected, new ImplementStep([]).BuildPrompt(Context(NewRun()), []));
+        Assert.Equal(
+            expected + nl + nl +
+            "Earlier attempts at this PBI were rejected; the feedback below says why. Address it in this attempt." +
+            nl + nl + "<previous_attempts>" + nl + AttemptFeedback.ToJsonArray([feedback]) + nl + "</previous_attempts>",
+            new ImplementStep([]).BuildPrompt(Context(NewRun()), [feedback]));
+    }
+
+    [Fact]
+    public void With_a_specification_the_prompt_gains_the_block_after_the_pbi_and_its_sentences()
+    {
+        var feedback = AttemptFeedback.Create(1, "implement", "no-changes", "The agent finished without changing any file.", "", []);
+        var context = Context(NewRun());
+        context.Specification = SpecFor();
+
+        var prompt = new ImplementStep([]).BuildPrompt(context, [feedback]);
+
+        var pbiEnd = prompt.IndexOf("</pbi>", StringComparison.Ordinal);
+        var block = prompt.IndexOf("<specification>", StringComparison.Ordinal);
+        Assert.True(block > pbiEnd);
+        Assert.True(block < prompt.IndexOf("<previous_attempts>", StringComparison.Ordinal));
+        Assert.Contains(SpecificationPrompt.Block(context.Specification), prompt);
+        Assert.Contains("The specification restates the PBI in checkable form. Work to its criteria. Where the two conflict, the PBI wins.", prompt);
+        Assert.Contains("Every criterion marked \"test\" needs a unit test that proves it.", prompt);
+        Assert.Contains("The expected areas are a starting point, not a limit.", prompt);
+        Assert.DoesNotContain("known to the developer", prompt);
+    }
+
+    [Fact]
+    public void On_a_proceed_run_the_prompt_says_the_accepted_gaps_are_known()
+    {
+        var context = Context(NewRun());
+        context.Specification = SpecFor(SpecificationOutcome.Proceeded);
+
+        var prompt = new ImplementStep([]).BuildPrompt(context, []);
+
+        Assert.Contains("The gaps marked accepted are known to the developer and could not be resolved. " +
+            "Choose the most reasonable reading and say in your summary what you chose.", prompt);
+    }
+
     [Fact]
     public void The_commit_message_names_the_run_and_its_source()
     {

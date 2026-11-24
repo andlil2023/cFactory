@@ -30,6 +30,9 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             run.Snapshot.Text.Replace("</pbi>", @"<\/pbi>", StringComparison.Ordinal) + nl +
             "</pbi>";
 
+        if (context.Specification is { } specification)
+            prompt += nl + nl + SpecificationSection(specification, nl);
+
         if (previousAttempts.Count == 0) return prompt;
 
         return prompt + nl + nl +
@@ -38,6 +41,21 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             "<previous_attempts>" + nl +
             AttemptFeedback.ToJsonArray(previousAttempts) + nl +
             "</previous_attempts>";
+    }
+
+    /// <summary>The sentences about the specification (the proceed one only on a proceed run), a blank line and the block.</summary>
+    private static string SpecificationSection(Specification specification, string nl)
+    {
+        var sentences = new List<string>
+        {
+            "The specification restates the PBI in checkable form. Work to its criteria. Where the two conflict, the PBI wins.",
+            "Every criterion marked \"test\" needs a unit test that proves it.",
+            "The expected areas are a starting point, not a limit.",
+        };
+        if (specification.Outcome == SpecificationOutcome.Proceeded)
+            sentences.Add("The gaps marked accepted are known to the developer and could not be resolved. " +
+                "Choose the most reasonable reading and say in your summary what you chose.");
+        return string.Join(" ", sentences) + nl + nl + SpecificationPrompt.Block(specification);
     }
 
     /// <summary>Empty without verify commands; else the sentence, one line per command and a blank line.</summary>
