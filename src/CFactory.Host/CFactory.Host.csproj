@@ -1,0 +1,18 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\CFactory.Core\CFactory.Core.csproj" />
+    <ProjectReference Include="..\CFactory.Storage\CFactory.Storage.csproj" />
+    <ProjectReference Include="..\CFactory.Agents\CFactory.Agents.csproj" />
+    <ProjectReference Include="..\CFactory.Contracts\CFactory.Contracts.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>cfactory</AssemblyName>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>
