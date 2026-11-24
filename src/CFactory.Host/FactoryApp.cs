@@ -45,6 +45,19 @@ public static class FactoryApp
         builder.Services.AddHostedService<SchedulerService>();
 
         var app = builder.Build();
+        // Browsers can reach loopback: refuse cross-site requests (Origin) and DNS rebinding (foreign Host).
+        var allowedHosts = new[] { $"127.0.0.1:{config.ApiPort}", $"localhost:{config.ApiPort}" };
+        app.Use(async (context, next) =>
+        {
+            var host = context.Request.Host.ToString();
+            if (context.Request.Headers.ContainsKey("Origin")
+                || !allowedHosts.Contains(host, StringComparer.OrdinalIgnoreCase))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+            await next();
+        });
         MapRoutes(app);
         return app;
     }

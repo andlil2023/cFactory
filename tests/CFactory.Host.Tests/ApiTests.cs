@@ -20,6 +20,41 @@ public class ApiTests
             run => run.State == state);
 
     [Fact]
+    public async Task Request_with_Origin_is_forbidden_and_factory_stays_up()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/shutdown");
+        request.Headers.Add("Origin", "http://evil.example");
+        var response = await factory.Http.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+
+        var health = await factory.Http.GetAsync("/api/health");
+        Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+    }
+
+    [Fact]
+    public async Task Request_with_foreign_Host_is_forbidden()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/runs");
+        request.Headers.Host = "evil.example";
+        Assert.Equal(HttpStatusCode.Forbidden, (await factory.Http.SendAsync(request)).StatusCode);
+
+        var wrongPort = new HttpRequestMessage(HttpMethod.Get, "/api/health");
+        wrongPort.Headers.Host = "127.0.0.1:1";
+        Assert.Equal(HttpStatusCode.Forbidden, (await factory.Http.SendAsync(wrongPort)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Localhost_Host_header_is_allowed()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/health");
+        request.Headers.Host = $"localhost:{factory.Config.ApiPort}";
+        Assert.Equal(HttpStatusCode.OK, (await factory.Http.SendAsync(request)).StatusCode);
+    }
+
+    [Fact]
     public async Task Health_ok()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
