@@ -63,6 +63,35 @@ public class ClaudeAgentRunnerTests
     }
 
     [Fact]
+    public async Task Cancelling_during_a_blocked_prompt_write_waits_for_the_stdout_pump()
+    {
+        // The child never reads stdin, so the 5 MB prompt write blocks; it has already written one line, which
+        // makes the pump call onOutput (slowly). Cancel while that call is in flight.
+        var runner = new ClaudeAgentRunner(FakeClaudePath, ["emit-no-read"]);
+        using var cts = new CancellationTokenSource();
+        var inFlight = 0;
+        var calls = 0;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var run = runner.RunAsync(Request(new string('p', 5_000_000)), async _ =>
+        {
+            Interlocked.Increment(ref calls);
+            Interlocked.Increment(ref inFlight);
+            started.TrySetResult();
+            await Task.Delay(400);
+            Interlocked.Decrement(ref inFlight);
+        }, cts.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        Assert.Equal(0, Volatile.Read(ref inFlight));
+        var callsAtReturn = Volatile.Read(ref calls);
+        await Task.Delay(300);
+        Assert.Equal(callsAtReturn, Volatile.Read(ref calls));
+    }
+
+    [Fact]
     public async Task Arguments_include_model_and_stream_flags()
     {
         var (result, output) = await RunAsync("print-args");

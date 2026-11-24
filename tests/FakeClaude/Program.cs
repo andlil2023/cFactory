@@ -5,6 +5,7 @@ using System.Text.Json;
 // Stand-in for `claude -p --output-format stream-json`. The mode is chosen by an argument:
 //   echo-stdin  read stdin, emit it as one assistant text line, then a success result
 //   flood-first write about 200 KB to stdout BEFORE reading stdin, then echo the stdin length as the result text
+//   emit-no-read emit a text line, then sleep 60 s without ever reading stdin (a large prompt write blocks)
 //   print-env   emit the names (and values) of ANTHROPIC_* and CFACTORY_TEST_* variables, then a success result
 //   print-args  emit the received arguments as one assistant text line, then a success result
 //   fail        write to stderr, exit 1, emit nothing on stdout
@@ -44,6 +45,13 @@ if (args.Contains("flood-first"))
     using var stdin = new StreamReader(Console.OpenStandardInput(), utf8);
     EmitText($"stdin-length {stdin.ReadToEnd().Length}");
     EmitSuccess();
+    return 0;
+}
+
+if (args.Contains("emit-no-read"))
+{
+    EmitText("started");
+    Thread.Sleep(TimeSpan.FromSeconds(60));
     return 0;
 }
 

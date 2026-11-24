@@ -56,6 +56,7 @@ public sealed class ClaudeAgentRunner(string claudePath, IReadOnlyList<string> e
             return Failure($"could not start claude ({claudePath}): {ex.Message}");
         }
 
+        Task<ClaudeResult?>? pumpTask = null;
         try
         {
             using var killOnCancel = ct.Register(() => KillTree(process));
@@ -63,7 +64,7 @@ public sealed class ClaudeAgentRunner(string claudePath, IReadOnlyList<string> e
             var stderrTask = process.StandardError.ReadToEndAsync(ct);
             // Read stdout while the prompt is written: a child that emits output before it has read all of its
             // stdin would otherwise fill the pipe and deadlock with this write.
-            var pumpTask = PumpStdoutAsync(process, onOutput, ct);
+            pumpTask = PumpStdoutAsync(process, onOutput, ct);
             await WritePromptAsync(process, request.Prompt, ct);
             var result = await pumpTask;
 
@@ -82,6 +83,12 @@ public sealed class ClaudeAgentRunner(string claudePath, IReadOnlyList<string> e
         {
             // Covers cancellation, exceptions from onOutput and early returns: nothing may outlive the call.
             KillTree(process);
+            // The pump must be done before the process is disposed and before this call ends: no onOutput after return.
+            if (pumpTask is not null)
+            {
+                try { await pumpTask; }
+                catch (Exception) { /* its failure was already surfaced, or the run was cancelled */ }
+            }
         }
     }
 

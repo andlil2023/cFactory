@@ -15,14 +15,14 @@ public static class FactoryHubExtensions
 
     public static IServiceCollection AddFactoryHub(this IServiceCollection services)
     {
-        services.AddSignalR(o =>
-        {
-            o.MaximumReceiveMessageSize = MaxMessageBytes;
-            // A half-open factory connection blocks a newcomer until the server drops it: keep that to about 10 s.
-            // The factory's client pings every KeepAliveInterval, so it must be shorter than ClientTimeoutInterval.
-            o.KeepAliveInterval = HubContract.KeepAliveInterval;
-            o.ClientTimeoutInterval = HubContract.ClientTimeoutInterval;
-        });
+        services.AddSignalR(o => o.MaximumReceiveMessageSize = MaxMessageBytes)
+            .AddHubOptions<FactoryHub>(o =>
+            {
+                // A half-open factory connection blocks a newcomer until the server drops it: keep that to about 10 s.
+                // Only for this hub: Blazor's circuit hub copies the global options, and browsers ping every 15 s.
+                o.KeepAliveInterval = HubContract.KeepAliveInterval;
+                o.ClientTimeoutInterval = HubContract.ClientTimeoutInterval;
+            });
         services.AddSingleton<FactoryStateStore>();
         services.AddSingleton<IRunDetailSource>(sp => sp.GetRequiredService<FactoryStateStore>());
         return services;
