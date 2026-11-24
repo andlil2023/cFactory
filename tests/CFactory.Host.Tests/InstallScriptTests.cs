@@ -1,0 +1,146 @@
+using System.Diagnostics;
+using CFactory.Core;
+
+namespace CFactory.Host.Tests;
+
+/// <summary>A fact that is reported as skipped, with a reason, when no PowerShell executable is on PATH.</summary>
+public sealed class PowerShellFactAttribute : FactAttribute
+{
+    public PowerShellFactAttribute()
+    {
+        if (InstallScript.FindPowerShell() is null) Skip = "No PowerShell executable (pwsh or powershell.exe) found on PATH.";
+    }
+}
+
+internal static class InstallScript
+{
+    public static string RepoRoot { get; } = FindRepoRoot();
+
+    public static string? FindPowerShell()
+    {
+        var names = OperatingSystem.IsWindows() ? new[] { "pwsh.exe", "powershell.exe" } : new[] { "pwsh" };
+        var directories = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        foreach (var name in names)
+        {
+            foreach (var directory in directories)
+            {
+                try
+                {
+                    var candidate = Path.Combine(directory.Trim('"'), name);
+                    if (File.Exists(candidate)) return candidate;
+                }
+                catch (ArgumentException)
+                {
+                    // A malformed PATH entry is not a PowerShell location.
+                }
+            }
+        }
+        return null;
+    }
+
+    private static string FindRepoRoot()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "CFactory.slnx"))) return directory.FullName;
+        }
+        throw new InvalidOperationException("CFactory.slnx not found above " + AppContext.BaseDirectory);
+    }
+
+    public static async Task<(int ExitCode, string Output)> RunAsync(string stateDir, string skillsDir, params string[] switches)
+    {
+        var startInfo = new ProcessStartInfo(FindPowerShell()!)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            WorkingDirectory = Path.GetTempPath(),
+        };
+        foreach (var argument in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(RepoRoot, "install.ps1") })
+            startInfo.ArgumentList.Add(argument);
+        foreach (var option in switches) startInfo.ArgumentList.Add(option);
+        startInfo.ArgumentList.Add("-SkillsDir");
+        startInfo.ArgumentList.Add(skillsDir);
+        startInfo.Environment["CFACTORY_HOME"] = stateDir;
+
+        using var process = Process.Start(startInfo)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        // A build server left behind by dotnet can keep the pipes open after the script exits; do not wait for it.
+        var drained = Task.WhenAll(stdout, stderr);
+        if (await Task.WhenAny(drained, Task.Delay(TimeSpan.FromSeconds(10))) != drained)
+            return (process.ExitCode, "(output not captured: a child process kept the pipe open)");
+        return (process.ExitCode, await stdout + await stderr);
+    }
+
+    public static string TempDirectory() => Path.Combine(Path.GetTempPath(), "cfactory-install-" + Guid.NewGuid().ToString("N"));
+}
+
+[Collection("environment")]
+public class InstallScriptTests : IDisposable
+{
+    private readonly string _state = InstallScript.TempDirectory();
+    private readonly string _skills = InstallScript.TempDirectory();
+
+    public void Dispose()
+    {
+        foreach (var directory in new[] { _state, _skills })
+        {
+            try
+            {
+                if (Directory.Exists(directory)) Directory.Delete(directory, true);
+            }
+            catch (IOException)
+            {
+                // Temp cleanup must not fail the test.
+            }
+        }
+    }
+
+    [PowerShellFact]
+    public async Task CheckOnly_changes_nothing_and_reports_each_prerequisite()
+    {
+        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, "-CheckOnly", "-SkipPrereqChecks", "-NoPathUpdate");
+
+        Assert.Equal(0, exitCode);
+        foreach (var name in new[] { "dotnet", "podman", "claude", "az" })
+            Assert.Contains(output.Split('\n'), line => line.StartsWith('[') && line.Contains(name + ":"));
+        Assert.False(Directory.Exists(_state), "CheckOnly must not create the state directory.");
+        Assert.False(Directory.Exists(_skills), "CheckOnly must not create the skills directory.");
+    }
+
+    [PowerShellFact]
+    public async Task Install_with_SkipImage_publishes_exe_writes_config_and_installs_skill()
+    {
+        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, "-SkipPrereqChecks", "-SkipImage", "-NoPathUpdate");
+
+        Assert.True(exitCode == 0, output);
+        Assert.True(File.Exists(Path.Combine(_state, "bin", "cfactory.dll")), output);
+        Assert.True(File.Exists(Path.Combine(_skills, "factory-submit", "SKILL.md")), output);
+        var configPath = Path.Combine(_state, "config.json");
+        Assert.True(File.Exists(configPath), output);
+        var config = FactoryConfig.Load(configPath);
+        Assert.Equal(new FactoryConfig().ApiPort, config.ApiPort);
+        Assert.Equal(new FactoryConfig().DashboardPort, config.DashboardPort);
+        Assert.Equal("haiku", config.ModelFor("summarise"));
+    }
+
+    [PowerShellFact]
+    public async Task Reinstall_keeps_existing_config_and_db()
+    {
+        Directory.CreateDirectory(_state);
+        var configPath = Path.Combine(_state, "config.json");
+        var dbPath = Path.Combine(_state, "factory.db");
+        const string customConfig = "{ \"apiPort\": 5999 }";
+        File.WriteAllText(configPath, customConfig);
+        File.WriteAllBytes(dbPath, [1, 2, 3, 4]);
+
+        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, "-SkipPrereqChecks", "-SkipImage", "-NoPathUpdate");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Equal(customConfig, File.ReadAllText(configPath));
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, File.ReadAllBytes(dbPath));
+        Assert.True(File.Exists(Path.Combine(_state, "bin", "cfactory.dll")), output);
+    }
+}
