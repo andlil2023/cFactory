@@ -10,6 +10,8 @@ builder.Services.AddFactoryHub();
 
 var app = builder.Build();
 
+app.UseFactoryHubGuard();
+
 // Configure the HTTP request pipeline. The container serves plain HTTP on 8080: no HTTPS redirection or HSTS.
 if (!app.Environment.IsDevelopment())
 {

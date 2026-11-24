@@ -6,6 +6,7 @@ using CFactory.Dashboard;
 using CFactory.Host;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -31,10 +32,14 @@ public sealed class HubHost : IAsyncDisposable
     {
         var actualPort = port ?? TestPorts.Free();
         var builder = WebApplication.CreateBuilder();
+        // As FactoryApp.Build does: environment variables (LoopbackTests sets some) must not widen the listener.
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddInMemoryCollection();
         builder.WebHost.UseUrls($"http://127.0.0.1:{actualPort}");
         builder.Logging.ClearProviders();
         builder.Services.AddFactoryHub();
         var app = builder.Build();
+        app.UseFactoryHubGuard();
         app.MapFactoryHub();
         await app.StartAsync();
         return new HubHost(app, actualPort, app.Services.GetRequiredService<FactoryStateStore>());

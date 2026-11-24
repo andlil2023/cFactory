@@ -21,7 +21,7 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
         get { lock (_lock) return _connectionId is not null; }
     }
 
-    /// <summary>Counts accepted factory connections (first, reconnect or replacement). Never decreases; disconnects do not change it.</summary>
+    /// <summary>Counts accepted factory connections (first or reconnect, and each full state the current connection resends). Never decreases; disconnects do not change it.</summary>
     public long ConnectionGeneration
     {
         get { lock (_lock) return _generation; }
@@ -45,11 +45,15 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     public event Action? Changed;
     public event Action<long, OutputEventDto>? OutputAppended;
 
-    /// <summary>A newer connection replaces the older one and its full state replaces everything held.</summary>
-    public void SetConnected(string connectionId, FactoryStateDto state)
+    /// <summary>
+    /// Accepts the full state when no factory is connected or it comes from the current connection, and replaces
+    /// everything held. A different connection while one is still open is refused (false) and changes nothing.
+    /// </summary>
+    public bool SetConnected(string connectionId, FactoryStateDto state)
     {
         lock (_lock)
         {
+            if (_connectionId is not null && _connectionId != connectionId) return false;
             _connectionId = connectionId;
             _generation++;
             _machineName = state.MachineName;
@@ -57,9 +61,16 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
             foreach (var run in state.Runs) _runs[run.Id] = run;
         }
         RaiseChanged();
+        return true;
     }
 
-    /// <summary>Keeps the last known runs. Ignored when the connection has already been replaced.</summary>
+    /// <summary>True when <paramref name="connectionId"/> is the factory connection currently held.</summary>
+    public bool IsCurrent(string connectionId)
+    {
+        lock (_lock) return _connectionId == connectionId;
+    }
+
+    /// <summary>Keeps the last known runs. Ignored when the connection is not the current one.</summary>
     public void SetDisconnected(string connectionId)
     {
         lock (_lock)

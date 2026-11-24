@@ -83,6 +83,10 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
             {
                 if (!await ConnectAsync(connection, stoppingToken)) return;
                 await RunSessionAsync(stoppingToken);
+                // The dashboard closed the connection for good (it refuses a second factory while another is
+                // connected): try again after a pause, silently.
+                try { await Task.Delay(retryInterval ?? DefaultResendDelay, stoppingToken); }
+                catch (OperationCanceledException) { return; }
             }
         }
         finally
@@ -98,6 +102,9 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
             .WithUrl(new Uri(dashboardUrl, HubContract.Path))
             .WithAutomaticReconnect(new RetryForever(retryInterval))
             .Build();
+        // Matches the hub: a silent half-open connection is noticed within about 10 s on both ends.
+        connection.KeepAliveInterval = HubContract.KeepAliveInterval;
+        connection.ServerTimeout = HubContract.ClientTimeoutInterval;
 
         connection.On<long, RunDetailDto?>(HubContract.GetRunDetail, runId => _mapper.BuildDetailAsync(store, runId));
         connection.Reconnecting += _ =>

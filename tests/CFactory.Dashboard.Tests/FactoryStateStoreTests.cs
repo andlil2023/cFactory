@@ -103,16 +103,61 @@ public class FactoryStateStoreTests
     }
 
     [Fact]
-    public void SetDisconnected_from_stale_connection_is_ignored()
+    public void A_second_connection_is_refused_while_the_first_is_open_and_changes_nothing()
     {
         var store = new FactoryStateStore();
-        store.SetConnected("old", new FactoryStateDto("BOX", []));
-        store.SetConnected("new", new FactoryStateDto("BOX", [Run(1, "Queued")]));
+        store.SetConnected("first", new FactoryStateDto("BOX", [Run(1, "Queued")]));
+        var generation = store.ConnectionGeneration;
+        var changed = 0;
+        store.Changed += () => changed++;
 
-        store.SetDisconnected("old");
+        var accepted = store.SetConnected("second", new FactoryStateDto("OTHER", [Run(2, "Running")]));
+
+        Assert.False(accepted);
+        Assert.True(store.FactoryConnected);
+        Assert.Equal("BOX", store.MachineName);
+        Assert.Equal([1L], store.Queue.Select(r => r.Id));
+        Assert.Empty(store.Active);
+        Assert.Equal(generation, store.ConnectionGeneration);
+        Assert.Equal(0, changed);
+        Assert.True(store.IsCurrent("first"));
+        Assert.False(store.IsCurrent("second"));
+    }
+
+    [Fact]
+    public void The_current_connection_may_resend_its_full_state()
+    {
+        var store = new FactoryStateStore();
+        store.SetConnected("c1", new FactoryStateDto("BOX", [Run(1, "Queued")]));
+
+        Assert.True(store.SetConnected("c1", new FactoryStateDto("BOX", [Run(2, "Queued")])));
+
+        Assert.Equal([2L], store.Queue.Select(r => r.Id));
+    }
+
+    [Fact]
+    public void SetDisconnected_from_a_refused_connection_is_ignored()
+    {
+        var store = new FactoryStateStore();
+        store.SetConnected("first", new FactoryStateDto("BOX", [Run(1, "Queued")]));
+        store.SetConnected("second", new FactoryStateDto("BOX", []));
+
+        store.SetDisconnected("second");
 
         Assert.True(store.FactoryConnected);
         Assert.Equal([1L], store.Queue.Select(r => r.Id));
+    }
+
+    [Fact]
+    public void A_new_connection_is_accepted_once_the_old_one_has_disconnected()
+    {
+        var store = new FactoryStateStore();
+        store.SetConnected("first", new FactoryStateDto("BOX", [Run(1, "Queued")]));
+        store.SetDisconnected("first");
+
+        Assert.True(store.SetConnected("second", new FactoryStateDto("BOX", [Run(2, "Queued")])));
+
+        Assert.Equal([2L], store.Queue.Select(r => r.Id));
     }
 
     [Fact]
@@ -159,9 +204,11 @@ public class FactoryStateStoreTests
 
         store.SetConnected("c1", new FactoryStateDto("BOX", []));
         var first = store.ConnectionGeneration;
-        store.SetConnected("c2", new FactoryStateDto("BOX", [])); // replacement, no disconnect in between
+        store.SetDisconnected("c1");
+        store.SetConnected("c2", new FactoryStateDto("BOX", [])); // reconnect
         var second = store.ConnectionGeneration;
-        store.SetDisconnected("c1"); // stale: ignored
+        store.SetConnected("refused", new FactoryStateDto("BOX", [])); // refused: no change
+        Assert.Equal(second, store.ConnectionGeneration);
         store.SetDisconnected("c2");
         var afterDisconnect = store.ConnectionGeneration;
         store.SetConnected("c3", new FactoryStateDto("BOX", []));

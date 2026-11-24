@@ -1,5 +1,6 @@
 using CFactory.Contracts;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,11 +15,33 @@ public static class FactoryHubExtensions
 
     public static IServiceCollection AddFactoryHub(this IServiceCollection services)
     {
-        services.AddSignalR(o => o.MaximumReceiveMessageSize = MaxMessageBytes);
+        services.AddSignalR(o =>
+        {
+            o.MaximumReceiveMessageSize = MaxMessageBytes;
+            // A half-open factory connection blocks a newcomer until the server drops it: keep that to about 10 s.
+            // The factory's client pings every KeepAliveInterval, so it must be shorter than ClientTimeoutInterval.
+            o.KeepAliveInterval = HubContract.KeepAliveInterval;
+            o.ClientTimeoutInterval = HubContract.ClientTimeoutInterval;
+        });
         services.AddSingleton<FactoryStateStore>();
         services.AddSingleton<IRunDetailSource>(sp => sp.GetRequiredService<FactoryStateStore>());
         return services;
     }
+
+    /// <summary>
+    /// The factory client sends no Origin; a browser page that tries to reach the hub does. Refuse it.
+    /// Add before everything else in the pipeline so nothing answers the request first.
+    /// </summary>
+    public static IApplicationBuilder UseFactoryHubGuard(this IApplicationBuilder app) =>
+        app.Use(async (context, next) =>
+        {
+            if (context.Request.Path.StartsWithSegments(HubContract.Path) && context.Request.Headers.ContainsKey("Origin"))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+            await next();
+        });
 
     public static HubEndpointConventionBuilder MapFactoryHub(this IEndpointRouteBuilder endpoints) =>
         endpoints.MapHub<FactoryHub>(HubContract.Path);

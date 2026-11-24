@@ -266,7 +266,7 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
-    public void Detail_backfills_when_a_new_connection_replaces_the_old_one_without_a_disconnect()
+    public void Detail_backfills_when_the_current_connection_resends_its_full_state()
     {
         var run = Run(7);
         _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
@@ -274,7 +274,7 @@ public class RunDetailPageTests : BunitContext
         var cut = RenderDetail(7);
 
         _source.Detail = Detail(run, "s", Out(0, "first"), Out(1, "during the gap"));
-        _store.SetConnected("c2", new FactoryStateDto("BOX", [run]));
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run])); // same connection: accepted, generation moves on
 
         cut.WaitForAssertion(() => Assert.Equal(["first", "during the gap"], Lines(cut)));
     }
@@ -290,8 +290,10 @@ public class RunDetailPageTests : BunitContext
         var gate = new TaskCompletionSource();
         _source.Gate = gate.Task;
         _source.Detail = Detail(run, "s", Out(0, "first"), Out(1, "second"));
+        _store.SetDisconnected("c1");
         _store.SetConnected("c2", new FactoryStateDto("BOX", [run])); // load starts and waits at the gate
         _source.Detail = Detail(run, "s", Out(0, "first"), Out(1, "second"), Out(2, "third"));
+        _store.SetDisconnected("c2");
         _store.SetConnected("c3", new FactoryStateDto("BOX", [run])); // generation changes in flight
         gate.SetResult();
 
