@@ -6,7 +6,7 @@ Everything runs on your machine, with your own Claude Code login. No API keys ar
 
 **Limits.** A submitted PBI is queued, snapshotted (frozen and hashed) and *summarised* by an agent.
 If you also name a repository, an agent implements the PBI in a git worktree and the factory commits the result
-(see "Running against a repository"). The result is built and tested when the repository has verify commands, and a second agent reviews it against your rules. There is no evidence report or pull request yet.
+(see "Running against a repository"). The result is built and tested when the repository has verify commands, and a second agent reviews it against your rules unless review is turned off for the repository. There is no evidence report or pull request yet.
 For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-design.md`.
 
 ## Prerequisites
