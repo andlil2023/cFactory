@@ -13,23 +13,33 @@ namespace CFactory.Workspaces;
 /// In-tree files git reads for the commands run here (status, add, diff, commit, rev-parse, read-tree), and why each is safe:
 /// <list type="bullet">
 /// <item><c>.git</c> (the worktree's own file): never used to locate the repository (<c>--git-dir</c> /
-/// <c>--work-tree</c> are explicit); <c>VerifyAsync</c>, <c>ChangedFilesAsync</c> and a commit are refused if it differs
-/// from what git wrote at create time (the scheduler verifies before every agent attempt).</item>
+/// <c>--work-tree</c> are explicit); <c>VerifyAsync</c>, <c>ChangedFilesAsync</c>, <c>DiffAsync</c> and a commit are refused
+/// if it differs from what git wrote at create time (the scheduler verifies before every agent attempt).</item>
 /// <item>A nested <c>.git</c> file or folder anywhere below the root: a repository the agent made. Its config could
 /// name commands (<c>core.fsmonitor</c>, ...) and a <c>.git</c> file could point at another repository. Git is never
 /// allowed to descend into one: <c>diff.ignoreSubmodules=all</c>, <c>status --ignore-submodules=all</c>,
 /// <c>core.fsmonitor=false</c> and <c>submodule.recurse=false</c> stop the child <c>git status</c> git would spawn in a
-/// gitlink. <c>VerifyAsync</c>, <c>ChangedFilesAsync</c> and a commit are refused before git runs if any nested
-/// <c>.git</c> exists, and a commit also after <c>add -A</c> if the index gained a gitlink (mode 160000) HEAD did not
+/// gitlink. <c>VerifyAsync</c>, <c>ChangedFilesAsync</c>, <c>DiffAsync</c> and a commit are refused before git runs
+/// if any nested <c>.git</c> exists, and a commit and <c>DiffAsync</c> are also refused after <c>add -A</c> if the
+/// index they staged into (the real one, or the diff's temporary one) gained a gitlink (mode 160000) HEAD did not
 /// have.</item>
 /// <item>Directory links (junctions): Git for Windows follows them in <c>status</c> and <c>add -A</c>, so
-/// <c>VerifyAsync</c>, <c>ChangedFilesAsync</c> and a commit are refused if the worktree holds any; the factory's own
+/// <c>VerifyAsync</c>, <c>ChangedFilesAsync</c>, <c>DiffAsync</c> and a commit are refused if the worktree holds any; the factory's own
 /// scans and deletes never follow them.</item>
 /// <item><c>.gitmodules</c>: read only by submodule commands, which are never run; <c>submodule.recurse=false</c>
 /// keeps other commands from turning to them.</item>
 /// <item><c>.gitattributes</c>: can name filter, diff and merge drivers, but a driver only runs when its command is
 /// defined in git config, which the agent cannot write. Known limit: a driver the developer configured globally
-/// still runs; for example <c>filter.lfs</c> runs git-lfs, which also reads the in-tree <c>.lfsconfig</c>.</item>
+/// still runs; for example <c>filter.lfs</c> runs git-lfs, which also reads the in-tree <c>.lfsconfig</c>. This
+/// applies to the <c>add -A</c> of a commit and of <c>DiffAsync</c> (a globally configured clean filter runs). The
+/// exception is the diff itself: <c>DiffAsync</c> runs <c>diff</c> with <c>--no-ext-diff --no-textconv</c>, so no
+/// external diff program (<c>diff.external</c>) and no text-conversion program (<c>diff.&lt;driver&gt;.textconv</c>)
+/// runs, whoever configured it.</item>
+/// <item>The temporary index of <c>DiffAsync</c>: staging the untracked files for the diff must not touch the
+/// worktree's real index, so <c>read-tree HEAD</c>, <c>add -A</c>, the gitlink check and <c>diff --cached</c> run
+/// with <c>GIT_INDEX_FILE</c> set, for those commands only, to a new file named <c>cfactory-diff-index-&lt;guid&gt;</c> directly in the worktree's own git
+/// dir (<c>Workspace.GitDir</c>), outside the worktree folder and so outside what the agent writes to. The file is
+/// deleted in a <c>finally</c>, whatever the outcome, and the repository lock is held throughout.</item>
 /// <item><c>.gitignore</c>: only decides which files are reported or staged; it names no commands.</item>
 /// <item>In-tree hook folders (a relative <c>core.hooksPath</c> such as <c>.githooks</c>): every command, including
 /// the repository-level <c>worktree add</c>, sets <c>core.hooksPath</c> to an empty folder in a git dir.</item>
