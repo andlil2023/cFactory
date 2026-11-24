@@ -172,6 +172,42 @@ public class ApiTests
         Assert.NotNull((await DetailAsync(factory, created.Id)).WorktreePath);
     }
 
+    /// <summary>A run that ended needing clarification, with its stored specification, put in the store directly.</summary>
+    internal static async Task<Run> SeedNeedsClarificationAsync(TestFactory factory)
+    {
+        var run = await factory.Store.AddRunAsync("text", "Add a logout button", PbiSnapshot.Create("body"), "cfactory", @"C:
+epos\cfactory");
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.NeedsClarification, "Needs clarification: 1 blocking gap.");
+        await factory.Store.AddSpecificationAsync(run.Id, new Specification(1, SpecificationOutcome.NeedsClarification, "S",
+            [new Criterion("AC1", "Logout works.", null, CriterionCheck.Review, null)],
+            [new Gap(GapSeverity.Blocking, "AC1", "Which button?", null)], []));
+        return run;
+    }
+
+    [Fact]
+    public async Task Proceed_answers_201_404_and_409_with_the_reason()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var original = await SeedNeedsClarificationAsync(factory);
+
+        var created = await factory.Http.PostAsync($"/api/runs/{original.Id}/proceed", null);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var dto = (await created.Content.ReadFromJsonAsync<RunDto>())!;
+        Assert.NotEqual(original.Id, dto.Id);
+        Assert.Equal($"/api/runs/{dto.Id}", created.Headers.Location!.OriginalString);
+        Assert.Equal("cfactory", (await DetailAsync(factory, dto.Id)).Run.Repo);
+        Assert.Equal(original.Id, (await factory.Store.GetRunAsync(dto.Id))!.ProceedsFrom);
+
+        Assert.Equal(HttpStatusCode.NotFound, (await factory.Http.PostAsync("/api/runs/999/proceed", null)).StatusCode);
+
+        var done = await WaitForStateAsync(factory, dto.Id, "Succeeded");
+        var conflict = await factory.Http.PostAsync($"/api/runs/{done.Id}/proceed", null);
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        Assert.Contains($"Run #{done.Id} is Succeeded. Only a run that needs clarification can be proceeded.",
+            await conflict.Content.ReadAsStringAsync());
+    }
+
     [Fact]
     public async Task Request_with_Origin_is_forbidden_and_factory_stays_up()
     {

@@ -373,4 +373,143 @@ public partial class RunSchedulerTests
             Assert.Contains("<verify>", h.Runner.Requests[0].Prompt);
         }
     }
+
+    private static async Task<Run> NeedingClarificationAsync(Harness h)
+    {
+        h.Runner.Script(BlockingInvestigation, Ok);
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.NeedsClarification);
+        return run;
+    }
+
+    [Fact]
+    public async Task Proceeding_queues_a_new_run_from_the_same_snapshot()
+    {
+        await using var h = Investigating();
+        var original = await NeedingClarificationAsync(h);
+        var before = (await h.Store.GetRunAsync(original.Id))!;
+
+        var proceeded = await h.Scheduler.ProceedAsync(original.Id);
+
+        Assert.NotNull(proceeded);
+        Assert.NotEqual(original.Id, proceeded.Id);
+        Assert.Equal(before.Source, proceeded.Source);
+        Assert.Equal(before.Title, proceeded.Title);
+        Assert.Equal(before.Repo, proceeded.Repo);
+        Assert.Equal(before.RepoPath, proceeded.RepoPath);
+        Assert.Equal(before.Snapshot.Text, proceeded.Snapshot.Text);
+        Assert.Equal(before.Snapshot.Sha256, proceeded.Snapshot.Sha256);
+        Assert.Equal(original.Id, proceeded.ProceedsFrom);
+        Assert.Equal(RunState.Queued, proceeded.State);
+        Assert.Equal(before, await h.Store.GetRunAsync(original.Id));
+    }
+
+    [Fact]
+    public async Task The_new_run_gets_the_specification_with_its_blocking_gaps_accepted()
+    {
+        await using var h = Investigating();
+        h.Runner.Script(new AgentResult(true, null, 5, 3,
+            """{"summary":"S","criteria":[{"id":"AC1","text":"Logout works.","check":"review"}]""" +
+            ""","gaps":[{"severity":"blocking","criterion":"AC1","problem":"Which button?"},""" +
+            """{"severity":"note","criterion":null,"problem":"Colour not given.","assumption":"Grey."}]}"""), Ok);
+        var original = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(original.Id, RunState.NeedsClarification);
+        var stored = (await h.Store.GetSpecificationAsync(original.Id))!;
+
+        var proceeded = (await h.Scheduler.ProceedAsync(original.Id))!;
+
+        var copy = (await h.Store.GetSpecificationAsync(proceeded.Id))!;
+        Assert.Equal(SpecificationOutcome.Proceeded, copy.Outcome);
+        Assert.Equal(stored.ExecutionId, copy.ExecutionId);
+        Assert.Equal(stored.Summary, copy.Summary);
+        Assert.Equal(stored.Criteria, copy.Criteria);
+        Assert.Equal([(GapSeverity.Blocking, true), (GapSeverity.Note, false)], copy.Gaps.Select(g => (g.Severity, g.Accepted)));
+        Assert.Equal(stored.Gaps.Select(g => g.Problem), copy.Gaps.Select(g => g.Problem));
+        Assert.Equal(SpecificationOutcome.NeedsClarification, (await h.Store.GetSpecificationAsync(original.Id))!.Outcome);
+        Assert.All((await h.Store.GetSpecificationAsync(original.Id))!.Gaps, g => Assert.False(g.Accepted));
+    }
+
+    [Fact]
+    public async Task A_proceed_run_is_not_investigated_and_implements_with_the_specification()
+    {
+        await using var h = Investigating();
+        var original = await NeedingClarificationAsync(h);
+
+        var proceeded = (await h.Scheduler.ProceedAsync(original.Id))!;
+        await h.Notifier.WaitForRunStateAsync(proceeded.Id, RunState.Succeeded);
+
+        Assert.Equal(["load-rules", "prepare-workspace", "implement", "commit"],
+            (await h.Store.ListExecutionsAsync(proceeded.Id)).Select(e => e.Stage));
+        var implement = h.Runner.Requests.Last(r => r.Role == "implement");
+        Assert.Contains("<specification>", implement.Prompt);
+        Assert.Contains("known to the developer and could not be resolved", implement.Prompt);
+        Assert.Single(h.Runner.Requests, r => r.Role == "investigate");
+    }
+
+    [Fact]
+    public async Task A_run_can_be_proceeded_from_more_than_once()
+    {
+        await using var h = Investigating();
+        var original = await NeedingClarificationAsync(h);
+
+        var first = (await h.Scheduler.ProceedAsync(original.Id))!;
+        var second = (await h.Scheduler.ProceedAsync(original.Id))!;
+
+        Assert.NotEqual(first.Id, second.Id);
+        Assert.Equal([original.Id, original.Id], [first.ProceedsFrom, second.ProceedsFrom]);
+        Assert.NotNull(await h.Store.GetSpecificationAsync(first.Id));
+        Assert.NotNull(await h.Store.GetSpecificationAsync(second.Id));
+    }
+
+    [Theory]
+    [InlineData(RunState.Queued)]
+    [InlineData(RunState.Running)]
+    [InlineData(RunState.Succeeded)]
+    [InlineData(RunState.Failed)]
+    [InlineData(RunState.Stopped)]
+    public async Task Only_a_needs_clarification_run_can_be_proceeded(RunState state)
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = await h.Store.AddRunAsync("text", "t", PbiSnapshot.Create("body"), "r", h.RepoPath);
+        if (state != RunState.Queued) await h.Store.SetRunStateAsync(run.Id, RunState.Running);
+        if (state is not (RunState.Queued or RunState.Running)) await h.Store.SetRunStateAsync(run.Id, state);
+
+        var ex = await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.ProceedAsync(run.Id));
+
+        Assert.Equal($"Run #{run.Id} is {state}. Only a run that needs clarification can be proceeded.", ex.Message);
+        Assert.Single(await h.Store.ListRunsAsync());
+    }
+
+    [Fact]
+    public async Task A_run_whose_repository_is_gone_is_refused()
+    {
+        await using var h = Investigating();
+        var original = await NeedingClarificationAsync(h);
+        h.Config.Repos.Clear();
+
+        var ex = await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.ProceedAsync(original.Id));
+
+        Assert.Equal("Repository 'r' is no longer configured.", ex.Message);
+        Assert.Single(await h.Store.ListRunsAsync());
+    }
+
+    [Fact]
+    public async Task A_run_without_a_specification_is_refused()
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = await h.Store.AddRunAsync("text", "t", PbiSnapshot.Create("body"), "r", h.RepoPath);
+        await h.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await h.Store.SetRunStateAsync(run.Id, RunState.NeedsClarification);
+
+        var ex = await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.ProceedAsync(run.Id));
+
+        Assert.Equal($"Run #{run.Id} has no specification.", ex.Message);
+    }
+
+    [Fact]
+    public async Task An_unknown_run_gives_null()
+    {
+        await using var h = new Harness(startLoop: false);
+        Assert.Null(await h.Scheduler.ProceedAsync(999));
+    }
 }

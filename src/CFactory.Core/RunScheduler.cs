@@ -2,6 +2,9 @@ using System.Threading.Channels;
 
 namespace CFactory.Core;
 
+/// <summary>A proceed that cannot be done; the message says why.</summary>
+public sealed class ProceedRefusedException(string message) : Exception(message);
+
 public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipelineSelector pipelines,
     IWorkspaceProvider workspaces, FactoryConfig config, IRunNotifier notifier, string workRoot,
     Action<string, Exception>? onError = null, TimeSpan? passRetryDelay = null)
@@ -24,6 +27,39 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         await NotifyAsync(n => n.RunChangedAsync(run));
         _wake.Writer.TryWrite(true);
         return run;
+    }
+
+    /// <summary>Null when the run does not exist. Throws ProceedRefusedException when it cannot be proceeded.</summary>
+    public async Task<Run?> ProceedAsync(long runId)
+    {
+        Run proceeded;
+        await _gate.WaitAsync();
+        try
+        {
+            var original = await store.GetRunAsync(runId);
+            if (original is null) return null;
+            if (original.State != RunState.NeedsClarification)
+                throw new ProceedRefusedException($"Run #{runId} is {original.State}. Only a run that needs clarification can be proceeded.");
+            if (original.Repo is null || !config.TryGetRepo(original.Repo, out _, out var repo))
+                throw new ProceedRefusedException($"Repository '{original.Repo}' is no longer configured.");
+            var specification = await store.GetSpecificationAsync(runId)
+                ?? throw new ProceedRefusedException($"Run #{runId} has no specification.");
+
+            proceeded = await store.AddRunAsync(original.Source, original.Title, original.Snapshot, original.Repo, repo.Path, runId);
+            await store.AddSpecificationAsync(proceeded.Id, specification with
+            {
+                Outcome = SpecificationOutcome.Proceeded,
+                Gaps = [.. specification.Gaps.Select(g => g with { Accepted = g.Severity == GapSeverity.Blocking })],
+            });
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        await NotifyAsync(n => n.RunChangedAsync(proceeded));
+        _wake.Writer.TryWrite(true);
+        return proceeded;
     }
 
     public async Task<bool> StopAsync(long runId)

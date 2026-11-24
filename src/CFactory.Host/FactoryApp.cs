@@ -148,6 +148,19 @@ public static class FactoryApp
             return Results.Ok(mapper.ToDto(cleaned, await store.ListExecutionsAsync(id)));
         });
 
+        api.MapPost("/runs/{id:long}/proceed", async (long id, RunScheduler scheduler, DtoMapper mapper) =>
+        {
+            try
+            {
+                var run = await scheduler.ProceedAsync(id);
+                return run is null ? Results.NotFound() : Results.Created($"/api/runs/{run.Id}", mapper.ToDto(run, []));
+            }
+            catch (ProceedRefusedException ex)
+            {
+                return Results.Conflict(new { error = ex.Message });
+            }
+        });
+
         api.MapPost("/shutdown", (HttpContext context, IHostApplicationLifetime lifetime) =>
         {
             // Stop only once the 202 has been sent.

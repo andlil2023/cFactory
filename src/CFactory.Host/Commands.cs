@@ -90,6 +90,7 @@ public static class Commands
         root.Subcommands.Add(BuildStatus(context));
         root.Subcommands.Add(BuildStop(context));
         root.Subcommands.Add(BuildClean(context));
+        root.Subcommands.Add(BuildProceed(context));
         root.Subcommands.Add(BuildShutdown(context));
         root.Subcommands.Add(BuildRules(context));
         return root;
@@ -144,6 +145,15 @@ public static class Commands
         var command = new Command("clean", "Remove the worktree of a finished run; its branch is kept.");
         command.Arguments.Add(runId);
         command.SetAction((parse, ct) => CleanAsync(context, parse.GetValue(runId), ct));
+        return command;
+    }
+
+    private static Command BuildProceed(CliContext context)
+    {
+        var runId = new Argument<long>("run-id") { Description = "Id of the run that needs clarification." };
+        var command = new Command("proceed", "Implement a run that needs clarification anyway, as a new run without investigation.");
+        command.Arguments.Add(runId);
+        command.SetAction((parse, ct) => ProceedAsync(context, parse.GetValue(runId), ct));
         return command;
     }
 
@@ -337,6 +347,28 @@ public static class Commands
                 return ExitCodes.Error;
             }
             context.Out.WriteLine($"Removed worktree of run #{runId}. Branch {run.Branch} was kept.");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+    }
+
+    private static async Task<int> ProceedAsync(CliContext context, long runId, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = new FactoryClient(config.ApiPort);
+        try
+        {
+            var run = await client.ProceedRunAsync(runId, ct);
+            if (run is null)
+            {
+                context.Err.WriteLine($"Run #{runId} not found.");
+                return ExitCodes.Error;
+            }
+            context.Out.WriteLine($"Queued run #{run.Id}: {run.Title}");
             return ExitCodes.Ok;
         }
         catch (FactoryApiException ex)

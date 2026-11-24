@@ -37,6 +37,7 @@ public class CliTests
     [InlineData("status")]
     [InlineData("stop", "1")]
     [InlineData("clean", "1")]
+    [InlineData("proceed", "1")]
     [InlineData("shutdown")]
     public async Task Client_commands_without_factory_exit_2_with_message(params string[] args)
     {
@@ -322,6 +323,35 @@ public class CliTests
         Assert.Equal((1, "Run #1 has no worktree."), (again.Exit, again.Err.TrimEnd()));
         var unknown = await RunAsync(factory.Directory, ["clean", "99"]);
         Assert.Equal((1, "Run #99 not found."), (unknown.Exit, unknown.Err.TrimEnd()));
+    }
+
+    [Fact]
+    public async Task Proceed_prints_the_queued_run()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var original = await ApiTests.SeedNeedsClarificationAsync(factory);
+
+        var result = await RunAsync(factory.Directory, ["proceed", original.Id.ToString()]);
+
+        Assert.Equal(0, result.Exit);
+        Assert.Equal($"Queued run #{original.Id + 1}: Add a logout button", result.Out.TrimEnd());
+        var unknown = await RunAsync(factory.Directory, ["proceed", "99"]);
+        Assert.Equal((1, "Run #99 not found."), (unknown.Exit, unknown.Err.TrimEnd()));
+    }
+
+    [Fact]
+    public async Task Proceed_prints_the_refusal_and_exits_with_an_error()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("body"));
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Failed, "boom");
+
+        var result = await RunAsync(factory.Directory, ["proceed", run.Id.ToString()]);
+
+        Assert.Equal((1, $"Run #{run.Id} is Failed. Only a run that needs clarification can be proceeded."),
+            (result.Exit, result.Err.TrimEnd()));
+        Assert.Equal("", result.Out);
     }
 
     [Fact]
