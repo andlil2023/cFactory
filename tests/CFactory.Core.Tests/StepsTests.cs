@@ -65,7 +65,8 @@ public class StepsTests
     [Fact]
     public void The_selector_picks_the_pipeline_by_repository()
     {
-        var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), Config(), @"C:\wt");
+        var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), Config(), @"C:\wt",
+            new FakeCommandRunner());
 
         var plain = selector.For(NewRun());
         var summarise = Assert.IsAssignableFrom<IAgentStep>(Assert.Single(plain));
@@ -82,6 +83,56 @@ public class StepsTests
         Assert.Equal(ToolProfile.WorktreeEdit, implement.Tools);
         Assert.IsType<NoChangesCheck>(Assert.Single(implement.Checks));
         Assert.IsAssignableFrom<IFactoryStep>(repo[2]);
+    }
+
+    [Fact]
+    public void A_repository_with_verify_commands_gets_one_check_per_command_after_the_no_changes_check()
+    {
+        var config = new FactoryConfig
+        {
+            Repos = new()
+            {
+                ["r"] = new RepoConfig
+                {
+                    Path = @"C:\repos\r",
+                    Verify = [new() { Name = "build", Command = "dotnet" }, new() { Name = "test", Command = "dotnet" }],
+                },
+            },
+        };
+        var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), config, @"C:\wt",
+            new FakeCommandRunner());
+
+        var implement = Assert.IsType<ImplementStep>(selector.For(NewRun(repo: "R"))[1]);
+        Assert.Equal([typeof(NoChangesCheck), typeof(VerifyCommandCheck), typeof(VerifyCommandCheck)],
+            implement.Checks.Select(c => c.GetType()));
+        Assert.Equal(["build", "test"], implement.Verify.Select(v => v.Name));
+
+        var gone = Assert.IsType<ImplementStep>(selector.For(NewRun(repo: "gone"))[1]);
+        Assert.IsType<NoChangesCheck>(Assert.Single(gone.Checks));
+        Assert.Empty(gone.Verify);
+    }
+
+    [Fact]
+    public void The_implement_prompt_lists_the_verify_commands_only_when_there_are_some()
+    {
+        const string sentence =
+            "After you finish, the factory runs these commands in this directory; the attempt is accepted only if all succeed:";
+        VerifyCommand[] verify =
+        [
+            new() { Name = "build", Command = "dotnet", Args = ["build", "CFactory.slnx", "--nologo"] },
+            new() { Name = "test", Command = "dotnet", Args = ["test", "--nologo"] },
+        ];
+
+        var without = new ImplementStep([]).BuildPrompt(NewRun(), []);
+        var with = new ImplementStep([], verify).BuildPrompt(NewRun(), []);
+
+        Assert.DoesNotContain(sentence, without);
+        var nl = Environment.NewLine;
+        Assert.Contains(sentence + nl + "- build: dotnet build CFactory.slnx --nologo" + nl + "- test: dotnet test --nologo", with);
+        Assert.True(with.IndexOf(sentence, StringComparison.Ordinal) < with.IndexOf("<pbi>", StringComparison.Ordinal));
+        Assert.Contains("do not run git", with, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(without, with.Replace(sentence + nl + "- build: dotnet build CFactory.slnx --nologo" + nl +
+            "- test: dotnet test --nologo" + nl + nl, ""));
     }
 
     [Fact]

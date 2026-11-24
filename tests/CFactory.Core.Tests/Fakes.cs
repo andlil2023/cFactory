@@ -352,6 +352,94 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
     }
 }
 
+/// <summary>
+/// How one fake command call behaves: emit Lines, wait Delay (honouring cancellation; Timeout.InfiniteTimeSpan
+/// holds it until cancelled), then throw Throws or return ExitCode / TimedOut.
+/// </summary>
+public sealed record FakeCommand(int? ExitCode = 0, IReadOnlyList<string>? Lines = null, bool TimedOut = false,
+    TimeSpan? Delay = null, Exception? Throws = null)
+{
+    public static FakeCommand Pass(params string[] lines) => new(0, lines);
+    public static FakeCommand Fail(int exitCode, params string[] lines) => new(exitCode, lines);
+    public static FakeCommand Timeout(params string[] lines) => new(null, lines, TimedOut: true);
+    public static FakeCommand Hold() => new(Delay: System.Threading.Timeout.InfiniteTimeSpan);
+}
+
+/// <summary>
+/// Scriptable command runner. Behaviour is chosen per command line ("file arg1 arg2"): On(line, a, b) makes the
+/// first call of that line behave as a, every later one as b. Unscripted commands pass with no output.
+/// </summary>
+public sealed class FakeCommandRunner : ICommandRunner
+{
+    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(5);
+    private readonly object _lock = new();
+    private readonly Dictionary<string, IReadOnlyList<FakeCommand>> _scripts = [];
+    private readonly Dictionary<string, int> _callsPerLine = [];
+    private readonly List<CommandRequest> _requests = [];
+    private readonly List<TaskCompletionSource<CommandRequest>> _slots = [];
+
+    public static string CommandLine(CommandRequest request) => string.Join(" ", [request.FileName, .. request.Args]);
+
+    public FakeCommandRunner On(string commandLine, params FakeCommand[] perCall)
+    {
+        lock (_lock) _scripts[commandLine] = perCall;
+        return this;
+    }
+
+    /// <summary>Every request, in call order.</summary>
+    public IReadOnlyList<CommandRequest> Requests
+    {
+        get { lock (_lock) return [.. _requests]; }
+    }
+
+    public IReadOnlyList<string> CommandLines => [.. Requests.Select(CommandLine)];
+
+    public volatile bool SawCancellation;
+
+    /// <summary>Completes when call number <paramref name="index"/> (0-based) has been received.</summary>
+    public Task<CommandRequest> WaitForCallAsync(int index)
+    {
+        lock (_lock) return Slot(index).Task.WaitAsync(WaitTimeout);
+    }
+
+    public async Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct)
+    {
+        FakeCommand behaviour;
+        lock (_lock)
+        {
+            var line = CommandLine(request);
+            var call = _callsPerLine.GetValueOrDefault(line);
+            _callsPerLine[line] = call + 1;
+            behaviour = _scripts.TryGetValue(line, out var script) && script.Count > 0
+                ? script[Math.Min(call, script.Count - 1)]
+                : FakeCommand.Pass();
+            _requests.Add(request);
+            Slot(_requests.Count - 1).TrySetResult(request);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        foreach (var line in behaviour.Lines ?? []) await onLine(line);
+        try
+        {
+            if (behaviour.Delay is { } delay) await Task.Delay(delay, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            SawCancellation = true;
+            throw;
+        }
+        if (behaviour.Throws is { } error) throw error;
+        return new CommandResult(behaviour.TimedOut ? null : behaviour.ExitCode, behaviour.TimedOut, TimeSpan.FromSeconds(65));
+    }
+
+    private TaskCompletionSource<CommandRequest> Slot(int index)
+    {
+        while (_slots.Count <= index)
+            _slots.Add(new TaskCompletionSource<CommandRequest>(TaskCreationOptions.RunContinuationsAsynchronously));
+        return _slots[index];
+    }
+}
+
 public sealed class RecordingNotifier : IRunNotifier
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);

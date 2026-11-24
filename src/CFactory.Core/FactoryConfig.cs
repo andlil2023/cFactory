@@ -6,6 +6,17 @@ public sealed record RepoConfig
 {
     public string Path { get; init; } = "";
     public string BaseBranch { get; init; } = "main";
+    /// <summary>Commands run in the worktree after every attempt that changed something; all must succeed.</summary>
+    public List<VerifyCommand> Verify { get; init; } = [];
+}
+
+/// <summary>A build or test command the factory runs to judge an attempt. No shell: Command is started directly.</summary>
+public sealed record VerifyCommand
+{
+    public string Name { get; init; } = "";
+    public string Command { get; init; } = "";
+    public List<string> Args { get; init; } = [];
+    public int TimeoutMinutes { get; init; } = 30;
 }
 
 public sealed record FactoryConfig

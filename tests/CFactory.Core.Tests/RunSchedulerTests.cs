@@ -2,7 +2,7 @@ using CFactory.Core;
 
 namespace CFactory.Core.Tests;
 
-public class RunSchedulerTests
+public partial class RunSchedulerTests
 {
     private static readonly AgentResult Ok = new(true, null, 11, 7);
 
@@ -31,6 +31,7 @@ public class RunSchedulerTests
         public InMemoryRunStore Store { get; } = new();
         public FakeAgentRunner Runner { get; } = new();
         public FakeWorkspaceProvider Workspaces { get; } = new();
+        public FakeCommandRunner Commands { get; } = new();
         public RecordingNotifier Notifier { get; } = new();
         public RunScheduler Scheduler { get; }
         public string WorkRoot => _workRoot;
@@ -39,7 +40,7 @@ public class RunSchedulerTests
 
         public Harness(int maxActiveRuns = 1, IReadOnlyList<IStep>? steps = null, Action<InMemoryRunStore>? seed = null, bool startLoop = true,
             Func<IRunStore, IRunStore>? wrapStore = null, Action<string, Exception>? onError = null, TimeSpan? retryDelay = null,
-            int maxAttempts = 3)
+            int maxAttempts = 3, IReadOnlyList<VerifyCommand>? verify = null)
         {
             seed?.Invoke(Store);
             var config = new FactoryConfig
@@ -47,11 +48,11 @@ public class RunSchedulerTests
                 MaxActiveRuns = maxActiveRuns,
                 MaxAttempts = maxAttempts,
                 Models = new() { ["summarise"] = "haiku", ["implement"] = "sonnet" },
-                Repos = new() { ["r"] = new RepoConfig { Path = RepoPath, BaseBranch = "main" } },
+                Repos = new() { ["r"] = new RepoConfig { Path = RepoPath, BaseBranch = "main", Verify = [.. verify ?? []] } },
             };
             var store = wrapStore?.Invoke(Store) ?? Store;
             IPipelineSelector pipelines = steps is null
-                ? new PipelineSelector(store, Workspaces, config, WorktreeRoot)
+                ? new PipelineSelector(store, Workspaces, config, WorktreeRoot, Commands)
                 : new FixedPipeline(steps);
             Scheduler = new RunScheduler(store, Runner, pipelines, Workspaces, config, Notifier, _workRoot, onError, retryDelay);
             _loop = startLoop ? Scheduler.RunLoopAsync(_cts.Token) : Task.CompletedTask;

@@ -20,6 +20,12 @@ public class ProductionCompositionTests
         Assert.IsType<GitWorkspaceProvider>(CliContext.Default().CreateWorkspaces(new FactoryConfig()));
     }
 
+    [Fact]
+    public void Default_cli_context_builds_the_process_command_runner()
+    {
+        Assert.IsType<ProcessCommandRunner>(CliContext.Default().CreateCommandRunner(new FactoryConfig()));
+    }
+
     [Theory]
     [InlineData(ToolProfile.None)]
     [InlineData(ToolProfile.WorktreeEdit)]

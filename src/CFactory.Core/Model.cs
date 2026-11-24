@@ -14,5 +14,5 @@ public sealed record AgentExecution(long Id, long RunId, string Stage, string Ro
     ExecutionState State, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt,
     int InputTokens, int OutputTokens, string? Error, int Attempt = 1);
 
-/// <summary>Kind is "text", "tool", "system" or "error".</summary>
+/// <summary>Kind is "text", "tool", "system", "error" or "verify" (a line a verify command printed).</summary>
 public sealed record OutputEvent(long ExecutionId, int Seq, DateTimeOffset At, string Kind, string Text);

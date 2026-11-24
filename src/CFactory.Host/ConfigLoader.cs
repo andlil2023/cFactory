@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using CFactory.Core;
 
 namespace CFactory.Host;
@@ -8,6 +9,9 @@ public sealed class ConfigInvalidException(string path, string reason)
 
 public static class ConfigLoader
 {
+    /// <summary>A verify command's name appears in output lines and feedback: plain ASCII, no spaces.</summary>
+    private static readonly Regex VerifyName = new(@"^[A-Za-z0-9][A-Za-z0-9._-]*\z", RegexOptions.CultureInvariant);
+
     public static string ConfigPath(string stateDirectory) => Path.Combine(stateDirectory, "config.json");
 
     /// <summary>Loads and validates config.json. A missing file gives the defaults.</summary>
@@ -48,6 +52,29 @@ public static class ConfigLoader
             if (string.IsNullOrWhiteSpace(repo.Path) || !Path.IsPathFullyQualified(repo.Path))
                 return $"repos.{name}.path must be an absolute path.";
             if (string.IsNullOrWhiteSpace(repo.BaseBranch)) return $"repos.{name}.baseBranch must not be empty.";
+            if (ValidateVerify(name, repo.Verify) is { } problem) return problem;
+        }
+        return null;
+    }
+
+    private static string? ValidateVerify(string repo, List<VerifyCommand>? verify)
+    {
+        if (verify is null) return $"repos.{repo}.verify must not be null.";
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < verify.Count; i++)
+        {
+            var at = $"repos.{repo}.verify[{i}]";
+            var command = verify[i];
+            if (command is null) return $"{at} must not be null.";
+            if (string.IsNullOrEmpty(command.Name)) return $"{at}.name must not be empty.";
+            if (!VerifyName.IsMatch(command.Name))
+                return $"{at}.name must start with a letter or digit and hold only letters, digits, '.', '_' and '-'.";
+            if (!names.Add(command.Name)) return $"{at}.name '{command.Name}' is used more than once.";
+            if (string.IsNullOrWhiteSpace(command.Command)) return $"{at}.command must not be empty.";
+            if (command.Args is null) return $"{at}.args must not be null.";
+            for (var j = 0; j < command.Args.Count; j++)
+                if (command.Args[j] is null) return $"{at}.args[{j}] must not be null.";
+            if (command.TimeoutMinutes < 1) return $"{at}.timeoutMinutes must be at least 1.";
         }
         return null;
     }

@@ -79,7 +79,7 @@ public sealed class TestFactory : IAsyncDisposable
 
         var store = new SqliteRunStore(Path.Combine(directory, "factory.db"), TimeProvider.System);
         await store.InitializeAsync();
-        var app = FactoryApp.Build(config, store, runner, workspaces, [], Path.Combine(directory, "work"), directory);
+        var app = FactoryApp.Build(config, store, runner, workspaces, new FakeCommandRunner(), [], Path.Combine(directory, "work"), directory);
         await app.StartAsync();
         var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{config.ApiPort}") };
         return new TestFactory(directory, config, store, app, http) { Workspaces = workspaces };

@@ -55,6 +55,104 @@ public sealed class ConfigLoaderTests : IDisposable
         Assert.Equal("repos must not contain an empty repository name.",
             Reason($$"""{ "repos": { "{{name}}": { "path": "C:\\repos\\cfactory", "baseBranch": "main" } } }"""));
 
+    private string VerifyReason(string verify) =>
+        Reason($$"""{ "repos": { "cfactory": { "path": "C:\\repos\\cfactory", "baseBranch": "main", "verify": {{verify}} } } }""");
+
+    [Fact]
+    public void Verify_null_is_refused() =>
+        Assert.Equal("repos.cfactory.verify must not be null.", VerifyReason("null"));
+
+    [Fact]
+    public void A_null_verify_entry_is_refused() =>
+        Assert.Equal("repos.cfactory.verify[1] must not be null.",
+            VerifyReason("""[ { "name": "build", "command": "dotnet" }, null ]"""));
+
+    [Theory]
+    [InlineData("\"\"")]
+    [InlineData("null")]
+    public void An_empty_verify_name_is_refused(string name) =>
+        Assert.Equal("repos.cfactory.verify[0].name must not be empty.",
+            VerifyReason($$"""[ { "name": {{name}}, "command": "dotnet" } ]"""));
+
+    [Theory]
+    [InlineData("-build")]
+    [InlineData(".build")]
+    [InlineData("build it")]
+    [InlineData("build/x")]
+    [InlineData("build\\n")]
+    [InlineData("bygg\u00e5")]
+    public void A_verify_name_with_other_characters_is_refused(string name) =>
+        Assert.StartsWith("repos.cfactory.verify[0].name must start with a letter or digit",
+            VerifyReason($$"""[ { "name": {{System.Text.Json.JsonSerializer.Serialize(name)}}, "command": "dotnet" } ]"""));
+
+    [Fact]
+    public void Duplicate_verify_names_are_refused_ignoring_case() =>
+        Assert.Equal("repos.cfactory.verify[1].name 'Build' is used more than once.",
+            VerifyReason("""[ { "name": "build", "command": "dotnet" }, { "name": "Build", "command": "dotnet" } ]"""));
+
+    [Theory]
+    [InlineData("\"\"")]
+    [InlineData("\"  \"")]
+    [InlineData("null")]
+    public void An_empty_verify_command_is_refused(string command) =>
+        Assert.Equal("repos.cfactory.verify[1].command must not be empty.",
+            VerifyReason($$"""[ { "name": "build", "command": "dotnet" }, { "name": "test", "command": {{command}} } ]"""));
+
+    [Fact]
+    public void Null_verify_args_are_refused() =>
+        Assert.Equal("repos.cfactory.verify[0].args must not be null.",
+            VerifyReason("""[ { "name": "build", "command": "dotnet", "args": null } ]"""));
+
+    [Fact]
+    public void A_null_verify_argument_is_refused() =>
+        Assert.Equal("repos.cfactory.verify[0].args[1] must not be null.",
+            VerifyReason("""[ { "name": "build", "command": "dotnet", "args": [ "build", null ] } ]"""));
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void A_verify_timeout_below_one_minute_is_refused(int minutes) =>
+        Assert.Equal("repos.cfactory.verify[0].timeoutMinutes must be at least 1.",
+            VerifyReason($$"""[ { "name": "build", "command": "dotnet", "timeoutMinutes": {{minutes}} } ]"""));
+
+    [Fact]
+    public void A_repository_without_verify_has_none()
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory),
+            """{ "repos": { "cfactory": { "path": "C:\\repos\\cFactory", "baseBranch": "main" } } }""");
+
+        Assert.Empty(ConfigLoader.Load(_directory).Repos["cfactory"].Verify);
+    }
+
+    [Fact]
+    public void Verify_commands_load_and_round_trip()
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), """
+            {
+              "repos": {
+                "cfactory": {
+                  "path": "C:\\repos\\cFactory", "baseBranch": "main",
+                  "verify": [
+                    { "name": "build", "command": "dotnet", "args": ["build", "CFactory.slnx", "--nologo"], "timeoutMinutes": 15 },
+                    { "name": "test", "command": "dotnet", "args": ["test", "--nologo"] }
+                  ]
+                }
+              }
+            }
+            """);
+
+        var config = ConfigLoader.Load(_directory);
+        var verify = config.Repos["cfactory"].Verify;
+        Assert.Equal(["build", "test"], verify.Select(v => v.Name));
+        Assert.Equal(["build", "CFactory.slnx", "--nologo"], verify[0].Args);
+        Assert.Equal([15, 30], verify.Select(v => v.TimeoutMinutes));
+
+        config.Save(ConfigLoader.ConfigPath(_directory));
+        var again = ConfigLoader.Load(_directory).Repos["cfactory"].Verify;
+        Assert.Equal(verify.Select(v => (v.Name, v.Command, string.Join("|", v.Args), v.TimeoutMinutes)),
+            again.Select(v => (v.Name, v.Command, string.Join("|", v.Args), v.TimeoutMinutes)));
+    }
+
     [Fact]
     public void A_valid_config_with_two_repositories_loads()
     {

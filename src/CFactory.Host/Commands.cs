@@ -38,6 +38,9 @@ public sealed record CliContext(
         config => new ClaudeAgentRunner(config.ClaudePath),
         _ => new GitWorkspaceProvider(),
         TimeProvider.System);
+
+    /// <summary>Runs the repositories' verify commands.</summary>
+    public Func<FactoryConfig, ICommandRunner> CreateCommandRunner { get; init; } = _ => new ProcessCommandRunner();
 }
 
 public static class Commands
@@ -196,7 +199,8 @@ public static class Commands
         using var logFactory = LoggerFactory.Create(b => b.AddSimpleConsole(o => o.SingleLine = true).SetMinimumLevel(LogLevel.Information));
         if (!noDashboard) notifiers.Add(new DashboardLink(new Uri($"http://127.0.0.1:{config.DashboardPort}"), store,
             logger: logFactory.CreateLogger<DashboardLink>()));
-        var app = FactoryApp.Build(config, store, context.CreateRunner(config), context.CreateWorkspaces(config), notifiers,
+        var app = FactoryApp.Build(config, store, context.CreateRunner(config), context.CreateWorkspaces(config),
+            context.CreateCommandRunner(config), notifiers,
             Path.Combine(context.StateDirectory, "work"), context.StateDirectory);
         await using var _ = app;
 
