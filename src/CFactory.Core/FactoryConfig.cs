@@ -8,6 +8,8 @@ public sealed record RepoConfig
     public string BaseBranch { get; init; } = "main";
     /// <summary>Commands run in the worktree after every attempt that changed something; all must succeed.</summary>
     public List<VerifyCommand> Verify { get; init; } = [];
+    /// <summary>Whether a review agent judges an attempt after verify accepted it.</summary>
+    public bool Review { get; init; } = true;
 }
 
 /// <summary>A build or test command the factory runs to judge an attempt. No shell: Command is started directly.</summary>
@@ -35,6 +37,7 @@ public sealed record FactoryConfig
     public Dictionary<string, RepoConfig> Repos { get; init; } = [];
     public int MaxAttempts { get; init; } = 3;
     public string? WorktreeRoot { get; init; }
+    public string? RulesPath { get; init; }
 
     public const string HomeVariable = "CFACTORY_HOME";
 
@@ -70,6 +73,7 @@ public sealed record FactoryConfig
         {
             "implement" => "sonnet",
             "summarise" => "haiku",
+            "review" => "sonnet",
             _ => throw new InvalidOperationException($"No model configured for role '{role}'."),
         };
     }
@@ -92,4 +96,10 @@ public sealed record FactoryConfig
     /// <summary>WorktreeRoot when non-empty, else &lt;stateDirectory&gt;\worktrees.</summary>
     public string ResolveWorktreeRoot(string stateDirectory) =>
         string.IsNullOrEmpty(WorktreeRoot) ? Path.Combine(stateDirectory, "worktrees") : WorktreeRoot;
+
+    /// <summary>RulesPath when non-empty (explicit), else &lt;stateDirectory&gt;\rules.</summary>
+    public RulesLocation ResolveRules(string stateDirectory) =>
+        string.IsNullOrEmpty(RulesPath)
+            ? new RulesLocation(Path.Combine(stateDirectory, "rules"), false)
+            : new RulesLocation(RulesPath, true);
 }

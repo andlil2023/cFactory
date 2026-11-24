@@ -159,6 +159,39 @@ public class FactoryConfigTests
         Assert.Throws<InvalidOperationException>(() => new FactoryConfig().ModelFor("nonsense"));
     }
 
+    [Fact]
+    public void Defaults_for_the_review_settings()
+    {
+        var config = new FactoryConfig();
+
+        Assert.Null(config.RulesPath);
+        Assert.Equal("sonnet", config.ModelFor("review"));
+        Assert.True(new RepoConfig().Review);
+        Assert.Equal(new RulesLocation(@"C:\s\rules", false), config.ResolveRules(@"C:\s"));
+        Assert.Equal(new RulesLocation(@"D:\r", true), (config with { RulesPath = @"D:\r" }).ResolveRules(@"C:\s"));
+    }
+
+    [Fact]
+    public void A_config_file_without_the_new_keys_loads_with_defaults()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "config.json");
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(path, """{"repos":{"x":{"path":"C:\\x","baseBranch":"main"}}}""");
+
+            var config = FactoryConfig.Load(path);
+
+            Assert.True(config.Repos["x"].Review);
+            Assert.Null(config.RulesPath);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
     private sealed class EnvVar : IDisposable
     {
         private readonly string _name;
