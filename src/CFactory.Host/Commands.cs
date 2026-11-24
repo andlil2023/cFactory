@@ -1,0 +1,280 @@
+using System.CommandLine;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using CFactory.Agents;
+using CFactory.Contracts;
+using CFactory.Core;
+using CFactory.Storage;
+using Microsoft.AspNetCore.Builder;
+
+namespace CFactory.Host;
+
+public static class ExitCodes
+{
+    public const int Ok = 0;
+    public const int Error = 1;
+    public const int NotRunning = 2;
+    public const int AlreadyRunning = 3;
+}
+
+/// <summary>Everything the command tree needs from its surroundings, so tests can replace it.</summary>
+public sealed record CliContext(
+    string StateDirectory,
+    TextWriter Out,
+    TextWriter Err,
+    IDashboardLauncher Dashboard,
+    Func<FactoryConfig, IAgentRunner> CreateRunner,
+    TimeProvider Time)
+{
+    public static CliContext Default() => new(
+        FactoryConfig.DefaultDirectory,
+        Console.Out,
+        Console.Error,
+        new PodmanDashboardLauncher(),
+        config => new ClaudeAgentRunner(config.ClaudePath, ClaudeArgs.ReadOnlyIsolated),
+        TimeProvider.System);
+}
+
+public static class Commands
+{
+    private const string NotRunningMessage = "Factory is not running. Start it with: cfactory start";
+    private const int TitleLength = 60;
+
+    public static async Task<int> RunAsync(string[] args, CliContext context, CancellationToken ct = default)
+    {
+        try
+        {
+            var configuration = new InvocationConfiguration { Output = context.Out, Error = context.Err, EnableDefaultExceptionHandler = false };
+            return await Build(context).Parse(args).InvokeAsync(configuration, ct);
+        }
+        catch (ConfigInvalidException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+        catch (FactoryNotRunningException)
+        {
+            context.Err.WriteLine(NotRunningMessage);
+            return ExitCodes.NotRunning;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            context.Err.WriteLine($"Error: {ex.Message}");
+            return ExitCodes.Error;
+        }
+    }
+
+    public static RootCommand Build(CliContext context)
+    {
+        var root = new RootCommand("cFactory: the software factory host and its command-line client.");
+        root.Subcommands.Add(BuildStart(context));
+        root.Subcommands.Add(BuildSubmit(context));
+        root.Subcommands.Add(BuildStatus(context));
+        root.Subcommands.Add(BuildStop(context));
+        root.Subcommands.Add(BuildShutdown(context));
+        return root;
+    }
+
+    private static Command BuildStart(CliContext context)
+    {
+        var noDashboard = new Option<bool>("--no-dashboard") { Description = "Do not start the dashboard container." };
+        var command = new Command("start", "Run the factory (API and scheduler) in the foreground.");
+        command.Options.Add(noDashboard);
+        command.SetAction((parse, ct) => StartAsync(context, parse.GetValue(noDashboard), ct));
+        return command;
+    }
+
+    private static Command BuildSubmit(CliContext context)
+    {
+        var pbi = new Option<int?>("--pbi") { Description = "PBI number; use with --title and --snapshot-file." };
+        var title = new Option<string?>("--title") { Description = "Run title for a PBI." };
+        var snapshotFile = new Option<string?>("--snapshot-file") { Description = "UTF-8 file holding the PBI text." };
+        var text = new Option<string?>("--text") { Description = "Free text to run instead of a PBI." };
+        var command = new Command("submit", "Queue a run.");
+        command.Options.Add(pbi);
+        command.Options.Add(title);
+        command.Options.Add(snapshotFile);
+        command.Options.Add(text);
+        command.SetAction((parse, ct) => SubmitAsync(context, parse.GetValue(pbi), parse.GetValue(title),
+            parse.GetValue(snapshotFile), parse.GetValue(text), ct));
+        return command;
+    }
+
+    private static Command BuildStatus(CliContext context)
+    {
+        var command = new Command("status", "Show queued, active and recently finished runs.");
+        command.SetAction((_, ct) => StatusAsync(context, ct));
+        return command;
+    }
+
+    private static Command BuildStop(CliContext context)
+    {
+        var runId = new Argument<long>("run-id") { Description = "Id of the run to stop." };
+        var command = new Command("stop", "Stop a queued or running run.");
+        command.Arguments.Add(runId);
+        command.SetAction((parse, ct) => StopAsync(context, parse.GetValue(runId), ct));
+        return command;
+    }
+
+    private static Command BuildShutdown(CliContext context)
+    {
+        var command = new Command("shutdown", "Stop running agents and shut the factory down.");
+        command.SetAction((_, ct) => ShutdownAsync(context, ct));
+        return command;
+    }
+
+    private static async Task<int> StartAsync(CliContext context, bool noDashboard, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+
+        using (var probe = new FactoryClient(config.ApiPort, TimeSpan.FromSeconds(2)))
+        {
+            if (await probe.IsHealthyAsync(ct))
+            {
+                context.Err.WriteLine($"Factory is already running on port {config.ApiPort}.");
+                return ExitCodes.AlreadyRunning;
+            }
+        }
+        if (!PortIsFree(config.ApiPort))
+        {
+            context.Err.WriteLine(PortInUseMessage(config.ApiPort));
+            return ExitCodes.Error;
+        }
+
+        Directory.CreateDirectory(context.StateDirectory);
+        await using var store = new SqliteRunStore(Path.Combine(context.StateDirectory, "factory.db"), TimeProvider.System);
+        await store.InitializeAsync();
+
+        // Notifiers that need the web host (the dashboard link) join this list.
+        List<IRunNotifier> notifiers = [];
+        var app = FactoryApp.Build(config, store, context.CreateRunner(config), notifiers,
+            Path.Combine(context.StateDirectory, "work"));
+        await using var _ = app;
+
+        try
+        {
+            await app.StartAsync(ct);
+        }
+        catch (IOException)
+        {
+            context.Err.WriteLine(PortInUseMessage(config.ApiPort));
+            return ExitCodes.Error;
+        }
+
+        var banner = $"Factory running. API http://127.0.0.1:{config.ApiPort}";
+        if (!noDashboard)
+        {
+            var warning = await context.Dashboard.EnsureRunningAsync(config, ct);
+            if (warning is not null) context.Err.WriteLine($"Warning: {warning}");
+            banner += $"  Dashboard http://localhost:{config.DashboardPort}";
+        }
+        context.Out.WriteLine(banner);
+
+        await app.WaitForShutdownAsync(ct);
+        return ExitCodes.Ok;
+    }
+
+    private static async Task<int> SubmitAsync(CliContext context, int? pbi, string? title, string? snapshotFile,
+        string? text, CancellationToken ct)
+    {
+        SubmitRequest request;
+        if (text is not null && pbi is null && title is null && snapshotFile is null)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                context.Err.WriteLine("The text must not be empty.");
+                return ExitCodes.Error;
+            }
+            request = new SubmitRequest("text", FirstLineTitle(text), text);
+        }
+        else if (pbi is not null && title is not null && snapshotFile is not null && text is null)
+        {
+            if (!File.Exists(snapshotFile))
+            {
+                context.Err.WriteLine($"Snapshot file not found: {snapshotFile}");
+                return ExitCodes.Error;
+            }
+            request = new SubmitRequest($"pbi:{pbi}", title, await File.ReadAllTextAsync(snapshotFile, new UTF8Encoding(false), ct));
+        }
+        else
+        {
+            context.Err.WriteLine("Use either --text, or --pbi with --title and --snapshot-file.");
+            return ExitCodes.Error;
+        }
+
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = new FactoryClient(config.ApiPort);
+        try
+        {
+            var run = await client.SubmitAsync(request, ct);
+            context.Out.WriteLine($"Queued run #{run.Id}: {run.Title}");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+    }
+
+    private static async Task<int> StatusAsync(CliContext context, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = new FactoryClient(config.ApiPort);
+        var runs = await client.ListRunsAsync(ct);
+        StatusFormatter.Write(context.Out, runs, context.Time.GetUtcNow());
+        return ExitCodes.Ok;
+    }
+
+    private static async Task<int> StopAsync(CliContext context, long runId, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = new FactoryClient(config.ApiPort);
+        switch (await client.StopRunAsync(runId, ct))
+        {
+            case StopOutcome.Stopping:
+                context.Out.WriteLine($"Stopping run #{runId}.");
+                return ExitCodes.Ok;
+            case StopOutcome.NotFound:
+                context.Err.WriteLine($"Run #{runId} not found.");
+                return ExitCodes.Error;
+            default:
+                context.Err.WriteLine($"Run #{runId} has already finished.");
+                return ExitCodes.Error;
+        }
+    }
+
+    private static async Task<int> ShutdownAsync(CliContext context, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = new FactoryClient(config.ApiPort);
+        await client.ShutdownAsync(ct);
+        context.Out.WriteLine("Factory is shutting down.");
+        return ExitCodes.Ok;
+    }
+
+    private static string FirstLineTitle(string text)
+    {
+        var firstLine = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .FirstOrDefault() ?? "";
+        return firstLine.Length <= TitleLength ? firstLine : firstLine[..TitleLength];
+    }
+
+    private static string PortInUseMessage(int port) => $"Port {port} is in use by another program.";
+
+    private static bool PortIsFree(int port)
+    {
+        try
+        {
+            var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Start();
+            listener.Stop();
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+}

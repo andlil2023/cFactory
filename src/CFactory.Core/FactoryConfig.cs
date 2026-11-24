@@ -15,8 +15,19 @@ public sealed record FactoryConfig
     public string ClaudePath { get; init; } = "claude";
     public Dictionary<string, string> Models { get; init; } = new() { ["summarise"] = "haiku" };
 
-    public static string DefaultDirectory { get; } =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "cFactory");
+    public const string HomeVariable = "CFACTORY_HOME";
+
+    /// <summary>The factory state directory: CFACTORY_HOME when set and non-empty, else %LOCALAPPDATA%\cFactory.</summary>
+    public static string DefaultDirectory
+    {
+        get
+        {
+            var home = Environment.GetEnvironmentVariable(HomeVariable);
+            return !string.IsNullOrEmpty(home)
+                ? home
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "cFactory");
+        }
+    }
 
     public static FactoryConfig Load(string path)
     {

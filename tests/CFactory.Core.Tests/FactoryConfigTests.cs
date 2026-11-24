@@ -46,4 +46,37 @@ public class FactoryConfigTests
         var ex = Assert.Throws<InvalidOperationException>(() => new FactoryConfig().ModelFor("reviewer"));
         Assert.Contains("reviewer", ex.Message);
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void DefaultDirectory_without_override_is_under_local_app_data(string? value)
+    {
+        using var _ = new EnvVar(FactoryConfig.HomeVariable, value);
+        var expected = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "cFactory");
+        Assert.Equal(expected, FactoryConfig.DefaultDirectory);
+    }
+
+    [Fact]
+    public void DefaultDirectory_uses_CFACTORY_HOME_when_set()
+    {
+        var home = Path.Combine(Path.GetTempPath(), "cfactory-home-test");
+        using var _ = new EnvVar(FactoryConfig.HomeVariable, home);
+        Assert.Equal(home, FactoryConfig.DefaultDirectory);
+    }
+
+    private sealed class EnvVar : IDisposable
+    {
+        private readonly string _name;
+        private readonly string? _previous;
+
+        public EnvVar(string name, string? value)
+        {
+            _name = name;
+            _previous = Environment.GetEnvironmentVariable(name);
+            Environment.SetEnvironmentVariable(name, value);
+        }
+
+        public void Dispose() => Environment.SetEnvironmentVariable(_name, _previous);
+    }
 }

@@ -1,0 +1,276 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using CFactory.Contracts;
+using CFactory.Core;
+
+namespace CFactory.Host.Tests;
+
+public class CliTests
+{
+    private sealed record CliResult(int Exit, string Out, string Err);
+
+    private static async Task<CliResult> RunAsync(string directory, string[] args,
+        IDashboardLauncher? launcher = null, IAgentRunner? runner = null)
+    {
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var context = new CliContext(directory, stdout, stderr, launcher ?? new FakeDashboardLauncher(),
+            _ => runner ?? new FakeAgentRunner(), TimeProvider.System);
+        var exit = await Commands.RunAsync(args, context);
+        return new CliResult(exit, stdout.ToString(), stderr.ToString());
+    }
+
+    private static string NewDirectory(FactoryConfig? config = null)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "cfactory-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        (config ?? new FactoryConfig { ApiPort = TestPorts.Free() }).Save(ConfigLoader.ConfigPath(directory));
+        return directory;
+    }
+
+    private const string NotRunning = "Factory is not running. Start it with: cfactory start";
+
+    [Theory]
+    [InlineData("submit", "--text", "hello")]
+    [InlineData("status")]
+    [InlineData("stop", "1")]
+    [InlineData("shutdown")]
+    public async Task Client_commands_without_factory_exit_2_with_message(params string[] args)
+    {
+        var directory = NewDirectory();
+        var result = await RunAsync(directory, args);
+        Assert.Equal(2, result.Exit);
+        Assert.Equal(NotRunning, result.Err.TrimEnd());
+        Assert.Equal("", result.Out);
+    }
+
+    [Fact]
+    public async Task Start_when_factory_already_running_exits_3()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var result = await RunAsync(factory.Directory, ["start", "--no-dashboard"]);
+        Assert.Equal(3, result.Exit);
+        Assert.Equal($"Factory is already running on port {factory.Config.ApiPort}.", result.Err.TrimEnd());
+    }
+
+    [Fact]
+    public async Task Start_when_port_held_by_other_program_exits_1()
+    {
+        var directory = NewDirectory();
+        var port = ConfigLoader.Load(directory).ApiPort;
+        var listener = new TcpListener(IPAddress.Loopback, port);
+        listener.Start();
+        try
+        {
+            var result = await RunAsync(directory, ["start", "--no-dashboard"]);
+            Assert.Equal(1, result.Exit);
+            Assert.Equal($"Port {port} is in use by another program.", result.Err.TrimEnd());
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Theory]
+    [InlineData("{ not json")]
+    [InlineData("{ \"models\": null }")]
+    [InlineData("{ \"claudePath\": null }")]
+    [InlineData("{ \"apiPort\": \"abc\" }")]
+    [InlineData("{ \"apiPort\": 0 }")]
+    [InlineData("{ \"models\": { \"summarise\": null } }")]
+    public async Task Invalid_config_exits_1_with_message_and_no_stack_trace(string json)
+    {
+        var directory = NewDirectory();
+        var path = ConfigLoader.ConfigPath(directory);
+        await File.WriteAllTextAsync(path, json);
+
+        foreach (var args in new[] { new[] { "start", "--no-dashboard" }, ["status"] })
+        {
+            var result = await RunAsync(directory, args);
+            Assert.Equal(1, result.Exit);
+            Assert.StartsWith($"Config file is invalid: {path}: ", result.Err);
+            Assert.DoesNotContain("   at ", result.Err);
+            Assert.Single(result.Err.TrimEnd().Split('\n'));
+        }
+    }
+
+    [Fact]
+    public async Task Start_runs_until_shutdown_starts_dashboard_and_prints_banner()
+    {
+        var config = new FactoryConfig { ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free() };
+        var directory = NewDirectory(config);
+        var launcher = new FakeDashboardLauncher(warning: "podman is not installed");
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var context = new CliContext(directory, TextWriter.Synchronized(stdout), TextWriter.Synchronized(stderr), launcher,
+            _ => new FakeAgentRunner(), TimeProvider.System);
+
+        var start = Commands.RunAsync(["start"], context);
+        using var client = new FactoryClient(config.ApiPort);
+        var healthy = await Poll.UntilAsync(() => client.IsHealthyAsync(), ok => ok || start.IsCompleted);
+        Assert.True(healthy, stdout + stderr.ToString());
+        await Poll.UntilAsync(() => Task.FromResult(stdout.ToString()), s => s.Contains("Factory running"));
+
+        Assert.Contains($"Factory running. API http://127.0.0.1:{config.ApiPort}  Dashboard http://localhost:{config.DashboardPort}",
+            stdout.ToString());
+        Assert.Contains("Warning: podman is not installed", stderr.ToString());
+        Assert.Equal(1, launcher.Calls);
+        Assert.True(File.Exists(Path.Combine(directory, "factory.db")));
+
+        await client.ShutdownAsync();
+        Assert.Equal(0, await start.WaitAsync(TimeSpan.FromSeconds(30)));
+    }
+
+    [Fact]
+    public async Task Start_no_dashboard_does_not_call_launcher()
+    {
+        var config = new FactoryConfig { ApiPort = TestPorts.Free() };
+        var directory = NewDirectory(config);
+        var launcher = new FakeDashboardLauncher();
+        var stdout = new StringWriter();
+        var context = new CliContext(directory, TextWriter.Synchronized(stdout), TextWriter.Null, launcher,
+            _ => new FakeAgentRunner(), TimeProvider.System);
+
+        var start = Commands.RunAsync(["start", "--no-dashboard"], context);
+        using var client = new FactoryClient(config.ApiPort);
+        await Poll.UntilAsync(() => Task.FromResult(stdout.ToString()), s => s.Contains("Factory running") || start.IsCompleted);
+        Assert.Equal($"Factory running. API http://127.0.0.1:{config.ApiPort}", stdout.ToString().TrimEnd());
+        await client.ShutdownAsync();
+        Assert.Equal(0, await start.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal(0, launcher.Calls);
+    }
+
+    [Fact]
+    public async Task Submit_text_prints_queued_line()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var text = "Add a logout button. AC: user is returned to login screen.";
+        var result = await RunAsync(factory.Directory, ["submit", "--text", text]);
+        Assert.Equal(0, result.Exit);
+        Assert.Equal($"Queued run #1: {text}", result.Out.TrimEnd());
+
+        var detail = (await factory.Http.GetFromJsonAsyncRun(1))!;
+        Assert.Equal("text", detail.Run.Source);
+        Assert.Equal(text, detail.SnapshotText);
+    }
+
+    [Fact]
+    public async Task Submit_text_title_is_first_line_cut_to_60_chars()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var first = new string('x', 80);
+        var result = await RunAsync(factory.Directory, ["submit", "--text", first + "\nsecond line"]);
+        Assert.Equal($"Queued run #1: {new string('x', 60)}", result.Out.TrimEnd());
+    }
+
+    [Fact]
+    public async Task Submit_pbi_reads_snapshot_file_as_utf8()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var text = "<p>Ändra Åtgärd &amp; <b>logga ut</b></p>";
+        var file = Path.Combine(factory.Directory, "pbi.html");
+        await File.WriteAllTextAsync(file, text, new UTF8Encoding(false));
+
+        var result = await RunAsync(factory.Directory, ["submit", "--pbi", "1234", "--title", "Logout", "--snapshot-file", file]);
+        Assert.Equal(0, result.Exit);
+        Assert.Equal("Queued run #1: Logout", result.Out.TrimEnd());
+
+        var detail = (await factory.Http.GetFromJsonAsyncRun(1))!;
+        Assert.Equal("pbi:1234", detail.Run.Source);
+        Assert.Equal(text, detail.SnapshotText);
+    }
+
+    [Fact]
+    public async Task Submit_missing_snapshot_file_exits_1()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var file = Path.Combine(factory.Directory, "missing.html");
+        var result = await RunAsync(factory.Directory, ["submit", "--pbi", "1", "--title", "t", "--snapshot-file", file]);
+        Assert.Equal(1, result.Exit);
+        Assert.Equal($"Snapshot file not found: {file}", result.Err.TrimEnd());
+    }
+
+    [Fact]
+    public async Task Submit_without_enough_options_exits_1()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var result = await RunAsync(factory.Directory, ["submit", "--pbi", "1"]);
+        Assert.Equal(1, result.Exit);
+        Assert.Equal("Use either --text, or --pbi with --title and --snapshot-file.", result.Err.TrimEnd());
+    }
+
+    [Fact]
+    public async Task Status_groups_runs()
+    {
+        var runner = new FakeAgentRunner { Hold = true };
+        await using var factory = await TestFactory.StartAsync(runner);
+        // One run active, one queued behind it (MaxActiveRuns is 1).
+        await RunAsync(factory.Directory, ["submit", "--text", "First job"]);
+        await runner.Started;
+        await RunAsync(factory.Directory, ["submit", "--text", "Second job"]);
+        await RunAsync(factory.Directory, ["submit", "--text", "Third job"]);
+        Assert.Equal(0, (await RunAsync(factory.Directory, ["stop", "3"])).Exit);
+
+        var result = await RunAsync(factory.Directory, ["status"]);
+        Assert.Equal(0, result.Exit);
+        var lines = result.Out.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal("Queue", lines[0]);
+        Assert.Matches(@"^  #2  Second job  -  Queued$", lines[1]);
+        Assert.Equal("Active", lines[2]);
+        Assert.Matches(@"^  #1  First job  haiku  Running  0:0\d$", lines[3]);
+        Assert.Equal("Finished", lines[4]);
+        Assert.Matches(@"^  #3  Third job  -  Stopped$", lines[5]);
+    }
+
+    [Fact]
+    public void Status_durations_are_m_ss()
+    {
+        var start = new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero);
+        RunDto Run(string state, DateTimeOffset? started, DateTimeOffset? finished) =>
+            new(1, "text", "t", state, null, "h", start, started, finished, "haiku", 0, 0);
+
+        Assert.Equal("", StatusFormatter.Duration(Run("Queued", null, null), start));
+        Assert.Equal("1:05", StatusFormatter.Duration(Run("Running", start, null), start.AddSeconds(65)));
+        Assert.Equal("75:03", StatusFormatter.Duration(Run("Succeeded", start, start.AddSeconds(4503)), start.AddDays(1)));
+    }
+
+    [Fact]
+    public async Task Stop_reports_each_outcome()
+    {
+        var runner = new FakeAgentRunner { Hold = true };
+        await using var factory = await TestFactory.StartAsync(runner);
+        await RunAsync(factory.Directory, ["submit", "--text", "Job"]);
+        await runner.Started;
+
+        var stopping = await RunAsync(factory.Directory, ["stop", "1"]);
+        Assert.Equal((0, "Stopping run #1."), (stopping.Exit, stopping.Out.TrimEnd()));
+
+        var unknown = await RunAsync(factory.Directory, ["stop", "99"]);
+        Assert.Equal((1, "Run #99 not found."), (unknown.Exit, unknown.Err.TrimEnd()));
+
+        await Poll.UntilAsync(async () => (await factory.Http.GetFromJsonAsyncRun(1))!.Run.State, s => s == "Stopped");
+        var finished = await RunAsync(factory.Directory, ["stop", "1"]);
+        Assert.Equal((1, "Run #1 has already finished."), (finished.Exit, finished.Err.TrimEnd()));
+    }
+
+    [Fact]
+    public async Task Shutdown_command_stops_the_factory()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var stopped = new TaskCompletionSource();
+        factory.App.Lifetime.ApplicationStopping.Register(() => stopped.TrySetResult());
+
+        var result = await RunAsync(factory.Directory, ["shutdown"]);
+        Assert.Equal(0, result.Exit);
+        Assert.Equal("Factory is shutting down.", result.Out.TrimEnd());
+        await stopped.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+}
+
+internal static class HttpClientRunExtensions
+{
+    public static Task<RunDetailDto?> GetFromJsonAsyncRun(this HttpClient http, long id) =>
+        System.Net.Http.Json.HttpClientJsonExtensions.GetFromJsonAsync<RunDetailDto>(http, $"/api/runs/{id}");
+}

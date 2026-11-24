@@ -1,0 +1,106 @@
+using CFactory.Contracts;
+using CFactory.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace CFactory.Host;
+
+public static class FactoryApp
+{
+    /// <summary>Builds the loopback-only API plus the scheduler loop (a hosted service). Does not start it.</summary>
+    public static WebApplication Build(FactoryConfig config, IRunStore store, IAgentRunner runner,
+        IEnumerable<IRunNotifier> notifiers, string workRoot)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
+        builder.WebHost.UseUrls($"http://127.0.0.1:{config.ApiPort}");
+
+        builder.Logging.ClearProviders();
+        builder.Logging.AddSimpleConsole(o => o.SingleLine = true);
+        builder.Logging.SetMinimumLevel(LogLevel.Warning);
+        builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(30));
+
+        var notifier = new CompositeNotifier(notifiers);
+        builder.Services.AddSingleton(config);
+        builder.Services.AddSingleton(store);
+        builder.Services.AddSingleton(new DtoMapper());
+        builder.Services.AddSingleton(sp =>
+        {
+            var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.Scheduler");
+            return new RunScheduler(store, runner, [new SummariseStage()], config, notifier, workRoot,
+                (context, ex) => logger.LogError(ex, "{Context}", context));
+        });
+        builder.Services.AddHostedService<SchedulerService>();
+
+        var app = builder.Build();
+        MapRoutes(app);
+        return app;
+    }
+
+    private static void MapRoutes(WebApplication app)
+    {
+        var api = app.MapGroup("/api");
+
+        api.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+
+        api.MapPost("/runs", async (SubmitRequest? request, RunScheduler scheduler, DtoMapper mapper) =>
+        {
+            if (request is null || string.IsNullOrWhiteSpace(request.Source)
+                || string.IsNullOrWhiteSpace(request.Title) || string.IsNullOrWhiteSpace(request.SnapshotText))
+                return Results.BadRequest(new { error = "Source, title and snapshot text are required." });
+
+            var run = await scheduler.SubmitAsync(request.Source, request.Title, request.SnapshotText);
+            return Results.Created($"/api/runs/{run.Id}", mapper.ToDto(run, []));
+        });
+
+        api.MapGet("/runs", async (IRunStore store, DtoMapper mapper) =>
+        {
+            var dtos = new List<RunDto>();
+            foreach (var run in await store.ListRunsAsync())
+                dtos.Add(mapper.ToDto(run, await store.ListExecutionsAsync(run.Id)));
+            return Results.Ok(dtos);
+        });
+
+        api.MapGet("/runs/{id:long}", async (long id, IRunStore store, DtoMapper mapper) =>
+        {
+            var run = await store.GetRunAsync(id);
+            if (run is null) return Results.NotFound();
+
+            var executions = await store.ListExecutionsAsync(id);
+            var output = new List<OutputEventDto>();
+            foreach (var execution in executions.OrderBy(e => e.Id))
+                output.AddRange((await store.ListOutputAsync(execution.Id)).OrderBy(o => o.Seq).Select(mapper.ToDto));
+
+            return Results.Ok(new RunDetailDto(mapper.ToDto(run, executions), run.Snapshot.Text,
+                [.. executions.Select(mapper.ToDto)], output));
+        });
+
+        api.MapPost("/runs/{id:long}/stop", async (long id, IRunStore store, RunScheduler scheduler) =>
+        {
+            var run = await store.GetRunAsync(id);
+            if (run is null) return Results.NotFound();
+            if (run.State is not (RunState.Queued or RunState.Running)) return Results.Conflict();
+            return await scheduler.StopAsync(id) ? Results.Ok() : Results.Conflict();
+        });
+
+        api.MapPost("/shutdown", (HttpContext context, IHostApplicationLifetime lifetime) =>
+        {
+            // Stop only once the 202 has been sent.
+            context.Response.OnCompleted(() =>
+            {
+                lifetime.StopApplication();
+                return Task.CompletedTask;
+            });
+            return Results.Accepted();
+        });
+    }
+
+    private sealed class SchedulerService(RunScheduler scheduler) : BackgroundService
+    {
+        // On cancellation the loop stops running agents and marks their runs Stopped before returning.
+        protected override Task ExecuteAsync(CancellationToken stoppingToken) => scheduler.RunLoopAsync(stoppingToken);
+    }
+}
