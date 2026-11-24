@@ -4,6 +4,8 @@ using System.Text.Json;
 
 // Stand-in for `claude -p --output-format stream-json`. The mode is chosen by an argument:
 //   echo-stdin  read stdin, emit it as one assistant text line, then a success result
+//   flood-first write about 200 KB to stdout BEFORE reading stdin, then echo the stdin length as the result text
+//   print-env   emit the names (and values) of ANTHROPIC_* and CFACTORY_TEST_* variables, then a success result
 //   print-args  emit the received arguments as one assistant text line, then a success result
 //   fail        write to stderr, exit 1, emit nothing on stdout
 //   hang        spawn a child copy of itself (mode "sleep"), emit "pids <self> <child>", then sleep 60 s
@@ -30,6 +32,28 @@ if (args.Contains("echo-stdin"))
 {
     using var stdin = new StreamReader(Console.OpenStandardInput(), utf8);
     EmitText(stdin.ReadToEnd());
+    EmitSuccess();
+    return 0;
+}
+
+if (args.Contains("flood-first"))
+{
+    // More than any pipe buffer: a parent that writes stdin before reading stdout deadlocks here.
+    var filler = new string('x', 1000);
+    for (var i = 0; i < 200; i++) EmitText(filler);
+    using var stdin = new StreamReader(Console.OpenStandardInput(), utf8);
+    EmitText($"stdin-length {stdin.ReadToEnd().Length}");
+    EmitSuccess();
+    return 0;
+}
+
+if (args.Contains("print-env"))
+{
+    var lines = Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
+        .Select(e => $"{e.Key}={e.Value}")
+        .Where(l => l.StartsWith("ANTHROPIC_") || l.StartsWith("CFACTORY_TEST_"))
+        .OrderBy(l => l, StringComparer.Ordinal);
+    EmitText("env:" + string.Join(";", lines));
     EmitSuccess();
     return 0;
 }

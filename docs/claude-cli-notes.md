@@ -13,7 +13,7 @@ claude -p --output-format stream-json --verbose --model <model> \
   --disable-slash-commands --no-session-persistence
 ```
 
-The prompt is written to stdin (then stdin is closed). `ClaudeAgentRunner` adds the first six arguments;
+The prompt is written to stdin (then stdin is closed) while stdout is already being read, so a child that writes before it has read all of its input cannot deadlock. `ClaudeAgentRunner` adds the first six arguments;
 `ClaudeArgs.ReadOnlyIsolated` holds the rest. `--verbose` is required for `stream-json` with `-p`.
 Working directory is the request's `WorkingDirectory`.
 
@@ -49,7 +49,11 @@ variable had to be cleared. Variables present in a Claude Code terminal: `CLAUDE
 `CLAUDE_CODE_CHILD_NOTES_DIR`, `CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_MESSAGING_TOKEN`, `CLAUDE_PID`, `CLAUDE_EFFORT`.
 As a precaution `ClaudeAgentRunner` removes all of them from the child's environment so an agent does not pose as a child
 of the developer's session or reuse its messaging socket. Success and failure samples were recorded with all of them cleared
-(`env -u ...`) and worked. `ANTHROPIC_*` variables were not present and are not touched.
+(`env -u ...`) and worked.
+
+`ClaudeAgentRunner` also removes `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the child's environment: agents use the
+developer's subscription login, never an API key, even if the factory is started from a shell that has one set.
+Other `ANTHROPIC_*` variables (for example `ANTHROPIC_BASE_URL`) are not touched.
 
 ## Stream format (`--output-format stream-json --verbose`)
 

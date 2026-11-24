@@ -11,6 +11,12 @@ public sealed class ClaudeAgentRunner(string claudePath, IReadOnlyList<string> e
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
     /// <summary>
+    /// Agents use the developer's subscription login, never an API key: credentials the factory's own
+    /// environment may carry must not reach the child, whichever way the CLI would prefer them.
+    /// </summary>
+    private static readonly string[] ApiCredentialVariables = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+
+    /// <summary>
     /// Variables a parent Claude Code session sets for its children. The factory may itself be started from
     /// a Claude Code terminal; the agent must not look like a child of that session or reuse its messaging socket.
     /// </summary>
@@ -28,6 +34,9 @@ public sealed class ClaudeAgentRunner(string claudePath, IReadOnlyList<string> e
         "CLAUDE_PID",
         "CLAUDE_EFFORT",
     ];
+
+    /// <summary>The arguments added after the fixed ones (the isolation flags in production).</summary>
+    public IReadOnlyList<string> ExtraArgs => extraArgs;
 
     public async Task<AgentResult> RunAsync(AgentRequest request, Func<AgentOutput, Task> onOutput, CancellationToken ct)
     {
@@ -52,17 +61,11 @@ public sealed class ClaudeAgentRunner(string claudePath, IReadOnlyList<string> e
             using var killOnCancel = ct.Register(() => KillTree(process));
 
             var stderrTask = process.StandardError.ReadToEndAsync(ct);
+            // Read stdout while the prompt is written: a child that emits output before it has read all of its
+            // stdin would otherwise fill the pipe and deadlock with this write.
+            var pumpTask = PumpStdoutAsync(process, onOutput, ct);
             await WritePromptAsync(process, request.Prompt, ct);
-
-            ClaudeResult? result = null;
-            while (await process.StandardOutput.ReadLineAsync(ct) is { } line)
-            {
-                foreach (var ev in ClaudeStreamParser.ParseLine(line))
-                {
-                    if (ev is ClaudeOutput output) await onOutput(output.Output);
-                    else if (ev is ClaudeResult r) result = r;
-                }
-            }
+            var result = await pumpTask;
 
             await process.WaitForExitAsync(ct);
             var stderr = (await stderrTask).Trim();
@@ -112,7 +115,7 @@ public sealed class ClaudeAgentRunner(string claudePath, IReadOnlyList<string> e
             psi.Arguments = $"/s /c \"{quotedPath} {string.Join(' ', args.Select(QuoteForCmd))}\"";
         }
 
-        foreach (var name in InheritedSessionVariables) psi.Environment.Remove(name);
+        foreach (var name in InheritedSessionVariables.Concat(ApiCredentialVariables)) psi.Environment.Remove(name);
         return psi;
     }
 
@@ -120,6 +123,29 @@ public sealed class ClaudeAgentRunner(string claudePath, IReadOnlyList<string> e
         arg.Length > 0 && arg.IndexOfAny([' ', '\t', '"', '&', '|', '<', '>', '^', '%']) < 0
             ? arg
             : "\"" + arg.Replace("\"", "\\\"") + "\"";
+
+    private static async Task<ClaudeResult?> PumpStdoutAsync(Process process, Func<AgentOutput, Task> onOutput, CancellationToken ct)
+    {
+        try
+        {
+            ClaudeResult? result = null;
+            while (await process.StandardOutput.ReadLineAsync(ct) is { } line)
+            {
+                foreach (var ev in ClaudeStreamParser.ParseLine(line))
+                {
+                    if (ev is ClaudeOutput output) await onOutput(output.Output);
+                    else if (ev is ClaudeResult r) result = r;
+                }
+            }
+            return result;
+        }
+        catch
+        {
+            // Stop the child so a prompt write that is blocked on it ends (an IOException, tolerated there).
+            KillTree(process);
+            throw;
+        }
+    }
 
     private static async Task WritePromptAsync(Process process, string prompt, CancellationToken ct)
     {

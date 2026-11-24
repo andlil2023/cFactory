@@ -5,7 +5,7 @@ namespace CFactory.Agents.Tests;
 
 public class ClaudeAgentRunnerTests
 {
-    private static readonly string FakeClaudePath = LocateFakeClaude();
+    internal static readonly string FakeClaudePath = LocateFakeClaude();
 
     private static string LocateFakeClaude()
     {
@@ -45,6 +45,21 @@ public class ClaudeAgentRunnerTests
         Assert.Equal(prompt, text.Text);
         Assert.Equal(3, result.InputTokens);
         Assert.Equal(5, result.OutputTokens);
+    }
+
+    [Fact]
+    public async Task A_child_that_writes_a_lot_before_reading_stdin_does_not_deadlock()
+    {
+        var prompt = new string('p', 300_000);
+
+        var run = RunAsync("flood-first", prompt);
+        var finished = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(30)));
+
+        Assert.Same(run, finished);
+        var (result, output) = await run;
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(201, output.Count(o => o.Kind == "text"));
+        Assert.Contains(output, o => o.Text == "stdin-length 300000");
     }
 
     [Fact]
@@ -130,5 +145,40 @@ public class ClaudeAgentRunnerTests
         try { using var p = Process.GetProcessById(pid); p.Kill(entireProcessTree: true); }
         catch (ArgumentException) { }
         catch (InvalidOperationException) { }
+    }
+}
+
+[Collection("environment")]
+public class ClaudeAgentRunnerEnvironmentTests
+{
+    [Fact]
+    public async Task Api_credentials_are_removed_from_the_child_environment_and_other_variables_are_kept()
+    {
+        var names = new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CFACTORY_TEST_KEEP" };
+        var saved = names.ToDictionary(n => n, Environment.GetEnvironmentVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", "sk-secret");
+            Environment.SetEnvironmentVariable("ANTHROPIC_AUTH_TOKEN", "token-secret");
+            Environment.SetEnvironmentVariable("ANTHROPIC_BASE_URL", "http://example.invalid");
+            Environment.SetEnvironmentVariable("CFACTORY_TEST_KEEP", "yes");
+            var runner = new ClaudeAgentRunner(ClaudeAgentRunnerTests.FakeClaudePath, ["print-env"]);
+            var output = new List<AgentOutput>();
+
+            var result = await runner.RunAsync(new AgentRequest("developer", "haiku", "hi", Path.GetTempPath()),
+                o => { output.Add(o); return Task.CompletedTask; }, CancellationToken.None);
+
+            Assert.True(result.Success, result.Error);
+            var text = Assert.Single(output, o => o.Kind == "text").Text;
+            Assert.DoesNotContain("ANTHROPIC_API_KEY", text);
+            Assert.DoesNotContain("ANTHROPIC_AUTH_TOKEN", text);
+            Assert.DoesNotContain("secret", text);
+            Assert.Contains("CFACTORY_TEST_KEEP=yes", text);
+            Assert.Contains("ANTHROPIC_BASE_URL=http://example.invalid", text); // only credentials are stripped
+        }
+        finally
+        {
+            foreach (var (name, value) in saved) Environment.SetEnvironmentVariable(name, value);
+        }
     }
 }
