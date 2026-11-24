@@ -1,11 +1,12 @@
 namespace CFactory.Core;
 
-public enum ToolProfile { None, WorktreeEdit }
+public enum ToolProfile { None, WorktreeEdit, WorktreeRead }
 
 public sealed record AgentRequest(string Role, string Model, string Prompt, string WorkingDirectory,
     ToolProfile Tools = ToolProfile.None);
 public sealed record AgentOutput(string Kind, string Text);
-public sealed record AgentResult(bool Success, string? Error, int InputTokens, int OutputTokens);
+/// <summary>FinalText: the result line's "result" string when the run succeeded, else null.</summary>
+public sealed record AgentResult(bool Success, string? Error, int InputTokens, int OutputTokens, string? FinalText = null);
 
 public interface IAgentRunner
 {

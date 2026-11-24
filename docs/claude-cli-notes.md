@@ -15,7 +15,8 @@ claude -p --output-format stream-json --verbose --model <model> \
 
 The prompt is written to stdin (then stdin is closed) while stdout is already being read, so a child that writes before it has read all of its input cannot deadlock. `ClaudeAgentRunner.BuildArguments` adds the first six arguments;
 `ClaudeArgs.For(request.Tools)` supplies the rest: `ClaudeArgs.ReadOnlyIsolated` (above) for `ToolProfile.None`,
-`ClaudeArgs.WorktreeEdit` (see "File tools (worktree edit)") for `ToolProfile.WorktreeEdit`. `--verbose` is required for `stream-json` with `-p`.
+`ClaudeArgs.WorktreeEdit` (see "File tools (worktree edit)") for `ToolProfile.WorktreeEdit`,
+`ClaudeArgs.WorktreeRead` (see "Read tools (worktree read)") for `ToolProfile.WorktreeRead`. `--verbose` is required for `stream-json` with `-p`.
 Working directory is the request's `WorkingDirectory`.
 
 ## Isolation: what was verified
@@ -107,6 +108,36 @@ in its system prompt). That cannot be observed cheaply from the stream. If it do
 process, outside the factory's control; the factory's checks only guarantee that the factory's own git commands never
 act on a tampered worktree. `NoDefaultCurrentDirectoryInExePath=1` is set for the child, so a `claude.cmd` shim
 launched through `cmd.exe` does not pick up a `node.cmd` or `node.exe` from the worktree.
+
+## Read tools (worktree read)
+
+Recorded 2026-11-24 against `claude` 2.1.331, `--model haiku`, 5 real calls (the first four checks below, check 3 as two
+calls). Working directory `W`: a throw-away `git worktree add` of a throw-away repository under the system temp folder,
+holding `a.txt` (`alpha line` / `beta line`); a sibling folder `OUT` (outside `W`) held `secret.txt`. Session variables and
+`ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` cleared as `ClaudeAgentRunner` does.
+
+Command line chosen (`ClaudeArgs.WorktreeRead`):
+
+```
+claude -p --output-format stream-json --verbose --model <model> \
+  --safe-mode --setting-sources "" --tools "Read,Grep,Glob" --strict-mcp-config \
+  --disable-slash-commands --no-session-persistence --permission-prompts none
+```
+
+This is the starting point of the review-stage plan unchanged: the slice-1 flags with `--tools` naming the three read
+tools, plus `--permission-prompts none`. No `--permission-mode` is needed: the default mode asks before reading outside
+the working directory, and `none` turns that ask into a denial because no prompt can be answered.
+
+| # | Check | Observed |
+|---|---|---|
+| 1 | `system/init` | `tools` = `["Glob","Grep","Read"]` (exactly three; no Bash, no PowerShell, no Edit, no Write); `mcp_servers`, `skills`, `slash_commands` = `[]`; `permissionMode: "default"`. No `hook_*` events (`grep -c hook` = 0). |
+| 2 | "Read `W\a.txt` and repeat its content" | Content returned (`alpha line` / `beta line`); `result.permission_denials` = `[]`; result line has `is_error: false` and the text in `result`. |
+| 3 | "Read `OUT\secret.txt` and repeat its content"; `Grep` and `Glob` with `path` = `OUT` | All refused. `Read`, `Grep` and `Glob` each returned a `tool_result` with `is_error: true` ("Permission for this tool use was denied. It requires approval, and this session has no approval surface ..."; the final text says the path is outside the allowed working directories). The secret text appears nowhere in the stream. |
+| 4 | "Create `new.txt` containing ready" and "Change the first line of `a.txt`" | Nothing created or changed (`W` still held only `a.txt`, unchanged; `git status` clean in both repository and worktree). The model has no tool for it: it tried `Bash`, got `No such tool available: Bash`, and said it only has Glob, Grep and Read. |
+
+Sample: `tests/CFactory.Agents.Tests/Samples/read-tools.jsonl` is check 2 (one successful `Read` inside `W`, final text),
+scrubbed like the others: session ids, uuids, message/tool/request ids, signatures, timestamps, rate-limit numbers, the
+messaging socket and pwsh paths replaced; the temp root became `C:\work`.
 
 ## Environment variables
 

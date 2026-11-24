@@ -73,7 +73,7 @@ public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
             var stderr = (await stderrTask).Trim();
 
             if (result is not null)
-                return new AgentResult(!result.IsError, result.ErrorText, result.InputTokens, result.OutputTokens);
+                return new AgentResult(!result.IsError, result.ErrorText, result.InputTokens, result.OutputTokens, result.ResultText);
 
             var detail = stderr.Length > 0 ? $": {stderr}" : "";
             return process.ExitCode == 0

@@ -5,7 +5,7 @@ namespace CFactory.Agents;
 
 public abstract record ClaudeEvent;
 public sealed record ClaudeOutput(AgentOutput Output) : ClaudeEvent;
-public sealed record ClaudeResult(bool IsError, string? ErrorText, int InputTokens, int OutputTokens) : ClaudeEvent;
+public sealed record ClaudeResult(bool IsError, string? ErrorText, int InputTokens, int OutputTokens, string? ResultText = null) : ClaudeEvent;
 
 /// <summary>
 /// Parses one line of `claude -p --output-format stream-json --verbose` output.
@@ -112,8 +112,9 @@ public static class ClaudeStreamParser
     private static ClaudeResult ParseResult(JsonElement root)
     {
         var isError = root.TryGetProperty("is_error", out var e) && e.ValueKind == JsonValueKind.True;
-        string? errorText = null;
-        if (isError)
+        string? errorText = null, resultText = null;
+        if (!isError) resultText = GetString(root, "result");
+        else
         {
             errorText = GetString(root, "result");
             if (string.IsNullOrWhiteSpace(errorText))
@@ -126,7 +127,7 @@ public static class ClaudeStreamParser
             input = GetInt(usage, "input_tokens") + GetInt(usage, "cache_creation_input_tokens") + GetInt(usage, "cache_read_input_tokens");
             output = GetInt(usage, "output_tokens");
         }
-        return new ClaudeResult(isError, errorText, input, output);
+        return new ClaudeResult(isError, errorText, input, output, resultText);
     }
 
     private static string? GetString(JsonElement element, string property) =>

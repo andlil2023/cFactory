@@ -34,6 +34,15 @@ public class ClaudeAgentRunnerTests
     }
 
     [Fact]
+    public async Task The_final_text_of_a_successful_run_reaches_the_caller()
+    {
+        var (result, _) = await RunAsync("echo-stdin");
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal("ok", result.FinalText);
+    }
+
+    [Fact]
     public async Task Prompt_is_passed_on_stdin_intact()
     {
         var prompt = string.Concat(Enumerable.Repeat("say \"hi\" 100% & <b>Åäö</b>\r\nline two\n", 1500));

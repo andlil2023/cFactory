@@ -142,6 +142,39 @@ public class ClaudeStreamParserTests
     }
 
     [Fact]
+    public void A_successful_result_line_carries_its_result_text()
+    {
+        var result = Assert.IsType<ClaudeResult>(Assert.Single(
+            ClaudeStreamParser.ParseLine("""{"type":"result","is_error":false,"result":"done"}""")));
+
+        Assert.False(result.IsError);
+        Assert.Equal("done", result.ResultText);
+    }
+
+    [Fact]
+    public void A_failed_result_line_has_no_result_text()
+    {
+        var result = Assert.IsType<ClaudeResult>(Assert.Single(
+            ClaudeStreamParser.ParseLine("""{"type":"result","is_error":true,"result":"boom"}""")));
+
+        Assert.True(result.IsError);
+        Assert.Equal("boom", result.ErrorText);
+        Assert.Null(result.ResultText);
+    }
+
+    [Fact]
+    public void The_read_tools_sample_parses()
+    {
+        var lines = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "Samples", "read-tools.jsonl"));
+        var events = lines.SelectMany(ClaudeStreamParser.ParseLine).ToList();
+
+        Assert.Contains(events.OfType<ClaudeOutput>(), e => e.Output.Kind == "tool" && e.Output.Text.StartsWith("Read "));
+        var result = Assert.IsType<ClaudeResult>(events[^1]);
+        Assert.False(result.IsError);
+        Assert.False(string.IsNullOrWhiteSpace(result.ResultText));
+    }
+
+    [Fact]
     public void The_recorded_file_tools_sample_parses()
     {
         var events = ParseSample("file-tools.jsonl");

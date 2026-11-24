@@ -37,10 +37,27 @@ public static class ClaudeArgs
         "--permission-prompts", "none",
     ];
 
+    /// <summary>
+    /// The same isolation with exactly three read tools: no tool that edits files or runs commands. Reads outside
+    /// the working directory are denied, because no prompt can be answered. Verified against CLI 2.1.331;
+    /// see docs/claude-cli-notes.md, "Read tools (worktree read)".
+    /// </summary>
+    public static IReadOnlyList<string> WorktreeRead { get; } =
+    [
+        "--safe-mode",
+        "--setting-sources", "",
+        "--tools", "Read,Grep,Glob",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--permission-prompts", "none",
+    ];
+
     public static IReadOnlyList<string> For(ToolProfile profile) => profile switch
     {
         ToolProfile.None => ReadOnlyIsolated,
         ToolProfile.WorktreeEdit => WorktreeEdit,
+        ToolProfile.WorktreeRead => WorktreeRead,
         _ => throw new ArgumentOutOfRangeException(nameof(profile), profile, "unknown tool profile"),
     };
 

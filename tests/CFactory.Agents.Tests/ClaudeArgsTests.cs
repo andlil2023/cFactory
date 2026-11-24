@@ -70,6 +70,36 @@ public class ClaudeArgsTests
         Assert.Equal("none", ValueAfter(args, "--permission-prompts"));
     }
 
+    [Fact]
+    public void WorktreeRead_has_the_three_read_tools_and_no_write_or_command_tool()
+    {
+        var args = ClaudeArgs.For(ToolProfile.WorktreeRead);
+
+        Assert.Same(ClaudeArgs.WorktreeRead, args);
+        Assert.Equal("Read,Grep,Glob", ValueAfter(args, "--tools"));
+        var joined = string.Join(" ", args);
+        foreach (var forbidden in new[] { "Bash", "PowerShell", "Edit", "Write", "bypassPermissions", "acceptEdits", "dangerously" })
+            Assert.DoesNotContain(forbidden, joined);
+
+        // Every isolation flag of the no-tools profile, with only the --tools value differing.
+        var isolation = ClaudeArgs.ReadOnlyIsolated.ToList();
+        isolation[isolation.IndexOf("--tools") + 1] = "Read,Grep,Glob";
+        foreach (var flag in isolation) Assert.Contains(flag, args);
+
+        // The flag set recorded in docs/claude-cli-notes.md, "Read tools (worktree read)".
+        Assert.Equal(
+            [
+                "--safe-mode",
+                "--setting-sources", "",
+                "--tools", "Read,Grep,Glob",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+                "--no-session-persistence",
+                "--permission-prompts", "none",
+            ],
+            args);
+    }
+
     private static string ValueAfter(IReadOnlyList<string> args, string flag)
     {
         var index = args.ToList().IndexOf(flag);
