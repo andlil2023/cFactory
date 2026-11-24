@@ -80,6 +80,17 @@ public class RunSidebarTests : BunitContext
     }
 
     [Fact]
+    public void Sidebar_item_carries_its_state_as_text()
+    {
+        Seed(Run(1, "Failed", started: T0, finished: T0));
+
+        var cut = Render<RunSidebar>();
+
+        Assert.Equal("Failed", cut.Find(".run-item .sr-only").TextContent);
+        Assert.Equal("Failed", cut.Find(".run-item .dot").GetAttribute("title"));
+    }
+
+    [Fact]
     public void Sidebar_shows_empty_note_per_group()
     {
         var cut = Render<RunSidebar>();

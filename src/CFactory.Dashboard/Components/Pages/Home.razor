@@ -4,6 +4,10 @@
 
 <PageTitle>cFactory</PageTitle>
 
+@{
+    var finished = Store.Finished;
+}
+
 <div class="overview">
     <h1>Overview</h1>
 
@@ -17,26 +21,25 @@
             <span class="tile-label">Active</span>
         </div>
         <div class="tile" data-tile="finished">
-            <span class="tile-value">@Store.Finished.Count</span>
+            <span class="tile-value">@finished.Count</span>
             <span class="tile-label">Finished</span>
         </div>
     </div>
 
     <section data-section="recent">
         <h2>Recently finished</h2>
-        @if (Store.Finished.Count == 0)
+        @if (finished.Count == 0)
         {
             <p class="empty">Nothing finished yet</p>
         }
         else
         {
-            <RunTable Runs="Store.Finished.Take(20).ToList()" Now="_now" ShowTokens="true" />
+            <RunTable Runs="finished.Take(20).ToList()" ShowTokens="true" />
         }
     </section>
 </div>
 
 @code {
-    private DateTimeOffset _now = DateTimeOffset.UtcNow;
     private bool _disposed;
 
     protected override void OnInitialized() => Store.Changed += Refresh;
@@ -44,7 +47,6 @@
     private void Refresh() => _ = InvokeAsync(() =>
     {
         if (_disposed) return;
-        _now = DateTimeOffset.UtcNow;
         StateHasChanged();
     });
 

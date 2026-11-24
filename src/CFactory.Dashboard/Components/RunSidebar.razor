@@ -55,9 +55,10 @@
                     <ul class="group-items">
                         @foreach (var run in runs)
                         {
-                            <li>
+                            <li @key="run.Id">
                                 <NavLink class="run-item" href="@($"/runs/{run.Id}")" title="@run.Title" Match="NavLinkMatch.All">
-                                    <span class="dot @RunFormat.StateClass(run.State)"></span>
+                                    <span class="dot @RunFormat.StateClass(run.State)" title="@run.State" aria-hidden="true"></span>
+                                    <span class="sr-only">@run.State</span>
                                     <span class="run-id">#@run.Id</span>
                                     <span class="run-title">@run.Title</span>
                                     <span class="run-time">@RunFormat.Duration(run, _now)</span>
