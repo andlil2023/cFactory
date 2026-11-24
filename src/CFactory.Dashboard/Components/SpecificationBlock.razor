@@ -26,13 +26,20 @@
                 </ul>
             </div>
         }
-        <p class="spec-hints">
-            <code>cfactory proceed @RunId</code>
-            @if (Specification.HasProposal)
-            {
-                <code>/factory-update-pbi @RunId</code>
-            }
-        </p>
+        @* cfactory proceed refuses a run in any other state, for example one stopped while its worktree was removed. *@
+        @if (canProceed || Specification.HasProposal)
+        {
+            <p class="spec-hints">
+                @if (canProceed)
+                {
+                    <code>cfactory proceed @RunId</code>
+                }
+                @if (Specification.HasProposal)
+                {
+                    <code>/factory-update-pbi @RunId</code>
+                }
+            </p>
+        }
     }
     else if (Specification.HasProposal)
     {
@@ -114,8 +121,10 @@
 @code {
     [Parameter, EditorRequired] public SpecificationDto Specification { get; set; } = null!;
     [Parameter, EditorRequired] public long RunId { get; set; }
+    [Parameter, EditorRequired] public string State { get; set; } = null!;
 
     private bool needsClarification => Specification.Outcome == "needs-clarification";
+    private bool canProceed => State == "NeedsClarification";
     private List<GapDto> blocking => [.. Specification.Gaps.Where(g => g.Severity == "blocking")];
     private List<CriterionDto> manual => [.. Specification.Criteria.Where(c => c.Check == "manual")];
 }

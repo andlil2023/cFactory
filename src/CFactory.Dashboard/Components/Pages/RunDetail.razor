@@ -83,7 +83,7 @@
 
             @if (_detail.Specification is { } specification)
             {
-                <SpecificationBlock Specification="specification" RunId="_run.Id" />
+                <SpecificationBlock Specification="specification" RunId="_run.Id" State="@_run.State" />
             }
 
             @if (_detail.Reviews is { Count: > 0 } reviews)

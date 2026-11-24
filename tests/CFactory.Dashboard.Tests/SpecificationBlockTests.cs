@@ -15,8 +15,8 @@ public class SpecificationBlockTests : BunitContext
     private static CriterionDto Criterion(string id = "AC1", string text = "Orders can be listed", string? source = "List orders",
         string check = "test", string? how = "A list test") => new(id, text, source, check, how);
 
-    private IRenderedComponent<SpecificationBlock> RenderBlock(SpecificationDto spec, long runId = 7) =>
-        Render<SpecificationBlock>(p => p.Add(c => c.Specification, spec).Add(c => c.RunId, runId));
+    private IRenderedComponent<SpecificationBlock> RenderBlock(SpecificationDto spec, long runId = 7, string state = "NeedsClarification") =>
+        Render<SpecificationBlock>(p => p.Add(c => c.Specification, spec).Add(c => c.RunId, runId).Add(c => c.State, state));
 
     [Fact]
     public void A_clear_specification_shows_criteria_gaps_and_areas()
@@ -69,6 +69,20 @@ public class SpecificationBlockTests : BunitContext
         var cut = RenderBlock(Spec("needs-clarification", hasProposal: false, gaps: [new GapDto("blocking", null, "p", null, false)]));
 
         Assert.Equal(["cfactory proceed 7"], cut.FindAll(".spec-hints code").Select(c => c.TextContent));
+    }
+
+    [Fact]
+    public void A_stopped_run_with_blocking_gaps_has_no_proceed_hint()
+    {
+        var spec = Spec("needs-clarification", gaps: [new GapDto("blocking", "AC1", "Which status counts?", null, false)]);
+
+        var stopped = RenderBlock(spec, state: "Stopped");
+        Assert.Contains("Which status counts?", stopped.Find(".spec-blocking").TextContent);
+        Assert.DoesNotContain("cfactory proceed", stopped.Markup);
+        Assert.Empty(stopped.FindAll(".spec-hints"));
+
+        var withProposal = RenderBlock(spec with { HasProposal = true }, state: "Stopped");
+        Assert.Equal(["/factory-update-pbi 7"], withProposal.FindAll(".spec-hints code").Select(c => c.TextContent));
     }
 
     [Fact]
