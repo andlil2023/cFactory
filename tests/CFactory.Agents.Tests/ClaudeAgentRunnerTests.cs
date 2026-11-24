@@ -20,15 +20,16 @@ public class ClaudeAgentRunnerTests
         throw new FileNotFoundException("FakeClaude executable not found; build tests/FakeClaude first.");
     }
 
-    private static AgentRequest Request(string prompt = "hello") =>
-        new("developer", "sonnet", prompt, Path.GetTempPath());
+    /// <summary>FakeClaude picks its mode from its arguments; the mode travels as the model name.</summary>
+    private static AgentRequest Request(string mode, string prompt = "hello") =>
+        new("developer", mode, prompt, Path.GetTempPath());
 
     private static async Task<(AgentResult Result, List<AgentOutput> Output)> RunAsync(
         string mode, string prompt = "hello", string? claudePath = null)
     {
-        var runner = new ClaudeAgentRunner(claudePath ?? FakeClaudePath, [mode]);
+        var runner = new ClaudeAgentRunner(claudePath ?? FakeClaudePath);
         var output = new List<AgentOutput>();
-        var result = await runner.RunAsync(Request(prompt), o => { output.Add(o); return Task.CompletedTask; }, CancellationToken.None);
+        var result = await runner.RunAsync(Request(mode, prompt), o => { output.Add(o); return Task.CompletedTask; }, CancellationToken.None);
         return (result, output);
     }
 
@@ -67,13 +68,13 @@ public class ClaudeAgentRunnerTests
     {
         // The child never reads stdin, so the 5 MB prompt write blocks; it has already written one line, which
         // makes the pump call onOutput (slowly). Cancel while that call is in flight.
-        var runner = new ClaudeAgentRunner(FakeClaudePath, ["emit-no-read"]);
+        var runner = new ClaudeAgentRunner(FakeClaudePath);
         using var cts = new CancellationTokenSource();
         var inFlight = 0;
         var calls = 0;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var run = runner.RunAsync(Request(new string('p', 5_000_000)), async _ =>
+        var run = runner.RunAsync(Request("emit-no-read", new string('p', 5_000_000)), async _ =>
         {
             Interlocked.Increment(ref calls);
             Interlocked.Increment(ref inFlight);
@@ -102,8 +103,20 @@ public class ClaudeAgentRunnerTests
         Assert.Contains("--output-format", args);
         Assert.Contains("stream-json", args);
         Assert.Contains("--verbose", args);
-        Assert.Contains("--model", args);
-        Assert.Contains("sonnet", args);
+        Assert.Equal("print-args", args[Array.IndexOf(args, "--model") + 1]);
+    }
+
+    [Fact]
+    public void Arguments_follow_the_request_tool_profile()
+    {
+        var edit = ClaudeAgentRunner.BuildArguments(
+            new AgentRequest("implement", "sonnet", "p", Path.GetTempPath(), ToolProfile.WorktreeEdit));
+        var plain = ClaudeAgentRunner.BuildArguments(new AgentRequest("summarise", "haiku", "p", Path.GetTempPath()));
+
+        Assert.Equal(["-p", "--output-format", "stream-json", "--verbose", "--model", "sonnet"], edit.Take(6));
+        Assert.Equal(ClaudeArgs.WorktreeEdit, edit.Skip(6));
+        Assert.Equal(["-p", "--output-format", "stream-json", "--verbose", "--model", "haiku"], plain.Take(6));
+        Assert.Equal(ClaudeArgs.ReadOnlyIsolated, plain.Skip(6));
     }
 
     [Fact]
@@ -128,14 +141,14 @@ public class ClaudeAgentRunnerTests
     [Fact]
     public async Task Cancellation_kills_process_tree()
     {
-        var runner = new ClaudeAgentRunner(FakeClaudePath, ["hang"]);
+        var runner = new ClaudeAgentRunner(FakeClaudePath);
         using var cts = new CancellationTokenSource();
         var pids = new TaskCompletionSource<int[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         int[]? seen = null;
         Task<AgentResult>? run = null;
         try
         {
-            run = runner.RunAsync(Request(), o =>
+            run = runner.RunAsync(Request("hang"), o =>
             {
                 var parts = o.Text.Split(' ');
                 if (parts.Length == 3 && parts[0] == "pids")
@@ -191,10 +204,10 @@ public class ClaudeAgentRunnerEnvironmentTests
             Environment.SetEnvironmentVariable("ANTHROPIC_AUTH_TOKEN", "token-secret");
             Environment.SetEnvironmentVariable("ANTHROPIC_BASE_URL", "http://example.invalid");
             Environment.SetEnvironmentVariable("CFACTORY_TEST_KEEP", "yes");
-            var runner = new ClaudeAgentRunner(ClaudeAgentRunnerTests.FakeClaudePath, ["print-env"]);
+            var runner = new ClaudeAgentRunner(ClaudeAgentRunnerTests.FakeClaudePath);
             var output = new List<AgentOutput>();
 
-            var result = await runner.RunAsync(new AgentRequest("developer", "haiku", "hi", Path.GetTempPath()),
+            var result = await runner.RunAsync(new AgentRequest("developer", "print-env", "hi", Path.GetTempPath()),
                 o => { output.Add(o); return Task.CompletedTask; }, CancellationToken.None);
 
             Assert.True(result.Success, result.Error);

@@ -6,7 +6,7 @@ using CFactory.Core;
 namespace CFactory.Agents;
 
 /// <summary>Runs one headless `claude -p` process per request. The prompt goes in on stdin.</summary>
-public sealed class ClaudeAgentRunner(string claudePath, IReadOnlyList<string> extraArgs) : IAgentRunner
+public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
 {
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
@@ -35,8 +35,9 @@ public sealed class ClaudeAgentRunner(string claudePath, IReadOnlyList<string> e
         "CLAUDE_EFFORT",
     ];
 
-    /// <summary>The arguments added after the fixed ones (the isolation flags in production).</summary>
-    public IReadOnlyList<string> ExtraArgs => extraArgs;
+    /// <summary>The full argument list: the fixed stream flags, the model, then the request's tool profile flags.</summary>
+    public static IReadOnlyList<string> BuildArguments(AgentRequest request) =>
+        ["-p", "--output-format", "stream-json", "--verbose", "--model", request.Model, .. ClaudeArgs.For(request.Tools)];
 
     public async Task<AgentResult> RunAsync(AgentRequest request, Func<AgentOutput, Task> onOutput, CancellationToken ct)
     {
@@ -95,8 +96,7 @@ public sealed class ClaudeAgentRunner(string claudePath, IReadOnlyList<string> e
     private ProcessStartInfo BuildStartInfo(AgentRequest request)
     {
         var (fileName, prefix) = ExecutableResolver.Resolve(claudePath);
-        var args = new List<string> { "-p", "--output-format", "stream-json", "--verbose", "--model", request.Model };
-        args.AddRange(extraArgs);
+        var args = BuildArguments(request);
 
         var psi = new ProcessStartInfo(fileName)
         {

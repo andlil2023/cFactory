@@ -33,7 +33,7 @@ public sealed record CliContext(
         Console.Out,
         Console.Error,
         new PodmanDashboardLauncher(),
-        config => new ClaudeAgentRunner(config.ClaudePath, ClaudeArgs.ReadOnlyIsolated),
+        config => new ClaudeAgentRunner(config.ClaudePath),
         TimeProvider.System);
 }
 

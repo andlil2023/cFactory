@@ -1,3 +1,5 @@
+using CFactory.Core;
+
 namespace CFactory.Agents;
 
 public static class ClaudeArgs
@@ -16,4 +18,32 @@ public static class ClaudeArgs
         "--disable-slash-commands",
         "--no-session-persistence",
     ];
+
+    /// <summary>
+    /// The same isolation with exactly five file tools and no tool that runs commands. Edits inside the working
+    /// directory are accepted without a prompt; everything that would need approval (any path outside the working
+    /// directory, .git, .claude) is denied, because no prompt can be answered. Verified against CLI 2.1.331;
+    /// see docs/claude-cli-notes.md, "File tools (worktree edit)".
+    /// </summary>
+    public static IReadOnlyList<string> WorktreeEdit { get; } =
+    [
+        "--safe-mode",
+        "--setting-sources", "",
+        "--tools", "Read,Grep,Glob,Edit,Write",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--permission-mode", "acceptEdits",
+        "--permission-prompts", "none",
+    ];
+
+    public static IReadOnlyList<string> For(ToolProfile profile) => profile switch
+    {
+        ToolProfile.None => ReadOnlyIsolated,
+        ToolProfile.WorktreeEdit => WorktreeEdit,
+        _ => throw new ArgumentOutOfRangeException(nameof(profile), profile, "unknown tool profile"),
+    };
+
+    /// <summary>Longest text kept from one tool call or tool error in the run output.</summary>
+    public const int MaxToolText = 2000;
 }

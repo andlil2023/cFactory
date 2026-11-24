@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace CFactory.Agents.Tests;
 
 public class ClaudeStreamParserTests
@@ -79,5 +81,74 @@ public class ClaudeStreamParserTests
 
         Assert.Equal(112, result.InputTokens);
         Assert.Equal(7, result.OutputTokens);
+    }
+
+    [Fact]
+    public void A_long_tool_call_is_cut_to_the_cap()
+    {
+        var input = JsonSerializer.Serialize(new { file_path = "big.txt", content = new string('x', 10_000) });
+        var line = $"{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Write\",\"input\":{input}}}]}}}}";
+
+        var output = Assert.Single(ClaudeStreamParser.ParseLine(line).OfType<ClaudeOutput>()).Output;
+
+        Assert.Equal("tool", output.Kind);
+        Assert.True(output.Text.Length <= ClaudeArgs.MaxToolText + 20, $"length {output.Text.Length}");
+        Assert.StartsWith("Write ", output.Text);
+        Assert.EndsWith("… [truncated]", output.Text);
+    }
+
+    [Fact]
+    public void A_short_tool_call_is_unchanged()
+    {
+        const string line = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Write\",\"input\":{\"file_path\":\"a.txt\",\"content\":\"ready\"}}]}}";
+
+        var output = Assert.Single(ClaudeStreamParser.ParseLine(line).OfType<ClaudeOutput>()).Output;
+
+        Assert.Equal("Write {\"file_path\":\"a.txt\",\"content\":\"ready\"}", output.Text);
+    }
+
+    [Theory]
+    [InlineData("\"Path is outside allowed working directories\"")]
+    [InlineData("[{\"type\":\"text\",\"text\":\"Path is outside allowed working directories\"}]")]
+    public void A_failed_tool_result_becomes_an_error_line(string content)
+    {
+        var line = $"{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"is_error\":true,\"content\":{content}}}]}}}}";
+
+        var output = Assert.Single(ClaudeStreamParser.ParseLine(line).OfType<ClaudeOutput>()).Output;
+
+        Assert.Equal("error", output.Kind);
+        Assert.Equal("Tool error: Path is outside allowed working directories", output.Text);
+    }
+
+    [Fact]
+    public void A_long_tool_error_is_cut_to_the_cap()
+    {
+        var content = JsonSerializer.Serialize(new string('e', 10_000));
+        var line = $"{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"is_error\":true,\"content\":{content}}}]}}}}";
+
+        var output = Assert.Single(ClaudeStreamParser.ParseLine(line).OfType<ClaudeOutput>()).Output;
+
+        Assert.StartsWith("Tool error: ", output.Text);
+        Assert.True(output.Text.Length <= ClaudeArgs.MaxToolText + 20, $"length {output.Text.Length}");
+        Assert.EndsWith("… [truncated]", output.Text);
+    }
+
+    [Fact]
+    public void A_successful_tool_result_yields_nothing()
+    {
+        const string line = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"toolu_1\",\"type\":\"tool_result\",\"content\":\"File created successfully at: hello.txt\"}]}}";
+
+        Assert.Empty(ClaudeStreamParser.ParseLine(line));
+    }
+
+    [Fact]
+    public void The_recorded_file_tools_sample_parses()
+    {
+        var events = ParseSample("file-tools.jsonl");
+
+        Assert.Contains(events.OfType<ClaudeOutput>(), e => e.Output.Kind == "tool");
+        Assert.Contains(events.OfType<ClaudeOutput>(), e => e.Output.Kind == "error" && e.Output.Text.StartsWith("Tool error: "));
+        var result = Assert.Single(events.OfType<ClaudeResult>());
+        Assert.False(result.IsError);
     }
 }

@@ -25,6 +25,7 @@ public static class ClaudeStreamParser
             {
                 "system" => ParseSystem(root),
                 "assistant" => ParseAssistant(root),
+                "user" => ParseUser(root),
                 "result" => [ParseResult(root)],
                 _ => [],
             };
@@ -62,12 +63,51 @@ public static class ClaudeStreamParser
                 case "tool_use":
                     var name = GetString(block, "name") ?? "tool";
                     var input = block.TryGetProperty("input", out var i) ? i.GetRawText() : "";
-                    events.Add(new ClaudeOutput(new AgentOutput("tool", $"{name} {input}".TrimEnd())));
+                    events.Add(new ClaudeOutput(new AgentOutput("tool", Cap($"{name} {input}".TrimEnd()))));
                     break;
             }
         }
         return events;
     }
+
+    /// <summary>
+    /// A user line carries tool results. Successful results are not shown (the tool call already is); a failed one
+    /// (is_error, e.g. a permission denial) becomes an error line.
+    /// </summary>
+    private static IReadOnlyList<ClaudeEvent> ParseUser(JsonElement root)
+    {
+        if (!root.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object) return [];
+        if (!message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array) return [];
+
+        var events = new List<ClaudeEvent>();
+        foreach (var block in content.EnumerateArray())
+        {
+            if (block.ValueKind != JsonValueKind.Object || GetString(block, "type") != "tool_result") continue;
+            if (!block.TryGetProperty("is_error", out var isError) || isError.ValueKind != JsonValueKind.True) continue;
+            events.Add(new ClaudeOutput(new AgentOutput("error", Cap("Tool error: " + ToolResultText(block)))));
+        }
+        return events;
+    }
+
+    /// <summary>A tool result's content is a string or an array of blocks; the text blocks are joined.</summary>
+    private static string ToolResultText(JsonElement block)
+    {
+        if (!block.TryGetProperty("content", out var content)) return "";
+        return content.ValueKind switch
+        {
+            JsonValueKind.String => content.GetString() ?? "",
+            JsonValueKind.Array => string.Join('\n', content.EnumerateArray()
+                .Where(b => b.ValueKind == JsonValueKind.Object && GetString(b, "type") == "text")
+                .Select(b => GetString(b, "text"))
+                .OfType<string>()),
+            _ => "",
+        };
+    }
+
+    private const string TruncatedMarker = "… [truncated]";
+
+    private static string Cap(string text) =>
+        text.Length <= ClaudeArgs.MaxToolText ? text : text[..ClaudeArgs.MaxToolText] + TruncatedMarker;
 
     private static ClaudeResult ParseResult(JsonElement root)
     {

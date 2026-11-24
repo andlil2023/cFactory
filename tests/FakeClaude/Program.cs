@@ -2,7 +2,8 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 
-// Stand-in for `claude -p --output-format stream-json`. The mode is chosen by an argument:
+// Stand-in for `claude -p --output-format stream-json`. The mode is chosen by an argument (the tests pass it as
+// the request's model, which the runner puts after --model):
 //   echo-stdin  read stdin, emit it as one assistant text line, then a success result
 //   flood-first write about 200 KB to stdout BEFORE reading stdin, then echo the stdin length as the result text
 //   emit-no-read emit a text line, then sleep 60 s without ever reading stdin (a large prompt write blocks)

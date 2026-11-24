@@ -6,15 +6,23 @@ namespace CFactory.Host.Tests;
 public class ProductionCompositionTests
 {
     [Fact]
-    public void Default_cli_context_builds_the_claude_runner_with_the_isolation_flags()
+    public void Default_cli_context_builds_the_claude_runner()
     {
         var config = new FactoryConfig { ClaudePath = "some-claude" };
 
-        var runner = Assert.IsType<ClaudeAgentRunner>(CliContext.Default().CreateRunner(config));
+        Assert.IsType<ClaudeAgentRunner>(CliContext.Default().CreateRunner(config));
+    }
 
-        Assert.Equal(ClaudeArgs.ReadOnlyIsolated, runner.ExtraArgs);
-        Assert.Contains("--safe-mode", runner.ExtraArgs);
-        Assert.Contains("--strict-mcp-config", runner.ExtraArgs);
-        Assert.Contains("--no-session-persistence", runner.ExtraArgs);
+    [Theory]
+    [InlineData(ToolProfile.None)]
+    [InlineData(ToolProfile.WorktreeEdit)]
+    public void Claude_runner_arguments_always_carry_the_isolation_flags(ToolProfile tools)
+    {
+        var args = ClaudeAgentRunner.BuildArguments(new AgentRequest("r", "haiku", "p", Path.GetTempPath(), tools));
+
+        Assert.Equal(ClaudeArgs.For(tools), args.Skip(6));
+        Assert.Contains("--safe-mode", args);
+        Assert.Contains("--strict-mcp-config", args);
+        Assert.Contains("--no-session-persistence", args);
     }
 }

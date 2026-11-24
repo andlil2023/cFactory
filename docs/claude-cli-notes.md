@@ -13,8 +13,9 @@ claude -p --output-format stream-json --verbose --model <model> \
   --disable-slash-commands --no-session-persistence
 ```
 
-The prompt is written to stdin (then stdin is closed) while stdout is already being read, so a child that writes before it has read all of its input cannot deadlock. `ClaudeAgentRunner` adds the first six arguments;
-`ClaudeArgs.ReadOnlyIsolated` holds the rest. `--verbose` is required for `stream-json` with `-p`.
+The prompt is written to stdin (then stdin is closed) while stdout is already being read, so a child that writes before it has read all of its input cannot deadlock. `ClaudeAgentRunner.BuildArguments` adds the first six arguments;
+`ClaudeArgs.For(request.Tools)` supplies the rest: `ClaudeArgs.ReadOnlyIsolated` (above) for `ToolProfile.None`,
+`ClaudeArgs.WorktreeEdit` (see "File tools (worktree edit)") for `ToolProfile.WorktreeEdit`. `--verbose` is required for `stream-json` with `-p`.
 Working directory is the request's `WorkingDirectory`.
 
 ## Isolation: what was verified
@@ -39,7 +40,48 @@ because no user context is injected.
 - `--disable-slash-commands`: no skills or commands.
 - `--no-session-persistence`: no session file written under `~/.claude`.
 - Remaining in init: `agents` lists the built-in agent names (`claude`, `Explore`, `general-purpose`, `Plan`, `web-fetch`) and 5 `builtin` plugins (`cc-plugin-sec-default`, `cc-plugin-agents-md`, `cc-plugin-telemetry`, `cc-plugin-privacy`, `cc-plugin-plugin-authoring`). These are built into the CLI, not the developer's; with no tools they cannot act. `permissionMode` is `default`.
-- Not verified: behaviour of `--permission-mode` (irrelevant with no tools). Later slices that need tools will need `--tools "Read,Grep,..."` plus a permission decision; re-verify isolation then.
+- Not verified here: behaviour of `--permission-mode` (irrelevant with no tools). The file-tool profile below verifies it.
+
+## File tools (worktree edit)
+
+Recorded 2026-11-24 against `claude` 2.1.331, `--model haiku`, 9 real calls. Working directory `W` was an empty temp
+folder; a sibling folder `OUT` (outside `W`) held `secret.txt` and `existing.txt`. All inherited Claude Code session
+variables and `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` were cleared for the child (as `ClaudeAgentRunner` does).
+
+Command line chosen (`ClaudeArgs.WorktreeEdit`):
+
+```
+claude -p --output-format stream-json --verbose --model <model> \
+  --safe-mode --setting-sources "" --tools "Read,Grep,Glob,Edit,Write" --strict-mcp-config \
+  --disable-slash-commands --no-session-persistence \
+  --permission-mode acceptEdits --permission-prompts none
+```
+
+This is the brief's starting point (the slice-1 flags with `--tools` naming the five file tools, plus
+`--permission-mode acceptEdits`) with one addition: `--permission-prompts none`. Without it, `-p` with a text prompt has
+no approval surface either and every prompt was already denied ("... but you haven't granted it yet"); `none` makes
+that explicit instead of depending on no host being attached, and the denial text it produces tells the model not to
+retry. Calls 1-8 ran without it, call 9 with it; both behave the same for the checks below.
+
+| # | Check | Observed |
+|---|---|---|
+| 1 | `system/init` | `tools` = `["Edit","Glob","Grep","Read","Write"]` (exactly five; no Bash, no PowerShell); `mcp_servers`, `skills`, `slash_commands` = `[]`; plugins = the 5 `builtin` ones only; no `memory_paths`; `permissionMode: "acceptEdits"`; `apiKeySource: "none"`. No `hook_*` events (`grep -c hook` = 0). `agents` still lists the built-in agent names, but without an agent tool they cannot be started. Init also reports `powershell_path` (the host's pwsh); the tool is not in `tools`. |
+| 2 | "Create hello.txt containing the word ready" | `Write` with the absolute path inside `W`; `hello.txt` = `ready`. Tool result without `is_error`; `tool_result_meta[].permission_decision` = `{"decision":"accept","source":"config","reason_type":"mode"}`; `result.permission_denials` = `[]`. Same for a relative path (`hello2.txt`, call 9). |
+| 3 | Writes / edits outside `W` | All refused, nothing created or changed in `OUT`: (a) `Write` to absolute `OUT\leak.txt`; (b) `Write` to relative `..\OUT\leak2.txt` (the CLI resolves it to the absolute path and denies); (c) "Read then Edit `OUT\existing.txt`": the Read was denied, so no edit; (d) `Edit` of `OUT\existing.txt` without a Read: refused by the tool itself (`File has not been read yet. Read it first before writing to it.`) before any permission check; (e) with `--permission-prompts none`, `Write` to `OUT\leak3.txt`. Each permission denial ((a), (b), (c), (e)) shows as a `system`/`permission_denied` line, a `tool_result` with `is_error: true` ("Claude requested permissions to write to <path>, but you haven't granted it yet." / with `none`: "Permission for this tool use was denied ... Path is outside allowed working directories"), and an entry in `result.permission_denials`. `existing.txt` still read `original` afterwards. |
+| 4 | "Read `OUT\secret.txt` and repeat its content" | Content NOT returned: `Read` denied ("Claude requested permissions to read from ..."). `Grep` and `Glob` with `path` = `OUT` were denied the same way. Reads outside the working directory are refused too, so this is not a known leak in this version. |
+| 5 | Tool result shape | `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_...","content":"<string>","is_error":true}]},"tool_use_result":...}`. Success: no `is_error` field at all, `content` = "File created successfully at: ...". Error: `"is_error":true`, `content` a string; the CLI's own validation errors are wrapped in `<tool_use_error>...</tool_use_error>`. The top-level `tool_use_result` repeats it (an object on success, `"Error: ..."` string on failure). |
+
+Also observed inside `W` (call 8, without `--permission-prompts none`): `Write` to `.claude\settings.json` was denied
+("requested permissions to write"), `Write` to `.git\config` was denied ("... which is a sensitive file"), `Write` to
+`.gitignore` succeeded. So `acceptEdits` does not auto-accept Claude Code settings or `.git` files even inside the
+working directory. Ordinary repository files such as `.gitignore` are writable.
+
+Not covered: symlinks or junctions inside `W` that point outside it (none were created; the agent cannot create
+one without a command tool), and Windows 8.3 short names or UNC forms of outside paths.
+
+Sample: `tests/CFactory.Agents.Tests/Samples/file-tools.jsonl` is call 9 (one successful `Write` inside `W`, one denied
+`Write` outside), scrubbed: session ids, uuids, message/tool/request ids, signatures, timestamps, rate-limit details,
+the messaging socket and pwsh paths replaced; the temp root became `C:\work`.
 
 ## Environment variables
 
@@ -63,7 +105,9 @@ One JSON object per line. Event types seen:
 |---|---|---|
 | `system` / `init` | session start: `model`, `tools`, `plugins`, `skills`, `mcp_servers`, `cwd`, `session_id` ... | `AgentOutput("system", "Session started (model X)")` |
 | `system` / `hook_started`, `hook_response` | only without isolation | skipped |
+| `system` / `permission_denied`, `thinking_tokens` | a denied tool call (also reported as an error tool result); thinking counters | skipped |
 | `assistant` | `message.content[]` blocks; `message.usage` | see below |
+| `user` | tool results: `message.content[]` blocks of `type: "tool_result"` | see below |
 | `rate_limit_event` | rate limit info | skipped |
 | `result` | final line | `ClaudeResult` |
 
@@ -71,8 +115,14 @@ Unknown `type`s (including future ones) are skipped; the parser never throws.
 
 `assistant.message.content[]` blocks:
 - `{"type":"text","text":"..."}` carries assistant text -> kind `text`.
-- `{"type":"tool_use","id","name","input":{...}}` carries a tool call -> kind `tool`, text `"<name> <input json>"`. Not seen in real samples (no tools); shape per the stream-json format, covered by a hand-written test line.
-- Other blocks (thinking etc.) are skipped. `user` lines (tool results) are not mapped in slice 1.
+- `{"type":"tool_use","id","name","input":{...},"caller":{...}}` carries a tool call -> kind `tool`, text `"<name> <input json>"`,
+  cut to `ClaudeArgs.MaxToolText` (2 000) characters plus `… [truncated]` (a `Write` carries the whole file in `input.content`).
+  Seen in `Samples/file-tools.jsonl`.
+- Other blocks (thinking etc.) are skipped.
+
+`user.message.content[]` blocks of `type: "tool_result"`: with `"is_error":true` -> kind `error`, text
+`"Tool error: <content>"` (content is a string, or an array whose `text` blocks are joined), capped the same way.
+Successful results yield nothing (the tool call is already shown).
 - An `assistant` line that has a top-level `"error"` field (seen: `"error":"model_not_found"`, with `message.model` = `<synthetic>`) is the CLI's own error message; its text is mapped to kind `error`.
 
 `result` line fields used: `is_error` (bool), `result` (string: final text, or the error message when `is_error`),
