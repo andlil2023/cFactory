@@ -292,6 +292,17 @@ public class CliTests
     }
 
     [Fact]
+    public async Task A_repository_name_that_looks_like_an_option_does_not_queue_a_run()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var result = await RunAsync(factory.Directory, ["submit", "--text", "x", "--repo", "--foo"]);
+        Assert.NotEqual(0, result.Exit);
+        Assert.DoesNotContain("Queued", result.Out);
+        var status = await RunAsync(factory.Directory, ["status"]);
+        Assert.DoesNotContain("#1", status.Out);
+    }
+
+    [Fact]
     public async Task Clean_prints_what_was_removed()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);

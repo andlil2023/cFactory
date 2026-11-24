@@ -193,4 +193,48 @@ public class SubmitPbiScriptTests : IDisposable
             Assert.DoesNotContain("--repo", await File.ReadAllTextAsync(_recordFile));
         }
     }
+
+    [PowerShellTheory]
+    [InlineData("my repo")]
+    [InlineData("-foo")]
+    [InlineData("--foo")]
+    [InlineData("a\"b")]
+    [InlineData("a\" --x \"b")]
+    public async Task An_invalid_repository_name_is_refused_and_cfactory_is_not_called(string repo)
+    {
+        var json = WriteWorkItem(new()
+        {
+            ["System.Title"] = Title,
+            ["System.WorkItemType"] = "Product Backlog Item",
+        });
+
+        foreach (var shell in InstallScript.FindPowerShells())
+        {
+            File.Delete(_recordFile);
+            var (exitCode, output) = await RunAsync(shell, json, repo: repo);
+
+            Assert.True(exitCode != 0, $"{shell}: {output}");
+            Assert.Contains("letters, digits", output);
+            Assert.False(File.Exists(_recordFile), $"{shell}: cfactory was called");
+        }
+    }
+
+    [PowerShellFact]
+    public async Task A_repository_name_with_dot_underscore_and_dash_is_one_argument()
+    {
+        var json = WriteWorkItem(new()
+        {
+            ["System.Title"] = Title,
+            ["System.WorkItemType"] = "Product Backlog Item",
+        });
+
+        foreach (var shell in InstallScript.FindPowerShells())
+        {
+            var (exitCode, output) = await RunAsync(shell, json, repo: "c4D_Server.v2-x");
+
+            Assert.True(exitCode == 0, $"{shell}: {output}");
+            var snapshotPath = Path.Combine(_temp, "cfactory-pbi-1234.md");
+            Assert.Equal($"submit --pbi 1234 --snapshot-file {snapshotPath} --repo c4D_Server.v2-x", (await File.ReadAllTextAsync(_recordFile)).TrimEnd());
+        }
+    }
 }

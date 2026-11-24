@@ -18,6 +18,8 @@ A script does all the work, so the PBI text never passes through you and is neve
 2. **Repository.** The optional second argument is the name of a repository configured in cFactory (`/factory-submit 12345 myrepo`).
    If the user names no repository, submit without one, which is a summarise run, and say so in the report.
    Never guess a repository name, and do not take one from the current folder or branch.
+   A repository name has only letters, digits, `.`, `_` and `-`, and starts with a letter or digit. Pass it in double quotes: `-Repo "<name>"`.
+   If the name the user gave does not match that, stop and tell the user. Never change, clean up or guess the name.
 
 3. **Run the script** `submit-pbi.ps1`, which is in the same folder as this SKILL.md:
 
@@ -25,10 +27,10 @@ A script does all the work, so the PBI text never passes through you and is neve
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<folder of this SKILL.md>\submit-pbi.ps1" -Id <id>
    ```
 
-   With a repository, add `-Repo <name>`:
+   With a repository, add `-Repo "<name>"`:
 
    ```
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<folder of this SKILL.md>\submit-pbi.ps1" -Id <id> -Repo <name>
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<folder of this SKILL.md>\submit-pbi.ps1" -Id <id> -Repo "<name>"
    ```
 
    The script calls `az boards work-item show --id <id> --output json` (read only, with the developer's `az` login and `az devops` defaults),

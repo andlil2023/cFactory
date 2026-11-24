@@ -30,6 +30,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Checked here, not with ValidatePattern, so the message is the same in Windows PowerShell 5.1 and pwsh.
+# An omitted -Repo is $null and passes. The pattern keeps the name one safe argument (no quote, space or leading dash).
+if ($PSBoundParameters.ContainsKey('Repo') -and $Repo -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') {
+    [Console]::Error.WriteLine('The repository name may only contain letters, digits, ".", "_" and "-", and must start with a letter or digit.')
+    exit 1
+}
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
 function Get-WorkItemJson {

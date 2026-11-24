@@ -103,7 +103,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
 ```json
 {
   "repos": {
-    "cfactory": { "path": "C:\Users\me\source\repos\cFactory", "baseBranch": "main" }
+    "cfactory": { "path": "C:\\Users\\me\\source\\repos\\cFactory", "baseBranch": "main" }
   },
   "maxAttempts": 3,
   "worktreeRoot": null,
@@ -114,7 +114,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
 - `repos`: name, local clone path and base branch. Empty by default.
 - `maxAttempts`: how many times the implement step may run (default 3, at least 1). Today the only reason for another attempt is that the agent changed no file.
 - `worktreeRoot`: where worktrees are created. `null` means `%LOCALAPPDATA%\cFactory\worktrees`. A short path such as `C:\cf` helps against Windows path limits.
-  Do not put it in a OneDrive-style synced folder: the run fails with `workspace tampered`.
+  A plain local folder is recommended. In a OneDrive-style synced folder the run may fail with `workspace tampered`, because such folders can contain placeholder directories that look like directory links.
 - Restart the factory after changing the file. `cfactory start` warns about a repository whose path does not exist.
 
 Submit against a repository with `--repo`:
