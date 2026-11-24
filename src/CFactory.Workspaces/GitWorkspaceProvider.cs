@@ -164,9 +164,9 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             if (await FindNewGitlinkAsync(workspace, ct, env) is { } gitlink)
                 throw NestedRepository(gitlink);
 
-            return await RunInWorktreeAsync(workspace,
-                ["-c", "core.quotepath=false", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "HEAD"],
-                ct, env);
+            // core.quotepath is a git option, not part of the command: a failure then reads "git diff failed: ...".
+            return await git.RunCheckedAsync(workspace.Path, [.. WorktreeOptions(workspace), "-c", "core.quotepath=false"],
+                ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "HEAD"], ct, env);
         }
         finally
         {
