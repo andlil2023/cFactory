@@ -175,8 +175,7 @@ public class ApiTests
     /// <summary>A run that ended needing clarification, with its stored specification, put in the store directly.</summary>
     internal static async Task<Run> SeedNeedsClarificationAsync(TestFactory factory)
     {
-        var run = await factory.Store.AddRunAsync("text", "Add a logout button", PbiSnapshot.Create("body"), "cfactory", @"C:
-epos\cfactory");
+        var run = await factory.Store.AddRunAsync("text", "Add a logout button", PbiSnapshot.Create("body"), "cfactory", @"C:\repos\cfactory");
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         await factory.Store.SetRunStateAsync(run.Id, RunState.NeedsClarification, "Needs clarification: 1 blocking gap.");
         await factory.Store.AddSpecificationAsync(run.Id, new Specification(1, SpecificationOutcome.NeedsClarification, "S",
@@ -206,6 +205,79 @@ epos\cfactory");
         Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
         Assert.Contains($"Run #{done.Id} is Succeeded. Only a run that needs clarification can be proceeded.",
             await conflict.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Run_details_carry_the_specification_and_the_run_it_proceeds_from()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var run = await factory.Store.AddRunAsync("pbi:42", "T", PbiSnapshot.Create("body"), "cfactory", @"C:\repos\cfactory", proceedsFrom: 5);
+        await factory.Store.AddSpecificationAsync(run.Id, new Specification(11, SpecificationOutcome.NeedsClarification, "Summary.",
+            [new Criterion("AC1", "Logout works.", "orig", CriterionCheck.Test, "A unit test.")],
+            [new Gap(GapSeverity.Blocking, "AC1", "Which button?", "The top one.", true)],
+            [new ExpectedArea("src/Login.cs", "Holds it.")]));
+        var plain = await factory.Store.AddRunAsync("text", "P", PbiSnapshot.Create("b"));
+
+        var detail = await DetailAsync(factory, run.Id);
+
+        Assert.Equal(5, detail.Run.ProceedsFrom);
+        var spec = detail.Specification!;
+        Assert.Equal((11L, "needs-clarification", "Summary.", true), (spec.ExecutionId, spec.Outcome, spec.Summary, spec.HasProposal));
+        Assert.NotEqual(default, spec.At);
+        Assert.Equal(new CriterionDto("AC1", "Logout works.", "orig", "test", "A unit test."), Assert.Single(spec.Criteria));
+        Assert.Equal(new GapDto("blocking", "AC1", "Which button?", "The top one.", true), Assert.Single(spec.Gaps));
+        Assert.Equal(new AreaDto("src/Login.cs", "Holds it."), Assert.Single(spec.Areas));
+
+        var none = await DetailAsync(factory, plain.Id);
+        Assert.Null(none.Specification);
+        Assert.Null(none.Run.ProceedsFrom);
+    }
+
+    [Fact]
+    public async Task Has_proposal_is_false_when_the_specification_gives_none()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var run = await SeedNeedsClarificationAsync(factory);
+
+        Assert.False((await DetailAsync(factory, run.Id)).Specification!.HasProposal);
+    }
+
+    [Fact]
+    public async Task A_review_finding_carries_its_criterion()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await factory.Store.AddReviewAsync(run.Id, new Review(1, 7, false, "bad", [],
+            [new ReviewFinding(RuleSeverity.Must, null, "x.cs", 3, "p", "f", "AC2")]));
+
+        var finding = Assert.Single(Assert.Single((await DetailAsync(factory, run.Id)).Reviews!).Findings);
+
+        Assert.Equal("AC2", finding.Criterion);
+    }
+
+    [Fact]
+    public async Task Proposal_answers_200_404_and_409_with_the_reason()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var run = await factory.Store.AddRunAsync("pbi:1234", "T", PbiSnapshot.Create("The PBI text."), "cfactory", @"C:\repos\cfactory");
+        await factory.Store.AddSpecificationAsync(run.Id, new Specification(1, SpecificationOutcome.Clear, "S",
+            [new Criterion("AC1", "Logout works.", null, CriterionCheck.Review, null)],
+            [new Gap(GapSeverity.Note, null, "A note.", null)], []));
+
+        var ok = await factory.Http.GetAsync($"/api/runs/{run.Id}/proposal");
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        var proposal = (await ok.Content.ReadFromJsonAsync<ProposalDto>())!;
+        Assert.Equal((1234, "The PBI text."), (proposal.PbiId, proposal.SnapshotText));
+        Assert.Equal(["Logout works."], proposal.Criteria);
+        Assert.Empty(proposal.BlockingGaps);
+        Assert.True((await DetailAsync(factory, run.Id)).Specification!.HasProposal);
+
+        Assert.Equal(HttpStatusCode.NotFound, (await factory.Http.GetAsync("/api/runs/999/proposal")).StatusCode);
+
+        var text = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        var conflict = await factory.Http.GetAsync($"/api/runs/{text.Id}/proposal");
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        Assert.Contains($"Run #{text.Id} is not a PBI run, so there is no PBI to update.", await conflict.Content.ReadAsStringAsync());
     }
 
     [Fact]

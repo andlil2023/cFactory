@@ -4,7 +4,7 @@ namespace CFactory.Contracts;
 public sealed record RunDto(long Id, string Source, string Title, string State, string? FailureReason,
     string SnapshotSha256, DateTimeOffset CreatedAt, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt,
     string? Model, int InputTokens, int OutputTokens,
-    string? Repo = null, string? Branch = null, string? CommitSha = null);
+    string? Repo = null, string? Branch = null, string? CommitSha = null, long? ProceedsFrom = null);
 
 public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role, string Model, string State,
     DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int InputTokens, int OutputTokens, string? Error, int Attempt = 1);
@@ -14,15 +14,28 @@ public sealed record OutputEventDto(long ExecutionId, int Seq, DateTimeOffset At
 public sealed record AttemptFeedbackDto(string Step, int Attempt, string Source, string Reason, string Summary,
     string Details, IReadOnlyList<string> ChangedFiles);
 
-public sealed record ReviewFindingDto(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix); // "must" | "should"
+public sealed record ReviewFindingDto(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
+    string? Criterion = null); // "must" | "should"
 
 public sealed record ReviewDto(int Attempt, long ExecutionId, string Outcome, string Summary,
     IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset At); // "approved" | "rejected"
 
+public sealed record CriterionDto(string Id, string Text, string? Source, string Check, string? How); // "test" | "review" | "manual"
+
+public sealed record GapDto(string Severity, string? Criterion, string Problem, string? Assumption, bool Accepted); // "blocking" | "note"
+
+public sealed record AreaDto(string Path, string? Why);
+
+/// <summary>HasProposal: the run has a proposal, which GET /api/runs/{id}/proposal returns.</summary>
+public sealed record SpecificationDto(long ExecutionId, string Outcome, string Summary, IReadOnlyList<CriterionDto> Criteria,
+    IReadOnlyList<GapDto> Gaps, IReadOnlyList<AreaDto> Areas, DateTimeOffset At, bool HasProposal); // "clear" | "needs-clarification" | "proceeded"
+
+public sealed record ProposalDto(int PbiId, string SnapshotText, IReadOnlyList<string> Criteria, IReadOnlyList<string> BlockingGaps);
+
 public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList<ExecutionDto> Executions,
     IReadOnlyList<OutputEventDto> Output, string? WorktreePath = null,
     IReadOnlyList<string>? ChangedFiles = null, IReadOnlyList<AttemptFeedbackDto>? Feedback = null,
-    IReadOnlyList<ReviewDto>? Reviews = null);
+    IReadOnlyList<ReviewDto>? Reviews = null, SpecificationDto? Specification = null);
 
 public sealed record SubmitRequest(string Source, string Title, string SnapshotText, string? Repo = null);
 

@@ -91,6 +91,7 @@ public static class Commands
         root.Subcommands.Add(BuildStop(context));
         root.Subcommands.Add(BuildClean(context));
         root.Subcommands.Add(BuildProceed(context));
+        root.Subcommands.Add(BuildProposal(context));
         root.Subcommands.Add(BuildShutdown(context));
         root.Subcommands.Add(BuildRules(context));
         return root;
@@ -154,6 +155,17 @@ public static class Commands
         var command = new Command("proceed", "Implement a run that needs clarification anyway, as a new run without investigation.");
         command.Arguments.Add(runId);
         command.SetAction((parse, ct) => ProceedAsync(context, parse.GetValue(runId), ct));
+        return command;
+    }
+
+    private static Command BuildProposal(CliContext context)
+    {
+        var runId = new Argument<long>("run-id") { Description = "Id of the run whose restated criteria to write." };
+        var output = new Option<string>("--out") { Description = "File to write the proposal to; an existing file is overwritten.", Required = true };
+        var command = new Command("proposal", "Write the restated acceptance criteria of a PBI run to a JSON file.");
+        command.Arguments.Add(runId);
+        command.Options.Add(output);
+        command.SetAction((parse, ct) => ProposalAsync(context, parse.GetValue(runId), parse.GetValue(output)!, ct));
         return command;
     }
 
@@ -374,6 +386,36 @@ public static class Commands
         catch (FactoryApiException ex)
         {
             context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+    }
+
+    private static async Task<int> ProposalAsync(CliContext context, long runId, string file, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = new FactoryClient(config.ApiPort);
+        try
+        {
+            var proposal = await client.GetProposalAsync(runId, ct);
+            if (proposal is null)
+            {
+                context.Err.WriteLine($"Run #{runId} not found.");
+                return ExitCodes.Error;
+            }
+            var json = System.Text.Json.JsonSerializer.Serialize(proposal,
+                new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web) { WriteIndented = true });
+            await File.WriteAllTextAsync(file, json, new UTF8Encoding(false), ct);
+            context.Out.WriteLine($"Wrote the proposal of run #{runId} to {file}.");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            context.Err.WriteLine($"Could not write {file}: {ex.Message}");
             return ExitCodes.Error;
         }
     }

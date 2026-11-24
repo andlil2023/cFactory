@@ -38,6 +38,7 @@ public class CliTests
     [InlineData("stop", "1")]
     [InlineData("clean", "1")]
     [InlineData("proceed", "1")]
+    [InlineData("proposal", "1", "--out", "x.json")]
     [InlineData("shutdown")]
     public async Task Client_commands_without_factory_exit_2_with_message(params string[] args)
     {
@@ -352,6 +353,69 @@ public class CliTests
         Assert.Equal((1, $"Run #{run.Id} is Failed. Only a run that needs clarification can be proceeded."),
             (result.Exit, result.Err.TrimEnd()));
         Assert.Equal("", result.Out);
+    }
+
+    [Fact]
+    public async Task Status_lists_a_needs_clarification_run_under_finished()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var run = await ApiTests.SeedNeedsClarificationAsync(factory);
+
+        var result = await RunAsync(factory.Directory, ["status"]);
+
+        var lines = result.Out.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
+        var finished = Array.IndexOf(lines, "Finished");
+        Assert.Matches($@"^  #{run.Id} \[cfactory\]  Add a logout button  -  NeedsClarification  ", lines[finished + 1]);
+    }
+
+    private static async Task<Run> SeedProposalRunAsync(TestFactory factory)
+    {
+        var run = await factory.Store.AddRunAsync("pbi:1234", "T", PbiSnapshot.Create("Body \"quoted\" Å."), "cfactory", @"C:\repos\cfactory");
+        await factory.Store.AddSpecificationAsync(run.Id, new Specification(1, SpecificationOutcome.NeedsClarification, "S",
+            [new Criterion("AC1", "Shows \"Ångström\" on login.", null, CriterionCheck.Review, null)],
+            [new Gap(GapSeverity.Blocking, "AC1", "Which page?", null)], []));
+        return run;
+    }
+
+    [Fact]
+    public async Task Proposal_writes_the_file()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var run = await SeedProposalRunAsync(factory);
+        var file = Path.Combine(factory.Directory, "proposal.json");
+        await File.WriteAllTextAsync(file, "old content that is much longer than the new content, to prove an overwrite");
+
+        var result = await RunAsync(factory.Directory, ["proposal", run.Id.ToString(), "--out", file]);
+
+        Assert.Equal(0, result.Exit);
+        Assert.Equal($"Wrote the proposal of run #{run.Id} to {file}.", result.Out.TrimEnd());
+        var bytes = await File.ReadAllBytesAsync(file);
+        Assert.False(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF);
+        var json = Encoding.UTF8.GetString(bytes);
+        Assert.Contains("\"pbiId\"", json);
+        Assert.Contains("\"blockingGaps\"", json);
+        var proposal = System.Text.Json.JsonSerializer.Deserialize<ProposalDto>(json, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+        Assert.Equal(1234, proposal.PbiId);
+        Assert.Equal("Body \"quoted\" Å.", proposal.SnapshotText);
+        Assert.Equal(["Shows \"Ångström\" on login."], proposal.Criteria);
+        Assert.Equal(["Which page?"], proposal.BlockingGaps);
+
+        var unknown = await RunAsync(factory.Directory, ["proposal", "99", "--out", file]);
+        Assert.Equal((1, "Run #99 not found."), (unknown.Exit, unknown.Err.TrimEnd()));
+    }
+
+    [Fact]
+    public async Task Proposal_prints_the_reason_when_there_is_none()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var run = await ApiTests.SeedNeedsClarificationAsync(factory);
+        var file = Path.Combine(factory.Directory, "none.json");
+
+        var result = await RunAsync(factory.Directory, ["proposal", run.Id.ToString(), "--out", file]);
+
+        Assert.Equal((1, $"Run #{run.Id} is not a PBI run, so there is no PBI to update."), (result.Exit, result.Err.TrimEnd()));
+        Assert.Equal("", result.Out);
+        Assert.False(File.Exists(file));
     }
 
     [Fact]

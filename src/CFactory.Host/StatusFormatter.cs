@@ -10,7 +10,7 @@ public static class StatusFormatter
     {
         var queued = runs.Where(r => r.State == "Queued").OrderBy(r => r.Id).ToList();
         var active = runs.Where(r => r.State == "Running").OrderBy(r => r.Id).ToList();
-        var finished = runs.Where(r => r.State is "Succeeded" or "Failed" or "Stopped")
+        var finished = runs.Where(r => r.State is "Succeeded" or "Failed" or "Stopped" or "NeedsClarification")
             .OrderByDescending(r => r.FinishedAt ?? r.CreatedAt).ThenByDescending(r => r.Id)
             .Take(FinishedShown).ToList();
 

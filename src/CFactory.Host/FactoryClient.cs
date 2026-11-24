@@ -90,6 +90,16 @@ public sealed class FactoryClient : IDisposable
         return await response.Content.ReadFromJsonAsync<RunDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
     }
 
+    /// <summary>The proposal of a run; null when the run does not exist. Throws FactoryApiException with the reason when it has none.</summary>
+    public async Task<ProposalDto?> GetProposalAsync(long id, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(() => _http.GetAsync($"/api/runs/{id}/proposal", ct), ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));
+        return await response.Content.ReadFromJsonAsync<ProposalDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
+    }
+
     public async Task ShutdownAsync(CancellationToken ct = default)
     {
         using var response = await SendAsync(() => _http.PostAsync("/api/shutdown", null, ct), ct);

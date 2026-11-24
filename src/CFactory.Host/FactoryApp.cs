@@ -161,6 +161,14 @@ public static class FactoryApp
             }
         });
 
+        api.MapGet("/runs/{id:long}/proposal", async (long id, IRunStore store, DtoMapper mapper) =>
+        {
+            var run = await store.GetRunAsync(id);
+            if (run is null) return Results.NotFound();
+            var (proposal, reason) = Proposal.For(run, await store.GetSpecificationAsync(id));
+            return proposal is null ? Results.Conflict(new { error = reason }) : Results.Ok(mapper.ToDto(proposal));
+        });
+
         api.MapPost("/shutdown", (HttpContext context, IHostApplicationLifetime lifetime) =>
         {
             // Stop only once the 202 has been sent.
