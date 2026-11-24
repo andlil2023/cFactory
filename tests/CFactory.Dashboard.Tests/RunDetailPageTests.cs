@@ -194,11 +194,88 @@ public class RunDetailPageTests : BunitContext
         });
     }
 
+    [Fact]
+    public void Detail_renders_only_the_last_2000_lines_and_says_how_many_are_hidden()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "s", [.. Enumerable.Range(0, 2500).Select(i => Out(i, $"line {i}"))]);
+
+        var cut = RenderDetail(7);
+
+        var lines = Lines(cut);
+        Assert.Equal(2000, lines.Length);
+        Assert.Equal("line 500", lines[0]);
+        Assert.Equal("line 2499", lines[^1]);
+        Assert.Contains("500 earlier lines hidden", cut.Find(".output-hidden").TextContent);
+    }
+
+    [Fact]
+    public void Detail_does_not_show_a_hidden_line_that_arrives_again()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "s", [.. Enumerable.Range(0, 2500).Select(i => Out(i, $"line {i}"))]);
+        var cut = RenderDetail(7);
+
+        _store.Append(7, Out(3, "line 3"));
+        _store.Append(7, Out(2500, "line 2500"));
+
+        cut.WaitForAssertion(() =>
+        {
+            var lines = Lines(cut);
+            Assert.Equal("line 2500", lines[^1]);
+            Assert.Equal(2000, lines.Length);
+            Assert.DoesNotContain("line 3", lines);
+            Assert.Contains("501 earlier lines hidden", cut.Find(".output-hidden").TextContent);
+        });
+    }
+
+    [Fact]
+    public void Detail_backfills_output_after_the_factory_reconnects()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "s", Out(0, "first"));
+        var cut = RenderDetail(7);
+
+        _store.SetDisconnected("c1");
+        _source.Detail = Detail(run, "s", Out(0, "first"), Out(1, "during the gap"));
+        _store.SetConnected("c2", new FactoryStateDto("BOX", [run]));
+
+        cut.WaitForAssertion(() => Assert.Equal(["first", "during the gap"], Lines(cut)));
+    }
+
+    [Fact]
+    public void Detail_loads_the_new_run_when_the_id_changes_during_a_load()
+    {
+        var one = Run(1);
+        var two = Run(2);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [one, two]));
+        var gate = new TaskCompletionSource();
+        _source.Gate = gate.Task;
+        _source.Details[1] = Detail(one, "s", Out(0, "from one"));
+        _source.Details[2] = Detail(two, "s", Out(0, "from two", exec: 2));
+
+        var cut = RenderDetail(1);
+        cut.Render(p => p.Add(c => c.Id, 2));
+        gate.SetResult();
+
+        cut.WaitForAssertion(() => Assert.Equal(["from two"], Lines(cut)));
+        Assert.Contains("title 2", cut.Markup);
+    }
+
     private sealed class FakeDetailSource : IRunDetailSource
     {
         public RunDetailDto? Detail { get; set; }
+        public Dictionary<long, RunDetailDto> Details { get; } = [];
+        public Task? Gate { get; set; }
 
-        public Task<RunDetailDto?> GetRunDetailAsync(long runId) =>
-            Task.FromResult(Detail is not null && Detail.Run.Id == runId ? Detail : null);
+        public async Task<RunDetailDto?> GetRunDetailAsync(long runId)
+        {
+            if (Gate is { } gate) await gate;
+            if (Details.TryGetValue(runId, out var d)) return d;
+            return Detail is not null && Detail.Run.Id == runId ? Detail : null;
+        }
     }
 }

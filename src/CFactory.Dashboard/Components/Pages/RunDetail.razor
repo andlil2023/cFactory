@@ -44,10 +44,14 @@ else
 
         <section>
             <h2>Agent output</h2>
+            @if (_hidden > 0)
+            {
+                <p class="output-hidden">@_hidden earlier lines hidden</p>
+            }
             <div class="output-log" @ref="_log" tabindex="0" role="log" aria-label="Agent output">
                 @foreach (var line in _output)
                 {
-                    <div class="line line-@KindClass(line.Kind)">
+                    <div class="line line-@KindClass(line.Kind)" @key="(line.ExecutionId, line.Seq)">
                         <span class="time">@line.At.ToLocalTime().ToString("HH:mm:ss")</span>
                         <span class="kind">@line.Kind</span>
                         <span class="text">@line.Text</span>
@@ -67,11 +71,22 @@ else
 
     private RunDto? _run;
     private RunDetailDto? _detail;
+    private const int MaxLines = 2000;
+    private static readonly TimeSpan RenderInterval = TimeSpan.FromMilliseconds(100);
+
+    // Only the last MaxLines lines are kept and rendered. _seen covers those lines; for older ones
+    // _hiddenUpTo holds the highest hidden Seq per execution, so a hidden line that arrives again stays hidden.
     private readonly List<OutputEventDto> _output = [];
     private readonly HashSet<(long ExecutionId, int Seq)> _seen = [];
+    private readonly Dictionary<long, int> _hiddenUpTo = [];
+    private int _hidden;
+    private int _version;
+    private int _followedVersion = -1;
+    private bool _renderPending;
+    private bool _reload;
+    private bool _wasConnected;
     private ElementReference _log;
     private long _currentId = -1;
-    private int _followedCount = -1;
     private bool _loading;
     private bool _disposed;
     private Timer? _ticker;
@@ -79,6 +94,7 @@ else
 
     protected override void OnInitialized()
     {
+        _wasConnected = Store.FactoryConnected;
         Store.Changed += OnStoreChanged;
         Store.OutputAppended += OnOutputAppended;
     }
@@ -90,7 +106,9 @@ else
         _detail = null;
         _output.Clear();
         _seen.Clear();
-        _followedCount = -1;
+        _hiddenUpTo.Clear();
+        _hidden = 0;
+        _version++;
         _run = FindRun();
         await TryLoadAsync();
     }
@@ -100,9 +118,9 @@ else
         if (firstRender)
             _ticker = new Timer(_ => Refresh(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
 
-        if (_log.Id is not null && _output.Count != _followedCount)
+        if (_log.Id is not null && _version != _followedVersion)
         {
-            _followedCount = _output.Count;
+            _followedVersion = _version;
             try
             {
                 await JS.InvokeVoidAsync("cfactoryLog.follow", _log);
@@ -117,25 +135,39 @@ else
     private RunDto? FindRun() =>
         Store.Active.Concat(Store.Queue).Concat(Store.Finished).FirstOrDefault(r => r.Id == Id);
 
+    // One load at a time. A request made while one is in flight (a new run id, or a reconnect) makes it load again.
     private async Task TryLoadAsync()
     {
-        if (_loading) return;
+        if (_loading)
+        {
+            _reload = true;
+            return;
+        }
         _loading = true;
-        var id = Id;
         try
         {
-            var detail = await Source.GetRunDetailAsync(id);
-            if (id != Id || _disposed) return;
-            if (detail is not null)
+            do
             {
-                _detail = detail;
-                var merged = false;
-                foreach (var line in detail.Output) merged |= AddOutput(line);
-                if (merged) _output.Sort((a, b) => a.ExecutionId != b.ExecutionId
-                    ? a.ExecutionId.CompareTo(b.ExecutionId)
-                    : a.Seq.CompareTo(b.Seq));
-            }
-            _run = FindRun() ?? _detail?.Run ?? _run;
+                _reload = false;
+                var id = Id;
+                var detail = await Source.GetRunDetailAsync(id);
+                if (_disposed) return;
+                if (id != Id)
+                {
+                    _reload = true;
+                    continue;
+                }
+                if (detail is not null)
+                {
+                    _detail = detail;
+                    foreach (var line in detail.Output) AddOutput(line);
+                    _output.Sort((x, y) => x.ExecutionId != y.ExecutionId
+                        ? x.ExecutionId.CompareTo(y.ExecutionId)
+                        : x.Seq.CompareTo(y.Seq));
+                    Trim();
+                }
+                _run = FindRun() ?? _detail?.Run ?? _run;
+            } while (_reload);
         }
         finally
         {
@@ -145,16 +177,47 @@ else
 
     private bool AddOutput(OutputEventDto line)
     {
+        if (_hiddenUpTo.TryGetValue(line.ExecutionId, out var hiddenUpTo) && line.Seq <= hiddenUpTo) return false;
         if (!_seen.Add((line.ExecutionId, line.Seq))) return false;
         _output.Add(line);
+        _version++;
         return true;
+    }
+
+    private void Trim()
+    {
+        var excess = _output.Count - MaxLines;
+        if (excess <= 0) return;
+        for (var i = 0; i < excess; i++)
+        {
+            var old = _output[i];
+            _seen.Remove((old.ExecutionId, old.Seq));
+            _hiddenUpTo[old.ExecutionId] = _hiddenUpTo.TryGetValue(old.ExecutionId, out var m) ? Math.Max(m, old.Seq) : old.Seq;
+        }
+        _output.RemoveRange(0, excess);
+        _hidden += excess;
+    }
+
+    // A burst of lines produces at most one render per RenderInterval.
+    private void ScheduleRender()
+    {
+        if (_renderPending) return;
+        _renderPending = true;
+        _ = Task.Delay(RenderInterval).ContinueWith(_ => InvokeAsync(() =>
+        {
+            _renderPending = false;
+            if (!_disposed) StateHasChanged();
+        }), TaskScheduler.Default);
     }
 
     private void OnStoreChanged() => _ = InvokeAsync(async () =>
     {
         if (_disposed) return;
         _run = FindRun() ?? _detail?.Run;
-        if (_detail is null && Store.FactoryConnected) await TryLoadAsync();
+        var connected = Store.FactoryConnected;
+        // Load when detail is missing, and again on every reconnect to back-fill what was produced during the gap.
+        if (connected && (_detail is null || !_wasConnected)) await TryLoadAsync();
+        _wasConnected = connected;
         StateHasChanged();
     });
 
@@ -163,7 +226,9 @@ else
         if (runId != Id) return;
         _ = InvokeAsync(() =>
         {
-            if (!_disposed && AddOutput(line)) StateHasChanged();
+            if (_disposed || !AddOutput(line)) return;
+            Trim();
+            ScheduleRender();
         });
     }
 

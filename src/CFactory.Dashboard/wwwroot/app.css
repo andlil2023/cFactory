@@ -207,3 +207,5 @@ details.snapshot pre {
 
 .blazor-error-boundary { padding: 1rem; background: var(--bad-bg); color: var(--bad); }
 .blazor-error-boundary::after { content: "An error has occurred."; }
+
+.output-hidden { margin: 0 0 0.3rem; color: var(--muted); font-size: 0.8rem; }
