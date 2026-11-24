@@ -51,14 +51,68 @@ public static class RuleParser
         return new Rule(id, kind, severity, repos, paths, text);
     }
 
+    /// <summary>
+    /// A list <c>[a, "b", 'c']</c> or a single item. A typo is refused rather than read as a literal item, so a rule
+    /// never silently stops applying.
+    /// </summary>
     private static List<string> ParseList(string key, string value)
     {
-        var items = value.StartsWith('[') && value.EndsWith(']')
-            ? value[1..^1].Split(',').Select(Unquote).Where(i => i.Length > 0).ToList()
-            : [Unquote(value)];
-        if (items.Count == 0 || items.Any(i => i.Length == 0))
-            throw new RuleFormatException($"{key} must not be an empty list");
+        var opens = value.StartsWith('[');
+        if (opens != value.EndsWith(']')) throw new RuleFormatException($"{key} has an unclosed list");
+
+        List<string> items;
+        if (opens)
+        {
+            var inner = value[1..^1];
+            items = inner.Trim().Length == 0 ? [] : [.. SplitOutsideQuotes(inner).Select(i => ParseItem(key, i))];
+        }
+        else
+        {
+            if (value.Length > 0 && value[0] is not ('"' or '\'') && value.Contains(','))
+                throw new RuleFormatException($"{key} lists several items without [ ]");
+            items = value.Length == 0 ? [] : [ParseItem(key, value)];
+        }
+        if (items.Count == 0) throw new RuleFormatException($"{key} must not be an empty list");
         return items;
+    }
+
+    /// <summary>The items between the commas that are not inside quotes.</summary>
+    private static List<string> SplitOutsideQuotes(string value)
+    {
+        var parts = new List<string>();
+        var start = 0;
+        var quote = '\0';
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (quote != '\0')
+            {
+                if (c == quote) quote = '\0';
+            }
+            else if (c is '"' or '\'') quote = c;
+            else if (c == ',')
+            {
+                parts.Add(value[start..i]);
+                start = i + 1;
+            }
+        }
+        parts.Add(value[start..]);
+        return parts;
+    }
+
+    private static string ParseItem(string key, string raw)
+    {
+        var item = raw.Trim();
+        if (item.Length > 0 && item[0] is '"' or '\'')
+        {
+            if (item.IndexOf(item[0], 1) != item.Length - 1)
+                throw new RuleFormatException($"{key} has a badly quoted item");
+            item = item[1..^1];
+        }
+        if (item.Length == 0) throw new RuleFormatException($"{key} has an empty item");
+        if (item.IndexOfAny(['[', ']', '"', '\'']) >= 0)
+            throw new RuleFormatException($"{key} item '{item}' contains a character that is not allowed");
+        return item;
     }
 
     private static string Unquote(string value)
