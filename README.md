@@ -362,6 +362,7 @@ Type it in a Claude Code session. It needs the Azure CLI set up as for `/factory
 - It refuses, and writes nothing, when the PBI's title, type, description or acceptance criteria are no longer what the run was given. The message is `PBI <id> changed after run #<n> was submitted. Nothing was written. Submit the PBI again.` and the exit code is 3. There is no override.
   A comment, a state change or a move on the board does not change those four fields, so it does not cause a refusal.
 - It refuses a proposal with no criteria (`Run #<n> has no restated criteria. Nothing was written.`), so the field is never replaced by an empty list.
+- It refuses criteria too long to pass to `az` in one command line of at most 8000 characters (`The acceptance criteria are too long to write in one az call (<n> characters, limit 8000). Nothing was written.`).
 - The factory itself never writes to Azure DevOps. Only this script does, with your own `az` login.
 - Azure DevOps keeps the earlier field value in the work item's history, so a write can be undone by hand there.
 - `/factory-update-pbi` has been tested only against stand-ins for `az`. Its first real write to Azure DevOps is yours, in the manual check "Manual end-to-end check for investigation". Try it first on a PBI where a wrong Acceptance Criteria field does no harm.

@@ -112,8 +112,9 @@ public class UpdatePbiScriptTests : IDisposable
             new UTF8Encoding(false));
 
     private async Task<(int ExitCode, string Output)> RunAsync(string shell, string workItemJson, bool apply = false,
-        string? cfactoryExit = null, string? azExit = null, string? script = null)
+        string? cfactoryExit = null, string? azExit = null, string? script = null, string? temp = null)
     {
+        temp ??= _temp;
         var startInfo = new ProcessStartInfo(shell)
         {
             RedirectStandardOutput = true,
@@ -129,8 +130,8 @@ public class UpdatePbiScriptTests : IDisposable
                  })
             startInfo.ArgumentList.Add(argument);
         if (apply) startInfo.ArgumentList.Add("-Apply");
-        startInfo.Environment["TEMP"] = _temp;
-        startInfo.Environment["TMP"] = _temp;
+        startInfo.Environment["TEMP"] = temp;
+        startInfo.Environment["TMP"] = temp;
         startInfo.Environment["T_PROPOSAL"] = _proposalFile;
         startInfo.Environment["T_CF_RECORD"] = _cfactoryRecord;
         startInfo.Environment["T_AZ_RECORD"] = _azRecord;
@@ -279,6 +280,86 @@ public class UpdatePbiScriptTests : IDisposable
             Assert.False(AzUpdateWasCalled(), $"apply={apply}: {output}");
             AssertNoProposalLeftBehind(shell);
         }
+    }
+
+    [PowerShellTheory]
+    [MemberData(nameof(Shells))]
+    public async Task A_changed_acceptance_criteria_field_alone_is_refused(string shell)
+    {
+        // The field the script writes is part of the stale check: an edit to it alone is a change.
+        var json = WriteWorkItem(Fields(criteria: "<ul><li>Returns to the start page</li></ul>"));
+        WriteProposal(Snapshot(), TwoCriteria);
+
+        foreach (var apply in new[] { false, true })
+        {
+            var (exitCode, output) = await RunAsync(shell, json, apply);
+
+            Assert.True(exitCode == 3, $"apply={apply}: {output}");
+            Assert.Contains("PBI 1234 changed after run #7 was submitted. Nothing was written. Submit the PBI again.", output);
+            Assert.False(AzUpdateWasCalled(), $"apply={apply}: {output}");
+        }
+    }
+
+    [PowerShellTheory]
+    [MemberData(nameof(Shells))]
+    public async Task A_blank_criterion_is_refused_even_with_apply(string shell)
+    {
+        var json = WriteWorkItem(Fields());
+
+        foreach (var criteria in new[] { new[] { "" }, new[] { "Fast", "  " } })
+        {
+            WriteProposal(Snapshot(), criteria);
+            foreach (var apply in new[] { false, true })
+            {
+                var (exitCode, output) = await RunAsync(shell, json, apply);
+
+                var context = $"criteria={criteria.Length}, apply={apply}: {output}";
+                Assert.True(exitCode == 1, context);
+                Assert.Contains("Run #7 has a blank criterion. Nothing was written.", output);
+                Assert.DoesNotContain("Proposed acceptance criteria:", output);
+                Assert.False(AzUpdateWasCalled(), context);
+                AssertNoProposalLeftBehind(shell);
+            }
+        }
+    }
+
+    [PowerShellTheory]
+    [MemberData(nameof(Shells))]
+    public async Task Criteria_too_long_for_one_az_call_are_refused(string shell)
+    {
+        var json = WriteWorkItem(Fields());
+        WriteProposal(Snapshot(), ["Short one", new string('a', 4000), new string('b', 4000)]);
+
+        var (exitCode, output) = await RunAsync(shell, json, apply: true);
+
+        Assert.True(exitCode == 1, output);
+        var match = System.Text.RegularExpressions.Regex.Match(output,
+            @"The acceptance criteria are too long to write in one az call \((\d+) characters, limit 8000\)\. Nothing was written\.");
+        Assert.True(match.Success, output);
+        Assert.True(int.Parse(match.Groups[1].Value) > 8000, output);
+        Assert.False(AzUpdateWasCalled(), output);
+        Assert.DoesNotContain("acceptance criteria to PBI", output);
+        AssertNoProposalLeftBehind(shell);
+    }
+
+    [PowerShellTheory]
+    [MemberData(nameof(Shells))]
+    public async Task A_temp_path_that_cannot_be_passed_safely_stops_with_a_message(string shell)
+    {
+        var temp = Path.Combine(_directory, "tmp 100%");
+        Directory.CreateDirectory(temp);
+        var json = WriteWorkItem(Fields());
+        WriteProposal(Snapshot(), TwoCriteria);
+
+        var (exitCode, output) = await RunAsync(shell, json, apply: true, temp: temp);
+
+        Assert.True(exitCode == 1, output);
+        Assert.Contains($"Cannot start {_fakeCFactory}: ", output);
+        Assert.Contains(". Nothing was written.", output);
+        Assert.DoesNotContain("Exception", output);
+        Assert.DoesNotContain("At ", output); // no PowerShell error record
+        Assert.False(File.Exists(_cfactoryRecord), output);
+        Assert.False(AzUpdateWasCalled(), output);
     }
 
     [PowerShellTheory]

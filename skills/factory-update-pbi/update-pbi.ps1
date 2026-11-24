@@ -7,11 +7,14 @@
   1. Runs: cfactory proposal <Run> --out <temp file>. A failure is passed through with its exit code.
   2. Reads the work item (az boards work-item show) and builds its snapshot text the way submit-pbi.ps1 does.
      If it differs from the run's snapshot text the PBI changed after the run was submitted: nothing is written, exit 3.
-  3. Refuses an empty criteria list (exit 1): the field is never replaced by an empty list.
+  3. Refuses an empty criteria list, or one with a blank criterion (exit 1): the field is never replaced by an empty list.
   4. Prints the current and the proposed acceptance criteria, and the blocking gaps that are still open.
   5. Only with -Apply: az boards work-item update --id <id> --fields "Microsoft.VSTS.Common.AcceptanceCriteria=<html>"
      --discussion "Acceptance criteria updated from cFactory run <Run>." --output none
-     Nothing else is written: no other field, no state, only that one comment.
+     Nothing else is written: no other field, no state, only that one comment. A command line longer than 8000
+     characters is refused (exit 1) before az is started.
+  An argument that cannot be passed on safely (for example a temp path with % ! or ^) stops the script (exit 1)
+  before the program it is meant for is started.
 
 .PARAMETER Run
   The cFactory run whose restated criteria are proposed.
@@ -83,19 +86,30 @@ function Join-CommandLine {
     param([string[]]$Arguments)
     foreach ($argument in $Arguments) {
         if ($argument -match '["%!^\r\n]' -or $argument.EndsWith('\')) {
-            throw "This argument cannot be passed on safely, so nothing was run: $argument"
+            throw "the argument $argument cannot be passed on safely"
         }
     }
     return (($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' ')
 }
 
+function New-CommandLine {
+    # The arguments of a program as one quoted line (Join-CommandLine). One that cannot be passed on safely stops the
+    # script with a message, before anything is started.
+    param([string]$Path, [string[]]$Arguments)
+    try {
+        return Join-CommandLine $Arguments
+    } catch {
+        Stop-WithError "Cannot start ${Path}: $($_.Exception.Message). Nothing was written."
+    }
+}
+
 function Invoke-Program {
-    # Runs a program with the given arguments and returns its exit code. Its stderr always goes straight through;
-    # with -CaptureOutput its stdout is kept in $script:CapturedOutput instead of being printed.
-    param([string]$Path, [string[]]$Arguments, [switch]$CaptureOutput)
+    # Runs a program with an argument line from New-CommandLine and returns its exit code. Its stderr always goes
+    # straight through; with -CaptureOutput its stdout is kept in $script:CapturedOutput instead of being printed.
+    param([string]$Path, [string]$CommandLine, [switch]$CaptureOutput)
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = $Path
-    $startInfo.Arguments = Join-CommandLine $Arguments
+    $startInfo.Arguments = $CommandLine
     $startInfo.UseShellExecute = $false
     $startInfo.RedirectStandardOutput = [bool]$CaptureOutput
     $process = [System.Diagnostics.Process]::Start($startInfo)
@@ -152,7 +166,8 @@ if ($null -eq $cfactory) {
 $proposalPath = Join-Path ([System.IO.Path]::GetTempPath()) ("cfactory-proposal-$Run-" + [guid]::NewGuid().ToString('N') + '.json')
 try {
     # 1. The proposal. cfactory's own success line is not shown; on a failure its output and exit code are passed through.
-    $cfactoryExit = Invoke-Program -Path $cfactory -Arguments @('proposal', [string]$Run, '--out', $proposalPath) -CaptureOutput
+    $proposalLine = New-CommandLine -Path $cfactory -Arguments @('proposal', [string]$Run, '--out', $proposalPath)
+    $cfactoryExit = Invoke-Program -Path $cfactory -CommandLine $proposalLine -CaptureOutput
     if ($cfactoryExit -ne 0) {
         if ($script:CapturedOutput) { $script:Out.Write($script:CapturedOutput) }
         exit $cfactoryExit
@@ -187,6 +202,11 @@ try {
     if ($criteria.Count -eq 0) {
         Stop-WithError "Run #$Run has no restated criteria. Nothing was written."
     }
+    foreach ($criterion in $criteria) {
+        if ([string]::IsNullOrWhiteSpace($criterion)) {
+            Stop-WithError "Run #$Run has a blank criterion. Nothing was written."
+        }
+    }
 
     # 4. The preview.
     $currentCriteria = Get-Field $workItem.fields 'Microsoft.VSTS.Common.AcceptanceCriteria'
@@ -217,11 +237,18 @@ try {
         Stop-WithError 'az was not found. Install the Azure CLI, then run: az extension add --name azure-devops. Nothing was written.'
     }
     $html = '<ol>' + (($criteria | ForEach-Object { '<li>' + (ConvertTo-HtmlText $_) + '</li>' }) -join '') + '</ol>'
-    $azExit = Invoke-Program -Path $az -Arguments @(
+    $updateLine = New-CommandLine -Path $az -Arguments @(
         'boards', 'work-item', 'update', '--id', [string]$pbiId,
         '--fields', "Microsoft.VSTS.Common.AcceptanceCriteria=$html",
         '--discussion', "Acceptance criteria updated from cFactory run $Run.",
         '--output', 'none')
+    # az is az.cmd: its line passes through cmd.exe, which cuts a line longer than 8191 characters. The complete line
+    # is the quoted program path, a space and the arguments; past 8000 nothing is started.
+    $lineLength = ('"' + $az + '" ' + $updateLine).Length
+    if ($lineLength -gt 8000) {
+        Stop-WithError "The acceptance criteria are too long to write in one az call ($lineLength characters, limit 8000). Nothing was written."
+    }
+    $azExit = Invoke-Program -Path $az -CommandLine $updateLine
     if ($azExit -ne 0) {
         Stop-WithError "az boards work-item update failed with exit code $azExit." $azExit
     }
