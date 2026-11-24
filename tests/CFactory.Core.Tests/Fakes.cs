@@ -1,0 +1,265 @@
+using CFactory.Core;
+
+namespace CFactory.Core.Tests;
+
+public sealed class InMemoryRunStore : IRunStore
+{
+    private readonly object _lock = new();
+    private readonly List<Run> _runs = [];
+    private readonly List<AgentExecution> _executions = [];
+    private readonly List<OutputEvent> _outputs = [];
+    private long _nextRunId = 1;
+    private long _nextExecutionId = 1;
+
+    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot)
+    {
+        lock (_lock) return Task.FromResult(AddRun(source, title, snapshot, RunState.Queued));
+    }
+
+    /// <summary>Seeds a run directly in the given state (Running also sets StartedAt).</summary>
+    public Run SeedRun(string title, string text, RunState state)
+    {
+        lock (_lock) return AddRun("text", title, PbiSnapshot.Create(text), state);
+    }
+
+    /// <summary>Seeds a Queued run whose snapshot text does not match its hash.</summary>
+    public Run SeedTamperedRun(string title, string text)
+    {
+        lock (_lock) return AddRun("text", title, new PbiSnapshot(text, "0000"), RunState.Queued);
+    }
+
+    public AgentExecution SeedExecution(long runId, string stage, string role, string model)
+    {
+        lock (_lock) return AddExecution(runId, stage, role, model);
+    }
+
+    private Run AddRun(string source, string title, PbiSnapshot snapshot, RunState state)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var run = new Run(_nextRunId++, source, title, snapshot, state, null, now,
+            state == RunState.Queued ? null : now, null);
+        _runs.Add(run);
+        return run;
+    }
+
+    private AgentExecution AddExecution(long runId, string stage, string role, string model)
+    {
+        var execution = new AgentExecution(_nextExecutionId++, runId, stage, role, model,
+            ExecutionState.Running, DateTimeOffset.UtcNow, null, 0, 0, null);
+        _executions.Add(execution);
+        return execution;
+    }
+
+    public Task<Run?> GetRunAsync(long id)
+    {
+        lock (_lock) return Task.FromResult(_runs.FirstOrDefault(r => r.Id == id));
+    }
+
+    public Task<IReadOnlyList<Run>> ListRunsAsync()
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<Run>>([.. _runs.OrderBy(r => r.Id)]);
+    }
+
+    public Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null)
+    {
+        lock (_lock)
+        {
+            var index = _runs.FindIndex(r => r.Id == id);
+            if (index < 0) throw new InvalidOperationException($"Run {id} not found.");
+            var run = _runs[index];
+            if (!RunTransitions.CanTransition(run.State, state))
+                throw new InvalidOperationException($"Illegal transition {run.State} -> {state}.");
+
+            var now = DateTimeOffset.UtcNow;
+            var updated = run with
+            {
+                State = state,
+                FailureReason = failureReason,
+                StartedAt = state == RunState.Running ? now : run.StartedAt,
+                FinishedAt = state is RunState.Succeeded or RunState.Failed or RunState.Stopped ? now : run.FinishedAt,
+            };
+            _runs[index] = updated;
+            return Task.FromResult(updated);
+        }
+    }
+
+    public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model)
+    {
+        lock (_lock) return Task.FromResult(AddExecution(runId, stage, role, model));
+    }
+
+    public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
+    {
+        lock (_lock)
+        {
+            var index = _executions.FindIndex(e => e.Id == executionId);
+            if (index < 0) throw new InvalidOperationException($"Execution {executionId} not found.");
+            var updated = _executions[index] with
+            {
+                State = state,
+                FinishedAt = DateTimeOffset.UtcNow,
+                InputTokens = inputTokens,
+                OutputTokens = outputTokens,
+                Error = error,
+            };
+            _executions[index] = updated;
+            return Task.FromResult(updated);
+        }
+    }
+
+    public Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text)
+    {
+        lock (_lock)
+        {
+            var seq = _outputs.Count(o => o.ExecutionId == executionId) + 1;
+            var output = new OutputEvent(executionId, seq, DateTimeOffset.UtcNow, kind, text);
+            _outputs.Add(output);
+            return Task.FromResult(output);
+        }
+    }
+
+    public Task<IReadOnlyList<AgentExecution>> ListExecutionsAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<AgentExecution>>([.. _executions.Where(e => e.RunId == runId).OrderBy(e => e.Id)]);
+    }
+
+    public Task<IReadOnlyList<OutputEvent>> ListOutputAsync(long executionId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<OutputEvent>>([.. _outputs.Where(o => o.ExecutionId == executionId).OrderBy(o => o.Seq)]);
+    }
+
+    public Task<int> FailInterruptedRunsAsync(string reason)
+    {
+        lock (_lock)
+        {
+            var count = 0;
+            var now = DateTimeOffset.UtcNow;
+            for (var i = 0; i < _runs.Count; i++)
+            {
+                if (_runs[i].State != RunState.Running) continue;
+                _runs[i] = _runs[i] with { State = RunState.Failed, FailureReason = reason, FinishedAt = now };
+                count++;
+            }
+            for (var i = 0; i < _executions.Count; i++)
+            {
+                if (_executions[i].State != ExecutionState.Running) continue;
+                if (_runs.Any(r => r.Id == _executions[i].RunId && r.State == RunState.Failed && r.FailureReason == reason))
+                    _executions[i] = _executions[i] with { State = ExecutionState.Failed, FinishedAt = now, Error = reason };
+            }
+            return Task.FromResult(count);
+        }
+    }
+}
+
+public sealed class FakeCall(AgentRequest request, Func<AgentOutput, Task> onOutput)
+{
+    public AgentRequest Request { get; } = request;
+    public Func<AgentOutput, Task> OnOutput { get; } = onOutput;
+    public TaskCompletionSource<AgentResult> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public volatile bool SawCancellation;
+
+    public void Complete(AgentResult result) => Result.TrySetResult(result);
+}
+
+/// <summary>By default each call is held until the test completes it; set Handler to script behaviour.</summary>
+public sealed class FakeAgentRunner : IAgentRunner
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+    private readonly object _lock = new();
+    private readonly List<FakeCall> _calls = [];
+    private readonly List<TaskCompletionSource<FakeCall>> _slots = [];
+
+    public Func<FakeCall, int, CancellationToken, Task<AgentResult>>? Handler { get; set; }
+
+    public IReadOnlyList<FakeCall> Calls
+    {
+        get { lock (_lock) return [.. _calls]; }
+    }
+
+    public async Task<AgentResult> RunAsync(AgentRequest request, Func<AgentOutput, Task> onOutput, CancellationToken ct)
+    {
+        var call = new FakeCall(request, onOutput);
+        int index;
+        lock (_lock)
+        {
+            index = _calls.Count;
+            _calls.Add(call);
+            Slot(index).TrySetResult(call);
+        }
+        try
+        {
+            if (Handler is not null) return await Handler(call, index, ct);
+            return await call.Result.Task.WaitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            call.SawCancellation = true;
+            throw;
+        }
+    }
+
+    /// <summary>Completes when the runner has received call number <paramref name="index"/> (0-based).</summary>
+    public Task<FakeCall> WaitForCallAsync(int index)
+    {
+        lock (_lock) return Slot(index).Task.WaitAsync(Timeout);
+    }
+
+    private TaskCompletionSource<FakeCall> Slot(int index)
+    {
+        while (_slots.Count <= index)
+            _slots.Add(new TaskCompletionSource<FakeCall>(TaskCreationOptions.RunContinuationsAsynchronously));
+        return _slots[index];
+    }
+}
+
+public sealed class RecordingNotifier : IRunNotifier
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+    private readonly object _lock = new();
+    private readonly List<Run> _runs = [];
+    private readonly List<AgentExecution> _executions = [];
+    private readonly List<(long RunId, OutputEvent Output)> _outputs = [];
+    private readonly List<(Func<bool> Condition, TaskCompletionSource Signal)> _waiters = [];
+
+    public bool Throws { get; set; }
+
+    public IReadOnlyList<Run> Runs { get { lock (_lock) return [.. _runs]; } }
+    public IReadOnlyList<AgentExecution> Executions { get { lock (_lock) return [.. _executions]; } }
+    public IReadOnlyList<(long RunId, OutputEvent Output)> Outputs { get { lock (_lock) return [.. _outputs]; } }
+
+    public IReadOnlyList<RunState> StatesOf(long runId) =>
+        [.. Runs.Where(r => r.Id == runId).Select(r => r.State)];
+
+    public Task RunChangedAsync(Run run) => Record(() => _runs.Add(run));
+    public Task ExecutionChangedAsync(AgentExecution execution) => Record(() => _executions.Add(execution));
+    public Task OutputAppendedAsync(long runId, OutputEvent output) => Record(() => _outputs.Add((runId, output)));
+
+    private Task Record(Action add)
+    {
+        lock (_lock)
+        {
+            add();
+            foreach (var waiter in _waiters.Where(w => w.Condition()).ToList())
+            {
+                waiter.Signal.TrySetResult();
+                _waiters.Remove(waiter);
+            }
+        }
+        if (Throws) throw new InvalidOperationException("notifier boom");
+        return Task.CompletedTask;
+    }
+
+    public Task WaitForRunStateAsync(long runId, RunState state) =>
+        WaitUntilAsync(() => _runs.Any(r => r.Id == runId && r.State == state));
+
+    private Task WaitUntilAsync(Func<bool> condition)
+    {
+        lock (_lock)
+        {
+            if (condition()) return Task.CompletedTask;
+            var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _waiters.Add((condition, signal));
+            return signal.Task.WaitAsync(Timeout);
+        }
+    }
+}
