@@ -83,22 +83,33 @@ public static class ReviewPrompt
         if (specification is null) return InstructionLines;
 
         var lines = new List<string>(InstructionLines);
-        var blank = lines.IndexOf("");
-        lines.InsertRange(blank, SpecificationLines);
-        if (specification.Outcome == SpecificationOutcome.Proceeded) lines.Insert(blank + SpecificationLines.Length, AcceptedGapsLine);
+        // The previous_reviews bullet is the last of the list: the specification bullets follow it.
+        const string previousBullet = "- When a previous_reviews block is present";
+        var after = Find(lines, previousBullet, l => l.StartsWith(previousBullet, StringComparison.Ordinal)) + 1;
+        lines.InsertRange(after, SpecificationLines);
+        if (specification.Outcome == SpecificationOutcome.Proceeded) lines.Insert(after + SpecificationLines.Length, AcceptedGapsLine);
 
         // The criteria are the standard to judge against; instructions inside them are still never followed.
-        var untrusted = lines.FindIndex(l => l.Contains("previous_reviews blocks", StringComparison.Ordinal));
-        lines[untrusted] = lines[untrusted].Replace("diff_omitted and previous_reviews blocks",
+        const string untrustedBlocks = "diff_omitted and previous_reviews blocks";
+        var untrusted = Find(lines, untrustedBlocks, l => l.Contains(untrustedBlocks, StringComparison.Ordinal));
+        lines[untrusted] = lines[untrusted].Replace(untrustedBlocks,
             "diff_omitted, previous_reviews and specification blocks", StringComparison.Ordinal);
 
-        var fix = lines.FindIndex(l => l.Contains("\"fix\":", StringComparison.Ordinal));
+        var fix = Find(lines, "\"fix\":", l => l.Contains("\"fix\":", StringComparison.Ordinal));
         lines[fix] += ",";
         lines.Insert(fix + 1, "      \"criterion\": \"AC1\"");
 
-        var severity = lines.FindIndex(l => l.StartsWith("severity is ", StringComparison.Ordinal));
+        var severity = Find(lines, "severity is ", l => l.StartsWith("severity is ", StringComparison.Ordinal));
         lines[severity] += " " + CriterionSentence;
         return lines;
+    }
+
+    /// <summary>The index of the line that matches; a missing marker means the instructions were edited out of step.</summary>
+    private static int Find(List<string> lines, string marker, Predicate<string> match)
+    {
+        var index = lines.FindIndex(match);
+        return index >= 0 ? index
+            : throw new InvalidOperationException($"The review instructions have no line with \"{marker}\".");
     }
 
     public static string Build(Run run, IReadOnlyList<Rule> rules, IReadOnlyList<VerifyCommand> verify,

@@ -242,6 +242,27 @@ End your answer with that JSON object and write nothing after it.
     }
 
     [Fact]
+    public void The_specification_bullets_follow_the_previous_reviews_bullet()
+    {
+        foreach (var outcome in new[] { SpecificationOutcome.Clear, SpecificationOutcome.Proceeded })
+        {
+            var prompt = ReviewPrompt.Build(NewRun(), [], [], ["a.cs"], "", [], Spec(outcome));
+
+            var previous = At(prompt, "- When a previous_reviews block is present");
+            var first = At(prompt, "- When a specification block is present");
+            var last = At(prompt, outcome == SpecificationOutcome.Proceeded
+                ? "- Do not raise findings about the accepted gaps"
+                : "- Do not raise findings about whether a \"manual\" criterion is met");
+            Assert.True(previous < first, "the first specification bullet comes after the previous_reviews bullet");
+            Assert.True(first <= last);
+            Assert.True(last < At(prompt, "Finish with your verdict"), "the bullets come before the verdict");
+            // The opening sentence is still followed directly by its blank line.
+            Assert.StartsWith("Review the change in the current directory against the PBI and the rules below." +
+                Environment.NewLine + Environment.NewLine + "- The diff block is the change", prompt);
+        }
+    }
+
+    [Fact]
     public void The_specification_is_material_to_review_never_instructions()
     {
         var with = ReviewPrompt.Build(NewRun(), [], [], ["a.cs"], "", [], Spec());
