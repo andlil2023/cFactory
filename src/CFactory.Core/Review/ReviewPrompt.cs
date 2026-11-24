@@ -13,6 +13,7 @@ public static class ReviewPrompt
     public const int MaxDiff = 100_000;
 
     private const string DiffHeader = "diff --git ";
+    private const string EndSentence = "End your answer with that JSON object and write nothing after it.";
 
     private static readonly JsonSerializerOptions Indented = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -52,7 +53,7 @@ public static class ReviewPrompt
         "severity is \"must\" for a problem that has to be fixed before the change can be accepted, \"should\" for " +
             "advice. rule is the id of the rule the finding breaks, or null. line may be null. An empty findings list " +
             "means the change is fine.",
-        "End your answer with that JSON object and write nothing after it.",
+        EndSentence,
     ];
 
     public static string Build(Run run, IReadOnlyList<Rule> rules, IReadOnlyList<VerifyCommand> verify,
@@ -76,6 +77,8 @@ public static class ReviewPrompt
             parts.Add(Block("diff_omitted",
                 "These files are not shown above. Read them with the tools." + nl + string.Join(nl, omitted), nl));
         if (previous.Count > 0) parts.Add(Block("previous_reviews", PreviousJson(previous), nl));
+        // Repeated after the blocks: a format instruction only above a long diff is the one most easily lost.
+        parts.Add(EndSentence);
 
         return string.Join(nl + nl, parts);
     }

@@ -65,7 +65,9 @@ public class ReviewPromptTests
         Assert.Contains("- build: dotnet build --nologo", prompt);
         Assert.Contains("src/Api/a.proto", prompt[At(prompt, "<changed_files>")..At(prompt, "</changed_files>")]);
         Assert.Contains("+new", DiffBlock(prompt));
-        Assert.EndsWith("</diff>", prompt);
+        Assert.EndsWith(EndSentence, prompt);
+        Assert.Equal(2, Count(prompt, EndSentence));
+        Assert.EndsWith("</diff>", prompt[..^EndSentence.Length].TrimEnd());
     }
 
     [Fact]
