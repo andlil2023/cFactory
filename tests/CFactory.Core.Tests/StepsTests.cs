@@ -87,8 +87,20 @@ public class StepsTests
         var implement = Assert.IsAssignableFrom<IAgentStep>(repo[2]);
         Assert.Equal("implement", implement.Role);
         Assert.Equal(ToolProfile.WorktreeEdit, implement.Tools);
-        Assert.IsType<NoChangesCheck>(Assert.Single(implement.Checks));
+        // Review is on by default: the review check comes last.
+        Assert.Equal([typeof(NoChangesCheck), typeof(ReviewCheck)], implement.Checks.Select(c => c.GetType()));
         Assert.IsAssignableFrom<IFactoryStep>(repo[3]);
+    }
+
+    [Fact]
+    public void A_repository_with_review_off_gets_no_review_check()
+    {
+        var config = new FactoryConfig { Repos = new() { ["r"] = new RepoConfig { Path = @"C:\repos\r", Review = false } } };
+        var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), config, @"C:\wt",
+            new FakeCommandRunner(), NoRules);
+
+        var implement = Assert.IsType<ImplementStep>(selector.For(NewRun(repo: "r"))[2]);
+        Assert.IsType<NoChangesCheck>(Assert.Single(implement.Checks));
     }
 
     [Fact]
@@ -109,7 +121,7 @@ public class StepsTests
             new FakeCommandRunner(), NoRules);
 
         var implement = Assert.IsType<ImplementStep>(selector.For(NewRun(repo: "R"))[2]);
-        Assert.Equal([typeof(NoChangesCheck), typeof(VerifyCommandCheck), typeof(VerifyCommandCheck)],
+        Assert.Equal([typeof(NoChangesCheck), typeof(VerifyCommandCheck), typeof(VerifyCommandCheck), typeof(ReviewCheck)],
             implement.Checks.Select(c => c.GetType()));
         Assert.Equal(["build", "test"], implement.Verify.Select(v => v.Name));
 

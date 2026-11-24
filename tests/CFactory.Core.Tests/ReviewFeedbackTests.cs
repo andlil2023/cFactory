@@ -1,0 +1,56 @@
+using CFactory.Core;
+
+namespace CFactory.Core.Tests;
+
+public class ReviewFeedbackTests
+{
+    private static ReviewFinding Must(string problem, string? rule = null, string? file = null, int? line = null, string? fix = null) =>
+        new(RuleSeverity.Must, rule, file, line, problem, fix);
+
+    [Fact]
+    public void Feedback_lists_only_the_blocking_findings()
+    {
+        var verdict = new ReviewVerdict("s",
+        [
+            Must("P1", "server/grpc", "a.proto", 42, "F1"),
+            new ReviewFinding(RuleSeverity.Should, null, "b.cs", null, "P2", "F2"),
+            Must("P3"),
+        ]);
+
+        var feedback = ReviewFeedback.Create(2, verdict, ["a.proto", "b.cs"]);
+
+        Assert.Equal(2, feedback.Attempt);
+        Assert.Equal("review", feedback.Source);
+        Assert.Equal("review-rejected", feedback.Reason);
+        Assert.Equal("Review found 2 blocking findings.", feedback.Summary);
+        Assert.Equal(["a.proto", "b.cs"], feedback.ChangedFiles);
+        Assert.Equal("[server/grpc] a.proto:42\nProblem: P1\nFix: F1\n\n[no rule] no file\nProblem: P3", feedback.Details);
+    }
+
+    [Fact]
+    public void One_blocking_finding_is_singular()
+    {
+        var feedback = ReviewFeedback.Create(1, new ReviewVerdict("s", [Must("P", file: "a.cs")]), ["a.cs"]);
+
+        Assert.Equal("Review found 1 blocking finding.", feedback.Summary);
+        Assert.Equal("[no rule] a.cs\nProblem: P", feedback.Details);
+    }
+
+    [Fact]
+    public void Details_never_hold_a_cut_off_finding()
+    {
+        var problems = Enumerable.Range(0, 20).Select(i => new string((char)('a' + i), 1000)).ToList();
+        var verdict = new ReviewVerdict("s", [.. problems.Select(p => Must(p))]);
+
+        var feedback = ReviewFeedback.Create(1, verdict, []);
+
+        Assert.True(feedback.Details.Length <= AttemptFeedback.MaxDetails, $"details are {feedback.Details.Length} characters");
+        var lines = feedback.Details.Split('\n');
+        var shown = lines.Where(l => l.StartsWith("Problem: ", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(shown);
+        Assert.Equal(problems.Take(shown.Count).Select(p => "Problem: " + p), shown);
+        var hidden = 20 - shown.Count;
+        Assert.True(hidden > 0);
+        Assert.Equal($"({hidden} more blocking findings not shown)", lines[^1]);
+    }
+}

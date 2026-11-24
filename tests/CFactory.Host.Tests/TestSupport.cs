@@ -8,9 +8,13 @@ using Microsoft.AspNetCore.Builder;
 
 namespace CFactory.Host.Tests;
 
-/// <summary>Writes one summary line, then either finishes or (Hold) waits until cancelled.</summary>
+/// <summary>
+/// Writes one summary line, then either finishes or (Hold) waits until cancelled. A review agent approves the change.
+/// </summary>
 public sealed class FakeAgentRunner : IAgentRunner
 {
+    private const string Approval = "{\"summary\":\"Fine.\",\"findings\":[]}";
+
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public bool Hold { get; init; }
@@ -21,7 +25,7 @@ public sealed class FakeAgentRunner : IAgentRunner
         await onOutput(new AgentOutput("text", "Summary: logout button"));
         _started.TrySetResult();
         if (Hold) await Task.Delay(Timeout.Infinite, ct);
-        return new AgentResult(true, null, 11, 22);
+        return new AgentResult(true, null, 11, 22, request.Role == "review" ? Approval : null);
     }
 }
 

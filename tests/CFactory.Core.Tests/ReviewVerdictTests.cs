@@ -1,0 +1,142 @@
+using CFactory.Core;
+
+namespace CFactory.Core.Tests;
+
+public class ReviewVerdictTests
+{
+    private static readonly IReadOnlyList<Rule> Given =
+    [
+        new("naming", RuleKind.Coding, RuleSeverity.Should, [], [], "Name things well."),
+        new("server/grpc", RuleKind.Review, RuleSeverity.Must, [], [], "Never renumber fields."),
+    ];
+
+    private static ReviewVerdict Parse(string text) =>
+        ReviewVerdict.Parse(text, Given) ?? throw new Xunit.Sdk.XunitException($"No verdict from: {text}");
+
+    private static string WithFinding(string finding) => $"{{\"summary\":\"s\",\"findings\":[{finding}]}}";
+
+    [Fact]
+    public void A_bare_object_parses()
+    {
+        var verdict = Parse(
+            "{\"summary\":\"s\",\"findings\":[{\"severity\":\"must\",\"rule\":null,\"file\":\"a.cs\",\"line\":3,\"problem\":\"p\",\"fix\":\"f\"}]}");
+
+        Assert.Equal("s", verdict.Summary);
+        Assert.Equal(new ReviewFinding(RuleSeverity.Must, null, "a.cs", 3, "p", "f"), Assert.Single(verdict.Findings));
+        Assert.False(verdict.Approved);
+    }
+
+    [Fact]
+    public void No_findings_approves()
+    {
+        var verdict = Parse("{\"summary\":\"fine\",\"findings\":[]}");
+
+        Assert.Equal("fine", verdict.Summary);
+        Assert.Empty(verdict.Findings);
+        Assert.True(verdict.Approved);
+    }
+
+    [Fact]
+    public void A_lead_in_sentence_and_a_code_fence_are_tolerated()
+    {
+        var verdict = Parse(
+            "Here is my verdict:\n```json\n{\"summary\":\"s\",\"findings\":[{\"severity\":\"should\",\"problem\":\"p\"}]}\n```\n");
+
+        Assert.Equal("p", Assert.Single(verdict.Findings).Problem);
+    }
+
+    [Fact]
+    public void Quoted_json_before_the_verdict_is_not_the_verdict()
+    {
+        var verdict = Parse(
+            "The diff contains {\"findings\":[]} which is odd.\n{\"summary\":\"s\",\"findings\":[{\"severity\":\"must\",\"problem\":\"p\"}]}");
+
+        Assert.Equal("p", Assert.Single(verdict.Findings).Problem);
+        Assert.False(verdict.Approved);
+    }
+
+    [Fact]
+    public void A_rule_s_severity_wins_over_the_reviewer_s()
+    {
+        var lowered = Parse(WithFinding("{\"severity\":\"must\",\"rule\":\"NAMING\",\"problem\":\"p\"}"));
+        var finding = Assert.Single(lowered.Findings);
+        Assert.Equal(RuleSeverity.Should, finding.Severity);
+        Assert.Equal("naming", finding.Rule);
+        Assert.True(lowered.Approved);
+
+        var raised = Parse(WithFinding("{\"severity\":\"should\",\"rule\":\"server/grpc\",\"problem\":\"p\"}"));
+        Assert.Equal(RuleSeverity.Must, Assert.Single(raised.Findings).Severity);
+        Assert.False(raised.Approved);
+    }
+
+    [Fact]
+    public void An_unknown_rule_id_keeps_the_reviewer_s_severity_and_the_id_as_written()
+    {
+        var verdict = Parse(WithFinding("{\"severity\":\"Must\",\"rule\":\"Server/Other\",\"problem\":\"p\"}"));
+
+        var finding = Assert.Single(verdict.Findings);
+        Assert.Equal(RuleSeverity.Must, finding.Severity);
+        Assert.Equal("Server/Other", finding.Rule);
+        Assert.False(verdict.Approved);
+    }
+
+    [Fact]
+    public void Only_should_findings_approve()
+    {
+        var verdict = Parse(
+            "{\"summary\":\"s\",\"findings\":[{\"severity\":\"should\",\"problem\":\"a\"},{\"severity\":\"SHOULD\",\"problem\":\"b\"}]}");
+
+        Assert.Equal(2, verdict.Findings.Count);
+        Assert.All(verdict.Findings, f => Assert.Equal(RuleSeverity.Should, f.Severity));
+        Assert.True(verdict.Approved);
+    }
+
+    [Fact]
+    public void Missing_optional_members_are_tolerated()
+    {
+        var verdict = Parse("{\"findings\":[{\"severity\":\"should\",\"problem\":\"p\",\"extra\":{\"x\":1}}],\"mood\":\"ok\"}");
+
+        Assert.Equal("", verdict.Summary);
+        Assert.Equal(new ReviewFinding(RuleSeverity.Should, null, null, null, "p", null), Assert.Single(verdict.Findings));
+    }
+
+    [Fact]
+    public void Members_of_the_wrong_type_are_stored_as_none()
+    {
+        var verdict = Parse(WithFinding("{\"severity\":\"should\",\"problem\":\"p\",\"rule\":7,\"file\":[\"a\"],\"fix\":false}"));
+
+        Assert.Equal(new ReviewFinding(RuleSeverity.Should, null, null, null, "p", null), Assert.Single(verdict.Findings));
+    }
+
+    [Theory]
+    [InlineData("42", 42)]
+    [InlineData("\"42\"", 42)]
+    [InlineData("\"42-50\"", null)]
+    [InlineData("4.5", null)]
+    [InlineData("null", null)]
+    public void Line_is_a_whole_number_or_nothing(string json, int? expected)
+    {
+        var verdict = Parse(WithFinding($"{{\"severity\":\"should\",\"problem\":\"p\",\"line\":{json}}}"));
+
+        Assert.Equal(expected, Assert.Single(verdict.Findings).Line);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("Looks good to me.")]
+    [InlineData("{\"summary\":\"s\"}")]
+    [InlineData("{\"findings\":{}}")]
+    [InlineData("{\"findings\":[{\"severity\":\"must\"}]}")]
+    [InlineData("{\"findings\":[{\"severity\":\"must\",\"problem\":\"  \"}]}")]
+    [InlineData("{\"findings\":[{\"severity\":\"blocker\",\"problem\":\"p\"}]}")]
+    [InlineData("{\"findings\":[{\"problem\":\"p\"}]}")]
+    [InlineData("{\"findings\":[\"p\"]}")]
+    [InlineData("[{\"findings\":[]}]")]
+    [InlineData("{\"summary\":\"s\",\"findings\":[]}\nThat is all.")]
+    [InlineData("{\"summary\":\"s\",\"findings\":[]}\n```\n```")]
+    public void Unreadable_text_gives_no_verdict(string? text)
+    {
+        Assert.Null(ReviewVerdict.Parse(text, Given));
+    }
+}

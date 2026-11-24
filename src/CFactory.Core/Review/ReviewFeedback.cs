@@ -1,0 +1,50 @@
+namespace CFactory.Core;
+
+/// <summary>A rejected review as feedback for the next implement attempt: the blocking findings only.</summary>
+public static class ReviewFeedback
+{
+    public const string Source = "review";
+    public const string Reason = "review-rejected";
+
+    public static AttemptFeedback Create(int attempt, ReviewVerdict verdict, IReadOnlyList<string> changedFiles)
+    {
+        var blocking = verdict.Findings.Where(f => f.Severity == RuleSeverity.Must).ToList();
+        var summary = blocking.Count == 1
+            ? "Review found 1 blocking finding."
+            : $"Review found {blocking.Count} blocking findings.";
+        return AttemptFeedback.Create(attempt, Source, Reason, summary, Details(blocking), changedFiles);
+    }
+
+    /// <summary>
+    /// One block per finding, separated by a blank line. Blocks are added whole while the details, with the closing
+    /// line naming the findings left out, stay within <see cref="AttemptFeedback.MaxDetails"/>.
+    /// </summary>
+    private static string Details(IReadOnlyList<ReviewFinding> blocking)
+    {
+        const string separator = "\n\n";
+        var shown = new List<string>();
+        var length = 0;
+        foreach (var block in blocking.Select(Block))
+        {
+            var withBlock = length + (shown.Count > 0 ? separator.Length : 0) + block.Length;
+            var left = blocking.Count - shown.Count - 1;
+            var closing = left > 0 ? separator.Length + Closing(left).Length : 0;
+            if (withBlock + closing > AttemptFeedback.MaxDetails) break;
+            shown.Add(block);
+            length = withBlock;
+        }
+
+        var hidden = blocking.Count - shown.Count;
+        if (hidden > 0) shown.Add(Closing(hidden));
+        return string.Join(separator, shown);
+    }
+
+    private static string Closing(int hidden) => $"({hidden} more blocking findings not shown)";
+
+    private static string Block(ReviewFinding finding)
+    {
+        var location = (finding.File ?? "no file") + (finding.Line is { } line ? $":{line}" : "");
+        var block = $"[{finding.Rule ?? "no rule"}] {location}\nProblem: {finding.Problem}";
+        return string.IsNullOrWhiteSpace(finding.Fix) ? block : block + $"\nFix: {finding.Fix}";
+    }
+}

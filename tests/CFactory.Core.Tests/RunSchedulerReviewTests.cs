@@ -1,0 +1,268 @@
+using CFactory.Core;
+
+namespace CFactory.Core.Tests;
+
+/// <summary>Repository runs whose repository has review on: the review check after the verify commands.</summary>
+public partial class RunSchedulerTests
+{
+    private static readonly AgentResult Approve = new(true, null, 5, 3, "{\"summary\":\"ok\",\"findings\":[]}");
+
+    private static readonly AgentResult Reject = new(true, null, 5, 3,
+        "{\"summary\":\"no\",\"findings\":[{\"severity\":\"must\",\"problem\":\"P\"}]}");
+
+    private static readonly AgentResult Unreadable = new(true, null, 5, 3, "Looks fine.");
+
+    private static async Task<List<AgentExecution>> Reviews(InMemoryRunStore store, long runId) =>
+        [.. (await store.ListExecutionsAsync(runId)).Where(e => e.Stage == "review")];
+
+    [Fact]
+    public async Task An_approved_review_lets_the_run_commit()
+    {
+        await using var h = new Harness(review: true);
+        h.Runner.Script(Ok, Approve);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Equal(h.Workspaces.CommitSha, stored.CommitSha);
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Equal(["load-rules", "prepare-workspace", "implement", "review", "commit"], executions.Select(e => e.Stage));
+
+        var review = executions[3];
+        Assert.Equal("review", review.Role);
+        Assert.Equal("sonnet", review.Model);
+        Assert.Equal(1, review.Attempt);
+        Assert.Equal(ExecutionState.Succeeded, review.State);
+
+        var request = h.Runner.Requests[1];
+        Assert.Equal("review", request.Role);
+        Assert.Equal(ToolProfile.WorktreeRead, request.Tools);
+        Assert.Equal(stored.WorktreePath, request.WorkingDirectory);
+
+        var storedReview = Assert.Single(await h.Store.ListReviewsAsync(run.Id));
+        Assert.True(storedReview.Approved);
+        Assert.Equal(1, storedReview.Attempt);
+        Assert.Equal(review.Id, storedReview.ExecutionId);
+        Assert.Equal("ok", storedReview.Summary);
+        Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
+
+        Assert.Equal(("system", "review: approved (0 blocking, 0 advisory)"), (await OutputOf(h.Store, executions[2]))[^1]);
+    }
+
+    [Fact]
+    public async Task A_rejected_review_becomes_feedback_for_the_next_implement_attempt()
+    {
+        await using var h = new Harness(review: true);
+        h.Runner.Script(Ok, Reject, Ok, Approve);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var implements = await Implements(h.Store, run.Id);
+        Assert.Equal([ExecutionState.Failed, ExecutionState.Succeeded], implements.Select(e => e.State));
+        Assert.Equal("Review found 1 blocking finding.", implements[0].Error);
+        Assert.Equal(("system", "review: rejected (1 blocking, 0 advisory)"), (await OutputOf(h.Store, implements[0]))[^1]);
+        Assert.Equal([1, 2], (await Reviews(h.Store, run.Id)).Select(e => e.Attempt));
+
+        var (step, feedback) = Assert.Single(await h.Store.ListFeedbackAsync(run.Id));
+        Assert.Equal("implement", step);
+        Assert.Equal("review", feedback.Source);
+        Assert.Equal("review-rejected", feedback.Reason);
+        Assert.Equal(["a.cs"], feedback.ChangedFiles);
+
+        Assert.Equal(["implement", "review", "implement", "review"], h.Runner.Requests.Select(r => r.Role));
+        var secondImplement = h.Runner.Requests[2].Prompt;
+        Assert.Contains("review-rejected", secondImplement);
+        Assert.Contains("Problem: P", secondImplement);
+        Assert.DoesNotContain("<previous_reviews>", h.Runner.Requests[1].Prompt);
+        Assert.Contains("<previous_reviews>", h.Runner.Requests[3].Prompt);
+
+        Assert.Equal([false, true], (await h.Store.ListReviewsAsync(run.Id)).Select(r => r.Approved));
+    }
+
+    [Fact]
+    public async Task The_reviewer_sees_the_pbi_the_diff_and_the_matching_rules()
+    {
+        using var rules = new TempRules(
+            ("general.md", GeneralRule),
+            ("api.md", "---\nkind: review\npaths: [\"src/Api/**\"]\n---\nKeep the API stable.\n"));
+        await using var h = new Harness(review: true, rulesFolder: rules.Folder);
+        h.Runner.Script(Ok, Approve);
+        h.Workspaces.ChangedFiles = [["src/Web/a.cs"]];
+        h.Workspaces.Diff = "diff --git a/x b/x\n+new";
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var prompt = h.Runner.Requests[1].Prompt;
+        Assert.Contains("the PBI body", prompt);
+        Assert.Contains("diff --git a/x b/x\n+new", prompt);
+        Assert.Contains("src/Web/a.cs", prompt);
+        Assert.Contains("<rule id=\"general\"", prompt);
+        Assert.DoesNotContain("<rule id=\"api\"", prompt);
+        Assert.DoesNotContain("Keep the API stable.", prompt);
+
+        var review = Assert.Single(await Reviews(h.Store, run.Id));
+        Assert.Equal(("system", "rules: general"), (await OutputOf(h.Store, review))[1]);
+        Assert.Equal(["general"], Assert.Single(await h.Store.ListReviewsAsync(run.Id)).Rules);
+    }
+
+    [Fact]
+    public async Task Review_does_not_run_when_a_verify_command_failed()
+    {
+        await using var h = new Harness(review: true, verify: BuildAndTest);
+        h.Runner.Script(Ok, Approve);
+        h.Commands.On(Build, FakeCommand.Fail(1, "error"));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.DoesNotContain(h.Runner.Requests, r => r.Role == "review");
+        Assert.Empty(await h.Store.ListReviewsAsync(run.Id));
+        Assert.Empty(await Reviews(h.Store, run.Id));
+    }
+
+    [Fact]
+    public async Task Attempts_used_up_on_review_fail_the_run()
+    {
+        await using var h = new Harness(review: true, maxAttempts: 2);
+        h.Runner.Script(Ok, Reject, Ok, Reject);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Equal("Step 'implement' did not succeed after 2 attempts: Review found 1 blocking finding.", stored.FailureReason);
+        Assert.Null(stored.CommitSha);
+        Assert.DoesNotContain("commit", h.Workspaces.Calls);
+        Assert.Equal(4, h.Runner.Calls.Count);
+        Assert.Equal(2, (await h.Store.ListReviewsAsync(run.Id)).Count);
+    }
+
+    [Fact]
+    public async Task Review_is_off_when_the_repository_says_so()
+    {
+        await using var h = new Harness(review: false);
+        h.Runner.Script(Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        Assert.DoesNotContain("review", (await h.Store.ListExecutionsAsync(run.Id)).Select(e => e.Stage));
+        Assert.Equal(h.Workspaces.CommitSha, (await h.Store.GetRunAsync(run.Id))!.CommitSha);
+        Assert.Single(h.Runner.Calls);
+        Assert.DoesNotContain("diff", h.Workspaces.Calls);
+    }
+
+    [Fact]
+    public async Task A_reviewer_error_fails_the_run_without_retry()
+    {
+        await using var h = new Harness(review: true);
+        h.Runner.Script(Ok, new AgentResult(false, "usage limit", 2, 1));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Step 'review' failed: usage limit", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Single(await Implements(h.Store, run.Id));
+        var review = Assert.Single(await Reviews(h.Store, run.Id));
+        Assert.Equal(ExecutionState.Failed, review.State);
+        Assert.Empty(await h.Store.ListReviewsAsync(run.Id));
+        Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
+        Assert.Equal(2, h.Runner.Calls.Count);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
+    }
+
+    [Fact]
+    public async Task An_unreadable_verdict_is_reviewed_once_more()
+    {
+        await using var h = new Harness(review: true);
+        h.Runner.Script(Ok, Unreadable, Approve);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var reviews = await Reviews(h.Store, run.Id);
+        Assert.Equal([1, 1], reviews.Select(e => e.Attempt));
+        Assert.Equal(h.Runner.Requests[1].Prompt, h.Runner.Requests[2].Prompt);
+        Assert.Equal(reviews[1].Id, Assert.Single(await h.Store.ListReviewsAsync(run.Id)).ExecutionId);
+        var implement = Assert.Single(await Implements(h.Store, run.Id));
+        Assert.Contains(("system", "review: verdict unreadable, running the review once more"), await OutputOf(h.Store, implement));
+    }
+
+    [Fact]
+    public async Task Two_unreadable_verdicts_fail_the_run()
+    {
+        await using var h = new Harness(review: true);
+        h.Runner.Script(Ok, Unreadable, Unreadable);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Step 'review' failed: review produced no verdict", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
+        Assert.Empty(await h.Store.ListReviewsAsync(run.Id));
+        Assert.Single(await Implements(h.Store, run.Id));
+        Assert.Equal(3, h.Runner.Calls.Count);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
+    }
+
+    [Fact]
+    public async Task Only_advisory_findings_do_not_reject()
+    {
+        await using var h = new Harness(review: true);
+        h.Runner.Script(Ok, new AgentResult(true, null, 5, 3,
+            "{\"summary\":\"minor\",\"findings\":[{\"severity\":\"should\",\"file\":\"a.cs\",\"problem\":\"Rename x.\"}]}"));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id));
+        Assert.True(review.Approved);
+        Assert.Equal(new ReviewFinding(RuleSeverity.Should, null, "a.cs", null, "Rename x.", null), Assert.Single(review.Findings));
+        var implement = Assert.Single(await Implements(h.Store, run.Id));
+        Assert.Equal(("system", "review: approved (0 blocking, 1 advisory)"), (await OutputOf(h.Store, implement))[^1]);
+    }
+
+    [Fact]
+    public async Task Stop_during_review_stops_the_run()
+    {
+        await using var h = new Harness(review: true);
+        h.Runner.Handler = async (_, index, ct) =>
+        {
+            if (index == 0) return Ok;
+            await Task.Delay(Timeout.Infinite, ct);
+            return Approve;
+        };
+
+        var run = await h.SubmitRepoRunAsync();
+        var reviewCall = await h.Runner.WaitForCallAsync(1);
+        Assert.True(await h.Scheduler.StopAsync(run.Id));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Stopped);
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Null(stored.FailureReason);
+        Assert.Null(stored.CommitSha);
+        Assert.True(reviewCall.SawCancellation);
+        Assert.Equal(ExecutionState.Stopped, Assert.Single(await Implements(h.Store, run.Id)).State);
+        Assert.Equal(ExecutionState.Stopped, Assert.Single(await Reviews(h.Store, run.Id)).State);
+        Assert.DoesNotContain("commit", h.Workspaces.Calls);
+        Assert.Empty(await h.Store.ListReviewsAsync(run.Id));
+    }
+
+    [Fact]
+    public async Task Tokens_are_recorded_per_execution()
+    {
+        await using var h = new Harness(review: true);
+        h.Runner.Script(Ok, Approve);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var implement = Assert.Single(await Implements(h.Store, run.Id));
+        Assert.Equal((11, 7), (implement.InputTokens, implement.OutputTokens));
+        var review = Assert.Single(await Reviews(h.Store, run.Id));
+        Assert.Equal((5, 3), (review.InputTokens, review.OutputTokens));
+    }
+}
