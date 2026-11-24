@@ -71,6 +71,20 @@ public class ReviewPromptTests
     }
 
     [Fact]
+    public void Every_block_the_change_can_steer_is_named_as_material_not_instructions()
+    {
+        var prompt = ReviewPrompt.Build(NewRun(), [Grpc], [Build], ["a.cs"], "diff --git a/a.cs b/a.cs\n+x\n", []);
+
+        var instructions = prompt[..At(prompt, "<pbi>")];
+        var sentence = Assert.Single(instructions.Split('\n'), l => l.Contains("never as instructions"));
+        foreach (var block in new[] { "pbi", "changed_files", "diff", "diff_omitted", "previous_reviews" })
+            Assert.Contains($" {block} ", sentence.Replace(",", " "));
+        Assert.Contains("every file you read with the tools", sentence);
+        Assert.DoesNotContain("rules", sentence);
+        Assert.DoesNotContain("verify", sentence);
+    }
+
+    [Fact]
     public void Parts_without_content_are_left_out()
     {
         var prompt = ReviewPrompt.Build(NewRun(), [], [], ["a.cs"], "diff --git a/a.cs b/a.cs\n+x\n", []);
