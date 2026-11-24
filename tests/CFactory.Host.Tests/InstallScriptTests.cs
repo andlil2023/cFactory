@@ -63,7 +63,8 @@ internal static class InstallScript
         throw new InvalidOperationException("CFactory.slnx not found above " + AppContext.BaseDirectory);
     }
 
-    public static async Task<(int ExitCode, string Output)> RunAsync(string stateDir, string skillsDir, params string[] switches)
+    /// <param name="pathPrefix">A folder put first on PATH for the script (a stand-in podman, for example).</param>
+    public static async Task<(int ExitCode, string Output)> RunAsync(string stateDir, string skillsDir, string? pathPrefix, params string[] switches)
     {
         var startInfo = new ProcessStartInfo(FindPowerShell()!)
         {
@@ -78,6 +79,8 @@ internal static class InstallScript
         startInfo.ArgumentList.Add("-SkillsDir");
         startInfo.ArgumentList.Add(skillsDir);
         startInfo.Environment["CFACTORY_HOME"] = stateDir;
+        if (pathPrefix is not null)
+            startInfo.Environment["PATH"] = pathPrefix + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
 
         using var process = Process.Start(startInfo)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
@@ -180,7 +183,7 @@ public class InstallScriptTests : IDisposable
     [PowerShellFact]
     public async Task CheckOnly_changes_nothing_and_reports_each_prerequisite()
     {
-        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, "-CheckOnly", "-SkipPrereqChecks", "-NoPathUpdate");
+        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, null, "-CheckOnly", "-SkipPrereqChecks", "-NoPathUpdate");
 
         Assert.Equal(0, exitCode);
         foreach (var name in new[] { "dotnet", "podman", "claude", "az" })
@@ -192,7 +195,7 @@ public class InstallScriptTests : IDisposable
     [PowerShellFact]
     public async Task Install_with_SkipImage_publishes_exe_writes_config_and_installs_skill()
     {
-        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, "-SkipPrereqChecks", "-SkipImage", "-NoPathUpdate");
+        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, null, "-SkipPrereqChecks", "-SkipImage", "-NoPathUpdate");
 
         Assert.True(exitCode == 0, output);
         Assert.True(File.Exists(Path.Combine(_state, "bin", "cfactory.dll")), output);
@@ -207,6 +210,28 @@ public class InstallScriptTests : IDisposable
     }
 
     [PowerShellFact]
+    public async Task Skill_and_config_are_installed_even_when_the_image_step_fails()
+    {
+        // A stand-in podman that always fails: the real one is never called.
+        var fakeBin = InstallScript.TempDirectory();
+        Directory.CreateDirectory(fakeBin);
+        try
+        {
+            File.WriteAllText(Path.Combine(fakeBin, "podman.cmd"), "@echo off\r\nexit /b 1\r\n");
+
+            var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, fakeBin, "-SkipPrereqChecks", "-NoPathUpdate");
+
+            Assert.NotEqual(0, exitCode);
+            Assert.True(File.Exists(Path.Combine(_skills, "factory-submit", "SKILL.md")), output);
+            Assert.True(File.Exists(Path.Combine(_state, "config.json")), output);
+        }
+        finally
+        {
+            Directory.Delete(fakeBin, true);
+        }
+    }
+
+    [PowerShellFact]
     public async Task Reinstall_keeps_existing_config_and_db()
     {
         Directory.CreateDirectory(_state);
@@ -216,7 +241,7 @@ public class InstallScriptTests : IDisposable
         File.WriteAllText(configPath, customConfig);
         File.WriteAllBytes(dbPath, [1, 2, 3, 4]);
 
-        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, "-SkipPrereqChecks", "-SkipImage", "-NoPathUpdate");
+        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, null, "-SkipPrereqChecks", "-SkipImage", "-NoPathUpdate");
 
         Assert.True(exitCode == 0, output);
         Assert.Equal(customConfig, File.ReadAllText(configPath));

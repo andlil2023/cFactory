@@ -195,7 +195,11 @@ function Update-UserPath {
             Write-Host "[ok] $BinDir is already on the user PATH"
         } else {
             $key.SetValue('Path', $merged, $kind)
-            Send-EnvironmentChange
+            try {
+                Send-EnvironmentChange
+            } catch {
+                Write-Host "[warn] Could not notify running programs of the PATH change ($($_.Exception.Message)); open a new terminal or sign out and in."
+            }
             Write-Host "[ok] Added $BinDir to the user PATH (open a new terminal to use cfactory)"
         }
     } finally {
@@ -292,14 +296,15 @@ if ($NoPathUpdate) {
     Update-UserPath
 }
 
+# Skill and config first: they need no podman, so a failed image build does not leave them out.
+Install-Skill
+Write-DefaultConfig
+
 if ($SkipImage) {
     Write-Host '[skipped] dashboard image (-SkipImage)'
 } else {
     Install-DashboardImage
 }
-
-Install-Skill
-Write-DefaultConfig
 
 Write-Host ''
 Write-Host 'cFactory is installed. Open a new terminal and run: cfactory start'
