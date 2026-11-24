@@ -7,6 +7,7 @@ using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Storage;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Logging;
 
 namespace CFactory.Host;
 
@@ -171,7 +172,10 @@ public static class Commands
         // Read once by FactoryApp.Build; a notifier that is also an IHostedService is started with the app.
         List<IRunNotifier> notifiers = [];
         // --no-dashboard means no container and no link.
-        if (!noDashboard) notifiers.Add(new DashboardLink(new Uri($"http://localhost:{config.DashboardPort}"), store));
+        // The factory dials 127.0.0.1: podman publishes on 127.0.0.1 only and localhost tries ::1 first.
+        using var logFactory = LoggerFactory.Create(b => b.AddSimpleConsole(o => o.SingleLine = true).SetMinimumLevel(LogLevel.Information));
+        if (!noDashboard) notifiers.Add(new DashboardLink(new Uri($"http://127.0.0.1:{config.DashboardPort}"), store,
+            logger: logFactory.CreateLogger<DashboardLink>()));
         var app = FactoryApp.Build(config, store, context.CreateRunner(config), notifiers,
             Path.Combine(context.StateDirectory, "work"));
         await using var _ = app;

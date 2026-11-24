@@ -81,7 +81,7 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null)
             return await hub.Clients.Client(connectionId)
                 .InvokeAsync<RunDetailDto?>(HubContract.GetRunDetail, runId, timeout.Token);
         }
-        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or HubException)
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or HubException or IOException)
         {
             // The factory went away or did not answer: the page shows "not available".
             return null;

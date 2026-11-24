@@ -3,6 +3,8 @@ using CFactory.Contracts;
 using CFactory.Core;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CFactory.Host;
 
@@ -10,25 +12,34 @@ namespace CFactory.Host;
 /// Connects out to the dashboard's SignalR hub and pushes factory state. A container cannot reach the host's
 /// loopback, so the factory is the client. Notifier calls only queue work and return at once, whatever the
 /// connection is doing; one sender loop sends the queue in order. While the link is down nothing is queued:
-/// on every (re)connect the full state is sent first, which repairs anything missed.
+/// on every (re)connect the full state is sent first, which repairs anything missed. While connected the
+/// dashboard is kept eventually consistent: a dropped or failed message makes the sender queue a fresh full state.
 /// </summary>
 /// <param name="retryInterval">Fixed delay between connection attempts; null uses 0, 2, 4, ... capped at 10 s.</param>
-public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? retryInterval = null)
+/// <param name="queueCapacity">Messages held while the sender is busy; further ones are dropped and repaired by a full-state resend.</param>
+public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? retryInterval = null,
+    ILogger<DashboardLink>? logger = null, int queueCapacity = 1000)
     : BackgroundService, IRunNotifier
 {
-    private const int QueueCapacity = 1000;
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan DefaultResendDelay = TimeSpan.FromSeconds(2);
 
+    private readonly ILogger _log = logger ?? NullLogger<DashboardLink>.Instance;
     private readonly DtoMapper _mapper = new();
     private readonly Channel<Func<CancellationToken, Task>> _queue = Channel.CreateBounded<Func<CancellationToken, Task>>(
-        new BoundedChannelOptions(QueueCapacity)
+        new BoundedChannelOptions(queueCapacity)
         {
-            FullMode = BoundedChannelFullMode.DropWrite,
+            FullMode = BoundedChannelFullMode.Wait, // TryWrite returns false when full (the Drop modes report true while dropping)
             SingleReader = true,
         });
+
+    // Guards _accepting, _dirty and the check-and-write on the queue. Nothing awaits or does I/O under it.
+    private readonly object _gate = new();
+    private bool _accepting;
+    private bool _dirty;
     private HubConnection? _connection;
-    private volatile bool _accepting;
     private CancellationTokenSource? _session;
+    private volatile bool _connectFailing;
 
     public Task RunChangedAsync(Run run)
     {
@@ -74,8 +85,7 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         }
         finally
         {
-            _accepting = false;
-            Drain();
+            StopAccepting();
             await connection.DisposeAsync();
         }
     }
@@ -90,27 +100,27 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         connection.On<long, RunDetailDto?>(HubContract.GetRunDetail, runId => _mapper.BuildDetailAsync(store, runId));
         connection.Reconnecting += _ =>
         {
-            _accepting = false;
-            Drain();
+            StopAccepting();
+            _log.LogWarning("Dashboard link lost; reconnecting in the background.");
             return Task.CompletedTask;
         };
         connection.Reconnected += _ =>
         {
             Resync();
+            _log.LogInformation("Dashboard link reconnected.");
             return Task.CompletedTask;
         };
         // Reached only when automatic reconnect ends, which it does not unless the connection is stopped.
         connection.Closed += _ =>
         {
-            _accepting = false;
-            Drain();
+            StopAccepting();
             try { _session?.Cancel(); } catch (ObjectDisposedException) { }
             return Task.CompletedTask;
         };
         return connection;
     }
 
-    /// <summary>Retries until connected; false when cancelled first.</summary>
+    /// <summary>Retries until connected; false when cancelled first. Logs once per failing spell, and once on recovery.</summary>
     private async Task<bool> ConnectAsync(HubConnection connection, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -118,15 +128,24 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
             try
             {
                 await connection.StartAsync(ct);
+                if (_connectFailing)
+                {
+                    _connectFailing = false;
+                    _log.LogInformation("Dashboard link connected to {Url}.", dashboardUrl);
+                }
                 return true;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 return false;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Dashboard not up yet: keep trying in the background.
+                if (!_connectFailing)
+                {
+                    _connectFailing = true;
+                    _log.LogWarning(ex, "Dashboard link cannot connect to {Url}; retrying in the background.", dashboardUrl);
+                }
             }
             try
             {
@@ -158,10 +177,22 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
                 {
                     throw;
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
-                    // Connection dropped mid-send: the resync after reconnecting repairs the dashboard.
+                    if (_connection?.State == HubConnectionState.Connected)
+                    {
+                        // Not a dropped connection (for example a store read failed): repair with a fresh full state,
+                        // spaced out so a persistent failure cannot spin.
+                        _log.LogWarning(ex, "Sending to the dashboard failed; resending full state.");
+                        await Task.Delay(retryInterval ?? DefaultResendDelay, session.Token);
+                        RequeueState();
+                    }
+                    // Otherwise the connection dropped mid-send: the resync after reconnecting repairs the dashboard.
+                    continue;
                 }
+                bool dirty;
+                lock (_gate) dirty = _dirty;
+                if (dirty) RequeueState();
             }
         }
         catch (OperationCanceledException)
@@ -170,35 +201,67 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         }
         finally
         {
-            _accepting = false;
-            Drain();
+            StopAccepting();
             _session = null;
         }
     }
 
-    /// <summary>Starts accepting and puts the full state ahead of everything queued afterwards.</summary>
+    /// <summary>On (re)connect: drops anything queued, puts the full state first, then starts accepting.</summary>
     private void Resync()
     {
-        Drain();
-        _queue.Writer.TryWrite(async ct =>
+        lock (_gate)
         {
-            var dtos = new List<RunDto>();
-            foreach (var run in await store.ListRunsAsync())
-                dtos.Add(_mapper.ToDto(run, await store.ListExecutionsAsync(run.Id)));
-            await SendAsync(ct, HubContract.FactoryState, new FactoryStateDto(Environment.MachineName, dtos));
-        });
-        _accepting = true;
+            Drain();
+            _dirty = false;
+            _queue.Writer.TryWrite(SendStateAsync);
+            _accepting = true;
+        }
+    }
+
+    /// <summary>While connected: replaces the queue with a fresh full state (after a drop or a failed send).</summary>
+    private void RequeueState()
+    {
+        lock (_gate)
+        {
+            if (!_accepting) return;
+            Drain();
+            _dirty = false;
+            _queue.Writer.TryWrite(SendStateAsync);
+        }
+    }
+
+    private void StopAccepting()
+    {
+        lock (_gate)
+        {
+            _accepting = false;
+            _dirty = false;
+            Drain();
+        }
     }
 
     private void Enqueue(Func<CancellationToken, Task> send)
     {
-        // Never blocks and never throws: when down or full the message is dropped.
-        if (_accepting) _queue.Writer.TryWrite(send);
+        // Never blocks and never throws: when down the message is dropped; when full it is dropped and the
+        // sender repairs the dashboard with a full state once it catches up.
+        lock (_gate)
+        {
+            if (!_accepting) return;
+            if (!_queue.Writer.TryWrite(send)) _dirty = true;
+        }
     }
 
     private void Drain()
     {
         while (_queue.Reader.TryRead(out _)) { }
+    }
+
+    private async Task SendStateAsync(CancellationToken ct)
+    {
+        var dtos = new List<RunDto>();
+        foreach (var run in await store.ListRunsAsync())
+            dtos.Add(_mapper.ToDto(run, await store.ListExecutionsAsync(run.Id)));
+        await SendAsync(ct, HubContract.FactoryState, new FactoryStateDto(Environment.MachineName, dtos));
     }
 
     private Task SendAsync(CancellationToken ct, string method, object? arg1) =>
