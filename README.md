@@ -112,7 +112,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
 ```
 
 - `repos`: name, local clone path and base branch. Empty by default.
-- `maxAttempts`: how many times the implement step may run (default 3, at least 1). Today the only reason for another attempt is that the agent changed no file.
+- `maxAttempts`: how many times the implement step may run (default 3, at least 1). Another attempt follows when the agent changed no file, or when a verify command (below) failed.
 - `worktreeRoot`: where worktrees are created. `null` means `%LOCALAPPDATA%\cFactory\worktrees`. A short path such as `C:\cf` helps against Windows path limits.
   A plain local folder is recommended. In a OneDrive-style synced folder the run may fail with `workspace tampered`, because such folders can contain placeholder directories that look like directory links.
 - Restart the factory after changing the file. `cfactory start` warns about a repository whose path does not exist.
@@ -134,11 +134,57 @@ A repository run has three steps: `prepare-workspace`, `implement` and `commit`.
   Your own checkout is not touched.
 - The implement agent only has the tools Read, Grep, Glob, Edit and Write. It cannot run commands. It uses `sonnet` by default.
 - The factory makes one commit on the branch, with your git identity. The run page on the dashboard shows the repository, attempts and changed files.
-- The result is **not built or tested** in this increment. Review it yourself.
+- The result is built and tested only when the repository has `verify` commands (below). Without them it is **not built or tested**: review it yourself.
 - Commit hooks do not run on the factory's commit, and no hook of the repository ever runs on the factory's git commands.
 - A run fails with `workspace tampered: ...` if the worktree's `.git` file was changed, a nested git repository appeared, or the worktree contains a directory link (junction or symlink).
   So a repository that legitimately contains directory symlinks cannot be committed by the factory.
 - A `claude` error or a usage limit fails the run. It is not retried.
+
+### Verify commands
+
+A repository can list build and test commands under `verify`. The factory runs them in the worktree after each attempt:
+
+```json
+{
+  "repos": {
+    "cfactory": {
+      "path": "C:\\Users\\me\\source\\repos\\cFactory",
+      "baseBranch": "main",
+      "verify": [
+        { "name": "build", "command": "dotnet", "args": ["build", "CFactory.slnx", "--nologo"], "timeoutMinutes": 15 },
+        { "name": "test", "command": "dotnet", "args": ["test", "--nologo"] }
+      ]
+    }
+  }
+}
+```
+
+- `name`: letters, digits, `.`, `_` and `-`, starting with a letter or digit, unique within the repository. It appears in the output and in the feedback.
+- `command`: a program name found on PATH, or a full path. A relative path with a folder is taken relative to the worktree. There is no shell: write `dotnet`, not `dotnet build && dotnet test`. A `.cmd` or `.bat` file is run through `cmd.exe`.
+- `args`: the arguments, one per entry. Optional.
+- `timeoutMinutes`: at least 1, default 30.
+- A repository without `verify` behaves as before.
+
+After each attempt the factory checks, in this order:
+
+1. The agent changed at least one file.
+2. The worktree was not tampered with (see `workspace tampered` above).
+3. Each verify command, in the order listed, must exit with code 0.
+
+The first check that fails ends the attempt. Its result becomes the feedback for the next attempt, and the remaining commands do not run.
+The factory commits only after every command passed. When the last attempt fails, the run fails with, for example, `Step 'implement' did not succeed after 3 attempts: build failed with exit code 1.`
+
+- The commands' output streams to the dashboard as `verify` lines. At most 5 000 lines per command are stored, and a line longer than 2 000 characters is cut.
+- The last 8 000 characters of a failed command's output go to the next attempt, so the agent sees the compiler or test errors.
+- A command that runs longer than `timeoutMinutes` is killed with all its child processes. That counts as a failed attempt.
+- A command that cannot be started (for example, the program is not installed) fails the run at once. It is not retried, because the agent cannot fix it.
+- `cfactory stop <id>` and Ctrl+C kill a running command and its child processes. The run ends `Stopped`.
+- Build outputs must be covered by the repository's `.gitignore`, otherwise the factory commits them (`bin/`, `obj/` and similar).
+- A build that creates directory links (junctions or symlinks) inside the worktree makes the commit fail as `workspace tampered`.
+
+**Safety.** Verify commands run on this machine, under your account, with your environment. They build and run code the agent has just written: its tests, its build scripts, its project files.
+So with `verify` configured, the agent can indirectly run code on this machine. The agent's own tools still cannot run commands, and the worktree tamper checks still apply.
+If you want the stricter behaviour of the first increment, where nothing the agent writes is ever executed, leave `verify` empty.
 
 When you are done with a run, remove its worktree. The branch is kept:
 
