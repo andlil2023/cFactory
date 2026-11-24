@@ -190,7 +190,7 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
         public void Release() => Released.TrySetResult();
     }
 
-    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null) => inner.AddRunAsync(source, title, snapshot, repo, repoPath);
+    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null, long? proceedsFrom = null) => inner.AddRunAsync(source, title, snapshot, repo, repoPath, proceedsFrom);
 
     public async Task<Run?> GetRunAsync(long id)
     {
@@ -218,6 +218,8 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
     public Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null) => inner.ListFeedbackAsync(runId, step);
     public Task AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
+    public Task AddSpecificationAsync(long runId, Specification specification) => inner.AddSpecificationAsync(runId, specification);
+    public Task<Specification?> GetSpecificationAsync(long runId) => inner.GetSpecificationAsync(runId);
     public Task<int> FailInterruptedRunsAsync(string reason) => inner.FailInterruptedRunsAsync(reason);
 }
 

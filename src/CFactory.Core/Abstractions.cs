@@ -16,7 +16,8 @@ public interface IAgentRunner
 
 public interface IRunStore
 {
-    Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null);
+    Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null,
+        long? proceedsFrom = null);
     Task<Run?> GetRunAsync(long id);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<Run>> ListRunsAsync();
@@ -38,6 +39,9 @@ public interface IRunStore
     Task AddReviewAsync(long runId, Review review);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<Review>> ListReviewsAsync(long runId);
+    /// <summary>Written once per run: a second call for the same run throws InvalidOperationException.</summary>
+    Task AddSpecificationAsync(long runId, Specification specification);
+    Task<Specification?> GetSpecificationAsync(long runId);
     /// <summary>Running to Failed; returns count.</summary>
     Task<int> FailInterruptedRunsAsync(string reason);
 }

@@ -62,6 +62,114 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task A_run_that_needs_clarification_gets_a_finish_time_and_keeps_its_reason()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+
+        var got = await store.SetRunStateAsync(run.Id, RunState.NeedsClarification, "Needs clarification: 1 blocking gap.");
+
+        Assert.Equal(RunState.NeedsClarification, got.State);
+        Assert.Equal(_time.GetUtcNow(), got.FinishedAt);
+        Assert.Equal("Needs clarification: 1 blocking gap.", got.FailureReason);
+        var reread = (await store.GetRunAsync(run.Id))!;
+        Assert.Equal("Needs clarification: 1 blocking gap.", reread.FailureReason);
+        Assert.NotNull(reread.FinishedAt);
+    }
+
+    [Theory]
+    [InlineData(SpecificationOutcome.Clear)]
+    [InlineData(SpecificationOutcome.NeedsClarification)]
+    [InlineData(SpecificationOutcome.Proceeded)]
+    public async Task A_specification_round_trips(SpecificationOutcome outcome)
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        var spec = new Specification(42, outcome, "what it is",
+        [
+            new Criterion("AC1", "does a thing", "line 3", CriterionCheck.Test, "run the suite"),
+            new Criterion("AC2", "looks fine", null, CriterionCheck.Manual, null),
+            new Criterion("AC3", "reads well", "line 5", CriterionCheck.Review, "check naming"),
+        ],
+        [
+            new Gap(GapSeverity.Blocking, "AC1", "unclear", "assume yes", true),
+            new Gap(GapSeverity.Note, null, "minor", null, false),
+            new Gap(GapSeverity.Blocking, null, "open", null, false),
+        ],
+        [
+            new ExpectedArea("src/a", "owns it"),
+            new ExpectedArea("src/b", null),
+        ]);
+
+        await store.AddSpecificationAsync(run.Id, spec);
+
+        var got = (await store.GetSpecificationAsync(run.Id))!;
+        Assert.Equal(42, got.ExecutionId);
+        Assert.Equal(outcome, got.Outcome);
+        Assert.Equal("what it is", got.Summary);
+        Assert.Equal(spec.Criteria, got.Criteria);
+        Assert.Equal(spec.Gaps, got.Gaps);
+        Assert.Equal(spec.Areas, got.Areas);
+        Assert.Equal(_time.GetUtcNow(), got.At);
+    }
+
+    [Fact]
+    public async Task A_run_without_a_specification_has_none()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        Assert.Null(await store.GetSpecificationAsync(run.Id));
+    }
+
+    [Fact]
+    public async Task A_second_specification_for_a_run_is_refused()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await store.AddSpecificationAsync(run.Id, new Specification(1, SpecificationOutcome.Clear, "first", [], [], []));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            store.AddSpecificationAsync(run.Id, new Specification(2, SpecificationOutcome.Clear, "second", [], [], [])));
+
+        var got = (await store.GetSpecificationAsync(run.Id))!;
+        Assert.Equal("first", got.Summary);
+        Assert.Equal(1, got.ExecutionId);
+    }
+
+    [Fact]
+    public async Task A_run_remembers_the_run_it_proceeds_from()
+    {
+        var store = await OpenAsync();
+        var plain = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        var proceed = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), proceedsFrom: 4);
+
+        Assert.Null(plain.ProceedsFrom);
+        Assert.Equal(4, proceed.ProceedsFrom);
+        Assert.Equal(4, (await store.GetRunAsync(proceed.Id))!.ProceedsFrom);
+        Assert.Null((await store.GetRunAsync(plain.Id))!.ProceedsFrom);
+    }
+
+    [Fact]
+    public async Task Interrupted_runs_are_failed_but_a_needs_clarification_run_is_left_alone()
+    {
+        var store = await OpenAsync();
+        var running = await store.AddRunAsync("text", "r", PbiSnapshot.Create("r"));
+        var clarify = await store.AddRunAsync("text", "c", PbiSnapshot.Create("c"));
+        await store.SetRunStateAsync(running.Id, RunState.Running);
+        await store.SetRunStateAsync(clarify.Id, RunState.Running);
+        await store.SetRunStateAsync(clarify.Id, RunState.NeedsClarification, "why");
+
+        var n = await store.FailInterruptedRunsAsync("restart");
+
+        Assert.Equal(1, n);
+        Assert.Equal(RunState.Failed, (await store.GetRunAsync(running.Id))!.State);
+        var c = (await store.GetRunAsync(clarify.Id))!;
+        Assert.Equal(RunState.NeedsClarification, c.State);
+        Assert.Equal("why", c.FailureReason);
+    }
+
+    [Fact]
     public async Task A_run_without_reviews_lists_none()
     {
         var store = await OpenAsync();

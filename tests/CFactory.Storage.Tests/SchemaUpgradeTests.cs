@@ -68,6 +68,23 @@ public sealed class SchemaUpgradeTests : IDisposable
         CREATE INDEX ix_attempt_feedback_run ON attempt_feedback(run_id);
         """;
 
+    // The version-2 upgrade, verbatim.
+    private const string V2Upgrade = """
+
+        CREATE TABLE reviews (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id       INTEGER NOT NULL REFERENCES runs(id),
+            attempt      INTEGER NOT NULL,
+            execution_id INTEGER NOT NULL,
+            approved     INTEGER NOT NULL,
+            summary      TEXT NOT NULL,
+            rules        TEXT NOT NULL,
+            findings     TEXT NOT NULL,
+            created_at   TEXT NOT NULL
+        );
+        CREATE INDEX ix_reviews_run ON reviews(run_id);
+        """;
+
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "cfactory-upgrade-" + Guid.NewGuid().ToString("N"));
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
     private readonly List<SqliteRunStore> _stores = [];
@@ -140,7 +157,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         await OpenAsync();
         var store = await OpenAsync();
 
-        Assert.Equal(2, await UserVersionAsync());
+        Assert.Equal(3, await UserVersionAsync());
         Assert.Single(await store.ListRunsAsync());
     }
 
@@ -164,7 +181,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(2, await UserVersionAsync());
+        Assert.Equal(3, await UserVersionAsync());
         Assert.Equal("Old run", (await store.GetRunAsync(1))!.Title);
         var feedback = Assert.Single(await store.ListFeedbackAsync(1));
         Assert.Equal("implement", feedback.Step);
@@ -175,16 +192,44 @@ public sealed class SchemaUpgradeTests : IDisposable
     }
 
     [Fact]
-    public async Task A_slice_1_database_upgrades_straight_to_version_2()
+    public async Task A_slice_1_database_upgrades_straight_to_version_3()
     {
         await CreateSlice1DatabaseAsync();
         var store = await OpenAsync();
 
-        Assert.Equal(2, await UserVersionAsync());
+        Assert.Equal(3, await UserVersionAsync());
         Assert.Empty(await store.ListReviewsAsync(1));
         await store.AddReviewAsync(1, new Review(1, 1, false, "no", ["r"],
             [new ReviewFinding(RuleSeverity.Must, "r", null, null, "p", null)]));
         Assert.Single(await store.ListReviewsAsync(1));
+    }
+
+    [Fact]
+    public async Task A_version_2_database_is_upgraded_in_place()
+    {
+        await CreateSlice1DatabaseAsync();
+        await using (var conn = RawConnection())
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = V1Upgrade + V2Upgrade + """
+
+                INSERT INTO reviews (run_id, attempt, execution_id, approved, summary, rules, findings, created_at)
+                VALUES (1, 1, 1, 1, 'fine', '[]', '[]', '2026-01-01T00:00:00.0000000+00:00');
+                PRAGMA user_version = 2;
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+        Assert.Equal(2, await UserVersionAsync());
+
+        var store = await OpenAsync();
+
+        Assert.Equal(3, await UserVersionAsync());
+        var run = (await store.GetRunAsync(1))!;
+        Assert.Equal("Old run", run.Title);
+        Assert.Null(run.ProceedsFrom);
+        Assert.Null(await store.GetSpecificationAsync(1));
+        Assert.Equal("fine", Assert.Single(await store.ListReviewsAsync(1)).Summary);
     }
 
     [Fact]
@@ -226,15 +271,15 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         await Task.WhenAll(Task.Run(a.InitializeAsync), Task.Run(b.InitializeAsync));
 
-        Assert.Equal(2, await UserVersionAsync());
+        Assert.Equal(3, await UserVersionAsync());
         Assert.Equal("Old run", (await a.GetRunAsync(1))!.Title);
         Assert.Single(await b.ListRunsAsync());
     }
 
     [Fact]
-    public async Task A_fresh_database_is_at_version_2()
+    public async Task A_fresh_database_is_at_version_3()
     {
         await OpenAsync();
-        Assert.Equal(2, await UserVersionAsync());
+        Assert.Equal(3, await UserVersionAsync());
     }
 }

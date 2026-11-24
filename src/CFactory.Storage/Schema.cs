@@ -77,4 +77,20 @@ internal static class Schema
         );
         CREATE INDEX ix_reviews_run ON reviews(run_id);
         """;
+
+    /// <summary>User_version 2 to 3: the run a proceed run continues, and one stored specification per run; criteria, gaps and areas are JSON text.</summary>
+    public const string UpgradeToV3 = """
+        ALTER TABLE runs ADD COLUMN proceeds_from INTEGER NULL;
+
+        CREATE TABLE specifications (
+            run_id       INTEGER PRIMARY KEY REFERENCES runs(id),
+            execution_id INTEGER NOT NULL,
+            outcome      TEXT NOT NULL,
+            summary      TEXT NOT NULL,
+            criteria     TEXT NOT NULL,
+            gaps         TEXT NOT NULL,
+            areas        TEXT NOT NULL,
+            created_at   TEXT NOT NULL
+        );
+        """;
 }

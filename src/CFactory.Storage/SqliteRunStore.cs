@@ -9,7 +9,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
-        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files";
+        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from";
 
     private const string ExecutionColumns =
         "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt";
@@ -17,6 +17,10 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
     private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
 
     private sealed record StoredFinding(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix);
+
+    private sealed record StoredCriterion(string Id, string Text, string? Source, string Check, string? How);
+
+    private sealed record StoredGap(string Severity, string? Criterion, string Problem, string? Assumption, bool Accepted);
 
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly string _connectionString = new SqliteConnectionStringBuilder { DataSource = dbPath }.ToString();
@@ -52,6 +56,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 await ExecAsync(conn, Schema.UpgradeToV1 + "\nPRAGMA user_version = 1;");
             }
             if (current < 2) await ExecAsync(conn, Schema.UpgradeToV2 + "\nPRAGMA user_version = 2;");
+            if (current < 3) await ExecAsync(conn, Schema.UpgradeToV3 + "\nPRAGMA user_version = 3;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -62,14 +67,14 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
     }
 
     public async Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot,
-        string? repo = null, string? repoPath = null)
+        string? repo = null, string? repoPath = null, long? proceedsFrom = null)
     {
         return await WriteAsync(async conn =>
         {
             await using var cmd = Cmd(conn,
                 """
-                INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, repo, repo_path)
-                VALUES ($source, $title, $text, $sha, $state, $now, $repo, $repoPath)
+                INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, repo, repo_path, proceeds_from)
+                VALUES ($source, $title, $text, $sha, $state, $now, $repo, $repoPath, $proceedsFrom)
                 RETURNING id
                 """);
             cmd.Parameters.AddWithValue("$source", source);
@@ -80,6 +85,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             cmd.Parameters.AddWithValue("$now", Now());
             cmd.Parameters.AddWithValue("$repo", (object?)repo ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$repoPath", (object?)repoPath ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$proceedsFrom", (object?)proceedsFrom ?? DBNull.Value);
             var id = (long)(await cmd.ExecuteScalarAsync())!;
             return (await GetRunAsync(conn, id))!;
         });
@@ -116,7 +122,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                     state = $state,
                     failure_reason = $reason,
                     started_at = CASE WHEN $state = 'Running' THEN $now ELSE started_at END,
-                    finished_at = CASE WHEN $state IN ('Succeeded', 'Failed', 'Stopped') THEN $now ELSE finished_at END
+                    finished_at = CASE WHEN $state IN ('Succeeded', 'Failed', 'Stopped', 'NeedsClarification') THEN $now ELSE finished_at END
                 WHERE id = $id
                 """);
             cmd.Parameters.AddWithValue("$state", state.ToString());
@@ -255,6 +261,77 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         }
         return list;
     }
+
+    public async Task AddSpecificationAsync(long runId, Specification specification)
+    {
+        await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn,
+                """
+                INSERT INTO specifications (run_id, execution_id, outcome, summary, criteria, gaps, areas, created_at)
+                VALUES ($run, $execution, $outcome, $summary, $criteria, $gaps, $areas, $now)
+                """);
+            cmd.Parameters.AddWithValue("$run", runId);
+            cmd.Parameters.AddWithValue("$execution", specification.ExecutionId);
+            cmd.Parameters.AddWithValue("$outcome", OutcomeToText(specification.Outcome));
+            cmd.Parameters.AddWithValue("$summary", specification.Summary);
+            cmd.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(
+                specification.Criteria.Select(c => new StoredCriterion(c.Id, c.Text, c.Source,
+                    c.Check.ToString().ToLowerInvariant(), c.How)), FindingJson));
+            cmd.Parameters.AddWithValue("$gaps", JsonSerializer.Serialize(
+                specification.Gaps.Select(g => new StoredGap(g.Severity.ToString().ToLowerInvariant(),
+                    g.Criterion, g.Problem, g.Assumption, g.Accepted)), FindingJson));
+            cmd.Parameters.AddWithValue("$areas", JsonSerializer.Serialize(specification.Areas, FindingJson));
+            cmd.Parameters.AddWithValue("$now", Now());
+            try { await cmd.ExecuteNonQueryAsync(); }
+            catch (SqliteException e) when (e.SqliteErrorCode == 19 && e.SqliteExtendedErrorCode == 1555)
+            {
+                throw new InvalidOperationException($"Run {runId} already has a specification.", e);
+            }
+            catch (SqliteException e) when (e.SqliteErrorCode == 19)
+            {
+                throw new KeyNotFoundException($"Run {runId} not found.", e);
+            }
+            return 0;
+        });
+    }
+
+    public async Task<Specification?> GetSpecificationAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn,
+            "SELECT execution_id, outcome, summary, criteria, gaps, areas, created_at FROM specifications WHERE run_id = $run");
+        cmd.Parameters.AddWithValue("$run", runId);
+        await using var r = await cmd.ExecuteReaderAsync();
+        if (!await r.ReadAsync()) return null;
+
+        var criteria = JsonSerializer.Deserialize<StoredCriterion[]>(r.GetString(3), FindingJson)!
+            .Select(c => new Criterion(c.Id, c.Text, c.Source, Enum.Parse<CriterionCheck>(c.Check, ignoreCase: true), c.How))
+            .ToList();
+        var gaps = JsonSerializer.Deserialize<StoredGap[]>(r.GetString(4), FindingJson)!
+            .Select(g => new Gap(Enum.Parse<GapSeverity>(g.Severity, ignoreCase: true),
+                g.Criterion, g.Problem, g.Assumption, g.Accepted))
+            .ToList();
+        var areas = JsonSerializer.Deserialize<ExpectedArea[]>(r.GetString(5), FindingJson)!.ToList();
+        return new Specification(r.GetInt64(0), OutcomeFromText(r.GetString(1)), r.GetString(2),
+            criteria, gaps, areas, ParseTime(r.GetString(6)));
+    }
+
+    private static string OutcomeToText(SpecificationOutcome outcome) => outcome switch
+    {
+        SpecificationOutcome.Clear => "clear",
+        SpecificationOutcome.NeedsClarification => "needs-clarification",
+        SpecificationOutcome.Proceeded => "proceeded",
+        _ => throw new ArgumentOutOfRangeException(nameof(outcome), outcome, null),
+    };
+
+    private static SpecificationOutcome OutcomeFromText(string text) => text switch
+    {
+        "clear" => SpecificationOutcome.Clear,
+        "needs-clarification" => SpecificationOutcome.NeedsClarification,
+        "proceeded" => SpecificationOutcome.Proceeded,
+        _ => throw new InvalidOperationException($"Unknown specification outcome '{text}'."),
+    };
 
     public async Task<AgentExecution> FinishExecutionAsync(
         long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
@@ -430,7 +507,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         r.IsDBNull(8) ? null : ParseTime(r.GetString(8)),
         r.IsDBNull(9) ? null : ParseTime(r.GetString(9)),
         Text(r, 10), Text(r, 11), Text(r, 12), Text(r, 13), Text(r, 14),
-        r.IsDBNull(15) ? null : JsonSerializer.Deserialize<string[]>(r.GetString(15)));
+        r.IsDBNull(15) ? null : JsonSerializer.Deserialize<string[]>(r.GetString(15)),
+        r.IsDBNull(16) ? null : r.GetInt64(16));
 
     private static string? Text(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 

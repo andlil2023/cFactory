@@ -10,12 +10,14 @@ public sealed class InMemoryRunStore : IRunStore
     private readonly List<OutputEvent> _outputs = [];
     private readonly List<(long RunId, string Step, AttemptFeedback Feedback)> _feedback = [];
     private readonly List<(long RunId, Review Review)> _reviews = [];
+    private readonly Dictionary<long, Specification> _specifications = [];
     private long _nextRunId = 1;
     private long _nextExecutionId = 1;
 
-    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null)
+    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null,
+        long? proceedsFrom = null)
     {
-        lock (_lock) return Task.FromResult(AddRun(source, title, snapshot, RunState.Queued, repo, repoPath));
+        lock (_lock) return Task.FromResult(AddRun(source, title, snapshot, RunState.Queued, repo, repoPath, proceedsFrom));
     }
 
     /// <summary>Seeds a run directly in the given state (Running also sets StartedAt).</summary>
@@ -35,11 +37,12 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock) return AddExecution(runId, stage, role, model);
     }
 
-    private Run AddRun(string source, string title, PbiSnapshot snapshot, RunState state, string? repo = null, string? repoPath = null)
+    private Run AddRun(string source, string title, PbiSnapshot snapshot, RunState state, string? repo = null, string? repoPath = null,
+        long? proceedsFrom = null)
     {
         var now = DateTimeOffset.UtcNow;
         var run = new Run(_nextRunId++, source, title, snapshot, state, null, now,
-            state == RunState.Queued ? null : now, null, repo, repoPath);
+            state == RunState.Queued ? null : now, null, repo, repoPath, ProceedsFrom: proceedsFrom);
         _runs.Add(run);
         return run;
     }
@@ -78,7 +81,7 @@ public sealed class InMemoryRunStore : IRunStore
                 State = state,
                 FailureReason = failureReason,
                 StartedAt = state == RunState.Running ? now : run.StartedAt,
-                FinishedAt = state is RunState.Succeeded or RunState.Failed or RunState.Stopped ? now : run.FinishedAt,
+                FinishedAt = state is RunState.Succeeded or RunState.Failed or RunState.Stopped or RunState.NeedsClarification ? now : run.FinishedAt,
             };
             _runs[index] = updated;
             return Task.FromResult(updated);
@@ -143,6 +146,22 @@ public sealed class InMemoryRunStore : IRunStore
     {
         lock (_lock)
             return Task.FromResult<IReadOnlyList<Review>>([.. _reviews.Where(r => r.RunId == runId).Select(r => r.Review)]);
+    }
+
+    public Task AddSpecificationAsync(long runId, Specification specification)
+    {
+        lock (_lock)
+        {
+            if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
+            if (!_specifications.TryAdd(runId, specification with { At = DateTimeOffset.UtcNow }))
+                throw new InvalidOperationException($"Run {runId} already has a specification.");
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<Specification?> GetSpecificationAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult(_specifications.GetValueOrDefault(runId));
     }
 
     public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
@@ -549,7 +568,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task? HoldAddFeedback { get; set; }
     public TaskCompletionSource FeedbackEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null) => inner.AddRunAsync(source, title, snapshot, repo, repoPath);
+    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null, long? proceedsFrom = null) => inner.AddRunAsync(source, title, snapshot, repo, repoPath, proceedsFrom);
     public Task<Run?> GetRunAsync(long id) => inner.GetRunAsync(id);
 
     public Task<IReadOnlyList<Run>> ListRunsAsync()
@@ -607,5 +626,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
 
     public Task AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
+    public Task AddSpecificationAsync(long runId, Specification specification) => inner.AddSpecificationAsync(runId, specification);
+    public Task<Specification?> GetSpecificationAsync(long runId) => inner.GetSpecificationAsync(runId);
     public Task<int> FailInterruptedRunsAsync(string reason) => inner.FailInterruptedRunsAsync(reason);
 }

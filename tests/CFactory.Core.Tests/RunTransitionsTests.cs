@@ -11,6 +11,7 @@ public class RunTransitionsTests
         (RunState.Running, RunState.Succeeded),
         (RunState.Running, RunState.Failed),
         (RunState.Running, RunState.Stopped),
+        (RunState.Running, RunState.NeedsClarification),
     ];
 
     public static TheoryData<RunState, RunState, bool> Cases()
@@ -27,5 +28,29 @@ public class RunTransitionsTests
     public void Transitions(RunState from, RunState to, bool expected)
     {
         Assert.Equal(expected, RunTransitions.CanTransition(from, to));
+    }
+
+    [Fact]
+    public void Running_can_end_as_needs_clarification()
+    {
+        Assert.True(RunTransitions.CanTransition(RunState.Running, RunState.NeedsClarification));
+    }
+
+    [Theory]
+    [InlineData(RunState.Queued)]
+    [InlineData(RunState.Running)]
+    [InlineData(RunState.Succeeded)]
+    [InlineData(RunState.Failed)]
+    [InlineData(RunState.Stopped)]
+    [InlineData(RunState.NeedsClarification)]
+    public void Needs_clarification_is_final(RunState to)
+    {
+        Assert.False(RunTransitions.CanTransition(RunState.NeedsClarification, to));
+    }
+
+    [Fact]
+    public void A_queued_run_cannot_jump_to_needs_clarification()
+    {
+        Assert.False(RunTransitions.CanTransition(RunState.Queued, RunState.NeedsClarification));
     }
 }

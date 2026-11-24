@@ -1,6 +1,6 @@
 namespace CFactory.Core;
 
-public enum RunState { Queued, Running, Succeeded, Failed, Stopped }
+public enum RunState { Queued, Running, Succeeded, Failed, Stopped, NeedsClarification }
 
 public enum ExecutionState { Running, Succeeded, Failed, Stopped }
 
@@ -8,7 +8,7 @@ public enum ExecutionState { Running, Succeeded, Failed, Stopped }
 public sealed record Run(long Id, string Source, string Title, PbiSnapshot Snapshot, RunState State,
     string? FailureReason, DateTimeOffset CreatedAt, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt,
     string? Repo = null, string? RepoPath = null, string? Branch = null, string? WorktreePath = null,
-    string? CommitSha = null, IReadOnlyList<string>? ChangedFiles = null);
+    string? CommitSha = null, IReadOnlyList<string>? ChangedFiles = null, long? ProceedsFrom = null);
 
 public sealed record AgentExecution(long Id, long RunId, string Stage, string Role, string Model,
     ExecutionState State, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt,
