@@ -202,14 +202,43 @@ public class StepsTests
     }
 
     [Fact]
-    public void The_commit_message_names_the_run_and_its_source()
+    public void The_commit_message_without_a_scope_is_todays()
     {
-        var message = CommitStep.BuildMessage(NewRun(7));
+        var message = CommitStep.BuildMessage(NewRun(7), null);
 
         var lines = message.Split('\n');
         Assert.Equal("cfactory run 7: title 7", lines[0]);
         Assert.Equal("", lines[1]);
         Assert.Contains("Source: pbi:42", message);
+    }
+
+    [Fact]
+    public void The_commit_message_with_a_scope_names_the_task()
+    {
+        var message = CommitStep.BuildMessage(NewRun(7), ScopeFor());
+
+        Assert.Equal("cfactory run 7, task 2 of 2: Second\n\nPBI: title 7\nSource: pbi:42", message);
+    }
+
+    [Fact]
+    public void A_long_or_multi_line_title_gives_a_one_line_subject()
+    {
+        var title = "Line one\n" + new string('x', 491);
+        Assert.Equal(500, title.Length);
+        var plain = ScopeFor();
+        var scope = plain with { Task = plain.Task with { Title = title } };
+
+        var message = CommitStep.BuildMessage(NewRun(7), scope);
+
+        var subject = message.Split('\n')[0];
+        const string prefix = "cfactory run 7, task 2 of 2: ";
+        Assert.StartsWith(prefix, subject);
+        var titlePart = subject[prefix.Length..];
+        Assert.Equal(120, titlePart.Length);
+        Assert.StartsWith("Line one x", titlePart);
+        Assert.EndsWith("...", titlePart);
+        Assert.Equal("", message.Split('\n')[1]);
+        Assert.DoesNotContain('\r', subject);
     }
 
     [Fact]
@@ -226,7 +255,7 @@ public class StepsTests
         Assert.Empty(summarise.Checks);
 
         var repo = selector.For(NewRun(repo: "r"));
-        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "commit"], repo.Select(s => s.Name));
+        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "tasks"], repo.Select(s => s.Name));
         Assert.IsType<LoadRulesStep>(repo[0]);
         Assert.IsAssignableFrom<IFactoryStep>(repo[1]);
         // Investigate is on by default: a read-only agent whose result the step judges.
@@ -234,12 +263,15 @@ public class StepsTests
         Assert.Equal("investigate", investigate.Role);
         Assert.Equal(ToolProfile.WorktreeRead, investigate.Tools);
         Assert.Equal("investigation produced no result", investigate.Unreadable);
-        var implement = Assert.IsAssignableFrom<IAgentStep>(repo[3]);
+        // The task loop runs the implement step and the commit step for each task.
+        var loop = Assert.IsType<TaskLoopStep>(repo[3]);
+        var implement = loop.Implement;
+        Assert.Equal("implement", implement.Name);
         Assert.Equal("implement", implement.Role);
         Assert.Equal(ToolProfile.WorktreeEdit, implement.Tools);
         // Review is on by default: the review check comes last.
         Assert.Equal([typeof(NoChangesCheck), typeof(ReviewCheck)], implement.Checks.Select(c => c.GetType()));
-        Assert.IsAssignableFrom<IFactoryStep>(repo[4]);
+        Assert.Equal("commit", Assert.IsType<CommitStep>(loop.Commit).Name);
     }
 
     [Fact]
@@ -248,12 +280,12 @@ public class StepsTests
         var off = new FactoryConfig { Repos = new() { ["r"] = new RepoConfig { Path = @"C:\repos\r", Investigate = false } } };
         var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), off, @"C:\wt",
             new FakeCommandRunner(), NoRules);
-        Assert.Equal(["load-rules", "prepare-workspace", "implement", "commit"],
+        Assert.Equal(["load-rules", "prepare-workspace", "tasks"],
             selector.For(NewRun(repo: "r")).Select(s => s.Name));
 
         var on = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), Config(), @"C:\wt",
             new FakeCommandRunner(), NoRules);
-        Assert.Equal(["load-rules", "prepare-workspace", "implement", "commit"],
+        Assert.Equal(["load-rules", "prepare-workspace", "tasks"],
             on.For(NewRun(repo: "r") with { ProceedsFrom = 3 }).Select(s => s.Name));
     }
 
@@ -264,7 +296,7 @@ public class StepsTests
         var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), config, @"C:\wt",
             new FakeCommandRunner(), NoRules);
 
-        var implement = Assert.Single(selector.For(NewRun(repo: "r")).OfType<ImplementStep>());
+        var implement = Assert.Single(selector.For(NewRun(repo: "r")).OfType<TaskLoopStep>()).Implement;
         Assert.IsType<NoChangesCheck>(Assert.Single(implement.Checks));
     }
 
@@ -285,12 +317,12 @@ public class StepsTests
         var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), config, @"C:\wt",
             new FakeCommandRunner(), NoRules);
 
-        var implement = Assert.Single(selector.For(NewRun(repo: "R")).OfType<ImplementStep>());
+        var implement = Assert.Single(selector.For(NewRun(repo: "R")).OfType<TaskLoopStep>()).Implement;
         Assert.Equal([typeof(NoChangesCheck), typeof(VerifyCommandCheck), typeof(VerifyCommandCheck), typeof(ReviewCheck)],
             implement.Checks.Select(c => c.GetType()));
         Assert.Equal(["build", "test"], implement.Verify.Select(v => v.Name));
 
-        var gone = Assert.Single(selector.For(NewRun(repo: "gone")).OfType<ImplementStep>());
+        var gone = Assert.Single(selector.For(NewRun(repo: "gone")).OfType<TaskLoopStep>()).Implement;
         Assert.IsType<NoChangesCheck>(Assert.Single(gone.Checks));
         Assert.Empty(gone.Verify);
     }

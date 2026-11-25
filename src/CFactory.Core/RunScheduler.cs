@@ -53,10 +53,17 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     Outcome = SpecificationOutcome.Proceeded,
                     Gaps = [.. specification.Gaps.Select(g => g with { Accepted = g.Severity == GapSeverity.Blocking })],
                 });
+                // The original's tasks become the new run's plan 1. An original without tasks gives none: the task loop
+                // then makes the one task.
+                var tasks = await store.ListTasksAsync(runId);
+                if (tasks.Count > 0)
+                    await store.AddTasksAsync(proceeded.Id, 1,
+                        [.. tasks.OrderBy(t => t.Number).Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas))]);
             }
             catch (Exception)
             {
-                // Leave no Queued run without its specification. The loop waits for the gate, so it has not started it.
+                // Leave no Queued run without its specification and its tasks. The loop waits for the gate, so it has not
+                // started it.
                 // If the stop fails too, the original error is the one rethrown; ExecuteStepsAsync fails such a run.
                 try
                 {
@@ -194,6 +201,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            await TryStopRunningTasksAsync(run.Id);
             await TrySetStateAsync(run.Id, RunState.Stopped, null);
         }
         catch (Exception ex)
@@ -281,6 +289,19 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         {
             // Store unavailable: nothing more this run can record; the loop must survive.
             Report($"could not record state {state} for run {runId}", ex);
+        }
+    }
+
+    /// <summary>The task that was running when the run was stopped becomes Stopped. A store failure never keeps the run from stopping.</summary>
+    private async Task TryStopRunningTasksAsync(long runId)
+    {
+        try
+        {
+            await TaskLoop.StopRunningTasksAsync(store, runId);
+        }
+        catch (Exception ex)
+        {
+            Report($"could not stop the running task of run {runId}", ex);
         }
     }
 

@@ -1,11 +1,31 @@
 namespace CFactory.Core;
 
-/// <summary>Commits everything in the worktree to the run's branch and records the commit on the run.</summary>
+/// <summary>
+/// Commits everything in the worktree to the run's branch and records the commit on the run. Inside the task loop it
+/// also marks the task Done with its commit, and the run gets the changed files of all its Done tasks.
+/// </summary>
 public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) : IFactoryStep
 {
+    /// <summary>A task title longer than this is cut in the commit subject.</summary>
+    private const int MaxSubjectTitle = 120;
+
     public string Name => "commit";
 
-    public static string BuildMessage(Run run) => $"cfactory run {run.Id}: {run.Title}\n\nSource: {run.Source}";
+    /// <summary>
+    /// Without a scope: "cfactory run &lt;id&gt;: &lt;run title&gt;" and the source. With a scope the subject names the
+    /// task by its position in the plan, and the body names the PBI and the source.
+    /// </summary>
+    public static string BuildMessage(Run run, TaskScope? scope) => scope is null
+        ? $"cfactory run {run.Id}: {run.Title}\n\nSource: {run.Source}"
+        : $"cfactory run {run.Id}, task {scope.Position} of {scope.Size}: {SubjectTitle(scope.Task.Title)}\n\n" +
+          $"PBI: {run.Title}\nSource: {run.Source}";
+
+    /// <summary>The title on one line, cut to 120 characters ending in "..." when longer.</summary>
+    private static string SubjectTitle(string title)
+    {
+        var line = title.Replace("\r\n", " ", StringComparison.Ordinal).Replace('\r', ' ').Replace('\n', ' ');
+        return line.Length <= MaxSubjectTitle ? line : line[..(MaxSubjectTitle - 3)] + "...";
+    }
 
     public async Task<StepResult> ExecuteAsync(RunContext context, Func<string, string, Task> write, CancellationToken ct)
     {
@@ -17,14 +37,25 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
         try
         {
             files = await workspaces.ChangedFilesAsync(workspace, ct);
-            sha = await workspaces.CommitAllAsync(workspace, BuildMessage(run), ct);
+            sha = await workspaces.CommitAllAsync(workspace, BuildMessage(run, context.Scope), ct);
         }
         catch (WorkspaceException ex)
         {
             return StepResult.Fail(ex.Message);
         }
 
-        await store.SetRunCommitAsync(run.Id, sha, files);
+        var runFiles = files;
+        if (context.TaskNumber is { } task)
+        {
+            await store.SetTaskDoneAsync(run.Id, task, sha, files);
+            // The run's files are those of all its Done tasks, in the order they were first changed.
+            runFiles = [.. (await store.ListTasksAsync(run.Id))
+                .Where(t => t.State == TaskState.Done)
+                .OrderBy(t => t.Number)
+                .SelectMany(t => t.ChangedFiles ?? [])
+                .Distinct()];
+        }
+        await store.SetRunCommitAsync(run.Id, sha, runFiles);
         await write("system", $"Committed {sha} ({files.Count} files)");
         return StepResult.Ok;
     }

@@ -7,6 +7,13 @@ internal sealed record StepEnd(RunState State, string Reason)
 }
 
 /// <summary>
+/// How an agent step failed: Reason is the run's failure reason. Rejection is the feedback of the last attempt when
+/// the checks rejected the step for good (attempts used up, or a final rejection at attempt Attempt); null when the
+/// step failed for another reason (an agent error, say), which is never a rejection.
+/// </summary>
+internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = null, int Attempt = 0, bool Final = false);
+
+/// <summary>
 /// Executes one step of a run and records its executions and output. Run state belongs to the scheduler:
 /// a step returns null when the run goes on, or how it ended the run, and throws OperationCanceledException once stop
 /// was requested.
@@ -24,16 +31,18 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
     public async Task<StepEnd?> RunAsync(IStep step, RunContext context, CancellationToken ct) => step switch
     {
+        TaskLoopStep loop => await new TaskLoop(store, this, notify).RunAsync(loop, context, ct),
         IFactoryStep factory => await RunFactoryStepAsync(factory, context, ct),
         IJudgedAgentStep judged => await RunJudgedStepAsync(judged, context, ct),
-        IAgentStep agent => StepEnd.FailedWith(await RunAgentStepAsync(agent, context, ct)),
+        IAgentStep agent => StepEnd.FailedWith((await RunAgentStepAsync(agent, context, ct))?.Reason),
         _ => throw new InvalidOperationException($"Step '{step.Name}' is neither a factory step nor an agent step."),
     };
 
-    private async Task<StepEnd?> RunFactoryStepAsync(IFactoryStep step, RunContext context, CancellationToken ct)
+    /// <summary>Runs a factory step as an execution of its own; inside the task loop the execution carries the task's number.</summary>
+    internal async Task<StepEnd?> RunFactoryStepAsync(IFactoryStep step, RunContext context, CancellationToken ct)
     {
         var runId = context.Run.Id;
-        var execution = await StartExecutionAsync(runId, step.Name, FactoryRole, "", 1);
+        var execution = await StartExecutionAsync(runId, step.Name, FactoryRole, "", 1, context.TaskNumber);
 
         // Every failure after the execution row exists finishes it: it is never left Running.
         try
@@ -78,7 +87,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             StepResult? result;
             try
             {
-                result = await RunExecutionAsync<StepResult?>(runId, step.Name, step.Role, model, attempt, step.Name, [],
+                result = await RunExecutionAsync<StepResult?>(runId, context.TaskNumber, step.Name, step.Role, model, attempt, step.Name, [],
                     () => Task.FromResult(new AgentRequest(step.Role, model, step.BuildPrompt(context),
                         context.WorkingDirectory, step.Tools)),
                     async (execution, agent, _) =>
@@ -118,7 +127,11 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         return (ExecutionState.Succeeded, null, null);
     }
 
-    private async Task<string?> RunAgentStepAsync(IAgentStep step, RunContext context, CancellationToken ct)
+    /// <summary>
+    /// Runs an agent step's attempts until its checks accept one: null then, else how the step failed. Inside the task
+    /// loop the attempts count from 1 for each task, and the executions and the feedback carry the task's number.
+    /// </summary>
+    internal async Task<AgentStepEnd?> RunAgentStepAsync(IAgentStep step, RunContext context, CancellationToken ct)
     {
         var runId = context.Run.Id;
         var model = config.ModelFor(step.Role);
@@ -136,7 +149,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             bool final;
             try
             {
-                (feedback, final) = await RunExecutionAsync<(AttemptFeedback?, bool)>(runId, step.Name, step.Role, model, attempt, header, step.Notes(context),
+                (feedback, final) = await RunExecutionAsync<(AttemptFeedback?, bool)>(runId, context.TaskNumber, step.Name, step.Role, model,
+                    attempt, header, step.Notes(context),
                     async () =>
                     {
                         // An earlier attempt may have tampered with the worktree in a way its check did not judge (a
@@ -144,7 +158,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         // checks. Not a rejected attempt: a WorkspaceException here fails the run.
                         if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
 
-                        var previous = (await store.ListFeedbackAsync(runId, step.Name)).Select(f => f.Feedback).ToList();
+                        var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
                         return new AgentRequest(step.Role, model, step.BuildPrompt(context, previous),
                             context.WorkingDirectory, step.Tools);
                     },
@@ -155,7 +169,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         ct.ThrowIfCancellationRequested();
 
                         if (rejection is null) return ((null, false), ExecutionState.Succeeded, null);
-                        await store.AddFeedbackAsync(runId, step.Name, rejection);
+                        await store.AddFeedbackAsync(runId, step.Name, rejection, context.TaskNumber);
                         return ((rejection, isFinal), ExecutionState.Failed, rejection.Summary);
                     },
                     ct);
@@ -164,14 +178,14 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             {
                 // The agent of this step or of a check failed. An agent error is not a rejected attempt: it is not
                 // retried. The message already names the step that failed.
-                return ex.Message;
+                return new AgentStepEnd(ex.Message);
             }
 
             if (feedback is null) return null;
             // A final rejection is not retried, however many attempts are left.
-            if (final) return $"Step '{step.Name}' stopped after attempt {attempt}: {feedback.Summary}";
+            if (final) return new AgentStepEnd($"Step '{step.Name}' stopped after attempt {attempt}: {feedback.Summary}", feedback, attempt, true);
             if (attempt >= maxAttempts)
-                return $"Step '{step.Name}' did not succeed after {attempt} attempts: {feedback.Summary}";
+                return new AgentStepEnd($"Step '{step.Name}' did not succeed after {attempt} attempts: {feedback.Summary}", feedback, attempt);
         }
     }
 
@@ -182,13 +196,14 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     /// Any failure (the agent's error, or anything thrown) finishes the row Failed and throws StepFailedException naming
     /// <paramref name="stage"/>; a StepFailedException thrown by another execution fails this row too and is rethrown.
     /// Once stop was requested the row finishes Stopped and OperationCanceledException is thrown.
+    /// The row carries <paramref name="task"/>, the number of the task it belongs to, or null.
     /// </summary>
-    private async Task<T> RunExecutionAsync<T>(long runId, string stage, string role, string model, int attempt,
+    private async Task<T> RunExecutionAsync<T>(long runId, int? task, string stage, string role, string model, int attempt,
         string header, IReadOnlyList<string> notes, Func<Task<AgentRequest>> prepare,
         Func<AgentExecution, AgentResult, IReadOnlyList<AgentOutput>, Task<(T Value, ExecutionState State, string? Error)>> judge,
         CancellationToken ct)
     {
-        var execution = await StartExecutionAsync(runId, stage, role, model, attempt);
+        var execution = await StartExecutionAsync(runId, stage, role, model, attempt, task);
         var (inputTokens, outputTokens) = (0, 0);
         string? error;
 
@@ -284,7 +299,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         {
             var model = owner.ModelFor(role);
             var request = new AgentRequest(role, model, prompt, context.WorkingDirectory, tools);
-            return owner.RunExecutionAsync(context.Run.Id, stepName, role, model, attempt,
+            return owner.RunExecutionAsync(context.Run.Id, context.TaskNumber, stepName, role, model, attempt,
                 $"{stepName}, attempt {attempt} of {maxAttempts}", notes, () => Task.FromResult(request),
                 (execution, result, output) => Task.FromResult(
                     (new CheckAgentRun(execution.Id, result.FinalText, output), ExecutionState.Succeeded, (string?)null)),
@@ -296,9 +311,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
     private string ModelFor(string role) => config.ModelFor(role);
 
-    private async Task<AgentExecution> StartExecutionAsync(long runId, string name, string role, string model, int attempt)
+    private async Task<AgentExecution> StartExecutionAsync(long runId, string name, string role, string model, int attempt, int? task)
     {
-        var execution = await store.AddExecutionAsync(runId, name, role, model, attempt);
+        var execution = await store.AddExecutionAsync(runId, name, role, model, attempt, task);
         await notify(n => n.ExecutionChangedAsync(execution));
         return execution;
     }

@@ -141,4 +141,40 @@ public class TaskPlanTests
     {
         Assert.Empty(ReadValid("[]"));
     }
+
+    private static PlanTask Stored(int number, TaskState state, int plan = 1) =>
+        new(number, plan, number == 2 ? "Title" : $"Task {number}", "", [], [], state);
+
+    [Fact]
+    public void Current_is_the_done_tasks_plus_the_open_tasks_of_the_latest_plan()
+    {
+        IReadOnlyList<PlanTask> tasks =
+        [
+            Stored(1, TaskState.Done),
+            Stored(2, TaskState.Failed),
+            Stored(3, TaskState.Replaced),
+            Stored(4, TaskState.Pending, plan: 2),
+            Stored(5, TaskState.Pending, plan: 2),
+        ];
+
+        Assert.Equal([1, 4, 5], TaskPlan.Current(tasks).Select(t => t.Number));
+    }
+
+    [Fact]
+    public void Current_keeps_the_running_task_and_the_number_order()
+    {
+        IReadOnlyList<PlanTask> tasks = [Stored(3, TaskState.Pending), Stored(1, TaskState.Done), Stored(2, TaskState.Running)];
+
+        Assert.Equal([1, 2, 3], TaskPlan.Current(tasks).Select(t => t.Number));
+    }
+
+    [Fact]
+    public void Label_counts_position_and_size_in_the_current_plan()
+    {
+        IReadOnlyList<PlanTask> tasks = [Stored(1, TaskState.Done), Stored(2, TaskState.Failed), Stored(3, TaskState.Pending)];
+
+        Assert.Equal("Task 2 of 3 'Title'", TaskPlan.Label(tasks, tasks[1]));
+        // The failed task is not in the current plan: the tasks after it move up.
+        Assert.Equal("Task 2 of 2 'Task 3'", TaskPlan.Label(tasks, tasks[2]));
+    }
 }

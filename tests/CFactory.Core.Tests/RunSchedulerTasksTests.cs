@@ -1,0 +1,332 @@
+using System.Text.Json;
+using CFactory.Core;
+
+namespace CFactory.Core.Tests;
+
+/// <summary>Repository runs whose plan has one or more tasks: the task loop implements and commits each in turn.</summary>
+public partial class RunSchedulerTests
+{
+    private const string FirstSha = "1111111111111111111111111111111111111111";
+
+    /// <summary>A clear investigation with one review criterion, AC1, and one task per title, each covering AC1.</summary>
+    private static AgentResult Investigation(params string[] titles) => new(true, null, 5, 3,
+        """{"summary":"S","criteria":[{"id":"AC1","text":"Logout works.","check":"review"}],"gaps":[],"tasks":[""" +
+        string.Join(",", titles.Select(t => JsonSerializer.Serialize(new { title = t, description = $"Do {t}.", criteria = new[] { "AC1" } }))) +
+        "]}");
+
+    /// <summary>
+    /// The investigation is answered with <paramref name="investigation"/>; every other call with what
+    /// <paramref name="other"/> returns for it and its number among those calls (0-based), Ok by default.
+    /// </summary>
+    private static void Answer(Harness h, AgentResult investigation,
+        Func<FakeCall, int, CancellationToken, Task<AgentResult>>? other = null)
+    {
+        h.Runner.AnswersInvestigation = false;
+        var count = -1;
+        h.Runner.Handler = (call, _, ct) => call.Request.Role == "investigate"
+            ? Task.FromResult(investigation)
+            : other?.Invoke(call, Interlocked.Increment(ref count), ct) ?? Task.FromResult(Ok);
+    }
+
+    private static List<AgentRequest> RequestsOf(Harness h, string role) => [.. h.Runner.Requests.Where(r => r.Role == role)];
+
+    private static string TaskBlockOf(string prompt)
+    {
+        var start = prompt.IndexOf("<task>", StringComparison.Ordinal);
+        var end = prompt.IndexOf("</task>", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start, "no task block");
+        return prompt[start..end];
+    }
+
+    [Fact]
+    public async Task One_task_runs_exactly_as_before()
+    {
+        await using var h = new Harness();
+        Answer(h, Investigation("Only task"));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "commit"], executions.Select(e => e.Stage));
+        Assert.Equal([null, null, null, 1, 1], executions.Select(e => e.Task));
+        Assert.DoesNotContain("<task>", Assert.Single(RequestsOf(h, "implement")).Prompt);
+        Assert.Equal("cfactory run 1: title\n\nSource: pbi:42", Assert.Single(h.Workspaces.CommitMessages));
+        var task = Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        Assert.Equal(TaskState.Done, task.State);
+    }
+
+    [Fact]
+    public async Task Three_tasks_are_implemented_and_committed_in_order()
+    {
+        await using var h = new Harness();
+        // Each task's commit gets its own sha: the implement call of task n sets the sha its commit returns.
+        Answer(h, Investigation("First", "Second", "Third"), (_, index, _) =>
+        {
+            h.Workspaces.CommitSha = new string((char)('1' + index), 40);
+            return Task.FromResult(Ok);
+        });
+        // ChangedFilesAsync is called twice per task: by the no-changes check, then by the commit.
+        h.Workspaces.ChangedFiles = [["a"], ["a"], ["b", "a"], ["b", "a"], ["c"]];
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var executions = (await h.Store.ListExecutionsAsync(run.Id)).Skip(3).ToList();
+        Assert.Equal(["implement", "commit", "implement", "commit", "implement", "commit"], executions.Select(e => e.Stage));
+        Assert.Equal([1, 1, 2, 2, 3, 3], executions.Select(e => e.Task));
+        Assert.Equal(
+            [
+                "cfactory run 1, task 1 of 3: First\n\nPBI: title\nSource: pbi:42",
+                "cfactory run 1, task 2 of 3: Second\n\nPBI: title\nSource: pbi:42",
+                "cfactory run 1, task 3 of 3: Third\n\nPBI: title\nSource: pbi:42",
+            ],
+            h.Workspaces.CommitMessages);
+
+        var tasks = await h.Store.ListTasksAsync(run.Id);
+        Assert.All(tasks, t => Assert.Equal(TaskState.Done, t.State));
+        Assert.Equal([FirstSha, new string('2', 40), new string('3', 40)], tasks.Select(t => t.CommitSha));
+        Assert.Equal([["a"], ["b", "a"], ["c"]], tasks.Select(t => t.ChangedFiles!));
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Equal(RunState.Succeeded, stored.State);
+        Assert.Equal(new string('3', 40), stored.CommitSha);
+        Assert.Equal(["a", "b", "c"], stored.ChangedFiles);
+    }
+
+    [Fact]
+    public async Task The_run_shows_its_commit_after_every_task()
+    {
+        await using var h = new Harness();
+        Answer(h, Investigation("First", "Second"), (_, index, _) =>
+        {
+            h.Workspaces.CommitSha = new string((char)('1' + index), 40);
+            return Task.FromResult(Ok);
+        });
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var commits = h.Notifier.Runs.Where(r => r.Id == run.Id && r.CommitSha is not null).Select(r => r.CommitSha).Distinct();
+        Assert.Equal([FirstSha, new string('2', 40)], commits);
+    }
+
+    [Fact]
+    public async Task Each_task_gets_a_fresh_prompt_with_its_own_task_block()
+    {
+        await using var h = new Harness();
+        Answer(h, Investigation("First", "Second"));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var prompts = RequestsOf(h, "implement").Select(r => r.Prompt).ToList();
+        Assert.Equal(2, prompts.Count);
+        Assert.Contains("\"title\": \"First\"", TaskBlockOf(prompts[0]));
+        Assert.Contains("\"title\": \"Second\"", TaskBlockOf(prompts[1]));
+        Assert.DoesNotContain("First", TaskBlockOf(prompts[1]));
+        Assert.Contains("\"state\": \"done\"", prompts[1]);
+        Assert.DoesNotContain("\"state\": \"done\"", prompts[0]);
+    }
+
+    [Fact]
+    public async Task Attempts_and_feedback_are_per_task()
+    {
+        await using var h = new Harness(verify: BuildAndTest);
+        Answer(h, Investigation("First", "Second", "Third"));
+        // Task 1's build passes, task 2's first build fails, every later one passes.
+        h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1, "error"), FakeCommand.Pass());
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var implements = await Implements(h.Store, run.Id);
+        Assert.Equal([1, 2, 2, 3], implements.Select(e => e.Task));
+        Assert.Equal([1, 1, 2, 1], implements.Select(e => e.Attempt));
+        var prompts = RequestsOf(h, "implement").Select(r => r.Prompt).ToList();
+        Assert.DoesNotContain("<previous_attempts>", prompts[1]);
+        Assert.Contains("<previous_attempts>", prompts[2]);
+        Assert.DoesNotContain("<previous_attempts>", prompts[3]);
+        Assert.Single(await h.Store.ListFeedbackAsync(run.Id, "implement", task: 2));
+        Assert.Empty(await h.Store.ListFeedbackAsync(run.Id, "implement", task: 3));
+        Assert.Equal(("system", "implement, attempt 2 of 3"), (await OutputOf(h.Store, implements[2]))[0]);
+    }
+
+    [Fact]
+    public async Task Reviews_are_per_task()
+    {
+        await using var h = new Harness(review: true);
+        Answer(h, Investigation("First", "Second", "Third"),
+            (call, _, _) => Task.FromResult(call.Request.Role == "review" ? Approve : Ok));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        Assert.Equal([1, 2, 3], (await h.Store.ListReviewsAsync(run.Id)).Select(r => r.Task));
+        Assert.Equal([1, 2, 3], (await Reviews(h.Store, run.Id)).Select(e => e.Task));
+        var second = RequestsOf(h, "review")[1].Prompt;
+        Assert.Contains("\"title\": \"Second\"", TaskBlockOf(second));
+        Assert.DoesNotContain("<previous_reviews>", second);
+    }
+
+    [Fact]
+    public async Task A_failed_task_ends_the_run_and_keeps_earlier_commits()
+    {
+        await using var h = new Harness(verify: BuildAndTest, maxReplans: 0);
+        Answer(h, Investigation("First", "Second", "Third"));
+        h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1, "error"));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Task 2 of 3 'Second' did not succeed after 3 attempts: build failed with exit code 1.",
+            (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Equal([TaskState.Done, TaskState.Failed, TaskState.Pending], (await h.Store.ListTasksAsync(run.Id)).Select(t => t.State));
+        Assert.Single(h.Workspaces.CommitMessages);
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Task == 3);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
+    }
+
+    [Fact]
+    public async Task A_task_that_changes_no_file_fails_with_the_stopped_text()
+    {
+        await using var h = new Harness(maxReplans: 0);
+        Answer(h, Investigation("First", "Second", "Third"));
+        h.Workspaces.ChangedFiles = [["a"], ["a"], []];
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal($"Task 2 of 3 'Second' stopped after attempt 1: {NoChangesSummary}",
+            (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Equal([TaskState.Done, TaskState.Failed, TaskState.Pending], (await h.Store.ListTasksAsync(run.Id)).Select(t => t.State));
+    }
+
+    [Fact]
+    public async Task An_agent_error_in_a_task_fails_the_run_with_todays_reason_and_the_task()
+    {
+        await using var h = new Harness();
+        Answer(h, Investigation("First", "Second"),
+            (_, index, _) => Task.FromResult(index == 1 ? new AgentResult(false, "boom", 1, 2) : Ok));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Step 'implement' failed: boom", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Equal([TaskState.Done, TaskState.Failed], (await h.Store.ListTasksAsync(run.Id)).Select(t => t.State));
+        Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
+    }
+
+    [Fact]
+    public async Task A_failed_commit_fails_the_run_with_todays_reason_and_the_task()
+    {
+        await using var h = new Harness();
+        Answer(h, Investigation("First", "Second"));
+        h.Workspaces.ThrowsOnCall["commit"] = (2, new WorkspaceException("workspace tampered: the .git file changed."));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Equal("Step 'commit' failed: workspace tampered: the .git file changed.", stored.FailureReason);
+        Assert.Equal([TaskState.Done, TaskState.Failed], (await h.Store.ListTasksAsync(run.Id)).Select(t => t.State));
+        Assert.Equal(h.Workspaces.CommitSha, stored.CommitSha);
+    }
+
+    [Fact]
+    public async Task Stop_during_task_two_keeps_commit_one()
+    {
+        await using var h = new Harness();
+        Answer(h, Investigation("First", "Second", "Third"), async (_, index, ct) =>
+        {
+            if (index == 1) await Task.Delay(Timeout.Infinite, ct);
+            return Ok;
+        });
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Runner.WaitForCallAsync(2); // investigate, task 1, task 2
+        Assert.True(await h.Scheduler.StopAsync(run.Id));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Stopped);
+
+        var stored = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Null(stored.FailureReason);
+        Assert.Equal(h.Workspaces.CommitSha, stored.CommitSha);
+        Assert.Equal([TaskState.Done, TaskState.Stopped, TaskState.Pending], (await h.Store.ListTasksAsync(run.Id)).Select(t => t.State));
+        Assert.Single(h.Workspaces.CommitMessages);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
+    }
+
+    [Fact]
+    public async Task A_run_without_investigation_gets_the_one_task()
+    {
+        await using var h = new Harness(investigate: false);
+        h.Runner.Script(Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var task = Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        Assert.Equal((1, 1, "title", TaskState.Done), (task.Number, task.Plan, task.Title, task.State));
+        Assert.Empty(task.Criteria);
+        Assert.Equal(["load-rules", "prepare-workspace", "implement", "commit"],
+            (await h.Store.ListExecutionsAsync(run.Id)).Select(e => e.Stage));
+        Assert.Equal("cfactory run 1: title\n\nSource: pbi:42", Assert.Single(h.Workspaces.CommitMessages));
+    }
+
+    /// <summary>A run that needs clarification, seeded with a specification and the given tasks; the loop is not started.</summary>
+    private static async Task<Run> SeedNeedingClarificationAsync(Harness h, params TaskDraft[] tasks)
+    {
+        var original = await h.Store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("the PBI body"), "r", h.RepoPath);
+        await h.Store.SetRunStateAsync(original.Id, RunState.Running);
+        await h.Store.SetRunStateAsync(original.Id, RunState.NeedsClarification);
+        await h.Store.AddSpecificationAsync(original.Id, new Specification(1, SpecificationOutcome.NeedsClarification, "S",
+            [new Criterion("AC1", "Logout works.", null, CriterionCheck.Review, null)],
+            [new Gap(GapSeverity.Blocking, "AC1", "Which button?", null)], []));
+        if (tasks.Length > 0) await h.Store.AddTasksAsync(original.Id, 1, tasks);
+        return original;
+    }
+
+    [Fact]
+    public async Task Proceed_copies_the_tasks_as_pending()
+    {
+        await using var h = new Harness(startLoop: false);
+        var original = await SeedNeedingClarificationAsync(h,
+            new TaskDraft("Add the button", "d1", ["AC1"], ["src/ui"]), new TaskDraft("Tidy the menu", "d2", [], []));
+        h.Runner.Script(Ok);
+
+        var proceeded = (await h.Scheduler.ProceedAsync(original.Id))!;
+
+        var copied = await h.Store.ListTasksAsync(proceeded.Id);
+        Assert.Equal([1, 2], copied.Select(t => t.Number));
+        Assert.All(copied, t => Assert.Equal((1, TaskState.Pending), (t.Plan, t.State)));
+        Assert.Equal(["Add the button", "Tidy the menu"], copied.Select(t => t.Title));
+        Assert.Equal(["d1", "d2"], copied.Select(t => t.Description));
+        Assert.Equal([["AC1"], []], copied.Select(t => t.Criteria));
+        Assert.Equal([["src/ui"], []], copied.Select(t => t.Areas));
+
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
+        await h.Notifier.WaitForRunStateAsync(proceeded.Id, RunState.Succeeded);
+        Assert.Equal([1, 2], (await Implements(h.Store, proceeded.Id)).Select(e => e.Task));
+        Assert.All(await h.Store.ListTasksAsync(proceeded.Id), t => Assert.Equal(TaskState.Done, t.State));
+        Assert.All(await h.Store.ListTasksAsync(original.Id), t => Assert.Equal(TaskState.Pending, t.State));
+    }
+
+    [Fact]
+    public async Task Proceed_of_a_run_without_tasks_gets_the_one_task()
+    {
+        await using var h = new Harness(startLoop: false);
+        var original = await SeedNeedingClarificationAsync(h);
+        h.Runner.Script(Ok);
+
+        var proceeded = (await h.Scheduler.ProceedAsync(original.Id))!;
+        Assert.Empty(await h.Store.ListTasksAsync(proceeded.Id));
+
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
+        await h.Notifier.WaitForRunStateAsync(proceeded.Id, RunState.Succeeded);
+        var task = Assert.Single(await h.Store.ListTasksAsync(proceeded.Id));
+        Assert.Equal(("title", TaskState.Done), (task.Title, task.State));
+        Assert.Equal(["AC1"], task.Criteria);
+        Assert.Equal(["load-rules", "prepare-workspace", "implement", "commit"],
+            (await h.Store.ListExecutionsAsync(proceeded.Id)).Select(e => e.Stage));
+    }
+}

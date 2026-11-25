@@ -2,7 +2,8 @@ namespace CFactory.Core;
 
 /// <summary>
 /// A run without a repository only summarises; a repository run loads the rules, prepares a worktree, investigates
-/// (when the repository has investigate on and the run is not a proceed run), implements and commits.
+/// (when the repository has investigate on and the run is not a proceed run), then runs the task loop, which implements
+/// and commits each task.
 /// The implement step's checks are NoChangesCheck, then one VerifyCommandCheck per verify command of the repository,
 /// then ReviewCheck when the repository has review on.
 /// </summary>
@@ -27,8 +28,7 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         // A proceed run implements a PBI that was already investigated.
         if (configured && repo.Investigate && run.ProceedsFrom is null)
             steps.Add(new InvestigateStep(store, workspaces, verify, config.EffectiveMaxTasks));
-        steps.Add(new ImplementStep(checks, verify));
-        steps.Add(new CommitStep(store, workspaces));
+        steps.Add(new TaskLoopStep(new ImplementStep(checks, verify), new CommitStep(store, workspaces)));
         return steps;
     }
 }

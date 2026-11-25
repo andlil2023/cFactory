@@ -83,12 +83,15 @@ public sealed class TestFactory : IAsyncDisposable
     public HttpClient Http { get; }
 
     public static async Task<TestFactory> StartAsync(IAgentRunner runner, FakeWorkspaceProvider? workspaces = null,
-        Dictionary<string, RepoConfig>? repos = null)
+        Dictionary<string, RepoConfig>? repos = null, int maxReplans = 0)
     {
         workspaces ??= new FakeWorkspaceProvider();
         var directory = Path.Combine(Path.GetTempPath(), "cfactory-test-" + Guid.NewGuid().ToString("N"));
         System.IO.Directory.CreateDirectory(directory);
-        var config = new FactoryConfig { ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free(), Repos = repos ?? [] };
+        var config = new FactoryConfig
+        {
+            ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free(), Repos = repos ?? [], MaxReplans = maxReplans,
+        };
         config.Save(ConfigLoader.ConfigPath(directory));
 
         var store = new SqliteRunStore(Path.Combine(directory, "factory.db"), TimeProvider.System);

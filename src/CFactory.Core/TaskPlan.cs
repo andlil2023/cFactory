@@ -2,9 +2,31 @@ using System.Text.Json;
 
 namespace CFactory.Core;
 
-/// <summary>Reads the tasks of a plan from an agent's result, and makes the one task the factory uses when there are none.</summary>
+/// <summary>
+/// Reads the tasks of a plan from an agent's result, makes the one task the factory uses when there are none, and
+/// tells which tasks make up the current plan.
+/// </summary>
 public static class TaskPlan
 {
+    /// <summary>The Done tasks plus the Pending and Running tasks of the latest plan, in number order.</summary>
+    public static IReadOnlyList<PlanTask> Current(IReadOnlyList<PlanTask> tasks)
+    {
+        var latest = tasks.Count == 0 ? 0 : tasks.Max(t => t.Plan);
+        return [.. tasks
+            .Where(t => t.State == TaskState.Done
+                || (t.Plan == latest && t.State is TaskState.Pending or TaskState.Running))
+            .OrderBy(t => t.Number)];
+    }
+
+    /// <summary>"Task 3 of 5 'Title'", position and size from the current plan with the task counted in.</summary>
+    public static string Label(IReadOnlyList<PlanTask> tasks, PlanTask task)
+    {
+        // A failed task is no longer in the current plan: it is counted in where its number puts it.
+        var plan = Current(tasks).Where(t => t.Number != task.Number).Append(task).OrderBy(t => t.Number).ToList();
+        var position = plan.FindIndex(t => t.Number == task.Number) + 1;
+        return $"Task {position} of {plan.Count} '{task.Title}'";
+    }
+
     /// <summary>The one task the factory makes itself: the run's title, no description, every criterion, no areas.</summary>
     public static TaskDraft Single(string runTitle, IReadOnlyList<string> criteriaIds) => new(runTitle, "", [.. criteriaIds], []);
 

@@ -486,7 +486,7 @@ public partial class RunSchedulerTests
         var investigations = await Investigations(h.Store, run.Id);
         Assert.Equal([ExecutionState.Failed, ExecutionState.Succeeded], investigations.Select(e => e.State));
         Assert.Equal(["Add the logout button", "Tidy the menu"], (await h.Store.ListTasksAsync(run.Id)).Select(t => t.Title));
-        Assert.Single(await Implements(h.Store, run.Id));
+        Assert.Equal([1, 2], (await Implements(h.Store, run.Id)).Select(e => e.Task));
     }
 
     private static async Task<Run> NeedingClarificationAsync(Harness h)
