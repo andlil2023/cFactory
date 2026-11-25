@@ -306,7 +306,7 @@ The run page has an Executions block, above the Specification block, with one ro
 
 ### The specification on the run page
 
-The run page shows a Specification block above Reviews:
+The run page shows a Specification block above Reviews. It is collapsed; click its header to open it. On a run that needs clarification it starts open. It holds:
 
 - the outcome (`clear`, `needs-clarification` or `proceeded`) and the summary,
 - on a run that needs clarification, first the blocking gaps, and the hint `cfactory proceed <id>` (with `/factory-update-pbi <id>` when the run has a proposal, below),

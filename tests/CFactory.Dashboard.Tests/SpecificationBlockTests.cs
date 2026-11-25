@@ -18,7 +18,7 @@ public class SpecificationBlockTests : BunitContext
     private IRenderedComponent<SpecificationBlock> RenderBlock(SpecificationDto spec, long runId = 7, string state = "NeedsClarification", bool expand = true)
     {
         var cut = Render<SpecificationBlock>(p => p.Add(c => c.Specification, spec).Add(c => c.RunId, runId).Add(c => c.State, state));
-        if (expand)
+        if (expand && cut.Find("button.output-toggle").GetAttribute("aria-expanded") != "true")
             cut.Find("button.output-toggle").Click();
         return cut;
     }
@@ -160,6 +160,42 @@ public class SpecificationBlockTests : BunitContext
         var rows = cut.FindAll("table.spec-gaps tbody tr");
         Assert.Contains("accepted", rows[0].QuerySelector("td")!.TextContent);
         Assert.DoesNotContain("accepted", rows[1].QuerySelector("td")!.TextContent);
+    }
+
+    [Theory]
+    [InlineData("needs-clarification", "NeedsClarification")]
+    [InlineData("needs-clarification", "Stopped")]
+    public void A_specification_that_needs_clarification_starts_open(string outcome, string state)
+    {
+        var cut = RenderBlock(Spec(outcome, gaps: [new GapDto("blocking", "AC1", "Which status counts?", null, false)]),
+            state: state, expand: false);
+
+        Assert.Equal("true", cut.Find("button.output-toggle").GetAttribute("aria-expanded"));
+        Assert.Contains("Which status counts?", cut.Find(".spec-body").TextContent);
+
+        cut.Find("button.output-toggle").Click();
+        Assert.Empty(cut.FindAll(".spec-body"));
+    }
+
+    [Theory]
+    [InlineData("clear")]
+    [InlineData("proceeded")]
+    public void Any_other_specification_starts_collapsed(string outcome)
+    {
+        var cut = RenderBlock(Spec(outcome), state: "Succeeded", expand: false);
+
+        Assert.Equal("false", cut.Find("button.output-toggle").GetAttribute("aria-expanded"));
+        Assert.Empty(cut.FindAll(".spec-body"));
+    }
+
+    [Fact]
+    public void The_open_body_is_one_box_below_the_header()
+    {
+        var cut = RenderBlock(Spec(criteria: [Criterion()]));
+
+        var section = cut.Find("section.specification");
+        Assert.Equal(["output-header", "spec-body"], section.Children.Select(c => c.ClassName));
+        Assert.NotNull(section.QuerySelector(".spec-body table.spec-criteria"));
     }
 
     [Fact]

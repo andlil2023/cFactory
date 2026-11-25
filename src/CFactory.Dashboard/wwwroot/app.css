@@ -546,7 +546,7 @@ table.findings tr.finding-must td:first-child { color: var(--bad); font-weight: 
 table.findings tr.finding-should td:first-child { color: var(--muted); font-weight: 700; }
 
 .proceeds { margin: 0.4rem 0 0; }
-.specification {
+.spec-body {
     padding: 0.6rem 0.9rem;
     background: var(--surface);
     border: 1px solid var(--border);
