@@ -12,7 +12,7 @@ public sealed record Run(long Id, string Source, string Title, PbiSnapshot Snaps
 
 public sealed record AgentExecution(long Id, long RunId, string Stage, string Role, string Model,
     ExecutionState State, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt,
-    int InputTokens, int OutputTokens, string? Error, int Attempt = 1);
+    int InputTokens, int OutputTokens, string? Error, int Attempt = 1, int? Task = null);
 
 /// <summary>Kind is "text", "tool", "system", "error" or "verify" (a line a verify command printed).</summary>
 public sealed record OutputEvent(long ExecutionId, int Seq, DateTimeOffset At, string Kind, string Text);

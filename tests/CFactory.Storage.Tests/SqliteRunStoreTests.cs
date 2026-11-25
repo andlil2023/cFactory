@@ -449,6 +449,170 @@ public sealed class SqliteRunStoreTests : IDisposable
         Assert.Null(findings[1].Criterion);
     }
 
+    private static readonly TaskDraft DraftA = new("Add the model", "Add the records.", ["AC1", "AC2"], ["src/core", "src/model"]);
+    private static readonly TaskDraft DraftB = new("Store it", "Add the tables.", [], ["src/storage"]);
+
+    private static void AssertDraft(TaskDraft expected, PlanTask actual)
+    {
+        Assert.Equal(expected.Title, actual.Title);
+        Assert.Equal(expected.Description, actual.Description);
+        Assert.Equal(expected.Criteria, actual.Criteria);
+        Assert.Equal(expected.Areas, actual.Areas);
+    }
+
+    [Fact]
+    public async Task Tasks_round_trip_in_number_order()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+
+        var added = await store.AddTasksAsync(run, 1, [DraftA, DraftB]);
+
+        var got = await store.ListTasksAsync(run);
+        Assert.Equal([1, 2], added.Select(t => t.Number));
+        Assert.Equal([1, 2], got.Select(t => t.Number));
+        Assert.All(got, t => Assert.Equal(1, t.Plan));
+        Assert.All(got, t => Assert.Equal(TaskState.Pending, t.State));
+        AssertDraft(DraftA, got[0]);
+        AssertDraft(DraftB, got[1]);
+        Assert.Null(got[0].CommitSha);
+    }
+
+    [Fact]
+    public async Task Added_tasks_take_the_next_free_number()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        var other = (await store.AddRunAsync("text", "U", PbiSnapshot.Create("c"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA, DraftB]);
+
+        var third = Assert.Single(await store.AddTasksAsync(run, 2, [DraftA]));
+
+        Assert.Equal(3, third.Number);
+        Assert.Equal(2, third.Plan);
+        Assert.Equal([1, 2, 3], (await store.ListTasksAsync(run)).Select(t => t.Number));
+        Assert.Equal([1], (await store.AddTasksAsync(other, 1, [DraftB])).Select(t => t.Number));
+    }
+
+    [Fact]
+    public async Task ReplacePendingTasksAsync_replaces_only_pending_tasks()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA, DraftB, DraftA, DraftB]);
+        await store.SetTaskStateAsync(run, 1, TaskState.Done);
+        await store.SetTaskStateAsync(run, 2, TaskState.Failed);
+
+        var added = await store.ReplacePendingTasksAsync(run, 2, [DraftB, DraftA]);
+
+        Assert.Equal([5, 6], added.Select(t => t.Number));
+        var got = await store.ListTasksAsync(run);
+        Assert.Equal(
+            [TaskState.Done, TaskState.Failed, TaskState.Replaced, TaskState.Replaced, TaskState.Pending, TaskState.Pending],
+            got.Select(t => t.State));
+        Assert.Equal([1, 1, 1, 1, 2, 2], got.Select(t => t.Plan));
+        AssertDraft(DraftB, got[4]);
+        AssertDraft(DraftA, got[5]);
+    }
+
+    [Fact]
+    public async Task SetTaskDoneAsync_stores_the_commit_and_the_files()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA]);
+        await store.SetTaskStateAsync(run, 1, TaskState.Running);
+
+        var done = await store.SetTaskDoneAsync(run, 1, "abc123", ["b.cs", "a.cs", "dir/ö c.cs"]);
+
+        var got = Assert.Single(await store.ListTasksAsync(run));
+        foreach (var task in new[] { done, got })
+        {
+            Assert.Equal(TaskState.Done, task.State);
+            Assert.Equal("abc123", task.CommitSha);
+            Assert.Equal(["b.cs", "a.cs", "dir/ö c.cs"], task.ChangedFiles!);
+        }
+    }
+
+    [Fact]
+    public async Task Replans_round_trip_oldest_first()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        var first = new Replan(2, 3, 41, false, "cannot be done", ["AC1", "AC3"]);
+        var second = new Replan(3, 5, 57, true, "split it again", []);
+
+        var firstAt = _time.GetUtcNow();
+        await store.AddReplanAsync(run, first);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await store.AddReplanAsync(run, second);
+
+        var got = await store.ListReplansAsync(run);
+        Assert.Equal(2, got.Count);
+        AssertSame(first, got[0]);
+        AssertSame(second, got[1]);
+        Assert.Equal(firstAt, got[0].At);
+        Assert.Equal(_time.GetUtcNow(), got[1].At);
+    }
+
+    private static void AssertSame(Replan expected, Replan actual)
+    {
+        Assert.Equal(expected.Plan, actual.Plan);
+        Assert.Equal(expected.FailedTask, actual.FailedTask);
+        Assert.Equal(expected.ExecutionId, actual.ExecutionId);
+        Assert.Equal(expected.Solvable, actual.Solvable);
+        Assert.Equal(expected.Reason, actual.Reason);
+        Assert.Equal(expected.Met, actual.Met);
+    }
+
+    [Fact]
+    public async Task Executions_feedback_and_reviews_carry_their_task()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+
+        var plain = await store.AddExecutionAsync(run, "investigate", "investigate", "sonnet");
+        var tasked = await store.AddExecutionAsync(run, "implement", "implement", "sonnet", 1, task: 2);
+        await store.AddFeedbackAsync(run, "implement", AttemptFeedback.Create(1, "agent", "r1", "s", "d", []), task: 1);
+        await store.AddFeedbackAsync(run, "implement", AttemptFeedback.Create(1, "agent", "r2", "s", "d", []), task: 2);
+        await store.AddFeedbackAsync(run, "review", AttemptFeedback.Create(1, "review", "r3", "s", "d", []), task: 2);
+        await store.AddFeedbackAsync(run, "implement", AttemptFeedback.Create(1, "agent", "r4", "s", "d", []));
+        await store.AddReviewAsync(run, new Review(1, tasked.Id, true, "ok", [], [], Task: 2));
+        await store.AddReviewAsync(run, new Review(1, plain.Id, true, "plain", [], []));
+
+        Assert.Null(plain.Task);
+        Assert.Equal(2, tasked.Task);
+        Assert.Equal([null, 2], (await store.ListExecutionsAsync(run)).Select(e => e.Task));
+        Assert.Equal(["r2"], (await store.ListFeedbackAsync(run, "implement", task: 2)).Select(f => f.Feedback.Reason));
+        Assert.Equal(["r2", "r3"], (await store.ListFeedbackAsync(run, task: 2)).Select(f => f.Feedback.Reason));
+        Assert.Equal(["r1", "r2", "r3", "r4"], (await store.ListFeedbackAsync(run)).Select(f => f.Feedback.Reason));
+        var stored = await store.ListStoredFeedbackAsync(run);
+        Assert.Equal([1, 2, 2, null], stored.Select(f => f.Task));
+        Assert.Equal(["implement", "implement", "review", "implement"], stored.Select(f => f.Step));
+        Assert.Equal(["r1", "r2", "r3", "r4"], stored.Select(f => f.Feedback.Reason));
+        Assert.Equal([2, null], (await store.ListReviewsAsync(run)).Select(r => r.Task));
+    }
+
+    [Fact]
+    public async Task Interrupted_runs_leave_their_running_tasks_Stopped()
+    {
+        var store = await OpenAsync();
+        var running = (await store.AddRunAsync("text", "r", PbiSnapshot.Create("r"))).Id;
+        var waiting = (await store.AddRunAsync("text", "q", PbiSnapshot.Create("q"))).Id;
+        await store.SetRunStateAsync(running, RunState.Running);
+        await store.AddTasksAsync(running, 1, [DraftA, DraftB, DraftA]);
+        await store.SetTaskDoneAsync(running, 1, "abc", ["a.cs"]);
+        await store.SetTaskStateAsync(running, 2, TaskState.Running);
+        await store.AddTasksAsync(waiting, 1, [DraftA]);
+        await store.SetTaskStateAsync(waiting, 1, TaskState.Running);
+
+        await store.FailInterruptedRunsAsync("restart");
+
+        Assert.Equal([TaskState.Done, TaskState.Stopped, TaskState.Pending],
+            (await store.ListTasksAsync(running)).Select(t => t.State));
+        Assert.Equal(TaskState.Running, Assert.Single(await store.ListTasksAsync(waiting)).State);
+    }
+
     [Fact]
     public async Task A_review_stored_before_this_increment_reads_with_no_criterion()
     {

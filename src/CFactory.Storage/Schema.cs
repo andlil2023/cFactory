@@ -93,4 +93,39 @@ internal static class Schema
             created_at   TEXT NOT NULL
         );
         """;
+
+    /// <summary>User_version 3 to 4: the tasks of a run and its re-plans, and the task an execution, feedback or review belongs to; criteria, areas, changed files and met are JSON text.</summary>
+    public const string UpgradeToV4 = """
+        ALTER TABLE executions ADD COLUMN task INTEGER NULL;
+        ALTER TABLE attempt_feedback ADD COLUMN task INTEGER NULL;
+        ALTER TABLE reviews ADD COLUMN task INTEGER NULL;
+
+        CREATE TABLE tasks (
+            run_id        INTEGER NOT NULL REFERENCES runs(id),
+            number        INTEGER NOT NULL,
+            plan          INTEGER NOT NULL,
+            title         TEXT NOT NULL,
+            description   TEXT NOT NULL,
+            criteria      TEXT NOT NULL,
+            areas         TEXT NOT NULL,
+            state         TEXT NOT NULL,
+            commit_sha    TEXT NULL,
+            changed_files TEXT NULL,
+            created_at    TEXT NOT NULL,
+            finished_at   TEXT NULL,
+            PRIMARY KEY (run_id, number)
+        );
+
+        CREATE TABLE replans (
+            run_id      INTEGER NOT NULL REFERENCES runs(id),
+            plan         INTEGER NOT NULL,
+            failed_task  INTEGER NOT NULL,
+            execution_id INTEGER NOT NULL,
+            solvable     INTEGER NOT NULL,
+            reason       TEXT NOT NULL,
+            met          TEXT NOT NULL,
+            created_at   TEXT NOT NULL
+        );
+        CREATE INDEX ix_replans_run ON replans(run_id);
+        """;
 }

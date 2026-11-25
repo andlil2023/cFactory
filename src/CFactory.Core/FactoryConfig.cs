@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace CFactory.Core;
 
@@ -38,6 +39,14 @@ public sealed record FactoryConfig
 
     public Dictionary<string, RepoConfig> Repos { get; init; } = [];
     public int MaxAttempts { get; init; } = 3;
+    /// <summary>The most tasks a plan may hold.</summary>
+    public int MaxTasks { get; init; } = 8;
+    /// <summary>How many times one run may be re-planned; 0 turns re-planning off.</summary>
+    public int MaxReplans { get; init; } = 1;
+    /// <summary>MaxTasks, at least 1.</summary>
+    [JsonIgnore] public int EffectiveMaxTasks => Math.Max(1, MaxTasks);
+    /// <summary>MaxReplans, at least 0.</summary>
+    [JsonIgnore] public int EffectiveMaxReplans => Math.Max(0, MaxReplans);
     public string? WorktreeRoot { get; init; }
     public string? RulesPath { get; init; }
 

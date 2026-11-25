@@ -8,9 +8,11 @@ public sealed class InMemoryRunStore : IRunStore
     private readonly List<Run> _runs = [];
     private readonly List<AgentExecution> _executions = [];
     private readonly List<OutputEvent> _outputs = [];
-    private readonly List<(long RunId, string Step, AttemptFeedback Feedback)> _feedback = [];
+    private readonly List<(long RunId, StoredFeedback Feedback)> _feedback = [];
     private readonly List<(long RunId, Review Review)> _reviews = [];
     private readonly Dictionary<long, Specification> _specifications = [];
+    private readonly List<(long RunId, PlanTask Task)> _tasks = [];
+    private readonly List<(long RunId, Replan Replan)> _replans = [];
     private long _nextRunId = 1;
     private long _nextExecutionId = 1;
 
@@ -47,10 +49,10 @@ public sealed class InMemoryRunStore : IRunStore
         return run;
     }
 
-    private AgentExecution AddExecution(long runId, string stage, string role, string model, int attempt = 1)
+    private AgentExecution AddExecution(long runId, string stage, string role, string model, int attempt = 1, int? task = null)
     {
         var execution = new AgentExecution(_nextExecutionId++, runId, stage, role, model,
-            ExecutionState.Running, DateTimeOffset.UtcNow, null, 0, 0, null, attempt);
+            ExecutionState.Running, DateTimeOffset.UtcNow, null, 0, 0, null, attempt, task);
         _executions.Add(execution);
         return execution;
     }
@@ -88,9 +90,10 @@ public sealed class InMemoryRunStore : IRunStore
         }
     }
 
-    public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1)
+    public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1,
+        int? task = null)
     {
-        lock (_lock) return Task.FromResult(AddExecution(runId, stage, role, model, attempt));
+        lock (_lock) return Task.FromResult(AddExecution(runId, stage, role, model, attempt, task));
     }
 
     private Run UpdateRun(long id, Func<Run, Run> change)
@@ -115,21 +118,29 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock) return Task.FromResult(UpdateRun(id, r => r with { WorktreePath = null }));
     }
 
-    public Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback)
+    public Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null)
     {
         lock (_lock)
         {
             if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
-            _feedback.Add((runId, step, feedback));
+            _feedback.Add((runId, new StoredFeedback(step, task, feedback)));
             return Task.CompletedTask;
         }
     }
 
-    public Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null)
+    public Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null,
+        int? task = null)
     {
         lock (_lock)
             return Task.FromResult<IReadOnlyList<(string Step, AttemptFeedback Feedback)>>(
-                [.. _feedback.Where(f => f.RunId == runId && (step is null || f.Step == step)).Select(f => (f.Step, f.Feedback))]);
+                [.. _feedback.Where(f => f.RunId == runId && (step is null || f.Feedback.Step == step)
+                        && (task is null || f.Feedback.Task == task))
+                    .Select(f => (f.Feedback.Step, f.Feedback.Feedback))]);
+    }
+
+    public Task<IReadOnlyList<StoredFeedback>> ListStoredFeedbackAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<StoredFeedback>>([.. _feedback.Where(f => f.RunId == runId).Select(f => f.Feedback)]);
     }
 
     public Task AddReviewAsync(long runId, Review review)
@@ -162,6 +173,75 @@ public sealed class InMemoryRunStore : IRunStore
     public Task<Specification?> GetSpecificationAsync(long runId)
     {
         lock (_lock) return Task.FromResult(_specifications.GetValueOrDefault(runId));
+    }
+
+    public Task<IReadOnlyList<PlanTask>> AddTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts)
+    {
+        lock (_lock) return Task.FromResult(AddTasks(runId, plan, drafts));
+    }
+
+    public Task<IReadOnlyList<PlanTask>> ReplacePendingTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts)
+    {
+        lock (_lock)
+        {
+            if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
+            for (var i = 0; i < _tasks.Count; i++)
+                if (_tasks[i].RunId == runId && _tasks[i].Task.State == TaskState.Pending)
+                    _tasks[i] = (runId, _tasks[i].Task with { State = TaskState.Replaced });
+            return Task.FromResult(AddTasks(runId, plan, drafts));
+        }
+    }
+
+    private IReadOnlyList<PlanTask> AddTasks(long runId, int plan, IReadOnlyList<TaskDraft> drafts)
+    {
+        if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
+        var next = _tasks.Where(t => t.RunId == runId).Select(t => t.Task.Number).DefaultIfEmpty(0).Max() + 1;
+        var added = drafts.Select((d, i) => new PlanTask(next + i, plan, d.Title, d.Description, [.. d.Criteria], [.. d.Areas]))
+            .ToList();
+        _tasks.AddRange(added.Select(t => (runId, t)));
+        return added;
+    }
+
+    public Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId)
+    {
+        lock (_lock)
+            return Task.FromResult<IReadOnlyList<PlanTask>>([.. _tasks.Where(t => t.RunId == runId).Select(t => t.Task).OrderBy(t => t.Number)]);
+    }
+
+    public Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state)
+    {
+        lock (_lock) return Task.FromResult(UpdateTask(runId, number, t => t with { State = state }));
+    }
+
+    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles)
+    {
+        lock (_lock)
+            return Task.FromResult(UpdateTask(runId, number,
+                t => t with { State = TaskState.Done, CommitSha = commitSha, ChangedFiles = [.. changedFiles] }));
+    }
+
+    private PlanTask UpdateTask(long runId, int number, Func<PlanTask, PlanTask> change)
+    {
+        var index = _tasks.FindIndex(t => t.RunId == runId && t.Task.Number == number);
+        if (index < 0) throw new KeyNotFoundException($"Task {number} of run {runId} not found.");
+        var updated = change(_tasks[index].Task);
+        _tasks[index] = (runId, updated);
+        return updated;
+    }
+
+    public Task AddReplanAsync(long runId, Replan replan)
+    {
+        lock (_lock)
+        {
+            if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
+            _replans.Add((runId, replan with { Met = [.. replan.Met], At = DateTimeOffset.UtcNow }));
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<IReadOnlyList<Replan>> ListReplansAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<Replan>>([.. _replans.Where(r => r.RunId == runId).Select(r => r.Replan)]);
     }
 
     public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
@@ -210,6 +290,12 @@ public sealed class InMemoryRunStore : IRunStore
         {
             var count = 0;
             var now = DateTimeOffset.UtcNow;
+            for (var i = 0; i < _tasks.Count; i++)
+            {
+                if (_tasks[i].Task.State != TaskState.Running) continue;
+                if (_runs.Any(r => r.Id == _tasks[i].RunId && r.State == RunState.Running))
+                    _tasks[i] = (_tasks[i].RunId, _tasks[i].Task with { State = TaskState.Stopped });
+            }
             for (var i = 0; i < _runs.Count; i++)
             {
                 if (_runs[i].State != RunState.Running) continue;
@@ -606,7 +692,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
         return inner.SetRunStateAsync(id, state, failureReason);
     }
 
-    public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1) => inner.AddExecutionAsync(runId, stage, role, model, attempt);
+    public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null) => inner.AddExecutionAsync(runId, stage, role, model, attempt, task);
     private readonly HashSet<long> _finishFailed = [];
     /// <summary>While set, the first FinishExecutionAsync call for each execution throws; later calls for it pass.</summary>
     public bool FailFirstFinishOfEachExecution { get; set; }
@@ -630,7 +716,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetRunCommitAsync(id, commitSha, changedFiles);
     public Task<Run> ClearRunWorktreeAsync(long id) => inner.ClearRunWorktreeAsync(id);
 
-    public async Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback)
+    public async Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null)
     {
         if (FailAddFeedback) throw new InvalidOperationException("cannot add feedback");
         if (HoldAddFeedback is { } hold)
@@ -638,14 +724,16 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
             FeedbackEntered.TrySetResult();
             await hold;
         }
-        await inner.AddFeedbackAsync(runId, step, feedback);
+        await inner.AddFeedbackAsync(runId, step, feedback, task);
     }
 
-    public Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null)
+    public Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null, int? task = null)
     {
         if (FailListFeedback) throw new InvalidOperationException("cannot list feedback");
-        return inner.ListFeedbackAsync(runId, step);
+        return inner.ListFeedbackAsync(runId, step, task);
     }
+
+    public Task<IReadOnlyList<StoredFeedback>> ListStoredFeedbackAsync(long runId) => inner.ListStoredFeedbackAsync(runId);
 
     public Task AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
@@ -654,5 +742,12 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task AddSpecificationAsync(long runId, Specification specification) =>
         FailAddSpecification ? throw new InvalidOperationException("cannot add specification") : inner.AddSpecificationAsync(runId, specification);
     public Task<Specification?> GetSpecificationAsync(long runId) => inner.GetSpecificationAsync(runId);
+    public Task<IReadOnlyList<PlanTask>> AddTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) => inner.AddTasksAsync(runId, plan, drafts);
+    public Task<IReadOnlyList<PlanTask>> ReplacePendingTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) => inner.ReplacePendingTasksAsync(runId, plan, drafts);
+    public Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId) => inner.ListTasksAsync(runId);
+    public Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state) => inner.SetTaskStateAsync(runId, number, state);
+    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetTaskDoneAsync(runId, number, commitSha, changedFiles);
+    public Task AddReplanAsync(long runId, Replan replan) => inner.AddReplanAsync(runId, replan);
+    public Task<IReadOnlyList<Replan>> ListReplansAsync(long runId) => inner.ListReplansAsync(runId);
     public Task<int> FailInterruptedRunsAsync(string reason) => inner.FailInterruptedRunsAsync(reason);
 }

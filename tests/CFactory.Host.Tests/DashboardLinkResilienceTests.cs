@@ -200,7 +200,7 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
 
     public Task<IReadOnlyList<Run>> ListRunsAsync() => inner.ListRunsAsync();
     public Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null) => inner.SetRunStateAsync(id, state, failureReason);
-    public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1) => inner.AddExecutionAsync(runId, stage, role, model, attempt);
+    public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null) => inner.AddExecutionAsync(runId, stage, role, model, attempt, task);
     public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error) => inner.FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
     public Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text) => inner.AppendOutputAsync(executionId, kind, text);
 
@@ -214,12 +214,20 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
     public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath) => inner.SetRunWorkspaceAsync(id, branch, worktreePath);
     public Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetRunCommitAsync(id, commitSha, changedFiles);
     public Task<Run> ClearRunWorktreeAsync(long id) => inner.ClearRunWorktreeAsync(id);
-    public Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback) => inner.AddFeedbackAsync(runId, step, feedback);
-    public Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null) => inner.ListFeedbackAsync(runId, step);
+    public Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null) => inner.AddFeedbackAsync(runId, step, feedback, task);
+    public Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null, int? task = null) => inner.ListFeedbackAsync(runId, step, task);
+    public Task<IReadOnlyList<StoredFeedback>> ListStoredFeedbackAsync(long runId) => inner.ListStoredFeedbackAsync(runId);
     public Task AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
     public Task AddSpecificationAsync(long runId, Specification specification) => inner.AddSpecificationAsync(runId, specification);
     public Task<Specification?> GetSpecificationAsync(long runId) => inner.GetSpecificationAsync(runId);
+    public Task<IReadOnlyList<PlanTask>> AddTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) => inner.AddTasksAsync(runId, plan, drafts);
+    public Task<IReadOnlyList<PlanTask>> ReplacePendingTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) => inner.ReplacePendingTasksAsync(runId, plan, drafts);
+    public Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId) => inner.ListTasksAsync(runId);
+    public Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state) => inner.SetTaskStateAsync(runId, number, state);
+    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetTaskDoneAsync(runId, number, commitSha, changedFiles);
+    public Task AddReplanAsync(long runId, Replan replan) => inner.AddReplanAsync(runId, replan);
+    public Task<IReadOnlyList<Replan>> ListReplansAsync(long runId) => inner.ListReplansAsync(runId);
     public Task<int> FailInterruptedRunsAsync(string reason) => inner.FailInterruptedRunsAsync(reason);
 }
 

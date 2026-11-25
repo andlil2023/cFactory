@@ -23,7 +23,7 @@ public interface IRunStore
     Task<IReadOnlyList<Run>> ListRunsAsync();
     /// <summary>Sets StartedAt/FinishedAt as appropriate.</summary>
     Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null);
-    Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1);
+    Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null);
     Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error);
     /// <summary>Assigns the next Seq.</summary>
     Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text);
@@ -33,16 +33,29 @@ public interface IRunStore
     Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles);
     /// <summary>WorktreePath becomes null; branch, commit and changed files are kept.</summary>
     Task<Run> ClearRunWorktreeAsync(long id);
-    Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback);
-    /// <summary>Oldest first; all steps when step is null.</summary>
-    Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null);
+    Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null);
+    /// <summary>Oldest first; all steps when step is null; all tasks when task is null.</summary>
+    Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null, int? task = null);
+    /// <summary>Oldest first, every step and task, with the task each belongs to.</summary>
+    Task<IReadOnlyList<StoredFeedback>> ListStoredFeedbackAsync(long runId);
     Task AddReviewAsync(long runId, Review review);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<Review>> ListReviewsAsync(long runId);
     /// <summary>Written once per run: a second call for the same run throws InvalidOperationException.</summary>
     Task AddSpecificationAsync(long runId, Specification specification);
     Task<Specification?> GetSpecificationAsync(long runId);
-    /// <summary>Running to Failed; returns count.</summary>
+    /// <summary>Stores the drafts as Pending tasks of the given plan with the next free numbers; returns them.</summary>
+    Task<IReadOnlyList<PlanTask>> AddTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts);
+    /// <summary>In one transaction: every Pending task of the run becomes Replaced, then the drafts are added as AddTasksAsync does.</summary>
+    Task<IReadOnlyList<PlanTask>> ReplacePendingTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts);
+    /// <summary>Number order.</summary>
+    Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId);
+    Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state);
+    Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles);
+    Task AddReplanAsync(long runId, Replan replan);
+    /// <summary>Oldest first.</summary>
+    Task<IReadOnlyList<Replan>> ListReplansAsync(long runId);
+    /// <summary>Running to Failed, and the Running tasks of those runs to Stopped; returns count.</summary>
     Task<int> FailInterruptedRunsAsync(string reason);
 }
 

@@ -200,6 +200,49 @@ public class FactoryConfigTests
         }
     }
 
+    [Fact]
+    public void MaxTasks_and_MaxReplans_default_to_8_and_1()
+    {
+        var config = new FactoryConfig();
+
+        Assert.Equal(8, config.MaxTasks);
+        Assert.Equal(1, config.MaxReplans);
+        Assert.Equal(8, config.EffectiveMaxTasks);
+        Assert.Equal(1, config.EffectiveMaxReplans);
+    }
+
+    [Fact]
+    public void Values_below_the_floor_count_as_the_floor()
+    {
+        var config = new FactoryConfig { MaxTasks = 0, MaxReplans = -3 };
+
+        Assert.Equal(1, config.EffectiveMaxTasks);
+        Assert.Equal(0, config.EffectiveMaxReplans);
+    }
+
+    [Fact]
+    public void maxTasks_and_maxReplans_are_read_from_json()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "config.json");
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(path, """{"maxTasks":3,"maxReplans":0}""");
+
+            var config = FactoryConfig.Load(path);
+
+            Assert.Equal(3, config.MaxTasks);
+            Assert.Equal(0, config.MaxReplans);
+            Assert.Equal(3, config.EffectiveMaxTasks);
+            Assert.Equal(0, config.EffectiveMaxReplans);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
     private sealed class EnvVar : IDisposable
     {
         private readonly string _name;
