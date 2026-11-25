@@ -111,6 +111,31 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task A_re_plan_sends_a_run_change()
+    {
+        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
+        var atReplan = -1;
+        var atNextImplement = -1;
+        AnswerReplan(h, ThreeTasks, (_, _) =>
+        {
+            atReplan = h.Notifier.Runs.Count;
+            return Task.FromResult(SplitInTwo);
+        }, (call, _) =>
+        {
+            if (atReplan >= 0 && atNextImplement < 0 && call.Request.Role == "implement") atNextImplement = h.Notifier.Runs.Count;
+            return Task.FromResult(Ok);
+        });
+        FailTaskTwo(h);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        // Between the re-planner's answer and the next implement call: the stored plan, then the next task running.
+        // The failed task was shown before the re-planner answered; only these two can come in between.
+        Assert.Equal(2, atNextImplement - atReplan);
+    }
+
+    [Fact]
     public async Task The_default_config_re_plans_once()
     {
         // maxReplans is not set: the factory's default applies.

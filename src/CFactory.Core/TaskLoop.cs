@@ -37,6 +37,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
     {
         var runId = context.Run.Id;
         var running = await store.SetTaskStateAsync(runId, task.Number, TaskState.Running);
+        await ShowRunAsync(context);
         IReadOnlyList<PlanTask> tasks;
         TaskScope? scope;
         AgentStepEnd? implemented;
@@ -57,6 +58,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             // The run fails unexpectedly, and the task with it. This holds once a stop was requested too: only a
             // cancellation stops the run, and then the scheduler stops the Running task.
             await SetTaskStateAsync(store, runId, task.Number, TaskState.Failed);
+            await TryShowRunAsync(context);
             throw;
         }
         finally
@@ -74,6 +76,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         // Stop wins over a failure recorded while the stop was landing.
         ct.ThrowIfCancellationRequested();
         await SetTaskStateAsync(store, runId, task.Number, TaskState.Failed);
+        await ShowRunAsync(context);
         if (implemented is { Rejection: { } rejection })
         {
             if ((await store.ListReplansAsync(runId)).Count < config.EffectiveMaxReplans)
@@ -130,6 +133,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         if (replanner.Unreadables >= 2)
             return new StepEnd(RunState.Failed,
                 $"{label} failed and the re-plan produced no result. The task's own failure: {rejection.Summary}");
+        // The new tasks are stored: the dashboard sees the new plan.
+        if (replanner.GoesOn) await ShowRunAsync(context);
         // The re-planner's agent failed, or putting the new plan in place did.
         if (end is not null) return end;
         if (replanner.GoesOn) return null;
@@ -155,6 +160,19 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         var current = await store.GetRunAsync(context.Run.Id) ?? context.Run;
         context.Run = current;
         await notify(n => n.RunChangedAsync(current));
+    }
+
+    /// <summary>Shows the run on an unexpected failure path: a store or notifier error must not hide the original exception.</summary>
+    private async Task TryShowRunAsync(RunContext context)
+    {
+        try
+        {
+            await ShowRunAsync(context);
+        }
+        catch (Exception)
+        {
+            // The original exception is the one that matters.
+        }
     }
 
     /// <summary>A task state written on a failure path: a failed write is tried once more, like an execution row.</summary>

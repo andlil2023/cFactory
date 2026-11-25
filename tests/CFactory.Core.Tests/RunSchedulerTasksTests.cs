@@ -112,6 +112,67 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Each_finished_task_sends_a_run_change()
+    {
+        await using var h = new Harness();
+        Answer(h, Investigation("First", "Second", "Third"), (_, index, _) =>
+        {
+            h.Workspaces.CommitSha = new string((char)('1' + index), 40);
+            return Task.FromResult(Ok);
+        });
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var changes = h.Notifier.Runs.Where(r => r.Id == run.Id && r.State == RunState.Running && r.CommitSha is not null);
+        Assert.True(changes.Count() >= 3, $"run changes after the first commit: {changes.Count()}");
+    }
+
+    [Fact]
+    public async Task A_task_that_starts_running_sends_a_run_change()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(wrapStore: inner => flaky = new FlakyRunStore(inner));
+        // The store is asked for the re-plans as each task starts, right after it is marked Running and shown.
+        var atStart = new List<int>();
+        flaky.BeforeListReplans = _ =>
+        {
+            lock (atStart) atStart.Add(h.Notifier.Runs.Count);
+            return Task.CompletedTask;
+        };
+        Answer(h, Investigation("First", "Second"));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        // Between the two starts: task 1 done, then task 2 running. Without the Running change only one would arrive.
+        Assert.True(atStart.Count >= 2, $"task starts: {atStart.Count}");
+        Assert.Equal(2, atStart[1] - atStart[0]);
+    }
+
+    [Fact]
+    public async Task A_task_that_fails_sends_a_run_change()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(verify: BuildAndTest, maxReplans: 0, wrapStore: inner => flaky = new FlakyRunStore(inner));
+        // Calls: task 1 starts, task 2 starts, task 2 has failed and its re-plans are counted.
+        var counts = new List<int>();
+        flaky.BeforeListReplans = _ =>
+        {
+            lock (counts) counts.Add(h.Notifier.Runs.Count);
+            return Task.CompletedTask;
+        };
+        Answer(h, Investigation("First", "Second", "Third"));
+        h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1, "error"));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.True(counts.Count >= 3, $"store calls: {counts.Count}");
+        Assert.Equal(1, counts[2] - counts[1]);
+    }
+
+    [Fact]
     public async Task Each_task_gets_a_fresh_prompt_with_its_own_task_block()
     {
         await using var h = new Harness();

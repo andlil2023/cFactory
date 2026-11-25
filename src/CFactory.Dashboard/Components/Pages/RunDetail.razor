@@ -364,7 +364,8 @@
     private bool RunMovedOn() =>
         _run is { } run && _detail?.Run is { } loaded &&
         (run.Branch != loaded.Branch || run.CommitSha != loaded.CommitSha || run.State != loaded.State
-            || run.ExecutionCount != loaded.ExecutionCount || run.FinishedExecutionCount != loaded.FinishedExecutionCount);
+            || run.ExecutionCount != loaded.ExecutionCount || run.FinishedExecutionCount != loaded.FinishedExecutionCount
+            || run.TaskCount != loaded.TaskCount || run.TasksDone != loaded.TasksDone);
 
     private static string Location(ReviewFindingDto f) =>
         f.File is null ? "" : f.Line is { } line ? $"{f.File}:{line}" : f.File;

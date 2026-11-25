@@ -519,6 +519,40 @@ public class RunDetailPageTests : BunitContext
         cut.WaitForAssertion(() => Assert.Equal(["investigate:Succeeded", "implement:Running"], States(cut)));
     }
 
+    [Fact]
+    public void Detail_reloads_when_a_task_is_done()
+    {
+        var before = RepoRun(7, "cfactory/run-7") with { TaskCount = 3, TasksDone = 1 };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [before]));
+        _source.Detail = Detail(before);
+        var cut = RenderDetail(7);
+        Assert.Empty(cut.FindAll("[data-section=\"specification\"]"));
+
+        // Same state, branch, commit and execution counts: only TasksDone moved.
+        var after = before with { TasksDone = 2 };
+        _source.Detail = Detail(after) with { Specification = Spec() };
+        _store.Apply(after);
+
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-section=\"specification\"]")));
+    }
+
+    [Fact]
+    public void Detail_reloads_when_the_plan_changes_size()
+    {
+        var before = RepoRun(7, "cfactory/run-7") with { TaskCount = 3, TasksDone = 1 };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [before]));
+        _source.Detail = Detail(before);
+        var cut = RenderDetail(7);
+        Assert.Empty(cut.FindAll("[data-section=\"specification\"]"));
+
+        // A re-plan: only TaskCount moved.
+        var after = before with { TaskCount = 4 };
+        _source.Detail = Detail(after) with { Specification = Spec() };
+        _store.Apply(after);
+
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-section=\"specification\"]")));
+    }
+
     private static SpecificationDto Spec(string outcome = "clear") =>
         new(11, outcome, "Spec summary", [], [], [], T0, false);
 
