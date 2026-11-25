@@ -174,6 +174,71 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         Assert.Equal(repo.Git("rev-parse", "main"), repo.Git("rev-parse", Branch));
     }
 
+    [Fact]
+    public async Task Reset_reverts_tracked_changes_and_removes_untracked_files()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "committed\n");
+        await provider.CommitAllAsync(ws, "base", CancellationToken.None);
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+        File.WriteAllText(Path.Combine(ws.Path, "new.txt"), "new\n");
+        Directory.CreateDirectory(Path.Combine(ws.Path, "new dir", "inner"));
+        File.WriteAllText(Path.Combine(ws.Path, "new dir", "inner", "x.txt"), "x\n");
+
+        await provider.ResetAsync(ws, CancellationToken.None);
+
+        Assert.Empty(await provider.ChangedFilesAsync(ws, CancellationToken.None));
+        Assert.Equal("committed\n", File.ReadAllText(Path.Combine(ws.Path, "a.txt")));
+        Assert.False(File.Exists(Path.Combine(ws.Path, "new.txt")));
+        Assert.False(Directory.Exists(Path.Combine(ws.Path, "new dir")));
+    }
+
+    [Fact]
+    public async Task Reset_keeps_commits_and_ignored_files()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, ".gitignore"), "*.log\n");
+        await provider.CommitAllAsync(ws, "ignore logs", CancellationToken.None);
+        var head = TempRepo.Run(ws.Path, "rev-parse", "HEAD");
+        File.WriteAllText(Path.Combine(ws.Path, "build.log"), "log\n");
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+
+        await provider.ResetAsync(ws, CancellationToken.None);
+
+        Assert.Equal(head, TempRepo.Run(ws.Path, "rev-parse", "HEAD"));
+        Assert.Equal("log\n", File.ReadAllText(Path.Combine(ws.Path, "build.log")));
+        Assert.Equal("a.txt\n", File.ReadAllText(Path.Combine(ws.Path, "a.txt")));
+    }
+
+    [Fact]
+    public async Task Reset_removes_a_staged_new_file()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, "staged.txt"), "staged\n");
+        TempRepo.Run(ws.Path, "add", "staged.txt");
+
+        await provider.ResetAsync(ws, CancellationToken.None);
+
+        Assert.False(File.Exists(Path.Combine(ws.Path, "staged.txt")));
+        Assert.Empty(await provider.ChangedFilesAsync(ws, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Reset_refuses_a_tampered_worktree()
+    {
+        var victim = NewRepo("victim.txt");
+        var ws = await CreateRun1Async();
+        PointGitFileAt(ws, victim);
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+        File.WriteAllText(Path.Combine(ws.Path, "new.txt"), "new\n");
+
+        var ex = await ThrowsWorkspaceAsync(() => provider.ResetAsync(ws, CancellationToken.None));
+
+        Assert.StartsWith("workspace tampered:", ex.Message);
+        Assert.Equal("changed\n", File.ReadAllText(Path.Combine(ws.Path, "a.txt")));
+        Assert.True(File.Exists(Path.Combine(ws.Path, "new.txt")));
+    }
+
     /// <summary>
     /// Commits a <c>.githooks</c> folder whose hooks append their name to a marker file outside every worktree, and
     /// points <c>core.hooksPath</c> at it. Proves that the hooks really run for a plain <c>git commit</c> in this

@@ -404,7 +404,7 @@ public sealed class FakeAgentRunner : IAgentRunner
 }
 
 /// <summary>
-/// Scriptable workspace provider. Method keys: "create", "verify", "changed", "commit", "diff", "remove".
+/// Scriptable workspace provider. Method keys: "create", "verify", "changed", "commit", "diff", "reset", "remove".
 /// ChangedFilesAsync returns ChangedFiles[i] on call i, repeating the last entry.
 /// </summary>
 public sealed class FakeWorkspaceProvider : IWorkspaceProvider
@@ -472,6 +472,8 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         await EnterAsync("diff", ct);
         return Diff;
     }
+
+    public Task ResetAsync(Workspace workspace, CancellationToken ct) => EnterAsync("reset", ct);
 
     public async Task RemoveAsync(string repoPath, string worktreePath, string? branch, CancellationToken ct)
     {

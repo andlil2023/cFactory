@@ -10,7 +10,7 @@ namespace CFactory.Workspaces;
 /// <c>--work-tree</c>) instead of letting git follow the worktree's <c>.git</c> file.
 /// </summary>
 /// <remarks>
-/// In-tree files git reads for the commands run here (status, add, diff, commit, rev-parse, read-tree), and why each is safe:
+/// In-tree files git reads for the commands run here (status, add, diff, commit, rev-parse, read-tree, reset, clean), and why each is safe:
 /// <list type="bullet">
 /// <item><c>.git</c> (the worktree's own file): never used to locate the repository (<c>--git-dir</c> /
 /// <c>--work-tree</c> are explicit); <c>VerifyAsync</c>, <c>ChangedFilesAsync</c>, <c>DiffAsync</c> and a commit are refused
@@ -172,6 +172,18 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         {
             File.Delete(indexFile);
         }
+    }
+
+    public async Task ResetAsync(Workspace workspace, CancellationToken ct)
+    {
+        using var _ = await LockRepoAsync(workspace.RepoPath, ct);
+
+        // Verify refuses a nested repository and a directory link, so neither clean nor reset can descend into one.
+        Verify(workspace, ct);
+
+        // No -x and no -X: ignored files stay. Hooks are off through WorktreeOptions.
+        await RunInWorktreeAsync(workspace, ["reset", "--hard", "--quiet", "--no-recurse-submodules"], ct);
+        await RunInWorktreeAsync(workspace, ["clean", "-f", "-d", "--quiet"], ct);
     }
 
     /// <summary>

@@ -23,6 +23,11 @@ public interface IWorkspaceProvider
     /// </summary>
     Task<string> DiffAsync(Workspace workspace, CancellationToken ct);
     /// <summary>
+    /// Puts the worktree back to its last commit: tracked changes are discarded and untracked files that are not ignored
+    /// are removed. Commits and ignored files are untouched. Verifies the worktree first (see <see cref="VerifyAsync"/>).
+    /// </summary>
+    Task ResetAsync(Workspace workspace, CancellationToken ct);
+    /// <summary>
     /// Removes the worktree at <paramref name="worktreePath"/>. When no registration matches that path and
     /// <paramref name="branch"/> is given, the single registration whose HEAD is on that branch is used.
     /// </summary>
