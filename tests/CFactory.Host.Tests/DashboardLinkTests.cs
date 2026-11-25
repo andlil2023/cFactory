@@ -119,6 +119,31 @@ public class DashboardLinkTests
     }
 
     [Fact]
+    public async Task A_run_change_carries_the_task_counts()
+    {
+        var runs = new InMemoryRunStore();
+        var run = runs.SeedRun("r", "text", RunState.Queued);
+        await runs.AddTasksAsync(run.Id, 1, [new TaskDraft("a", "d", ["c"], []), new TaskDraft("b", "d", ["c"], [])]);
+        await runs.SetTaskDoneAsync(run.Id, 1, "abc", []);
+        await using var hub = await HubHost.StartAsync();
+        var link = await StartLinkAsync(hub.Url, runs);
+        try
+        {
+            await WaitForAsync(() => hub.Store.FactoryConnected, "factory connected");
+
+            var updated = await runs.SetRunStateAsync(run.Id, RunState.Running);
+            await link.RunChangedAsync(updated);
+
+            await WaitForAsync(() => hub.Store.Active.Any(r => r.Id == run.Id && r.TaskCount == 2), "task count sent");
+            Assert.Equal(1, hub.Store.Active.Single(r => r.Id == run.Id).TasksDone);
+        }
+        finally
+        {
+            await link.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task ExecutionChanged_resends_owning_run_with_model()
     {
         var runs = new InMemoryRunStore();

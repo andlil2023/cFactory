@@ -418,6 +418,33 @@ public class CliTests
         Assert.False(File.Exists(file));
     }
 
+    private static RunDto StatusRun(string state, int taskCount, int tasksDone)
+    {
+        var at = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        return new RunDto(1, "text", "Job", state, null, "sha", at, at, state == "Running" ? null : at, "sonnet", 0, 0,
+            TaskCount: taskCount, TasksDone: tasksDone);
+    }
+
+    private static string StatusLine(RunDto run)
+    {
+        var writer = new StringWriter();
+        StatusFormatter.Write(writer, [run], new DateTimeOffset(2026, 1, 1, 12, 5, 0, TimeSpan.Zero));
+        return writer.ToString().Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries).Single(l => l.StartsWith("  #1"));
+    }
+
+    [Fact]
+    public void Status_shows_progress_of_a_running_run_with_several_tasks()
+    {
+        Assert.Contains("Running 2/3", StatusLine(StatusRun("Running", 3, 2)));
+    }
+
+    [Fact]
+    public void Status_shows_no_progress_for_one_task_or_a_finished_run()
+    {
+        Assert.Equal("  #1  Job  sonnet  Running  5:00", StatusLine(StatusRun("Running", 1, 0)));
+        Assert.Equal("  #1  Job  sonnet  Succeeded  0:00", StatusLine(StatusRun("Succeeded", 3, 3)));
+    }
+
     [Fact]
     public async Task Status_shows_the_repository_of_a_run()
     {

@@ -107,6 +107,64 @@ public class ApiTests
         Assert.Equal("x.cs", review.Findings[0].File);
     }
 
+    private static readonly TaskDraft DraftOne = new("First", "do one", ["c1"], ["src"]);
+    private static readonly TaskDraft DraftTwo = new("Second", "do two", ["c2"], []);
+
+    [Fact]
+    public async Task Detail_lists_tasks_and_replans()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await factory.Store.AddTasksAsync(run.Id, 1, [DraftOne, DraftTwo]);
+        await factory.Store.SetTaskDoneAsync(run.Id, 1, "abc123", ["a.cs"]);
+        var execution = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "sonnet", 2, 2);
+        await factory.Store.AddFeedbackAsync(run.Id, "implement", new AttemptFeedback(1, "verify", "failed", "s", "d", []), 2);
+        await factory.Store.AddReviewAsync(run.Id, new Review(1, execution.Id, true, "ok", [], [], default, 2));
+        await factory.Store.AddReplanAsync(run.Id, new Replan(1, 1, execution.Id, true, "why", ["AC1"]));
+
+        var detail = await DetailAsync(factory, run.Id);
+
+        Assert.Equal([1, 2], detail.Tasks!.Select(t => t.Number));
+        Assert.Equal(["Done", "Pending"], detail.Tasks!.Select(t => t.State));
+        Assert.Equal(["c1"], detail.Tasks![0].Criteria);
+        Assert.Equal("abc123", detail.Tasks![0].CommitSha);
+        Assert.Equal(["a.cs"], detail.Tasks![0].ChangedFiles);
+        Assert.Equal(2, detail.Tasks![1].Attempts);
+        Assert.Equal(2, Assert.Single(detail.Executions).Task);
+        Assert.Equal(2, Assert.Single(detail.Feedback!).Task);
+        Assert.Equal(2, Assert.Single(detail.Reviews!).Task);
+        var replan = Assert.Single(detail.Replans!);
+        Assert.Equal((1, 1, true, "why"), (replan.Plan, replan.FailedTask, replan.Solvable, replan.Reason));
+        Assert.Equal(["AC1"], replan.Met);
+        Assert.Equal((2, 1), (detail.Run.TaskCount, detail.Run.TasksDone));
+    }
+
+    [Fact]
+    public async Task Detail_of_a_one_task_run_lists_one_task()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await factory.Store.AddTasksAsync(run.Id, 1, [DraftOne]);
+
+        var detail = await DetailAsync(factory, run.Id);
+
+        Assert.Equal("First", Assert.Single(detail.Tasks!).Title);
+        Assert.Equal(1, detail.Run.TaskCount);
+    }
+
+    [Fact]
+    public async Task The_run_list_carries_the_task_counts()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await factory.Store.AddTasksAsync(run.Id, 1, [DraftOne, DraftTwo]);
+        await factory.Store.SetTaskDoneAsync(run.Id, 1, "abc123", []);
+
+        var listed = Assert.Single((await factory.Http.GetFromJsonAsync<List<RunDto>>("/api/runs"))!);
+
+        Assert.Equal((2, 1), (listed.TaskCount, listed.TasksDone));
+    }
+
     [Fact]
     public async Task Clean_removes_the_worktree_of_a_finished_run()
     {

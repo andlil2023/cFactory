@@ -5,17 +5,28 @@ namespace CFactory.Host;
 
 public sealed class DtoMapper
 {
-    public RunDto ToDto(Run run, IReadOnlyList<AgentExecution> executions) => new(
+    /// <summary>TaskCount is the size of the current plan, TasksDone the number of done tasks; both 0 without tasks.</summary>
+    public RunDto ToDto(Run run, IReadOnlyList<AgentExecution> executions, IReadOnlyList<PlanTask>? tasks = null) => new(
         run.Id, run.Source, run.Title, run.State.ToString(), run.FailureReason, run.Snapshot.Sha256,
         run.CreatedAt, run.StartedAt, run.FinishedAt,
         executions.OrderBy(e => e.Id).LastOrDefault(e => !string.IsNullOrEmpty(e.Model))?.Model,
         executions.Sum(e => e.InputTokens), executions.Sum(e => e.OutputTokens),
         run.Repo, run.Branch, run.CommitSha, run.ProceedsFrom,
-        executions.Count, executions.Count(e => e.FinishedAt is not null));
+        executions.Count, executions.Count(e => e.FinishedAt is not null),
+        tasks is null ? 0 : TaskPlan.Current(tasks).Count,
+        tasks?.Count(t => t.State == TaskState.Done) ?? 0);
 
     public ExecutionDto ToDto(AgentExecution e) => new(
         e.Id, e.RunId, e.Stage, e.Role, e.Model, e.State.ToString(), e.StartedAt, e.FinishedAt,
-        e.InputTokens, e.OutputTokens, e.Error, e.Attempt);
+        e.InputTokens, e.OutputTokens, e.Error, e.Attempt, e.Task);
+
+    /// <summary>Attempts is the highest attempt among the task's implement executions, 0 when none.</summary>
+    public TaskDto ToDto(PlanTask t, IReadOnlyList<AgentExecution> executions) => new(
+        t.Number, t.Plan, t.Title, t.Description, t.Criteria, t.Areas, t.State.ToString(),
+        executions.Where(e => e.Stage == "implement" && e.Task == t.Number).Select(e => e.Attempt).DefaultIfEmpty(0).Max(),
+        t.CommitSha, t.ChangedFiles ?? []);
+
+    public ReplanDto ToDto(Replan r) => new(r.Plan, r.FailedTask, r.Solvable, r.Reason, r.Met, r.At);
 
     public OutputEventDto ToDto(OutputEvent o) => new(o.ExecutionId, o.Seq, o.At, o.Kind, o.Text);
 
@@ -30,23 +41,27 @@ public sealed class DtoMapper
         foreach (var execution in executions.OrderBy(e => e.Id))
             output.AddRange((await store.ListOutputAsync(execution.Id)).OrderBy(o => o.Seq).Select(ToDto));
 
-        var feedback = (await store.ListFeedbackAsync(runId))
+        var tasks = await store.ListTasksAsync(runId);
+        var replans = await store.ListReplansAsync(runId);
+
+        var feedback = (await store.ListStoredFeedbackAsync(runId))
             .Select(f => new AttemptFeedbackDto(f.Step, f.Feedback.Attempt, f.Feedback.Source, f.Feedback.Reason,
-                f.Feedback.Summary, f.Feedback.Details, f.Feedback.ChangedFiles))
+                f.Feedback.Summary, f.Feedback.Details, f.Feedback.ChangedFiles, f.Task))
             .ToList();
 
         var reviews = (await store.ListReviewsAsync(runId))
             .Select(r => new ReviewDto(r.Attempt, r.ExecutionId, r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
                 [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
                     f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion))],
-                r.At))
+                r.At, r.Task))
             .ToList();
 
         var specification = await store.GetSpecificationAsync(runId);
 
-        return new RunDetailDto(ToDto(run, executions), run.Snapshot.Text, [.. executions.Select(ToDto)], output,
+        return new RunDetailDto(ToDto(run, executions, tasks), run.Snapshot.Text, [.. executions.Select(e => ToDto(e))], output,
             run.WorktreePath, run.ChangedFiles ?? [], feedback, reviews,
-            specification is null ? null : ToDto(specification, Proposal.For(run, specification).Proposal is not null));
+            specification is null ? null : ToDto(specification, Proposal.For(run, specification).Proposal is not null),
+            [.. tasks.Select(t => ToDto(t, executions))], [.. replans.Select(r => ToDto(r))]);
     }
 
     public ProposalDto ToDto(Proposal p) => new(p.PbiId, p.SnapshotText, p.Criteria, p.BlockingGaps);

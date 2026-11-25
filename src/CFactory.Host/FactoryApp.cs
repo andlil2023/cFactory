@@ -107,7 +107,7 @@ public static class FactoryApp
         {
             var dtos = new List<RunDto>();
             foreach (var run in await store.ListRunsAsync())
-                dtos.Add(mapper.ToDto(run, await store.ListExecutionsAsync(run.Id)));
+                dtos.Add(mapper.ToDto(run, await store.ListExecutionsAsync(run.Id), await store.ListTasksAsync(run.Id)));
             return Results.Ok(dtos);
         });
 
@@ -145,7 +145,7 @@ public static class FactoryApp
             }
             var cleaned = await store.ClearRunWorktreeAsync(id);
             await notifier.RunChangedAsync(cleaned);
-            return Results.Ok(mapper.ToDto(cleaned, await store.ListExecutionsAsync(id)));
+            return Results.Ok(mapper.ToDto(cleaned, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)));
         });
 
         api.MapPost("/runs/{id:long}/proceed", async (long id, RunScheduler scheduler, DtoMapper mapper) =>

@@ -35,7 +35,8 @@ public static class StatusFormatter
         foreach (var run in runs)
         {
             var repo = run.Repo is null ? "" : $" [{run.Repo}]";
-            output.WriteLine($"  #{run.Id}{repo}  {run.Title}  {run.Model ?? "-"}  {run.State}  {Duration(run, now)}".TrimEnd());
+            var state = run.State == "Running" && run.TaskCount > 1 ? $"{run.State} {run.TasksDone}/{run.TaskCount}" : run.State;
+            output.WriteLine($"  #{run.Id}{repo}  {run.Title}  {run.Model ?? "-"}  {state}  {Duration(run, now)}".TrimEnd());
         }
     }
 }

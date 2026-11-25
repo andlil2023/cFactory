@@ -8,21 +8,28 @@ public sealed record RunDto(long Id, string Source, string Title, string State, 
     string SnapshotSha256, DateTimeOffset CreatedAt, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt,
     string? Model, int InputTokens, int OutputTokens,
     string? Repo = null, string? Branch = null, string? CommitSha = null, long? ProceedsFrom = null,
-    int ExecutionCount = 0, int FinishedExecutionCount = 0);
+    int ExecutionCount = 0, int FinishedExecutionCount = 0, int TaskCount = 0, int TasksDone = 0);
 
 public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role, string Model, string State,
-    DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int InputTokens, int OutputTokens, string? Error, int Attempt = 1);
+    DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int InputTokens, int OutputTokens, string? Error, int Attempt = 1,
+    int? Task = null);
+
+/// <summary>State is the task state's name. Attempts is the highest implement attempt, 0 when none.</summary>
+public sealed record TaskDto(int Number, int Plan, string Title, string Description, IReadOnlyList<string> Criteria,
+    IReadOnlyList<string> Areas, string State, int Attempts, string? CommitSha, IReadOnlyList<string> ChangedFiles);
+
+public sealed record ReplanDto(int Plan, int FailedTask, bool Solvable, string Reason, IReadOnlyList<string> Met, DateTimeOffset At);
 
 public sealed record OutputEventDto(long ExecutionId, int Seq, DateTimeOffset At, string Kind, string Text);
 
 public sealed record AttemptFeedbackDto(string Step, int Attempt, string Source, string Reason, string Summary,
-    string Details, IReadOnlyList<string> ChangedFiles);
+    string Details, IReadOnlyList<string> ChangedFiles, int? Task = null);
 
 public sealed record ReviewFindingDto(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
     string? Criterion = null); // "must" | "should"
 
 public sealed record ReviewDto(int Attempt, long ExecutionId, string Outcome, string Summary,
-    IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset At); // "approved" | "rejected"
+    IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset At, int? Task = null); // "approved" | "rejected"
 
 public sealed record CriterionDto(string Id, string Text, string? Source, string Check, string? How); // "test" | "review" | "manual"
 
@@ -39,7 +46,8 @@ public sealed record ProposalDto(int PbiId, string SnapshotText, IReadOnlyList<s
 public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList<ExecutionDto> Executions,
     IReadOnlyList<OutputEventDto> Output, string? WorktreePath = null,
     IReadOnlyList<string>? ChangedFiles = null, IReadOnlyList<AttemptFeedbackDto>? Feedback = null,
-    IReadOnlyList<ReviewDto>? Reviews = null, SpecificationDto? Specification = null);
+    IReadOnlyList<ReviewDto>? Reviews = null, SpecificationDto? Specification = null,
+    IReadOnlyList<TaskDto>? Tasks = null, IReadOnlyList<ReplanDto>? Replans = null);
 
 public sealed record SubmitRequest(string Source, string Title, string SnapshotText, string? Repo = null);
 

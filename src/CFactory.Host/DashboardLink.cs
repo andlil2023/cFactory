@@ -48,7 +48,8 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         Enqueue(async ct =>
         {
             var executions = await store.ListExecutionsAsync(run.Id);
-            await SendAsync(ct, HubContract.RunChanged, _mapper.ToDto(run, executions));
+            var tasks = await store.ListTasksAsync(run.Id);
+            await SendAsync(ct, HubContract.RunChanged, _mapper.ToDto(run, executions, tasks));
         });
         return Task.CompletedTask;
     }
@@ -61,7 +62,8 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
             var run = await store.GetRunAsync(execution.RunId);
             if (run is null) return;
             var executions = await store.ListExecutionsAsync(run.Id);
-            await SendAsync(ct, HubContract.RunChanged, _mapper.ToDto(run, executions));
+            var tasks = await store.ListTasksAsync(run.Id);
+            await SendAsync(ct, HubContract.RunChanged, _mapper.ToDto(run, executions, tasks));
         });
         return Task.CompletedTask;
     }
@@ -273,7 +275,7 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
     {
         var dtos = new List<RunDto>();
         foreach (var run in await store.ListRunsAsync())
-            dtos.Add(_mapper.ToDto(run, await store.ListExecutionsAsync(run.Id)));
+            dtos.Add(_mapper.ToDto(run, await store.ListExecutionsAsync(run.Id), await store.ListTasksAsync(run.Id)));
         await SendAsync(ct, HubContract.FactoryState, new FactoryStateDto(Environment.MachineName, dtos));
     }
 
