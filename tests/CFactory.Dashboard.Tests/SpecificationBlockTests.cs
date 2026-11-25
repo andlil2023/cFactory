@@ -15,8 +15,36 @@ public class SpecificationBlockTests : BunitContext
     private static CriterionDto Criterion(string id = "AC1", string text = "Orders can be listed", string? source = "List orders",
         string check = "test", string? how = "A list test") => new(id, text, source, check, how);
 
-    private IRenderedComponent<SpecificationBlock> RenderBlock(SpecificationDto spec, long runId = 7, string state = "NeedsClarification") =>
-        Render<SpecificationBlock>(p => p.Add(c => c.Specification, spec).Add(c => c.RunId, runId).Add(c => c.State, state));
+    private IRenderedComponent<SpecificationBlock> RenderBlock(SpecificationDto spec, long runId = 7, string state = "NeedsClarification", bool expand = true)
+    {
+        var cut = Render<SpecificationBlock>(p => p.Add(c => c.Specification, spec).Add(c => c.RunId, runId).Add(c => c.State, state));
+        if (expand)
+            cut.Find("button.output-toggle").Click();
+        return cut;
+    }
+
+    [Fact]
+    public void The_block_is_collapsed_by_default_and_toggles()
+    {
+        var cut = RenderBlock(Spec(criteria: [Criterion()], gaps: [new GapDto("note", null, "p", null, false)],
+            areas: [new AreaDto("src", "why")]), expand: false);
+
+        var toggle = cut.Find("section[data-section=\"specification\"] h2 button");
+        Assert.Equal("false", toggle.GetAttribute("aria-expanded"));
+        Assert.Contains("Specification", cut.Find("h2").TextContent);
+        Assert.Empty(cut.FindAll(".spec-head, .spec-criteria, .spec-gaps, .spec-areas, .spec-manual, .spec-hints"));
+
+        toggle.Click();
+        Assert.Equal("true", cut.Find("h2 button").GetAttribute("aria-expanded"));
+        Assert.NotEmpty(cut.FindAll(".spec-head"));
+        Assert.NotEmpty(cut.FindAll(".spec-criteria"));
+        Assert.NotEmpty(cut.FindAll(".spec-gaps"));
+        Assert.NotEmpty(cut.FindAll(".spec-areas"));
+
+        cut.Find("h2 button").Click();
+        Assert.Equal("false", cut.Find("h2 button").GetAttribute("aria-expanded"));
+        Assert.Empty(cut.FindAll(".spec-head, .spec-criteria"));
+    }
 
     [Fact]
     public void A_clear_specification_shows_criteria_gaps_and_areas()
@@ -26,7 +54,7 @@ public class SpecificationBlockTests : BunitContext
             gaps: [new GapDto("note", "AC1", "Paging unclear", "Page size 50", false)],
             areas: [new AreaDto("src/Orders", "Holds the list code")]));
 
-        Assert.Equal("Specification", cut.Find("section[data-section=\"specification\"] h2").TextContent);
+        Assert.Equal("Specification", cut.Find("section[data-section=\"specification\"] h2 .output-title").TextContent);
         Assert.Contains("clear", cut.Find(".spec-outcome").TextContent);
         Assert.Contains("Summary text.", cut.Find(".spec-summary").TextContent);
         Assert.Equal(["Id", "Criterion", "PBI wording", "Check", "How"], cut.FindAll("table.spec-criteria th").Select(h => h.TextContent));

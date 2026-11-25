@@ -621,6 +621,7 @@ table.findings tr.finding-should td:first-child { color: var(--muted); font-weig
     border: 1px solid var(--border);
     border-radius: var(--radius);
 }
+.specification.collapsed .output-header { margin-bottom: 0; }
 .output-toggle:hover { background: var(--hover); }
 .output-toggle:focus-visible { outline-offset: -2px; }
 .output-chevron { flex: none; width: 1rem; color: var(--muted); }

@@ -1,5 +1,12 @@
-<section class="specification" data-section="specification">
-    <h2>Specification</h2>
+<section class="specification @(_open ? "open" : "collapsed")" data-section="specification">
+    <h2 class="output-header">
+        <button type="button" class="output-toggle" aria-expanded="@(_open ? "true" : "false")" @onclick="Toggle">
+            <span class="output-chevron" aria-hidden="true">@(_open ? "▾" : "▸")</span>
+            <span class="output-title">Specification</span>
+        </button>
+    </h2>
+    @if (_open)
+    {
     <p class="spec-head">
         <span class="spec-outcome outcome-@Specification.Outcome">@Specification.Outcome</span>
         <span class="spec-summary">@Specification.Summary</span>
@@ -116,12 +123,17 @@
             </ul>
         </div>
     }
+    }
 </section>
 
 @code {
     [Parameter, EditorRequired] public SpecificationDto Specification { get; set; } = null!;
     [Parameter, EditorRequired] public long RunId { get; set; }
     [Parameter, EditorRequired] public string State { get; set; } = null!;
+
+    private bool _open;
+
+    private void Toggle() => _open = !_open;
 
     private bool needsClarification => Specification.Outcome == "needs-clarification";
     private bool canProceed => State == "NeedsClarification";
