@@ -42,38 +42,84 @@ public static class TaskPlan
 
     /// <summary>As Read; map turns an id as written in the result into an id to match, or null when it names no one criterion.</summary>
     internal static IReadOnlyList<TaskDraft>? Read(JsonElement tasks, IReadOnlyList<string> criteriaIds,
-        IReadOnlySet<string> mustCover, int limit, Func<string, string?> map)
+        IReadOnlySet<string> mustCover, int limit, Func<string, string?> map) =>
+        Read(tasks, criteriaIds, mustCover, limit, map, out _);
+
+    /// <summary>As Read; when the result is null, reason tells why the tasks are not valid.</summary>
+    public static IReadOnlyList<TaskDraft>? Read(JsonElement tasks, IReadOnlyList<string> criteriaIds,
+        IReadOnlySet<string> mustCover, int limit, Func<string, string?> map, out string? reason)
     {
-        if (tasks.ValueKind != JsonValueKind.Array) return null;
+        reason = null;
+        if (tasks.ValueKind != JsonValueKind.Array)
+        {
+            reason = "tasks is not an array";
+            return null;
+        }
         var drafts = new List<TaskDraft>();
+        var number = 0;
         foreach (var item in tasks.EnumerateArray())
         {
-            if (ReadTask(item, criteriaIds, map) is not { } draft) return null;
+            number++;
+            if (ReadTask(item, criteriaIds, map, number, out reason) is not { } draft) return null;
             drafts.Add(draft);
         }
         if (drafts.Count == 0) return drafts;
-        if (drafts.Count > limit) return null;
+        if (drafts.Count > limit)
+        {
+            reason = $"plan has {drafts.Count} tasks, more than maxTasks {limit}";
+            return null;
+        }
 
         var covered = new HashSet<string>(drafts.SelectMany(d => d.Criteria).Select(c => c.Trim()), StringComparer.OrdinalIgnoreCase);
-        return mustCover.All(id => covered.Contains(id.Trim())) ? drafts : null;
+        var uncovered = mustCover.Where(id => !covered.Contains(id.Trim())).ToList();
+        if (uncovered.Count == 0) return drafts;
+        reason = $"criterion {string.Join(", ", uncovered)} is not covered by any task";
+        return null;
     }
 
-    private static TaskDraft? ReadTask(JsonElement item, IReadOnlyList<string> criteriaIds, Func<string, string?> map)
+    private static TaskDraft? ReadTask(JsonElement item, IReadOnlyList<string> criteriaIds, Func<string, string?> map,
+        int number, out string? reason)
     {
-        if (item.ValueKind != JsonValueKind.Object) return null;
+        reason = null;
+        if (item.ValueKind != JsonValueKind.Object)
+        {
+            reason = $"task {number} is not an object";
+            return null;
+        }
         var title = Text(item, "title");
-        if (string.IsNullOrWhiteSpace(title)) return null;
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            reason = $"task {number} has no title";
+            return null;
+        }
 
         var criteria = new List<string>();
         if (item.TryGetProperty("criteria", out var ids) && ids.ValueKind != JsonValueKind.Null)
         {
-            if (ids.ValueKind != JsonValueKind.Array) return null;
+            if (ids.ValueKind != JsonValueKind.Array)
+            {
+                reason = $"task {number} criteria is not an array";
+                return null;
+            }
             foreach (var id in ids.EnumerateArray())
             {
-                if (id.ValueKind != JsonValueKind.String) return null;
-                if (map(id.GetString()!.Trim()) is not { } mapped) return null;
+                if (id.ValueKind != JsonValueKind.String)
+                {
+                    reason = $"task {number} has a criterion id that is not text";
+                    return null;
+                }
+                var written = id.GetString()!.Trim();
+                if (map(written) is not { } mapped)
+                {
+                    reason = $"task {number} names unknown criterion {written}";
+                    return null;
+                }
                 var known = criteriaIds.FirstOrDefault(c => string.Equals(c.Trim(), mapped.Trim(), StringComparison.OrdinalIgnoreCase));
-                if (known is null) return null;
+                if (known is null)
+                {
+                    reason = $"task {number} names unknown criterion {written}";
+                    return null;
+                }
                 if (!criteria.Contains(known)) criteria.Add(known);
             }
         }

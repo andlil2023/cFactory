@@ -136,6 +136,37 @@ public class TaskPlanTests
         Assert.Null(Read(json));
     }
 
+    private static string? Reason(string json, int limit = 8, IReadOnlySet<string>? mustCover = null)
+    {
+        using var document = JsonDocument.Parse(json);
+        var result = TaskPlan.Read(document.RootElement, Ids, mustCover ?? new HashSet<string>(Ids), limit, id => id, out var reason);
+        Assert.Null(result);
+        return reason;
+    }
+
+    [Fact]
+    public void Read_says_why_the_tasks_are_not_valid()
+    {
+        Assert.Equal("task 1 has no title", Reason("""[{ "criteria": ["AC1", "AC2"] }]"""));
+        Assert.Equal("task 2 names unknown criterion AC9",
+            Reason("""[{ "title": "A", "criteria": ["AC1"] }, { "title": "B", "criteria": ["AC9"] }]"""));
+        Assert.Equal("plan has 2 tasks, more than maxTasks 1",
+            Reason("""[{ "title": "A", "criteria": ["AC1"] }, { "title": "B", "criteria": ["AC2"] }]""", limit: 1));
+        Assert.Equal("criterion AC2 is not covered by any task", Reason("""[{ "title": "A", "criteria": ["AC1"] }]"""));
+    }
+
+    [Fact]
+    public void An_uncovered_criterion_outside_mustCover_is_accepted_and_a_named_one_is_kept()
+    {
+        var json = """[{ "title": "A", "criteria": ["AC1", "AC2"] }]""";
+        using var document = JsonDocument.Parse(json);
+
+        var drafts = TaskPlan.Read(document.RootElement, Ids, new HashSet<string> { "AC1" }, 8);
+
+        Assert.Equal(["AC1", "AC2"], Assert.Single(drafts!).Criteria);
+        Assert.NotNull(Read("""[{ "title": "A", "criteria": ["AC1"] }]""", mustCover: new HashSet<string> { "AC1" }));
+    }
+
     [Fact]
     public void Read_gives_an_empty_list_for_an_empty_array()
     {

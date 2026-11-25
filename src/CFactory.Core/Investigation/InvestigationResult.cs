@@ -25,8 +25,14 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
     /// clear result unreadable, and give the one task when the result needs clarification. A clear plan of more than
     /// one task that uses all maxTasks tasks gets a note from the factory.
     /// </summary>
-    public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands, int maxTasks, string runTitle)
+    public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands, int maxTasks, string runTitle) =>
+        Parse(finalText, hasVerifyCommands, maxTasks, runTitle, out _);
+
+    /// <summary>As Parse; when the result is null because its task plan is not valid, planRejection tells why, else it is null.</summary>
+    public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands, int maxTasks, string runTitle,
+        out string? planRejection)
     {
+        planRejection = null;
         using var document = FinalJson.LastObject(finalText);
         if (document is null) return null;
         var root = document.RootElement;
@@ -63,10 +69,20 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
         var clear = !gaps.Any(g => g.Severity == GapSeverity.Blocking);
         List<string> ids = [.. criteria.Select(c => c.Id)];
         IReadOnlyList<TaskDraft>? tasks = [];
+        string? reason = null;
         if (root.TryGetProperty("tasks", out var taskItems) && taskItems.ValueKind != JsonValueKind.Null)
-            tasks = TaskPlan.Read(taskItems, ids, new HashSet<string>(ids, StringComparer.OrdinalIgnoreCase), maxTasks, map);
+        {
+            // Manual criteria need no task: they may be work outside the repository.
+            var mustCover = new HashSet<string>(
+                criteria.Where(c => c.Check != CriterionCheck.Manual).Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
+            tasks = TaskPlan.Read(taskItems, ids, mustCover, maxTasks, map, out reason);
+        }
         // A clear result stands on its plan; a result that needs clarification stops for its gaps, not for its plan.
-        if (tasks is null && clear) return null;
+        if (tasks is null && clear)
+        {
+            planRejection = reason;
+            return null;
+        }
         if (tasks is null || tasks.Count == 0)
             tasks = [TaskPlan.Single(runTitle, ids)];
         else if (clear && tasks.Count > 1 && tasks.Count == maxTasks)

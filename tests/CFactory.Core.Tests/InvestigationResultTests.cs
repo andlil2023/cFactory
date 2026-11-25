@@ -313,6 +313,63 @@ public class InvestigationResultTests
         Assert.Empty(result.Gaps);
     }
 
+    private static string Mixed(string secondCheck) =>
+        "[{\"id\":\"AC1\",\"text\":\"t\",\"check\":\"test\"},{\"id\":\"AC2\",\"text\":\"u\",\"check\":\"" + secondCheck + "\"}]";
+
+    [Fact]
+    public void An_uncovered_manual_criterion_is_accepted()
+    {
+        var text = WithTasks("[" + TaskItem("One", "AC1") + "]", Mixed("manual"));
+
+        var result = InvestigationResult.Parse(text, true, 8, "T", out var rejection);
+
+        Assert.NotNull(result);
+        Assert.Null(rejection);
+        Assert.Equal("One", Assert.Single(result.Tasks).Title);
+        Assert.Equal(["AC1"], result.Tasks[0].Criteria);
+    }
+
+    [Fact]
+    public void A_manual_criterion_named_by_a_task_is_kept()
+    {
+        var result = ParseWith(WithTasks("[" + TaskItem("One", "AC1", "AC2") + "]", Mixed("manual")), maxTasks: 8);
+
+        Assert.Equal(["AC1", "AC2"], Assert.Single(result.Tasks).Criteria);
+    }
+
+    [Theory]
+    [InlineData("test", true)]
+    [InlineData("review", true)]
+    [InlineData("test", false)]
+    public void An_uncovered_test_or_review_criterion_is_rejected_with_a_reason(string check, bool hasVerifyCommands)
+    {
+        var text = WithTasks("[" + TaskItem("One", "AC1") + "]", Mixed(check));
+
+        var result = InvestigationResult.Parse(text, hasVerifyCommands, 8, "T", out var rejection);
+
+        Assert.Null(result);
+        Assert.Equal("criterion AC2 is not covered by any task", rejection);
+    }
+
+    [Theory]
+    [InlineData("[{\"criteria\":[\"AC1\",\"AC2\"]}]", 8, "task 1 has no title")]
+    [InlineData("[{\"title\":\"One\",\"criteria\":[\"AC1\",\"AC2\",\"AC9\"]}]", 8, "task 1 names unknown criterion AC9")]
+    [InlineData("[{\"title\":\"One\",\"criteria\":[\"AC1\"]},{\"title\":\"Two\",\"criteria\":[\"AC2\"]}]", 1,
+        "plan has 2 tasks, more than maxTasks 1")]
+    [InlineData("[{\"title\":\"One\",\"criteria\":[\"AC1\"]}]", 8, "criterion AC2 is not covered by any task")]
+    public void The_rejection_reason_names_the_cause(string tasks, int maxTasks, string expected)
+    {
+        Assert.Null(InvestigationResult.Parse(WithTasks(tasks), true, maxTasks, "T", out var rejection));
+        Assert.Equal(expected, rejection);
+    }
+
+    [Fact]
+    public void Results_unreadable_for_other_reasons_have_no_plan_rejection()
+    {
+        Assert.Null(InvestigationResult.Parse("no json", true, 8, "T", out var rejection));
+        Assert.Null(rejection);
+    }
+
     [Fact]
     public void A_test_criterion_without_verify_commands_still_maps_task_ids()
     {
