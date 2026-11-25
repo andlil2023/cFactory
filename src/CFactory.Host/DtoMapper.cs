@@ -10,7 +10,8 @@ public sealed class DtoMapper
         run.CreatedAt, run.StartedAt, run.FinishedAt,
         executions.OrderBy(e => e.Id).LastOrDefault(e => !string.IsNullOrEmpty(e.Model))?.Model,
         executions.Sum(e => e.InputTokens), executions.Sum(e => e.OutputTokens),
-        run.Repo, run.Branch, run.CommitSha, run.ProceedsFrom);
+        run.Repo, run.Branch, run.CommitSha, run.ProceedsFrom,
+        executions.Count, executions.Count(e => e.FinishedAt is not null));
 
     public ExecutionDto ToDto(AgentExecution e) => new(
         e.Id, e.RunId, e.Stage, e.Role, e.Model, e.State.ToString(), e.StartedAt, e.FinishedAt,

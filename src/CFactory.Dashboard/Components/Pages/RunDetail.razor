@@ -336,7 +336,8 @@
         _run = FindRun() ?? _detail?.Run;
         // Load when detail is missing, and again under every new connection generation (a reconnect or a
         // replacement connection) to back-fill what was produced during the gap. Also load when the run gained
-        // a branch or commit or changed state: the changed files and attempt feedback belong to those.
+        // a branch or commit or changed state (the changed files and attempt feedback belong to those), or when one
+        // of its executions started or ended (the execution rows, the specification and the reviews belong to those).
         if (Store.FactoryConnected && (_detail is null || Store.ConnectionGeneration != _loadedGeneration || RunMovedOn()))
             await TryLoadAsync();
         StateHasChanged();
@@ -362,7 +363,8 @@
 
     private bool RunMovedOn() =>
         _run is { } run && _detail?.Run is { } loaded &&
-        (run.Branch != loaded.Branch || run.CommitSha != loaded.CommitSha || run.State != loaded.State);
+        (run.Branch != loaded.Branch || run.CommitSha != loaded.CommitSha || run.State != loaded.State
+            || run.ExecutionCount != loaded.ExecutionCount || run.FinishedExecutionCount != loaded.FinishedExecutionCount);
 
     private static string Location(ReviewFindingDto f) =>
         f.File is null ? "" : f.Line is { } line ? $"{f.File}:{line}" : f.File;

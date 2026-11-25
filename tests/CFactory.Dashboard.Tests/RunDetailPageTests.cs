@@ -487,6 +487,38 @@ public class RunDetailPageTests : BunitContext
         cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-section=\"changed-files\"]")));
     }
 
+    [Fact]
+    public void Detail_reloads_when_an_execution_starts_or_ends()
+    {
+        static ExecutionDto Exec(long id, string stage, string state, int input) =>
+            new(id, 7, stage, stage, "sonnet", state, T0, state == "Running" ? null : T0, input, 0, null);
+        string[] States(IRenderedComponent<RunDetail> c) =>
+            [.. c.FindAll("[data-section=\"executions\"] tbody tr").Select(r => r.Children[0].TextContent + ":" + r.Children[4].TextContent)];
+
+        var started = RepoRun(7, "cfactory/run-7") with { ExecutionCount = 1 };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [started]));
+        _source.Detail = Detail(started) with { Executions = [Exec(1, "investigate", "Running", 0)] };
+        var cut = RenderDetail(7);
+        Assert.Equal(["investigate:Running"], States(cut));
+        Assert.Empty(cut.FindAll("[data-section=\"specification\"]"));
+
+        // The execution ended: same state, branch and commit, only the finished count moved.
+        var ended = started with { FinishedExecutionCount = 1 };
+        _source.Detail = Detail(ended) with { Executions = [Exec(1, "investigate", "Succeeded", 500)], Specification = Spec() };
+        _store.Apply(ended);
+        cut.WaitForAssertion(() => Assert.Equal(["investigate:Succeeded"], States(cut)));
+        Assert.Single(cut.FindAll("[data-section=\"specification\"]"));
+
+        // The next execution started: only the count moved.
+        var next = ended with { ExecutionCount = 2 };
+        _source.Detail = Detail(next) with
+        {
+            Executions = [Exec(1, "investigate", "Succeeded", 500), Exec(2, "implement", "Running", 0)], Specification = Spec(),
+        };
+        _store.Apply(next);
+        cut.WaitForAssertion(() => Assert.Equal(["investigate:Succeeded", "implement:Running"], States(cut)));
+    }
+
     private static SpecificationDto Spec(string outcome = "clear") =>
         new(11, outcome, "Spec summary", [], [], [], T0, false);
 
