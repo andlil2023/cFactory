@@ -68,6 +68,15 @@ public class InvestigationPromptTests
     }
 
     [Fact]
+    public void The_limit_is_singular_for_one_task()
+    {
+        var one = InvestigationPrompt.Build(NewRun(), [], maxTasks: 1);
+        Assert.Contains("Use at most 1 task;", one);
+        Assert.DoesNotContain("1 tasks", one);
+        Assert.Contains("Use at most 8 tasks;", InvestigationPrompt.Build(NewRun(), [], maxTasks: 8));
+    }
+
+    [Fact]
     public void The_prompt_holds_the_split_rule_and_the_limit()
     {
         var prompt = InvestigationPrompt.Build(NewRun(), [], maxTasks: 5);
