@@ -31,7 +31,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
     public async Task<StepEnd?> RunAsync(IStep step, RunContext context, CancellationToken ct) => step switch
     {
-        TaskLoopStep loop => await new TaskLoop(store, this, notify).RunAsync(loop, context, ct),
+        TaskLoopStep loop => await new TaskLoop(store, this, workspaces, config, notify).RunAsync(loop, context, ct),
         IFactoryStep factory => await RunFactoryStepAsync(factory, context, ct),
         IJudgedAgentStep judged => await RunJudgedStepAsync(judged, context, ct),
         IAgentStep agent => StepEnd.FailedWith((await RunAgentStepAsync(agent, context, ct))?.Reason),
@@ -74,8 +74,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     /// judge its final message while the execution is still Running. An unreadable result finishes that execution
     /// Failed and runs the agent once more, as attempt 2; it is not a rejected attempt and leaves no feedback. A second
     /// unreadable result fails the run with the step's Unreadable text. An agent error is never retried.
+    /// Inside the task loop the executions carry the task's number.
     /// </summary>
-    private async Task<StepEnd?> RunJudgedStepAsync(IJudgedAgentStep step, RunContext context, CancellationToken ct)
+    internal async Task<StepEnd?> RunJudgedStepAsync(IJudgedAgentStep step, RunContext context, CancellationToken ct)
     {
         var runId = context.Run.Id;
         var model = config.ModelFor(step.Role);
@@ -87,7 +88,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             StepResult? result;
             try
             {
-                result = await RunExecutionAsync<StepResult?>(runId, context.TaskNumber, step.Name, step.Role, model, attempt, step.Name, [],
+                result = await RunExecutionAsync<StepResult?>(runId, context.TaskNumber, step.Name, step.Role, model, attempt, step.Name, step.Notes(context),
                     () => Task.FromResult(new AgentRequest(step.Role, model, step.BuildPrompt(context),
                         context.WorkingDirectory, step.Tools)),
                     async (execution, agent, _) =>

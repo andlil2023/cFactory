@@ -110,6 +110,9 @@ public interface IJudgedAgentStep : IStep
 
     string BuildPrompt(RunContext context);
 
+    /// <summary>System lines written after the header of each run's execution; none by default.</summary>
+    IReadOnlyList<string> Notes(RunContext context) => [];
+
     /// <param name="executionId">The execution that ran the agent.</param>
     /// <param name="write">Appends an output line to that execution: (kind, text).</param>
     Task<StepResult?> JudgeAsync(RunContext context, long executionId, string? finalText,

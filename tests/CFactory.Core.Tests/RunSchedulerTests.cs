@@ -44,15 +44,13 @@ public partial class RunSchedulerTests
         public Harness(int maxActiveRuns = 1, IReadOnlyList<IStep>? steps = null, Action<InMemoryRunStore>? seed = null, bool startLoop = true,
             Func<IRunStore, IRunStore>? wrapStore = null, Action<string, Exception>? onError = null, TimeSpan? retryDelay = null,
             int maxAttempts = 3, IReadOnlyList<VerifyCommand>? verify = null, bool review = false, string? rulesFolder = null,
-            bool investigate = true, int maxReplans = 0)
+            bool investigate = true, int? maxReplans = 0, int? maxTasks = null)
         {
             seed?.Invoke(Store);
-            Config = new FactoryConfig
+            var config = new FactoryConfig
             {
                 MaxActiveRuns = maxActiveRuns,
                 MaxAttempts = maxAttempts,
-                // No re-plan unless a test asks for one: a failed task then fails the run with today's reasons.
-                MaxReplans = maxReplans,
                 Models = new() { ["summarise"] = "haiku", ["implement"] = "sonnet" },
                 Repos = new()
                 {
@@ -60,6 +58,11 @@ public partial class RunSchedulerTests
                         Investigate = investigate },
                 },
             };
+            // No re-plan unless a test asks for one: a failed task then fails the run with today's reasons.
+            // Null keeps the factory's default.
+            if (maxReplans is { } replans) config = config with { MaxReplans = replans };
+            if (maxTasks is { } tasks) config = config with { MaxTasks = tasks };
+            Config = config;
             // Without a rules folder the location is a folder that does not exist and is not explicit: no rules.
             var rules = rulesFolder is null
                 ? new RulesLocation(Path.Combine(_workRoot, "rules"), false)

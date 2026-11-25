@@ -4,10 +4,15 @@ namespace CFactory.Core;
 /// Runs the tasks of a run one by one, in number order: the first Pending task of the current plan is marked Running,
 /// implemented with its checks and committed, until no Pending task is left. A run without stored tasks first gets the
 /// one task the factory makes itself. Returns null when every task is done, or how a task ended the run.
+/// A task the checks rejected for good is re-planned while the run has re-plans left (section 8.8).
 /// A stop is the scheduler's: it stops the Running task.
 /// </summary>
-internal sealed class TaskLoop(IRunStore store, StepRunner steps, Func<Func<IRunNotifier, Task>, Task> notify)
+internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProvider workspaces, FactoryConfig config,
+    Func<Func<IRunNotifier, Task>, Task> notify)
 {
+    /// <summary>The most characters of the re-planner's reason the run's failure reason holds.</summary>
+    private const int MaxReason = 500;
+
     public async Task<StepEnd?> RunAsync(TaskLoopStep step, RunContext context, CancellationToken ct)
     {
         var runId = context.Run.Id;
@@ -27,27 +32,30 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, Func<Func<IRun
         }
     }
 
-    /// <summary>Implements and commits one task: null when it is Done, else how it ended the run.</summary>
+    /// <summary>Implements and commits one task: null when it is Done or re-planned, else how it ended the run.</summary>
     private async Task<StepEnd?> RunTaskAsync(TaskLoopStep step, RunContext context, PlanTask task, CancellationToken ct)
     {
         var runId = context.Run.Id;
         var running = await store.SetTaskStateAsync(runId, task.Number, TaskState.Running);
-        var tasks = await store.ListTasksAsync(runId);
-        var replan = (await store.ListReplansAsync(runId)).LastOrDefault();
-        var scope = ScopeFor(tasks, running, replan);
-        context.TaskNumber = task.Number;
-        context.Scope = scope;
-
+        IReadOnlyList<PlanTask> tasks;
+        TaskScope? scope;
         AgentStepEnd? implemented;
         StepEnd? committed = null;
         try
         {
+            tasks = await store.ListTasksAsync(runId);
+            var replan = (await store.ListReplansAsync(runId)).LastOrDefault();
+            scope = ScopeFor(tasks, running, replan);
+            context.TaskNumber = task.Number;
+            context.Scope = scope;
+
             implemented = await steps.RunAgentStepAsync(step.Implement, context, ct);
             if (implemented is null) committed = await steps.RunFactoryStepAsync(step.Commit, context, ct);
         }
-        catch (Exception) when (!ct.IsCancellationRequested)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            // The run fails unexpectedly, and the task with it.
+            // The run fails unexpectedly, and the task with it. This holds once a stop was requested too: only a
+            // cancellation stops the run, and then the scheduler stops the Running task.
             await SetTaskStateAsync(store, runId, task.Number, TaskState.Failed);
             throw;
         }
@@ -66,7 +74,12 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, Func<Func<IRun
         // Stop wins over a failure recorded while the stop was landing.
         ct.ThrowIfCancellationRequested();
         await SetTaskStateAsync(store, runId, task.Number, TaskState.Failed);
-        if (implemented is { Rejection: not null }) return RejectedForGood(tasks, running, scope, implemented);
+        if (implemented is { Rejection: { } rejection })
+        {
+            if ((await store.ListReplansAsync(runId)).Count < config.EffectiveMaxReplans)
+                return await ReplanAsync(step, context, running, rejection, ct);
+            return RejectedForGood(tasks, running, scope, implemented);
+        }
         // An agent error, a review without a verdict, a tampered worktree or a failed commit is not a problem of the
         // plan: the run fails with the step's reason.
         return committed ?? StepEnd.FailedWith(implemented!.Reason);
@@ -84,6 +97,45 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, Func<Func<IRun
         return new StepEnd(RunState.Failed, rejected.Final
             ? $"{label} stopped after attempt {rejected.Attempt}: {summary}"
             : $"{label} did not succeed after {rejected.Attempt} attempts: {summary}");
+    }
+
+    /// <summary>
+    /// Runs the re-planner for a task the checks rejected for good, on the judged-step path: an unreadable answer runs
+    /// it once more. Null when the run goes on with the new plan, or ends with no task left; else how the re-plan ended
+    /// the run.
+    /// </summary>
+    private async Task<StepEnd?> ReplanAsync(TaskLoopStep step, RunContext context, PlanTask failedTask,
+        AttemptFeedback rejection, CancellationToken ct)
+    {
+        var runId = context.Run.Id;
+        var tasks = await store.ListTasksAsync(runId);
+        var failed = tasks.First(t => t.Number == failedTask.Number);
+        var feedback = (await store.ListFeedbackAsync(runId, step.Implement.Name, failed.Number)).Select(f => f.Feedback).ToList();
+        var done = tasks.Count(t => t.State == TaskState.Done);
+        var replanner = new ReplanStep(store, workspaces, tasks, failed, feedback,
+            Math.Max(1, config.EffectiveMaxTasks - done), tasks.Max(t => t.Plan) + 1);
+
+        StepEnd? end;
+        context.TaskNumber = failed.Number;
+        try
+        {
+            end = await steps.RunJudgedStepAsync(replanner, context, ct);
+        }
+        finally
+        {
+            context.TaskNumber = null;
+        }
+
+        var label = TaskPlan.Label(tasks, failed);
+        if (replanner.Unreadables >= 2)
+            return new StepEnd(RunState.Failed,
+                $"{label} failed and the re-plan produced no result. The task's own failure: {rejection.Summary}");
+        // The re-planner's agent failed, or putting the new plan in place did.
+        if (end is not null) return end;
+        if (replanner.GoesOn) return null;
+        var reason = replanner.Result!.Reason;
+        return new StepEnd(RunState.Failed,
+            $"{label} failed and cannot be solved by a new plan: {(reason.Length > MaxReason ? reason[..MaxReason] : reason)}");
     }
 
     /// <summary>Null when the current plan has one task and the run was never re-planned: the prompts are then unchanged.</summary>
@@ -126,5 +178,79 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, Func<Func<IRun
     {
         foreach (var task in (await store.ListTasksAsync(runId)).Where(t => t.State == TaskState.Running))
             await SetTaskStateAsync(store, runId, task.Number, TaskState.Stopped);
+    }
+
+    /// <summary>
+    /// The re-planner: a read-only agent in the investigator's role that answers with a new plan for the rest of the
+    /// work, or says it cannot be solved. A readable answer is stored as a re-plan. One that lets the run go on
+    /// replaces the Pending tasks and resets the worktree to its last commit, while its execution is still running.
+    /// </summary>
+    private sealed class ReplanStep(IRunStore store, IWorkspaceProvider workspaces, IReadOnlyList<PlanTask> tasks,
+        PlanTask failed, IReadOnlyList<AttemptFeedback> feedback, int limit, int plan) : IJudgedAgentStep
+    {
+        private int _unreadable;
+
+        public string Name => "replan";
+        public string Role => "investigate";
+        public ToolProfile Tools => ToolProfile.WorktreeRead;
+        public string Unreadable => "re-plan produced no result";
+
+        /// <summary>How many of the re-planner's answers could not be read.</summary>
+        public int Unreadables => Volatile.Read(ref _unreadable);
+
+        /// <summary>The readable answer, once there is one.</summary>
+        public ReplanResult? Result { get; private set; }
+
+        /// <summary>The new plan is in place: the answer is solvable, and its plan is not empty or a task is Done.</summary>
+        public bool GoesOn { get; private set; }
+
+        public string BuildPrompt(RunContext context) =>
+            ReplanPrompt.Build(context.Run, context.Specification, tasks, failed, feedback, limit);
+
+        public IReadOnlyList<string> Notes(RunContext context)
+        {
+            var label = TaskPlan.Label(tasks, failed);
+            return [$"replan after {char.ToLowerInvariant(label[0])}{label[1..]} failed"];
+        }
+
+        public async Task<StepResult?> JudgeAsync(RunContext context, long executionId, string? finalText,
+            Func<string, string, Task> write, CancellationToken ct)
+        {
+            IReadOnlyList<string> criteria = [.. context.Specification?.Criteria.Select(c => c.Id) ?? []];
+            var coveredByDone = new HashSet<string>(
+                tasks.Where(t => t.State == TaskState.Done).SelectMany(t => t.Criteria), StringComparer.OrdinalIgnoreCase);
+            if (ReplanResult.Parse(finalText, criteria, coveredByDone, limit) is not { } result)
+            {
+                // Only the first unreadable answer is followed by another re-plan.
+                if (Interlocked.Increment(ref _unreadable) == 1)
+                    await write("system", "replan: result unreadable, running the re-plan once more");
+                return null;
+            }
+
+            // A run never succeeds without a commit: an empty plan with no task Done cannot be solved.
+            var solvable = result.Solvable && (result.Tasks.Count > 0 || tasks.Any(t => t.State == TaskState.Done));
+            await store.AddReplanAsync(context.Run.Id, new Replan(plan, failed.Number, executionId, solvable, result.Reason, result.Met));
+            Result = result;
+            if (!solvable)
+            {
+                // The worktree keeps the failed attempt's changes, for the developer.
+                await write("system", $"replan: cannot be solved: {result.Reason}");
+                return StepResult.Ok;
+            }
+
+            var added = await store.ReplacePendingTasksAsync(context.Run.Id, plan, result.Tasks);
+            await write("system", added.Count == 1 ? "replan: 1 task" : $"replan: {added.Count} tasks");
+            foreach (var task in added)
+            {
+                var ids = task.Criteria.Count == 0 ? "no criteria" : string.Join(", ", task.Criteria);
+                await write("system", $"task {task.Number}: {task.Title} ({ids})");
+            }
+            if (result.Met.Count > 0) await write("system", $"replan: already met: {string.Join(", ", result.Met)}");
+
+            // Nothing of the failed attempts is left for the next task, or in a run that ends here.
+            if (context.Workspace is { } workspace) await workspaces.ResetAsync(workspace, ct);
+            GoesOn = true;
+            return StepResult.Ok;
+        }
     }
 }

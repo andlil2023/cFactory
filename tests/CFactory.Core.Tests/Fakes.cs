@@ -750,6 +750,14 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state) => inner.SetTaskStateAsync(runId, number, state);
     public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetTaskDoneAsync(runId, number, commitSha, changedFiles);
     public Task AddReplanAsync(long runId, Replan replan) => inner.AddReplanAsync(runId, replan);
-    public Task<IReadOnlyList<Replan>> ListReplansAsync(long runId) => inner.ListReplansAsync(runId);
+    /// <summary>When set, ListReplansAsync runs this first with the run's id; what it throws, the call throws.</summary>
+    public Func<long, Task>? BeforeListReplans { get; set; }
+
+    public async Task<IReadOnlyList<Replan>> ListReplansAsync(long runId)
+    {
+        if (BeforeListReplans is { } before) await before(runId);
+        return await inner.ListReplansAsync(runId);
+    }
+
     public Task<int> FailInterruptedRunsAsync(string reason) => inner.FailInterruptedRunsAsync(reason);
 }
