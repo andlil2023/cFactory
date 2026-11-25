@@ -28,6 +28,14 @@ public class ReplanPromptTests
         ReplanPrompt.Build(NewRun(), specification, Tasks, Tasks[1], [Feedback], limit);
 
     [Fact]
+    public void Without_a_specification_the_prompt_says_to_leave_criteria_and_met_empty()
+    {
+        const string Sentence = "There is no specification: leave criteria and met empty.";
+        Assert.Contains(Sentence, Build(specification: null));
+        Assert.DoesNotContain(Sentence, Build(Spec));
+    }
+
+    [Fact]
     public void The_prompt_holds_the_pbi_the_specification_the_plan_the_failed_task_and_its_feedback()
     {
         var prompt = Build(Spec);

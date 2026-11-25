@@ -82,6 +82,7 @@ public static class ReplanPrompt
             state = RulePrompt.Lower(t.State),
         }), Indented)));
         parts.Add($"The task that failed is number {failed.Number.ToString(CultureInfo.InvariantCulture)} in the plan block.");
+        if (specification is null) parts.Add("There is no specification: leave criteria and met empty.");
         parts.Add(Block("previous_attempts", AttemptFeedback.ToJsonArray(feedback)));
         // Repeated after the blocks: a format instruction only above the material is the one most easily lost.
         parts.Add(EndSentence);
