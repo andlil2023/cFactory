@@ -25,7 +25,8 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         // First: a rule file that cannot be used fails the run before any worktree exists.
         var steps = new List<IStep> { new LoadRulesStep(rules), new PrepareWorkspaceStep(store, workspaces, config, worktreeRoot) };
         // A proceed run implements a PBI that was already investigated.
-        if (configured && repo.Investigate && run.ProceedsFrom is null) steps.Add(new InvestigateStep(store, workspaces, verify));
+        if (configured && repo.Investigate && run.ProceedsFrom is null)
+            steps.Add(new InvestigateStep(store, workspaces, verify, config.EffectiveMaxTasks));
         steps.Add(new ImplementStep(checks, verify));
         steps.Add(new CommitStep(store, workspaces));
         return steps;

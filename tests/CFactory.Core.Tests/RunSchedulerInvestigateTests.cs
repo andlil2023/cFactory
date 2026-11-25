@@ -390,6 +390,105 @@ public partial class RunSchedulerTests
         }
     }
 
+    private static readonly AgentResult TwoTaskInvestigation = new(true, null, 5, 3,
+        """{"summary":"S","criteria":[{"id":"AC1","text":"Logout works.","check":"review"}]""" +
+        ""","gaps":[{"severity":"note","criterion":null,"problem":"Colour not given.","assumption":"Grey."}]""" +
+        ""","tasks":[{"title":"Add the logout button","description":"d","criteria":["AC1"],"areas":["src/ui"]},""" +
+        """{"title":"Tidy the menu"}]}""");
+
+    [Fact]
+    public async Task The_tasks_of_the_result_are_stored_with_the_specification()
+    {
+        await using var h = Investigating();
+        h.Runner.Script(TwoTaskInvestigation, Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var tasks = await h.Store.ListTasksAsync(run.Id);
+        Assert.Equal([1, 2], tasks.Select(t => t.Number));
+        Assert.All(tasks, t => Assert.Equal(1, t.Plan));
+        Assert.All(tasks, t => Assert.Contains(t.State, new[] { TaskState.Pending, TaskState.Running, TaskState.Done }));
+        Assert.Equal(["Add the logout button", "Tidy the menu"], tasks.Select(t => t.Title));
+        Assert.Equal("d", tasks[0].Description);
+        Assert.Equal(["AC1"], tasks[0].Criteria);
+        Assert.Equal(["src/ui"], tasks[0].Areas);
+        Assert.Empty(tasks[1].Criteria);
+        Assert.NotNull(await h.Store.GetSpecificationAsync(run.Id));
+    }
+
+    [Fact]
+    public async Task Task_lines_follow_the_gap_lines()
+    {
+        await using var h = Investigating();
+        h.Runner.Script(TwoTaskInvestigation, Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var investigate = Assert.Single(await Investigations(h.Store, run.Id));
+        Assert.Equal(
+            [
+                ("system", "investigate"),
+                ("system", "criterion AC1 [review]: Logout works."),
+                ("system", "gap [note]: Colour not given."),
+                ("system", "task 1: Add the logout button (AC1)"),
+                ("system", "task 2: Tidy the menu (no criteria)"),
+                ("system", "investigation: clear (1 criterion, 1 note)"),
+            ],
+            (await OutputOf(h.Store, investigate)).Where(o => o.Kind == "system"));
+    }
+
+    [Fact]
+    public async Task A_one_task_plan_writes_no_task_line()
+    {
+        await using var h = Investigating();
+        h.Runner.Script(new AgentResult(true, null, 5, 3,
+            """{"summary":"S","criteria":[{"id":"AC1","text":"Logout works.","check":"review"}],"gaps":[]""" +
+            ""","tasks":[{"title":"Add the logout button","criteria":["AC1"]}]}"""), Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        Assert.Equal("Add the logout button", Assert.Single(await h.Store.ListTasksAsync(run.Id)).Title);
+        var investigate = Assert.Single(await Investigations(h.Store, run.Id));
+        Assert.DoesNotContain(await OutputOf(h.Store, investigate), o => o.Text.StartsWith("task ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_run_that_needs_clarification_stores_its_tasks_too()
+    {
+        await using var h = Investigating();
+        h.Runner.Script(BlockingInvestigation, Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.NeedsClarification);
+
+        // The result has no tasks: the factory makes the one task, with the run's title and every criterion.
+        var task = Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        Assert.Equal((1, 1, "title", TaskState.Pending), (task.Number, task.Plan, task.Title, task.State));
+        Assert.Equal(["AC1"], task.Criteria);
+    }
+
+    [Fact]
+    public async Task An_over_limit_plan_runs_the_investigation_once_more()
+    {
+        await using var h = Investigating();
+        var nine = string.Join(",", Enumerable.Range(1, 9).Select(i => $$"""{"title":"Task {{i}}","criteria":["AC1"]}"""));
+        var overLimit = new AgentResult(true, null, 5, 3,
+            """{"summary":"S","criteria":[{"id":"AC1","text":"Logout works.","check":"review"}],"gaps":[]""" +
+            $$""","tasks":[{{nine}}]}""");
+        h.Runner.Script(overLimit, TwoTaskInvestigation, Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var investigations = await Investigations(h.Store, run.Id);
+        Assert.Equal([ExecutionState.Failed, ExecutionState.Succeeded], investigations.Select(e => e.State));
+        Assert.Equal(["Add the logout button", "Tidy the menu"], (await h.Store.ListTasksAsync(run.Id)).Select(t => t.Title));
+        Assert.Single(await Implements(h.Store, run.Id));
+    }
+
     private static async Task<Run> NeedingClarificationAsync(Harness h)
     {
         h.Runner.Script(BlockingInvestigation, Ok);

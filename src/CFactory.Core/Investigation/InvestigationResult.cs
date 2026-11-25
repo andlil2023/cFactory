@@ -7,9 +7,12 @@ namespace CFactory.Core;
 /// specification needs clarification when any gap is <see cref="GapSeverity.Blocking"/>.
 /// </summary>
 public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion> Criteria,
-    IReadOnlyList<Gap> Gaps, IReadOnlyList<ExpectedArea> Areas)
+    IReadOnlyList<Gap> Gaps, IReadOnlyList<ExpectedArea> Areas, IReadOnlyList<TaskDraft> Tasks)
 {
     public const string NoCriteriaProblem = "No acceptance criteria could be found or derived.";
+
+    /// <summary>The start of the problem of the factory's note on a plan that uses every task maxTasks allows.</summary>
+    public const string LargePbiProblemStart = "Large PBI: the plan uses all";
 
     public bool NeedsClarification => BlockingCount > 0;
 
@@ -18,8 +21,11 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
     /// <summary>
     /// Null when the text is unreadable. Ids that are missing or repeated (ignoring case) are renumbered AC1, AC2, ...;
     /// a test criterion becomes review when the repository has no verify commands; no criteria gives a blocking gap.
+    /// Tasks: no tasks, or an empty list, gives the one task with the run's title. Tasks that are not valid make a
+    /// clear result unreadable, and give the one task when the result needs clarification. A clear plan of more than
+    /// one task that uses all maxTasks tasks gets a note from the factory.
     /// </summary>
-    public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands)
+    public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands, int maxTasks, string runTitle)
     {
         using var document = FinalJson.LastObject(finalText);
         if (document is null) return null;
@@ -50,11 +56,24 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
             }
         }
 
-        Renumber(criteria, gaps);
+        var map = Renumber(criteria, gaps);
         if (!hasVerifyCommands) TestToReview(criteria, gaps);
         if (criteria.Count == 0) gaps.Add(new Gap(GapSeverity.Blocking, null, NoCriteriaProblem, null));
 
-        return new InvestigationResult(Text(root, "summary") ?? "", criteria, gaps, areas);
+        var clear = !gaps.Any(g => g.Severity == GapSeverity.Blocking);
+        List<string> ids = [.. criteria.Select(c => c.Id)];
+        IReadOnlyList<TaskDraft>? tasks = [];
+        if (root.TryGetProperty("tasks", out var taskItems) && taskItems.ValueKind != JsonValueKind.Null)
+            tasks = TaskPlan.Read(taskItems, ids, new HashSet<string>(ids, StringComparer.OrdinalIgnoreCase), maxTasks, map);
+        // A clear result stands on its plan; a result that needs clarification stops for its gaps, not for its plan.
+        if (tasks is null && clear) return null;
+        if (tasks is null || tasks.Count == 0)
+            tasks = [TaskPlan.Single(runTitle, ids)];
+        else if (clear && tasks.Count > 1 && tasks.Count == maxTasks)
+            gaps.Add(new Gap(GapSeverity.Note, null, $"{LargePbiProblemStart} {maxTasks} tasks allowed by maxTasks.",
+                "The tasks may be larger than one commit."));
+
+        return new InvestigationResult(Text(root, "summary") ?? "", criteria, gaps, areas, tasks);
     }
 
     /// <summary>The specification of a run; the outcome is Clear or NeedsClarification.</summary>
@@ -62,22 +81,36 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
         new(executionId, NeedsClarification ? SpecificationOutcome.NeedsClarification : SpecificationOutcome.Clear,
             Summary, Criteria, Gaps, Areas);
 
-    private static void Renumber(List<Criterion> criteria, List<Gap> gaps)
+    /// <summary>
+    /// Renumbers the criteria when needed and returns the mapping for a task's criterion id: an id that names one
+    /// criterion gives its new id, an id that names more than one gives null, any other id is kept.
+    /// </summary>
+    private static Func<string, string?> Renumber(List<Criterion> criteria, List<Gap> gaps)
     {
         var ids = criteria.Select(c => c.Id).ToList();
         var mustRenumber = ids.Any(string.IsNullOrWhiteSpace)
             || ids.Distinct(StringComparer.OrdinalIgnoreCase).Count() != ids.Count;
-        if (!mustRenumber) return;
+        if (!mustRenumber) return id => id;
+
+        List<int> Matches(string reference) =>
+            [.. ids.Select((id, index) => (id, index))
+                .Where(x => string.Equals(x.id, reference, StringComparison.OrdinalIgnoreCase)).Select(x => x.index)];
 
         for (var i = 0; i < gaps.Count; i++)
         {
             var reference = gaps[i].Criterion;
             if (reference is null) continue;
-            var matches = ids.Select((id, index) => (id, index))
-                .Where(x => string.Equals(x.id, reference, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (matches.Count == 1) gaps[i] = gaps[i] with { Criterion = $"AC{matches[0].index + 1}" };
+            var matches = Matches(reference);
+            if (matches.Count == 1) gaps[i] = gaps[i] with { Criterion = $"AC{matches[0] + 1}" };
         }
         for (var i = 0; i < criteria.Count; i++) criteria[i] = criteria[i] with { Id = $"AC{i + 1}" };
+
+        return reference => Matches(reference) switch
+        {
+            [var index] => $"AC{index + 1}",
+            [] => reference,
+            _ => null,
+        };
     }
 
     private static void TestToReview(List<Criterion> criteria, List<Gap> gaps)

@@ -31,7 +31,7 @@ public class InvestigationResultTests
         """;
 
     private static InvestigationResult Parse(string text, bool hasVerifyCommands = true) =>
-        InvestigationResult.Parse(text, hasVerifyCommands) ?? throw new Xunit.Sdk.XunitException($"No result from: {text}");
+        InvestigationResult.Parse(text, hasVerifyCommands, maxTasks: 8, runTitle: "T") ?? throw new Xunit.Sdk.XunitException($"No result from: {text}");
 
     private static string Doc(string criteria, string gaps = "[]") =>
         $"{{\"criteria\":{criteria},\"gaps\":{gaps}}}";
@@ -84,7 +84,7 @@ public class InvestigationResultTests
     [InlineData("{\"criteria\":[],\"gaps\":[{\"severity\":\"note\",\"problem\":\"p\",\"assumption\":\"  \"}]}")]
     public void Unreadable_forms_give_null(string text)
     {
-        Assert.Null(InvestigationResult.Parse(text, true));
+        Assert.Null(InvestigationResult.Parse(text, true, maxTasks: 8, runTitle: "T"));
     }
 
     [Fact]
@@ -188,5 +188,142 @@ public class InvestigationResultTests
         var blocked = Parse(Doc("[" + Crit("\"id\":\"AC1\",") + "]", "[{\"severity\":\"blocking\",\"problem\":\"p\"}]"))
             .ToSpecification(7);
         Assert.Equal(SpecificationOutcome.NeedsClarification, blocked.Outcome);
+    }
+
+    private const string TwoCriteria = "[{\"id\":\"AC1\",\"text\":\"t\",\"check\":\"review\"},{\"id\":\"AC2\",\"text\":\"u\",\"check\":\"review\"}]";
+
+    private const string BlockingGap = "[{\"severity\":\"blocking\",\"problem\":\"p\"}]";
+
+    private static string WithTasks(string tasks, string criteria = TwoCriteria, string gaps = "[]") =>
+        $"{{\"criteria\":{criteria},\"gaps\":{gaps},\"tasks\":{tasks}}}";
+
+    private static string TaskItem(string title, params string[] criteria) =>
+        $"{{\"title\":\"{title}\",\"criteria\":[{string.Join(",", criteria.Select(c => $"\"{c}\""))}]}}";
+
+    private static InvestigationResult ParseWith(string text, int maxTasks, bool hasVerifyCommands = true) =>
+        InvestigationResult.Parse(text, hasVerifyCommands, maxTasks, runTitle: "T")
+        ?? throw new Xunit.Sdk.XunitException($"No result from: {text}");
+
+    private static void AssertTheOneTask(InvestigationResult result)
+    {
+        var task = Assert.Single(result.Tasks);
+        Assert.Equal("T", task.Title);
+        Assert.Equal("", task.Description);
+        Assert.Equal(result.Criteria.Select(c => c.Id), task.Criteria);
+        Assert.Empty(task.Areas);
+    }
+
+    [Fact]
+    public void No_tasks_field_gives_the_one_task()
+    {
+        var result = Parse(Doc(TwoCriteria));
+
+        AssertTheOneTask(result);
+        Assert.Equal(["AC1", "AC2"], Assert.Single(result.Tasks).Criteria);
+    }
+
+    [Fact]
+    public void An_empty_tasks_array_gives_the_one_task()
+    {
+        var result = Parse(WithTasks("[]"));
+
+        AssertTheOneTask(result);
+        Assert.Equal(["AC1", "AC2"], Assert.Single(result.Tasks).Criteria);
+    }
+
+    [Fact]
+    public void Valid_tasks_are_kept_in_order()
+    {
+        var result = Parse(WithTasks("[" + TaskItem("Second first", "AC2") + "," + TaskItem("Then the first", "AC1") + "," + TaskItem("Tidy") + "]"));
+
+        Assert.Equal(["Second first", "Then the first", "Tidy"], result.Tasks.Select(t => t.Title));
+        Assert.Equal(["AC2"], result.Tasks[0].Criteria);
+        Assert.Equal(["AC1"], result.Tasks[1].Criteria);
+        Assert.Empty(result.Tasks[2].Criteria);
+        Assert.Empty(result.Gaps);
+    }
+
+    public static TheoryData<string, int> InvalidTasks => new()
+    {
+        // An item without a title.
+        { "[{\"criteria\":[\"AC1\",\"AC2\"]}]", 8 },
+        // An unknown criterion id.
+        { "[" + TaskItem("One", "AC1", "AC2", "AC9") + "]", 8 },
+        // More tasks than maxTasks.
+        { "[" + TaskItem("One", "AC1") + "," + TaskItem("Two", "AC2") + "]", 1 },
+        // A criterion that no task covers.
+        { "[" + TaskItem("One", "AC1") + "]", 8 },
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidTasks))]
+    public void Invalid_tasks_make_a_clear_result_unreadable(string tasks, int maxTasks)
+    {
+        Assert.Null(InvestigationResult.Parse(WithTasks(tasks), true, maxTasks, "T"));
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidTasks))]
+    public void Invalid_tasks_fall_back_to_the_one_task_when_the_result_needs_clarification(string tasks, int maxTasks)
+    {
+        var result = ParseWith(WithTasks(tasks, gaps: BlockingGap), maxTasks);
+
+        Assert.True(result.NeedsClarification);
+        AssertTheOneTask(result);
+        Assert.Equal(["AC1", "AC2"], Assert.Single(result.Tasks).Criteria);
+    }
+
+    [Fact]
+    public void Task_ids_follow_the_renumbering_of_the_criteria()
+    {
+        var criteria = "[" + Crit("\"id\":\"P\",") + "," + Crit("\"id\":\"Q\",") + "," + Crit("\"id\":\"P\",") + "]";
+
+        var result = Parse(WithTasks("[" + TaskItem("One", "q") + "," + TaskItem("Two", "AC1", "AC3") + "]", criteria));
+
+        Assert.Equal(["AC1", "AC2", "AC3"], result.Criteria.Select(c => c.Id));
+        Assert.Equal(["AC2"], result.Tasks[0].Criteria);
+        Assert.Equal(["AC1", "AC3"], result.Tasks[1].Criteria);
+
+        // P names two criteria: the plan cannot say which one it means.
+        Assert.Null(InvestigationResult.Parse(WithTasks("[" + TaskItem("One", "P", "Q") + "," + TaskItem("Two", "AC1", "AC3") + "]", criteria),
+            true, 8, "T"));
+    }
+
+    [Fact]
+    public void A_plan_at_the_limit_gets_the_factory_note()
+    {
+        var result = ParseWith(WithTasks("[" + TaskItem("One", "AC1") + "," + TaskItem("Two", "AC2") + "]"), maxTasks: 2);
+
+        Assert.Equal(2, result.Tasks.Count);
+        var note = Assert.Single(result.Gaps);
+        Assert.Equal(GapSeverity.Note, note.Severity);
+        Assert.Null(note.Criterion);
+        Assert.Equal("Large PBI: the plan uses all 2 tasks allowed by maxTasks.", note.Problem);
+        Assert.StartsWith(InvestigationResult.LargePbiProblemStart, note.Problem);
+        Assert.Equal("The tasks may be larger than one commit.", note.Assumption);
+        Assert.False(result.NeedsClarification);
+    }
+
+    [Fact]
+    public void One_task_at_a_limit_of_one_gets_no_note()
+    {
+        var result = ParseWith(WithTasks("[" + TaskItem("One", "AC1", "AC2") + "]"), maxTasks: 1);
+
+        Assert.Single(result.Tasks);
+        Assert.Empty(result.Gaps);
+    }
+
+    [Fact]
+    public void A_test_criterion_without_verify_commands_still_maps_task_ids()
+    {
+        var criteria = "[" + Crit("\"id\":\"X\",", "test") + "," + Crit("\"id\":\"X\",", "test") + "]";
+
+        var result = ParseWith(WithTasks("[" + TaskItem("One", "AC1") + "," + TaskItem("Two", "ac2") + "]", criteria), maxTasks: 8,
+            hasVerifyCommands: false);
+
+        Assert.All(result.Criteria, c => Assert.Equal(CriterionCheck.Review, c.Check));
+        Assert.Equal(["AC1", "AC2"], result.Gaps.Select(g => g.Criterion));
+        Assert.Equal(["AC1"], result.Tasks[0].Criteria);
+        Assert.Equal(["AC2"], result.Tasks[1].Criteria);
     }
 }

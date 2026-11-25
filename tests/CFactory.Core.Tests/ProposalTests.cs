@@ -53,6 +53,32 @@ public class ProposalTests
         Assert.Equal(expected, reason);
     }
 
+    private static readonly Gap FactoryNote = new(GapSeverity.Note, null,
+        "Large PBI: the plan uses all 8 tasks allowed by maxTasks.", "The tasks may be larger than one commit.");
+
+    [Fact]
+    public void The_factory_note_alone_gives_no_proposal()
+    {
+        var (proposal, reason) = Proposal.For(RunOf("pbi:12"), Spec(gaps: [FactoryNote]));
+
+        Assert.Null(proposal);
+        Assert.Equal("Run #7 has no gaps, so there is nothing to propose.", reason);
+    }
+
+    [Fact]
+    public void The_factory_note_beside_a_real_gap_does_not_change_the_proposal()
+    {
+        var gaps = new[] { new Gap(GapSeverity.Blocking, "AC2", "Which button?", null) };
+        var (without, _) = Proposal.For(RunOf("pbi:5"), Spec(gaps: gaps));
+
+        var (with, reason) = Proposal.For(RunOf("pbi:5"), Spec(gaps: [FactoryNote, .. gaps]));
+
+        Assert.Null(reason);
+        Assert.Equal(without!.Criteria, with!.Criteria);
+        Assert.Equal(["Which button?"], with.BlockingGaps);
+        Assert.Equal(without.BlockingGaps, with.BlockingGaps);
+    }
+
     [Fact]
     public void A_proceed_run_has_the_proposal_of_its_specification()
     {

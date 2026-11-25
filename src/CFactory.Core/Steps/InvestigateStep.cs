@@ -4,10 +4,10 @@ namespace CFactory.Core;
 /// A read-only investigator restates the PBI as a specification before the implement step. The factory reads the
 /// result from the agent's final message, decides the outcome itself and stores the specification. When at least one
 /// gap is blocking the run ends as NeedsClarification and its worktree is removed (the branch is kept), as
-/// cfactory clean does.
+/// cfactory clean does. The tasks of the result are stored as plan 1, for either outcome.
 /// </summary>
-public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspaces, IReadOnlyList<VerifyCommand> verify)
-    : IJudgedAgentStep
+public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspaces, IReadOnlyList<VerifyCommand> verify,
+    int maxTasks) : IJudgedAgentStep
 {
     // One step instance per run (PipelineSelector builds the pipeline for each run): counts this run's unreadable results.
     private int _unreadable;
@@ -17,12 +17,12 @@ public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspac
     public ToolProfile Tools => ToolProfile.WorktreeRead;
     public string Unreadable => "investigation produced no result";
 
-    public string BuildPrompt(RunContext context) => InvestigationPrompt.Build(context.Run, verify);
+    public string BuildPrompt(RunContext context) => InvestigationPrompt.Build(context.Run, verify, maxTasks);
 
     public async Task<StepResult?> JudgeAsync(RunContext context, long executionId, string? finalText,
         Func<string, string, Task> write, CancellationToken ct)
     {
-        var result = InvestigationResult.Parse(finalText, hasVerifyCommands: verify.Count > 0);
+        var result = InvestigationResult.Parse(finalText, hasVerifyCommands: verify.Count > 0, maxTasks, context.Run.Title);
         if (result is null)
         {
             // Only the first unreadable result is followed by another investigation.
@@ -38,10 +38,18 @@ public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspac
             var about = gap.Criterion is null ? "" : $" {gap.Criterion}";
             await write("system", $"gap [{Lower(gap.Severity)}]{about}: {gap.Problem}");
         }
+        // Only a plan of more than one task gets task lines: a small PBI's investigation reads exactly as before.
+        for (var i = 0; result.Tasks.Count > 1 && i < result.Tasks.Count; i++)
+        {
+            var task = result.Tasks[i];
+            var criteria = task.Criteria.Count == 0 ? "no criteria" : string.Join(", ", task.Criteria);
+            await write("system", $"task {i + 1}: {task.Title} ({criteria})");
+        }
 
         var specification = result.ToSpecification(executionId);
         await store.AddSpecificationAsync(context.Run.Id, specification);
         context.Specification = specification;
+        await store.AddTasksAsync(context.Run.Id, 1, result.Tasks);
 
         if (!result.NeedsClarification)
         {
