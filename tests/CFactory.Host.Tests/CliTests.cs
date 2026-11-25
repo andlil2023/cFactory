@@ -481,6 +481,57 @@ public class CliTests
         Assert.Contains($"Warning: repository 'ghost' path not found: {missing}", stderr.ToString());
     }
 
+    private static async Task<CliResult> RunWithTimeoutAsync(string directory, string[] args, TimeSpan timeout)
+    {
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var context = new CliContext(directory, stdout, stderr, new FakeDashboardLauncher(),
+            _ => new FakeAgentRunner(), _ => new CFactory.Core.Tests.FakeWorkspaceProvider(), TimeProvider.System)
+            { CreateClient = (port, _) => new FactoryClient(port, timeout) };
+        var exit = await Commands.RunAsync(args, context);
+        return new CliResult(exit, stdout.ToString(), stderr.ToString());
+    }
+
+    private static string DirectoryForPort(int port) =>
+        NewDirectory(new FactoryConfig { ApiPort = port, DashboardPort = TestPorts.Free() });
+
+    [Fact]
+    public async Task Status_timeout_prints_timeout_message_and_exits_1()
+    {
+        using var server = new SilentServer(close: false);
+        var result = await RunWithTimeoutAsync(DirectoryForPort(server.Port), ["status"], TimeSpan.FromSeconds(1));
+        Assert.Equal(1, result.Exit);
+        Assert.Equal("The factory did not answer within 1 seconds. It may still be working: check with cfactory status.",
+            result.Err.TrimEnd());
+    }
+
+    [Fact]
+    public async Task Clean_timeout_prints_timeout_message_and_exits_1()
+    {
+        using var server = new SilentServer(close: false);
+        var result = await RunWithTimeoutAsync(DirectoryForPort(server.Port), ["clean", "1"], TimeSpan.FromSeconds(1));
+        Assert.Equal(1, result.Exit);
+        Assert.StartsWith("The factory did not answer within 1 seconds.", result.Err);
+    }
+
+    [Fact]
+    public async Task Status_lost_connection_prints_message_and_exits_1()
+    {
+        using var server = new SilentServer(close: true);
+        var result = await RunWithTimeoutAsync(DirectoryForPort(server.Port), ["status"], TimeSpan.FromSeconds(1));
+        Assert.Equal(1, result.Exit);
+        Assert.StartsWith("Error: Lost the connection to the factory:", result.Err);
+    }
+
+    [Fact]
+    public async Task Clean_lost_connection_prints_message_and_exits_1()
+    {
+        using var server = new SilentServer(close: true);
+        var result = await RunWithTimeoutAsync(DirectoryForPort(server.Port), ["clean", "1"], TimeSpan.FromSeconds(1));
+        Assert.Equal(1, result.Exit);
+        Assert.StartsWith("Lost the connection to the factory:", result.Err);
+    }
+
     private static (string Directory, string Rules) RulesDirectory(Dictionary<string, RepoConfig>? repos = null)
     {
         var rules = Path.Combine(Path.GetTempPath(), "cfactory-rules-" + Guid.NewGuid().ToString("N"));

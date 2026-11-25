@@ -41,6 +41,9 @@ public sealed record CliContext(
 
     /// <summary>Runs the repositories' verify commands.</summary>
     public Func<FactoryConfig, ICommandRunner> CreateCommandRunner { get; init; } = _ => new ProcessCommandRunner();
+
+    /// <summary>Builds the client of the factory API from its port and an optional timeout.</summary>
+    public Func<int, TimeSpan?, FactoryClient> CreateClient { get; init; } = (port, timeout) => new FactoryClient(port, timeout);
 }
 
 public static class Commands
@@ -70,6 +73,11 @@ public static class Commands
         {
             context.Err.WriteLine(NotRunningMessage);
             return ExitCodes.NotRunning;
+        }
+        catch (FactoryTimeoutException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
         }
         catch (OperationCanceledException)
         {
@@ -208,7 +216,7 @@ public static class Commands
             return ExitCodes.Error;
         }
 
-        using (var probe = new FactoryClient(config.ApiPort, TimeSpan.FromSeconds(2)))
+        using (var probe = context.CreateClient(config.ApiPort, TimeSpan.FromSeconds(2)))
         {
             if (await probe.IsHealthyAsync(ct))
             {
@@ -305,7 +313,7 @@ public static class Commands
         }
 
         var config = ConfigLoader.Load(context.StateDirectory);
-        using var client = new FactoryClient(config.ApiPort);
+        using var client = context.CreateClient(config.ApiPort, null);
         try
         {
             var run = await client.SubmitAsync(request, ct);
@@ -322,7 +330,7 @@ public static class Commands
     private static async Task<int> StatusAsync(CliContext context, CancellationToken ct)
     {
         var config = ConfigLoader.Load(context.StateDirectory);
-        using var client = new FactoryClient(config.ApiPort);
+        using var client = context.CreateClient(config.ApiPort, null);
         var runs = await client.ListRunsAsync(ct);
         StatusFormatter.Write(context.Out, runs, context.Time.GetUtcNow());
         return ExitCodes.Ok;
@@ -331,7 +339,7 @@ public static class Commands
     private static async Task<int> StopAsync(CliContext context, long runId, CancellationToken ct)
     {
         var config = ConfigLoader.Load(context.StateDirectory);
-        using var client = new FactoryClient(config.ApiPort);
+        using var client = context.CreateClient(config.ApiPort, null);
         switch (await client.StopRunAsync(runId, ct))
         {
             case StopOutcome.Stopping:
@@ -349,7 +357,7 @@ public static class Commands
     private static async Task<int> CleanAsync(CliContext context, long runId, CancellationToken ct)
     {
         var config = ConfigLoader.Load(context.StateDirectory);
-        using var client = new FactoryClient(config.ApiPort);
+        using var client = context.CreateClient(config.ApiPort, null);
         try
         {
             var run = await client.CleanRunAsync(runId, ct);
@@ -371,7 +379,7 @@ public static class Commands
     private static async Task<int> ProceedAsync(CliContext context, long runId, CancellationToken ct)
     {
         var config = ConfigLoader.Load(context.StateDirectory);
-        using var client = new FactoryClient(config.ApiPort);
+        using var client = context.CreateClient(config.ApiPort, null);
         try
         {
             var run = await client.ProceedRunAsync(runId, ct);
@@ -393,7 +401,7 @@ public static class Commands
     private static async Task<int> ProposalAsync(CliContext context, long runId, string file, CancellationToken ct)
     {
         var config = ConfigLoader.Load(context.StateDirectory);
-        using var client = new FactoryClient(config.ApiPort);
+        using var client = context.CreateClient(config.ApiPort, null);
         try
         {
             var proposal = await client.GetProposalAsync(runId, ct);
@@ -461,7 +469,7 @@ public static class Commands
     private static async Task<int> ShutdownAsync(CliContext context, CancellationToken ct)
     {
         var config = ConfigLoader.Load(context.StateDirectory);
-        using var client = new FactoryClient(config.ApiPort);
+        using var client = context.CreateClient(config.ApiPort, null);
         await client.ShutdownAsync(ct);
         context.Out.WriteLine("Factory is shutting down.");
         return ExitCodes.Ok;

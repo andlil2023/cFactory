@@ -1,12 +1,21 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using CFactory.Contracts;
 
 namespace CFactory.Host;
 
 public sealed class FactoryNotRunningException() : Exception("Factory is not running.");
 
-public sealed class FactoryApiException(string message) : Exception(message);
+public class FactoryApiException(string message) : Exception(message);
+
+/// <summary>The connection to the factory broke while waiting for its answer.</summary>
+public sealed class FactoryConnectionLostException(string reason)
+    : FactoryApiException($"Lost the connection to the factory: {reason}");
+
+/// <summary>The factory did not answer within the client's timeout; it may still be working.</summary>
+public sealed class FactoryTimeoutException(TimeSpan timeout)
+    : Exception($"The factory did not answer within {(int)timeout.TotalSeconds} seconds. It may still be working: check with cfactory status.");
 
 public enum StopOutcome { Stopping, NotFound, AlreadyFinished }
 
@@ -14,13 +23,17 @@ public enum StopOutcome { Stopping, NotFound, AlreadyFinished }
 public sealed class FactoryClient : IDisposable
 {
     private readonly HttpClient _http;
+    private readonly TimeSpan _timeout;
 
-    public FactoryClient(int port, TimeSpan? timeout = null) =>
+    public FactoryClient(int port, TimeSpan? timeout = null)
+    {
+        _timeout = timeout ?? TimeSpan.FromSeconds(10);
         _http = new HttpClient
         {
             BaseAddress = new Uri($"http://127.0.0.1:{port}"),
-            Timeout = timeout ?? TimeSpan.FromSeconds(10),
+            Timeout = _timeout,
         };
+    }
 
     public async Task<bool> IsHealthyAsync(CancellationToken ct = default)
     {
@@ -124,19 +137,34 @@ public sealed class FactoryClient : IDisposable
 
     public void Dispose() => _http.Dispose();
 
-    private static async Task<HttpResponseMessage> SendAsync(Func<Task<HttpResponseMessage>> send, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendAsync(Func<Task<HttpResponseMessage>> send, CancellationToken ct)
     {
         try
         {
             return await send();
         }
-        catch (Exception ex) when (IsConnectionProblem(ex, ct))
+        catch (HttpRequestException ex) when (IsRefused(ex))
         {
             throw new FactoryNotRunningException();
         }
+        catch (HttpRequestException ex)
+        {
+            throw new FactoryConnectionLostException(ex.Message);
+        }
+        catch (Exception ex) when (IsTimeout(ex, ct))
+        {
+            throw new FactoryTimeoutException(_timeout);
+        }
     }
 
-    // A refused connection or a request timeout both mean "no factory answering"; a caller cancel is not one.
+    // Only a refused connection means that no factory is listening.
+    private static bool IsRefused(HttpRequestException ex) =>
+        ex.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionRefused };
+
+    // The HttpClient timeout surfaces as a cancel the caller did not ask for.
+    private static bool IsTimeout(Exception ex, CancellationToken ct) =>
+        ex is OperationCanceledException && !ct.IsCancellationRequested;
+
     private static bool IsConnectionProblem(Exception ex, CancellationToken ct) =>
-        ex is HttpRequestException || (ex is OperationCanceledException && !ct.IsCancellationRequested);
+        ex is HttpRequestException || IsTimeout(ex, ct);
 }
