@@ -250,6 +250,30 @@ public sealed class SchemaUpgradeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_review_stored_before_evidence_existed_reads_back_with_empty_evidence()
+    {
+        await CreateSlice1DatabaseAsync();
+        var store = await OpenAsync();
+        await using (var conn = RawConnection())
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO reviews (run_id, attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria)
+                VALUES (1, 1, 1, 1, 'legacy', '[]', '[]', '2026-01-01T00:00:00.0000000+00:00', NULL,
+                        '[{"id":"AC1","met":true,"reason":"r"}]');
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var review = Assert.Single(await store.ListReviewsAsync(1));
+        var criterion = Assert.Single(review.Criteria);
+        Assert.Equal("AC1", criterion.Id);
+        Assert.True(criterion.Met);
+        Assert.Empty(criterion.Evidence);
+    }
+
+    [Fact]
     public async Task A_version_3_database_is_upgraded_to_4_and_keeps_its_runs()
     {
         await CreateSlice1DatabaseAsync();

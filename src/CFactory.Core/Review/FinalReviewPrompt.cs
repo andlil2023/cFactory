@@ -27,6 +27,9 @@ public static class FinalReviewPrompt
         "- The change was made as a series of tasks, listed in the tasks block. Every task was reviewed on its own already.",
         "- Judge, for every criterion in the specification block, whether the whole change meets it. Give a short reason " +
             "for each. A criterion marked \"manual\" is checked by a person: judge it as met.",
+        "- For every criterion give an evidence list. For a \"test\" criterion, give the test(s) that prove it: the file, " +
+            "the line and the test method name as note. For a \"review\" criterion, give the code that meets it: the file, " +
+            "the line and a short note. Paths are relative to the repository. The list may be empty for a \"manual\" criterion.",
         "- Look for tasks whose changes do not fit together: duplicated or conflicting code, a task that undoes or " +
             "bypasses another, an interface one task changed and another still uses the old way.",
         "- When a replan_met block is present, it lists criteria the re-planner reported as met by the committed code. " +
@@ -46,7 +49,14 @@ public static class FinalReviewPrompt
         "  \"approved\": false,",
         "  \"summary\": \"One paragraph.\",",
         "  \"criteria\": [",
-        "    { \"id\": \"AC1\", \"met\": true, \"reason\": \"Short reason.\" }",
+        "    {",
+        "      \"id\": \"AC1\",",
+        "      \"met\": true,",
+        "      \"reason\": \"Short reason.\",",
+        "      \"evidence\": [",
+        "        { \"file\": \"tests/Orders.Tests/OrderTests.cs\", \"line\": 57, \"note\": \"Rejects_empty_order\" }",
+        "      ]",
+        "    }",
         "  ],",
         "  \"findings\": [",
         "    {",

@@ -450,6 +450,29 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Criterion_evidence_survives_a_restart()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await store.AddReviewAsync(run.Id, new Review(1, 10, true, "s", [], [],
+            Criteria:
+            [
+                new CriterionResult("AC1", true, "done",
+                    [new CriterionEvidence("t/A.cs", 5, "Test_a"), new CriterionEvidence("s/B.cs", null, "code")]),
+                new CriterionResult("AC2", true, "plain"),
+            ]));
+        await store.DisposeAsync();
+        SqliteConnection.ClearAllPools();
+
+        var again = await OpenAsync();
+        var got = (await again.ListReviewsAsync(run.Id)).Single().Criteria;
+
+        Assert.Equal([new CriterionEvidence("t/A.cs", 5, "Test_a"), new CriterionEvidence("s/B.cs", null, "code")],
+            got[0].Evidence);
+        Assert.Empty(got[1].Evidence);
+    }
+
+    [Fact]
     public async Task A_review_keeps_its_criterion_results_and_a_task_review_has_none()
     {
         var store = await OpenAsync();

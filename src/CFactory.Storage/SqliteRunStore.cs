@@ -19,7 +19,10 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 
     private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
 
-    private sealed record StoredCriterionResult(string Id, bool Met, string Reason);
+    private sealed record StoredEvidence(string File, int? Line, string Note);
+
+    private sealed record StoredCriterionResult(string Id, bool Met, string Reason,
+        StoredEvidence[]? Evidence = null);
 
     private sealed record StoredFinding(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
         string? Criterion = null);
@@ -246,7 +249,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 VALUES ($run, $attempt, $execution, $approved, $summary, $rules, $findings, $now, $task, $criteria)
                 """);
             cmd.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(
-                review.Criteria.Select(c => new StoredCriterionResult(c.Id, c.Met, c.Reason)), FindingJson));
+                review.Criteria.Select(c => new StoredCriterionResult(c.Id, c.Met, c.Reason,
+                    c.Evidence.Select(e => new StoredEvidence(e.File, e.Line, e.Note)).ToArray())), FindingJson));
             cmd.Parameters.AddWithValue("$run", runId);
             cmd.Parameters.AddWithValue("$attempt", review.Attempt);
             cmd.Parameters.AddWithValue("$execution", review.ExecutionId);
@@ -285,7 +289,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 JsonSerializer.Deserialize<string[]>(r.GetString(4))!, findings, ParseTime(r.GetString(6)),
                 r.IsDBNull(7) ? null : r.GetInt32(7),
                 JsonSerializer.Deserialize<StoredCriterionResult[]>(r.GetString(8), FindingJson)!
-                    .Select(c => new CriterionResult(c.Id, c.Met, c.Reason)).ToList()));
+                    .Select(c => new CriterionResult(c.Id, c.Met, c.Reason,
+                        (c.Evidence ?? []).Select(e => new CriterionEvidence(e.File, e.Line, e.Note ?? "")).ToList())).ToList()));
         }
         return list;
     }

@@ -85,6 +85,46 @@ public class FinalReviewVerdictTests
     [InlineData("{\"criteria\": [{\"id\":\"AC1\",\"met\":true},{\"id\":\"AC2\",\"met\":true}], \"findings\": [{\"severity\":\"must\"}]}")]
     public void An_unreadable_verdict_is_null(string text) => Assert.Null(Parse(text));
 
+    private static string WithEvidence(string evidenceProperty) =>
+        "{\"criteria\": [{\"id\":\"AC1\",\"met\":true" + evidenceProperty +
+        "},{\"id\":\"AC2\",\"met\":true}], \"findings\": []}";
+
+    [Fact]
+    public void Evidence_is_read()
+    {
+        var verdict = Parse(WithEvidence(
+            ",\"evidence\":[{\"file\":\"a/B.cs\",\"line\":12,\"note\":\"T1\"},{\"file\":\"c.cs\",\"line\":null,\"note\":\"n\"},{\"file\":\"d.cs\"}]"));
+
+        Assert.NotNull(verdict);
+        Assert.Equal([new CriterionEvidence("a/B.cs", 12, "T1"), new CriterionEvidence("c.cs", null, "n"),
+            new CriterionEvidence("d.cs", null, "")], verdict.Criteria[0].Evidence);
+        Assert.Empty(verdict.Criteria[1].Evidence);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(",\"evidence\":null")]
+    [InlineData(",\"evidence\":[]")]
+    public void Missing_null_or_empty_evidence_is_accepted(string property)
+    {
+        var verdict = Parse(WithEvidence(property));
+        Assert.NotNull(verdict);
+        Assert.Empty(verdict.Criteria[0].Evidence);
+    }
+
+    [Theory]
+    [InlineData(",\"evidence\":{}")]
+    [InlineData(",\"evidence\":\"x\"")]
+    [InlineData(",\"evidence\":[\"a.cs\"]")]
+    [InlineData(",\"evidence\":[{\"line\":1,\"note\":\"n\"}]")]
+    [InlineData(",\"evidence\":[{\"file\":3,\"note\":\"n\"}]")]
+    [InlineData(",\"evidence\":[{\"file\":\"\",\"note\":\"n\"}]")]
+    [InlineData(",\"evidence\":[{\"file\":\"a.cs\",\"line\":\"7\"}]")]
+    [InlineData(",\"evidence\":[{\"file\":\"a.cs\",\"line\":1.5}]")]
+    [InlineData(",\"evidence\":[{\"file\":\"a.cs\",\"note\":5}]")]
+    public void Malformed_evidence_makes_the_verdict_unreadable(string property) =>
+        Assert.Null(Parse(WithEvidence(property)));
+
     [Fact]
     public void Text_after_the_object_makes_it_unreadable()
     {
