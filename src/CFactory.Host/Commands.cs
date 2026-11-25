@@ -50,6 +50,8 @@ public static class Commands
 {
     private const string NotRunningMessage = "Factory is not running. Start it with: cfactory start";
     private const int TitleLength = 60;
+    /// <summary>Removing the worktree of a large repository can take minutes.</summary>
+    private static readonly TimeSpan CleanTimeout = TimeSpan.FromMinutes(5);
     private static readonly System.Text.RegularExpressions.Regex PbiHeading = new(@"^# PBI \d+:\s*(.*)$");
 
     public static async Task<int> RunAsync(string[] args, CliContext context, CancellationToken ct = default)
@@ -357,7 +359,7 @@ public static class Commands
     private static async Task<int> CleanAsync(CliContext context, long runId, CancellationToken ct)
     {
         var config = ConfigLoader.Load(context.StateDirectory);
-        using var client = context.CreateClient(config.ApiPort, null);
+        using var client = context.CreateClient(config.ApiPort, CleanTimeout);
         try
         {
             var run = await client.CleanRunAsync(runId, ct);
@@ -470,7 +472,17 @@ public static class Commands
     {
         var config = ConfigLoader.Load(context.StateDirectory);
         using var client = context.CreateClient(config.ApiPort, null);
-        await client.ShutdownAsync(ct);
+        try
+        {
+            await client.ShutdownAsync(ct);
+        }
+        catch (Exception ex) when (ex is FactoryConnectionLostException or FactoryTimeoutException)
+        {
+            // The factory may have closed the connection while shutting down: confirm with one probe.
+            using var probe = context.CreateClient(config.ApiPort, TimeSpan.FromSeconds(2));
+            if (await probe.IsHealthyAsync(ct))
+                throw;
+        }
         context.Out.WriteLine("Factory is shutting down.");
         return ExitCodes.Ok;
     }

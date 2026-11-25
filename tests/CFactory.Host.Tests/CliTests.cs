@@ -532,6 +532,61 @@ public class CliTests
         Assert.StartsWith("Lost the connection to the factory:", result.Err);
     }
 
+    private static async Task<(CliResult Result, List<(int Port, TimeSpan? Timeout)> Created)> RunWithClientPortsAsync(
+        string directory, string[] args, Func<int, int> mapPort)
+    {
+        var created = new List<(int, TimeSpan?)>();
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var context = new CliContext(directory, stdout, stderr, new FakeDashboardLauncher(),
+            _ => new FakeAgentRunner(), _ => new CFactory.Core.Tests.FakeWorkspaceProvider(), TimeProvider.System)
+            {
+                CreateClient = (port, timeout) =>
+                {
+                    created.Add((port, timeout));
+                    return new FactoryClient(mapPort(created.Count), timeout ?? TimeSpan.FromSeconds(1));
+                },
+            };
+        var exit = await Commands.RunAsync(args, context);
+        return (new CliResult(exit, stdout.ToString(), stderr.ToString()), created);
+    }
+
+    [Fact]
+    public async Task Clean_builds_its_client_with_a_5_minute_timeout_and_status_with_the_default()
+    {
+        var directory = DirectoryForPort(TestPorts.Free());
+        var clean = await RunWithClientPortsAsync(directory, ["clean", "1"], _ => TestPorts.Free());
+        Assert.Equal(TimeSpan.FromMinutes(5), Assert.Single(clean.Created).Timeout);
+
+        var status = await RunWithClientPortsAsync(directory, ["status"], _ => TestPorts.Free());
+        Assert.Null(Assert.Single(status.Created).Timeout);
+    }
+
+    [Fact]
+    public async Task Shutdown_with_lost_connection_and_refused_health_check_reports_shutting_down()
+    {
+        using var server = new SilentServer(close: true);
+        var refused = TestPorts.Free();
+        var (result, created) = await RunWithClientPortsAsync(DirectoryForPort(refused), ["shutdown"],
+            call => call == 1 ? server.Port : refused);
+        Assert.Equal(0, result.Exit);
+        Assert.Equal("Factory is shutting down.", result.Out.TrimEnd());
+        Assert.Equal("", result.Err);
+        Assert.Equal(2, created.Count);
+    }
+
+    [Fact]
+    public async Task Shutdown_with_lost_connection_and_factory_still_answering_reports_the_error()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        using var server = new SilentServer(close: true);
+        var (result, _) = await RunWithClientPortsAsync(factory.Directory, ["shutdown"],
+            call => call == 1 ? server.Port : factory.Config.ApiPort);
+        Assert.Equal(1, result.Exit);
+        Assert.StartsWith("Error: Lost the connection to the factory:", result.Err);
+        Assert.Equal("", result.Out);
+    }
+
     private static (string Directory, string Rules) RulesDirectory(Dictionary<string, RepoConfig>? repos = null)
     {
         var rules = Path.Combine(Path.GetTempPath(), "cfactory-rules-" + Guid.NewGuid().ToString("N"));
