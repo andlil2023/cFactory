@@ -20,6 +20,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="..\..\src\CFactory.Dashboard\wwwroot\app.css" Link="app.css" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\CFactory.Dashboard\CFactory.Dashboard.csproj" />
   </ItemGroup>
 
