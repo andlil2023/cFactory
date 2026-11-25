@@ -1,4 +1,5 @@
 using CFactory.Core;
+using CFactory.Core.Tests;
 
 namespace CFactory.Host.Tests;
 
@@ -48,6 +49,24 @@ public class DtoMapperTests
         var dto = new DtoMapper().ToDto(NewRun(), []);
 
         Assert.Equal((0, 0), (dto.TaskCount, dto.TasksDone));
+    }
+
+    [Fact]
+    public async Task A_final_review_carries_its_criterion_results_and_no_task()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "title", PbiSnapshot.Create("text"));
+        await store.AddReviewAsync(run.Id, new Review(1, 5, false, "no", [],
+            [new ReviewFinding(RuleSeverity.Must, null, "a.txt", 2, "p", "f")],
+            Criteria: [new CriterionResult("AC1", true, "ok"), new CriterionResult("AC2", false, "missing")]));
+
+        var detail = await new DtoMapper().BuildDetailAsync(store, run.Id);
+
+        var review = Assert.Single(detail!.Reviews!);
+        Assert.Null(review.Task);
+        Assert.Equal("rejected", review.Outcome);
+        Assert.Equal([("AC1", true, "ok"), ("AC2", false, "missing")], review.Criteria.Select(c => (c.Id, c.Met, c.Reason)));
+        Assert.Single(review.Findings);
     }
 
     [Fact]

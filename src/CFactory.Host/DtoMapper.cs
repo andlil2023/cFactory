@@ -53,7 +53,7 @@ public sealed class DtoMapper
             .Select(r => new ReviewDto(r.Attempt, r.ExecutionId, r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
                 [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
                     f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion))],
-                r.At, r.Task))
+                r.At, r.Task, [.. r.Criteria.Select(c => new ReviewCriterionDto(c.Id, c.Met, c.Reason))]))
             .ToList();
 
         var specification = await store.GetSpecificationAsync(runId);

@@ -29,7 +29,13 @@ public sealed record ReviewFindingDto(string Severity, string? Rule, string? Fil
     string? Criterion = null); // "must" | "should"
 
 public sealed record ReviewDto(int Attempt, long ExecutionId, string Outcome, string Summary,
-    IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset At, int? Task = null); // "approved" | "rejected"
+    IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset At, int? Task = null, IReadOnlyList<ReviewCriterionDto>? CriteriaResults = null) // "approved" | "rejected"
+{
+    /// <summary>Per-criterion results of a final review; empty for a task review.</summary>
+    public IReadOnlyList<ReviewCriterionDto> Criteria { get; init; } = CriteriaResults ?? [];
+}
+
+public sealed record ReviewCriterionDto(string Id, bool Met, string Reason);
 
 public sealed record CriterionDto(string Id, string Text, string? Source, string Check, string? How); // "test" | "review" | "manual"
 

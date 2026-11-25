@@ -95,11 +95,36 @@
             {
                 <section class="reviews" data-section="reviews">
                     <h2>Reviews</h2>
-                    @foreach (var review in reviews.OrderBy(r => r.Attempt).ThenBy(r => r.At))
+                    @foreach (var review in reviews.OrderBy(r => IsFinal(r) ? 1 : 0).ThenBy(r => r.Attempt).ThenBy(r => r.At))
                     {
-                        <article class="review">
-                            <p class="review-head">@Prefix(review.Task)Attempt @review.Attempt <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
+                        <article class="review @(IsFinal(review) ? "final-review" : "")">
+                            @if (IsFinal(review))
+                            {
+                                <p class="review-head"><strong>Final review</strong> <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
+                            }
+                            else
+                            {
+                                <p class="review-head">@Prefix(review.Task)Attempt @review.Attempt <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
+                            }
                             <p class="review-summary">@review.Summary</p>
+                            @if (review.Criteria.Count > 0)
+                            {
+                                <div class="table-scroll">
+                                    <table class="review-criteria">
+                                        <thead><tr><th>Criterion</th><th>Result</th><th>Reason</th></tr></thead>
+                                        <tbody>
+                                            @foreach (var c in review.Criteria)
+                                            {
+                                                <tr class="@(c.Met ? "criterion-met" : "criterion-not-met")">
+                                                    <td>@c.Id</td>
+                                                    <td>@(c.Met ? "met" : "not met")</td>
+                                                    <td>@c.Reason</td>
+                                                </tr>
+                                            }
+                                        </tbody>
+                                    </table>
+                                </div>
+                            }
                             @if (review.Findings.Count > 0)
                             {
                                 var withCriterion = review.Findings.Any(f => f.Criterion is not null);
@@ -376,6 +401,8 @@
     private bool ShowTasks => _detail is { } d && (d.Tasks?.Count > 1 || d.Replans?.Count > 0);
 
     private string Prefix(int? task) => ShowTasks && task is { } n ? $"Task {n} · " : "";
+
+    private bool IsFinal(ReviewDto r) => r.Task is null && (r.Criteria.Count > 0 || ShowTasks);
 
     private static string Location(ReviewFindingDto f) =>
         f.File is null ? "" : f.Line is { } line ? $"{f.File}:{line}" : f.File;
