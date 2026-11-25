@@ -16,6 +16,12 @@ public sealed class RunContext(Run run, string workingDirectory)
 
     /// <summary>Set by InvestigateStep, or loaded by the scheduler for a proceed run; null when the run was not investigated.</summary>
     public Specification? Specification { get; set; }
+
+    /// <summary>The task being worked on; null outside the task loop.</summary>
+    public int? TaskNumber { get; set; }
+
+    /// <summary>Null when the plan has one task and the run was never re-planned: the prompts are then unchanged.</summary>
+    public TaskScope? Scope { get; set; }
 }
 
 /// <summary>A step other than the one running failed the run: StepRunner returns Message as the run's failure reason.</summary>

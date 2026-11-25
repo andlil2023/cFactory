@@ -33,6 +33,9 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         if (context.Specification is { } specification)
             prompt += nl + nl + SpecificationSection(specification, nl);
 
+        if (context.Scope is { } scope)
+            prompt += nl + nl + TaskSection(scope, nl);
+
         if (previousAttempts.Count == 0) return prompt;
 
         return prompt + nl + nl +
@@ -41,6 +44,23 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             "<previous_attempts>" + nl +
             AttemptFeedback.ToJsonArray(previousAttempts) + nl +
             "</previous_attempts>";
+    }
+
+    /// <summary>The task sentence, the plan and task blocks and, on a re-planned run, the replan sentence and block.</summary>
+    private static string TaskSection(TaskScope scope, string nl)
+    {
+        var section =
+            "This PBI is implemented as a series of tasks. Implement only the task in the task block. " +
+            "Earlier tasks are already committed in this directory; do not redo them. " +
+            "Do not do the work of later tasks. The build and the tests must pass after your task. " +
+            "When the task needs no change because the work is already there, change nothing and say so." +
+            nl + nl + TaskPrompt.PlanBlock(scope) + nl + nl + TaskPrompt.TaskBlock(scope);
+        if (scope.Replan is null) return section;
+
+        return section + nl + nl +
+            "The plan was changed after a task failed. The replan block says why. " +
+            "The failed attempt's changes were discarded; start from the code as it is." +
+            nl + nl + TaskPrompt.ReplanBlock(scope);
     }
 
     /// <summary>The sentences about the specification (the proceed one only on a proceed run), a blank line and the block.</summary>

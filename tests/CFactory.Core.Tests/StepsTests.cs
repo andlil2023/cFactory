@@ -112,6 +112,95 @@ public class StepsTests
             "Choose the most reasonable reading and say in your summary what you chose.", prompt);
     }
 
+    private const string TaskSentence =
+        "This PBI is implemented as a series of tasks. Implement only the task in the task block. " +
+        "Earlier tasks are already committed in this directory; do not redo them. " +
+        "Do not do the work of later tasks. The build and the tests must pass after your task. " +
+        "When the task needs no change because the work is already there, change nothing and say so.";
+
+    private const string ReplanSentence =
+        "The plan was changed after a task failed. The replan block says why. " +
+        "The failed attempt's changes were discarded; start from the code as it is.";
+
+    private static TaskScope ScopeFor(Replan? replan = null)
+    {
+        var first = new PlanTask(1, 1, "First", "Do first.", ["AC1"], ["a.txt"], TaskState.Done, "0123456789");
+        var second = new PlanTask(2, 1, "Second", "Do second.", ["AC1"], ["b.txt"]);
+        return new TaskScope(second, 2, 2, [first, second], replan);
+    }
+
+    private static int Index(string text, string marker)
+    {
+        var index = text.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(index >= 0, $"'{marker}' not found");
+        return index;
+    }
+
+    [Fact]
+    public void With_a_scope_the_prompt_adds_the_task_sentences_and_blocks_after_the_specification()
+    {
+        var context = Context(NewRun());
+        context.Specification = SpecFor();
+        context.Scope = ScopeFor();
+
+        var prompt = new ImplementStep([]).BuildPrompt(context, []);
+
+        Assert.Contains(TaskSentence, prompt);
+        Assert.StartsWith("This PBI is implemented as a series of tasks.", prompt[Index(prompt, "This PBI is implemented")..]);
+        Assert.True(Index(prompt, "</specification>") < Index(prompt, "This PBI is implemented as a series of tasks."));
+        Assert.True(Index(prompt, TaskSentence) < Index(prompt, "<plan>"));
+        Assert.True(Index(prompt, "<plan>") < Index(prompt, "<task>"));
+        Assert.Contains(TaskPrompt.PlanBlock(context.Scope), prompt);
+        Assert.Contains(TaskPrompt.TaskBlock(context.Scope), prompt);
+        Assert.DoesNotContain("<replan>", prompt);
+    }
+
+    [Fact]
+    public void With_a_scope_and_no_specification_the_blocks_follow_the_pbi()
+    {
+        var context = Context(NewRun());
+        context.Scope = ScopeFor();
+
+        var prompt = new ImplementStep([]).BuildPrompt(context, []);
+
+        Assert.True(Index(prompt, "</pbi>") < Index(prompt, TaskSentence));
+        Assert.True(Index(prompt, TaskSentence) < Index(prompt, "<plan>"));
+        Assert.True(Index(prompt, "<plan>") < Index(prompt, "<task>"));
+    }
+
+    [Fact]
+    public void A_re_planned_run_adds_the_replan_sentence_and_block()
+    {
+        var context = Context(NewRun());
+        context.Scope = ScopeFor(new Replan(2, 1, 5, true, "Too big.", ["AC1"]));
+
+        var prompt = new ImplementStep([]).BuildPrompt(context, []);
+
+        Assert.Contains(ReplanSentence, prompt);
+        Assert.True(Index(prompt, "</task>") < Index(prompt, ReplanSentence));
+        Assert.True(Index(prompt, ReplanSentence) < Index(prompt, "<replan>"));
+
+        context.Scope = ScopeFor();
+        var without = new ImplementStep([]).BuildPrompt(context, []);
+        Assert.DoesNotContain("The plan was changed after a task failed.", without);
+        Assert.DoesNotContain("<replan>", without);
+    }
+
+    [Fact]
+    public void Previous_attempts_still_come_last()
+    {
+        var feedback = AttemptFeedback.Create(1, "implement", "no-changes", "The agent finished without changing any file.", "", []);
+        var context = Context(NewRun());
+        context.Specification = SpecFor();
+        context.Scope = ScopeFor(new Replan(2, 1, 5, true, "Too big.", []));
+
+        var prompt = new ImplementStep([]).BuildPrompt(context, [feedback]);
+
+        Assert.True(Index(prompt, "</task>") < Index(prompt, "<previous_attempts>"));
+        Assert.True(Index(prompt, "</replan>") < Index(prompt, "<previous_attempts>"));
+        Assert.EndsWith("</previous_attempts>", prompt);
+    }
+
     [Fact]
     public void The_commit_message_names_the_run_and_its_source()
     {

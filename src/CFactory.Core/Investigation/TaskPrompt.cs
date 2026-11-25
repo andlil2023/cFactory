@@ -1,0 +1,69 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace CFactory.Core;
+
+/// <summary>How the plan, the task and the latest re-plan appear in the prompts of the implementer and the reviewer.</summary>
+public static class TaskPrompt
+{
+    private const int ShortCommit = 7;
+
+    // The same encoder as the specification block; the closing tags are escaped by hand below.
+    private static readonly JsonSerializerOptions Indented = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    /// <summary>The &lt;plan&gt; block: the current plan in order, with number, title and state (done, current, pending).</summary>
+    public static string PlanBlock(TaskScope scope) => Block("plan", JsonSerializer.Serialize(
+        scope.Plan.Select(t => new PlanEntry(t.Number, t.Title, StateOf(t, scope), CommitOf(t, scope))), Indented));
+
+    /// <summary>The &lt;task&gt; block: the task in scope with its position in the plan.</summary>
+    public static string TaskBlock(TaskScope scope) => Block("task", JsonSerializer.Serialize(new
+    {
+        number = scope.Task.Number,
+        position = scope.Position,
+        of = scope.Size,
+        title = scope.Task.Title,
+        description = scope.Task.Description,
+        criteria = scope.Task.Criteria,
+        areas = scope.Task.Areas,
+    }, Indented));
+
+    /// <summary>
+    /// The &lt;replan&gt; block: the title of the task that failed, the re-planner's reason and the criteria already met.
+    /// Empty when the scope has no re-plan.
+    /// </summary>
+    public static string ReplanBlock(TaskScope scope)
+    {
+        if (scope.Replan is not { } replan) return "";
+        var failed = scope.Plan.FirstOrDefault(t => t.Number == replan.FailedTask)?.Title ?? $"task {replan.FailedTask}";
+        return Block("replan", JsonSerializer.Serialize(new
+        {
+            failedTask = failed,
+            reason = replan.Reason,
+            met = replan.Met,
+        }, Indented));
+    }
+
+    private static string StateOf(PlanTask task, TaskScope scope) =>
+        task.Number == scope.Task.Number ? "current" : task.State == TaskState.Done ? "done" : "pending";
+
+    private static string? CommitOf(PlanTask task, TaskScope scope) =>
+        task.Number != scope.Task.Number && task.State == TaskState.Done && task.CommitSha is { } sha
+            ? sha[..Math.Min(ShortCommit, sha.Length)]
+            : null;
+
+    // A closing tag inside the JSON is escaped like the specification's; the stored data is never changed.
+    private static string Block(string name, string json)
+    {
+        var nl = Environment.NewLine;
+        var escaped = json.Replace($"</{name}>", $@"<\/{name}>", StringComparison.Ordinal);
+        return $"<{name}>{nl}{escaped}{nl}</{name}>";
+    }
+
+    private sealed record PlanEntry(int Number, string Title, string State,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Commit);
+}

@@ -15,5 +15,11 @@ public sealed record PlanTask(int Number, int Plan, string Title, string Descrip
 public sealed record Replan(int Plan, int FailedTask, long ExecutionId, bool Solvable, string Reason,
     IReadOnlyList<string> Met, DateTimeOffset At = default);
 
+/// <summary>
+/// What the agents of one task are told. Plan is the current plan in order. Replan is the run's latest re-plan,
+/// null when the run was never re-planned.
+/// </summary>
+public sealed record TaskScope(PlanTask Task, int Position, int Size, IReadOnlyList<PlanTask> Plan, Replan? Replan);
+
 /// <summary>Task: the task the feedback belongs to, or null.</summary>
 public sealed record StoredFeedback(string Step, int? Task, AttemptFeedback Feedback);

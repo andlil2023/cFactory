@@ -23,7 +23,9 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var diff = await workspaces.DiffAsync(workspace, ct);
         var rules = context.Rules.ForReview(repo, changed);
         var previous = await store.ListReviewsAsync(run.Id);
-        var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff, previous, context.Specification);
+        // Inside the task loop only the reviews of the same task are of use.
+        if (context.TaskNumber is { } task) previous = [.. previous.Where(r => r.Task == task)];
+        var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff, previous, context.Specification, context.Scope);
 
         var review = await ReviewAsync(services, prompt, rules, ct);
         var verdict = ReviewVerdict.Parse(review.FinalText, rules);
@@ -36,7 +38,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         }
 
         await store.AddReviewAsync(run.Id, new Review(attempt.Number, review.ExecutionId, verdict.Approved, verdict.Summary,
-            [.. rules.Select(r => r.Id)], verdict.Findings));
+            [.. rules.Select(r => r.Id)], verdict.Findings, Task: context.TaskNumber));
 
         var blocking = verdict.Findings.Count(f => f.Severity == RuleSeverity.Must);
         var advisory = verdict.Findings.Count - blocking;

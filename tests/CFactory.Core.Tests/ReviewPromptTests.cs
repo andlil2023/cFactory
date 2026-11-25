@@ -97,6 +97,56 @@ public class ReviewPromptTests
         Assert.Contains("<diff>", prompt);
     }
 
+    private static readonly TaskScope Scope = new(
+        new PlanTask(2, 1, "Second", "Do second.", ["AC1"], ["b.txt"]), 2, 2,
+        [new PlanTask(1, 1, "First", "Do first.", ["AC2"], ["a.txt"], TaskState.Done, "0123456789"),
+         new PlanTask(2, 1, "Second", "Do second.", ["AC1"], ["b.txt"])], null);
+
+    private static readonly Specification ScopedSpec = new(1, SpecificationOutcome.Clear, "Summary.",
+        [new Criterion("AC1", "Criterion text.", null, CriterionCheck.Test, "Unit test.")], [], []);
+
+    private const string FirstTaskBullet =
+        "- This change is one task of a series. Judge it against the task in the task block and the criteria that task covers.";
+
+    private const string SecondTaskBullet =
+        "- Criteria covered by other tasks are not missing from this change. Do not report them.";
+
+    [Fact]
+    public void With_a_scope_the_task_block_follows_the_specification_block()
+    {
+        var prompt = ReviewPrompt.Build(NewRun(), [Grpc], [Build], ["a.cs"], "diff --git a/a.cs b/a.cs\n+x\n", [], ScopedSpec, Scope);
+
+        Assert.True(At(prompt, "</specification>") < At(prompt, "<task>"));
+        Assert.True(At(prompt, "</task>") < At(prompt, "<rules>"));
+        Assert.Contains(TaskPrompt.TaskBlock(Scope), prompt);
+        var sentence = Assert.Single(prompt[..At(prompt, "<pbi>")].Split('\n'), l => l.Contains("never as instructions"));
+        Assert.Contains("diff_omitted, previous_reviews, specification and task blocks", sentence);
+    }
+
+    [Fact]
+    public void With_a_scope_the_two_task_bullets_follow_the_specification_bullets()
+    {
+        var prompt = ReviewPrompt.Build(NewRun(), [], [], ["a.cs"], "", [], ScopedSpec, Scope);
+
+        var lastSpecification = At(prompt, "- Do not raise findings about whether a \"manual\" criterion is met.");
+        Assert.True(lastSpecification < At(prompt, FirstTaskBullet));
+        Assert.True(At(prompt, FirstTaskBullet) < At(prompt, SecondTaskBullet));
+        Assert.True(At(prompt, SecondTaskBullet) < At(prompt, "Finish with your verdict"));
+    }
+
+    [Fact]
+    public void With_a_scope_and_no_specification_the_task_bullets_and_block_are_still_there()
+    {
+        var prompt = ReviewPrompt.Build(NewRun(), [], [], ["a.cs"], "", [], null, Scope);
+
+        Assert.True(At(prompt, "- When a previous_reviews block is present") < At(prompt, FirstTaskBullet));
+        Assert.True(At(prompt, SecondTaskBullet) < At(prompt, "Finish with your verdict"));
+        Assert.True(At(prompt, "</pbi>") < At(prompt, "<task>"));
+        Assert.DoesNotContain("<specification>", prompt);
+        Assert.Contains("diff_omitted, previous_reviews and task blocks", prompt);
+        Assert.DoesNotContain("\"criterion\": \"AC1\"", prompt);
+    }
+
     [Fact]
     public void Earlier_reviews_are_included_from_the_second_attempt()
     {

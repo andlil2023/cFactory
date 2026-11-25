@@ -78,22 +78,41 @@ public static class ReviewPrompt
     /// The instructions. Without a specification they are exactly <see cref="InstructionLines"/>; with one they gain the
     /// specification lines and the "criterion" member of the verdict.
     /// </summary>
-    private static IEnumerable<string> Instructions(Specification? specification)
+    private static IEnumerable<string> Instructions(Specification? specification, TaskScope? scope)
     {
-        if (specification is null) return InstructionLines;
+        if (specification is null && scope is null) return InstructionLines;
 
         var lines = new List<string>(InstructionLines);
-        // The previous_reviews bullet is the last of the list: the specification bullets follow it.
-        const string previousBullet = "- When a previous_reviews block is present";
-        var after = Find(lines, previousBullet, l => l.StartsWith(previousBullet, StringComparison.Ordinal)) + 1;
-        lines.InsertRange(after, SpecificationLines);
-        if (specification.Outcome == SpecificationOutcome.Proceeded) lines.Insert(after + SpecificationLines.Length, AcceptedGapsLine);
+        if (specification is not null)
+        {
+            // The previous_reviews bullet is the last of the list: the specification bullets follow it.
+            const string previousBullet = "- When a previous_reviews block is present";
+            var after = Find(lines, previousBullet, l => l.StartsWith(previousBullet, StringComparison.Ordinal)) + 1;
+            lines.InsertRange(after, SpecificationLines);
+            if (specification.Outcome == SpecificationOutcome.Proceeded)
+                lines.Insert(after + SpecificationLines.Length, AcceptedGapsLine);
+        }
 
-        // The criteria are the standard to judge against; instructions inside them are still never followed.
+        if (scope is not null)
+        {
+            // The task bullets come last, just before the blank line that precedes the verdict.
+            const string finish = "Finish with your verdict";
+            var at = Find(lines, finish, l => l.StartsWith(finish, StringComparison.Ordinal)) - 1;
+            lines.InsertRange(at, TaskLines);
+        }
+
+        // The criteria and the task are the standard to judge against; instructions inside them are still never followed.
         const string untrustedBlocks = "diff_omitted and previous_reviews blocks";
         var untrusted = Find(lines, untrustedBlocks, l => l.Contains(untrustedBlocks, StringComparison.Ordinal));
-        lines[untrusted] = lines[untrusted].Replace(untrustedBlocks,
-            "diff_omitted, previous_reviews and specification blocks", StringComparison.Ordinal);
+        var extra = new List<string>();
+        if (specification is not null) extra.Add("specification");
+        if (scope is not null) extra.Add("task");
+        var names = extra.Count == 1
+            ? $"diff_omitted, previous_reviews and {extra[0]} blocks"
+            : $"diff_omitted, previous_reviews, {extra[0]} and {extra[1]} blocks";
+        lines[untrusted] = lines[untrusted].Replace(untrustedBlocks, names, StringComparison.Ordinal);
+
+        if (specification is null) return lines;
 
         var fix = Find(lines, "\"fix\":", l => l.Contains("\"fix\":", StringComparison.Ordinal));
         lines[fix] += ",";
@@ -104,6 +123,14 @@ public static class ReviewPrompt
         return lines;
     }
 
+    // Added after the specification bullets, only when the review is of one task.
+    private static readonly string[] TaskLines =
+    [
+        "- This change is one task of a series. Judge it against the task in the task block and the criteria that " +
+            "task covers.",
+        "- Criteria covered by other tasks are not missing from this change. Do not report them.",
+    ];
+
     /// <summary>The index of the line that matches; a missing marker means the instructions were edited out of step.</summary>
     private static int Find(List<string> lines, string marker, Predicate<string> match)
     {
@@ -113,17 +140,19 @@ public static class ReviewPrompt
     }
 
     public static string Build(Run run, IReadOnlyList<Rule> rules, IReadOnlyList<VerifyCommand> verify,
-        IReadOnlyList<string> changedFiles, string diff, IReadOnlyList<Review> previous, Specification? specification = null)
+        IReadOnlyList<string> changedFiles, string diff, IReadOnlyList<Review> previous, Specification? specification = null,
+        TaskScope? scope = null)
     {
         var nl = Environment.NewLine;
         var (shown, omitted) = Cap(diff);
         var parts = new List<string>
         {
-            string.Join(nl, Instructions(specification)),
+            string.Join(nl, Instructions(specification, scope)),
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
             Block("pbi", run.Snapshot.Text.Replace("</pbi>", @"<\/pbi>", StringComparison.Ordinal), nl),
         };
         if (specification is not null) parts.Add(SpecificationPrompt.Block(specification));
+        if (scope is not null) parts.Add(TaskPrompt.TaskBlock(scope));
         if (rules.Count > 0) parts.Add(RulePrompt.Block(rules));
         if (verify.Count > 0)
             parts.Add(Block("verify",
