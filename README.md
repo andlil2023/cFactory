@@ -446,9 +446,9 @@ Then the Executions table has a Task column, and the headings in Attempts and Re
 
 ### Known limits
 
-- Final review: when the last task is committed and the run had more than one task or was re-planned, one more read-only review (`final-review`, model `models.review`) judges the whole branch diff against the whole PBI, criterion by criterion, and looks for tasks that do not fit together. It also checks the criteria the re-planner reported as `met`; the run log names one that the review judges not met. It runs only when `review` is on. The run page shows it as "Final review".
+- Final review: when the last task is committed and the run has a specification with at least one criterion (also a one-task run without a re-plan), one more read-only review (`final-review`, model `models.review`) judges the whole branch diff against the whole PBI, criterion by criterion, and looks for tasks that do not fit together. It also checks the criteria the re-planner reported as `met`; the run log names one that the review judges not met. It runs only when `review` is on. The run page shows it as "Final review".
   The run succeeds only when every criterion is met and there is no `must` finding. Otherwise it fails with `final review rejected: <n> criteria not met, <m> must findings`.
-  Its limits: it does not fix a rejected run, and it starts no new task or re-plan. The commits stay on the branch; you fix them on the branch or submit the PBI again. A one-task run without a re-plan gets no final review.
+  Its limits: it does not fix a rejected run, and it starts no new task or re-plan. The commits stay on the branch; you fix them on the branch or submit the PBI again. A run without a specification (for example `investigate: false`) or with `review` off gets no final review.
 - A failed run is not resumed. To try again, submit the PBI again.
 - A re-plan cannot change a finished task. If one was wrong, the re-plan can only add a task that corrects it.
 - The new implementer of a re-planned task starts from the last commit. It gets its task and the re-planner's reason, not the feedback of the failed attempts.

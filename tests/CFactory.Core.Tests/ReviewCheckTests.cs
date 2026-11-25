@@ -18,6 +18,26 @@ public class ReviewCheckTests
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task The_final_review_step_runs_only_for_a_specification_with_criteria(bool hasSpecification, bool hasCriteria)
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("the PBI body"), "r", @"C:\repos\r");
+        var criteria = hasCriteria ? [new Criterion("AC1", "does a thing", null, CriterionCheck.Test, null)] : new List<Criterion>();
+        var context = new RunContext(run, @"C:\wt\run-7")
+        {
+            Workspace = new Workspace(@"C:\repos\r", @"C:\wt\run-7", "b", @"C:\repos\r\.git", "gitdir: fake"),
+            Specification = hasSpecification ? new Specification(5, SpecificationOutcome.Clear, "s", criteria, [], []) : null,
+        };
+
+        var runs = await new FinalReviewStep(store, new FakeWorkspaceProvider(), []).ShouldRunAsync(context, CancellationToken.None);
+
+        Assert.Equal(hasSpecification && hasCriteria, runs);
+    }
+
     private static async Task<string> ReviewPromptAsync(Specification? specification)
     {
         var store = new InMemoryRunStore();
