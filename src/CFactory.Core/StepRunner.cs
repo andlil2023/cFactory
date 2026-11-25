@@ -29,7 +29,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     /// <summary>A judged step's agent runs at most this often: once, and once more after an unreadable result.</summary>
     private const int JudgedRuns = 2;
 
-    public async Task<StepEnd?> RunAsync(IStep step, RunContext context, CancellationToken ct) => step switch
+    public async Task<StepEnd?> RunAsync(IStep step, RunContext context, CancellationToken ct)
+    {
+        if (step is ISkippableStep skippable && !await skippable.ShouldRunAsync(context, ct)) return null;
+        return await RunStepAsync(step, context, ct);
+    }
+
+    private async Task<StepEnd?> RunStepAsync(IStep step, RunContext context, CancellationToken ct) => step switch
     {
         TaskLoopStep loop => await new TaskLoop(store, this, workspaces, config, notify).RunAsync(loop, context, ct),
         IFactoryStep factory => await RunFactoryStepAsync(factory, context, ct),
@@ -124,7 +130,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     {
         if (result.NeedsClarification)
             return (ExecutionState.Succeeded, null, new StepEnd(RunState.NeedsClarification, result.Error ?? ""));
-        if (!result.Success) return (ExecutionState.Failed, result.Error, StepEnd.FailedWith(Failed(step, result.Error)));
+        if (!result.Success)
+            return (ExecutionState.Failed, result.Error,
+                StepEnd.FailedWith(result.Verbatim ? result.Error : Failed(step, result.Error)));
         return (ExecutionState.Succeeded, null, null);
     }
 

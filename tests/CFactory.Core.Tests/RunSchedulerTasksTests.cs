@@ -232,12 +232,13 @@ public partial class RunSchedulerTests
     {
         await using var h = new Harness(review: true);
         Answer(h, Investigation("First", "Second", "Third"),
-            (call, _, _) => Task.FromResult(call.Request.Role == "review" ? Approve : Ok));
+            (call, _, _) => Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve));
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
-        Assert.Equal([1, 2, 3], (await h.Store.ListReviewsAsync(run.Id)).Select(r => r.Task));
+        // The three task reviews, then the final review, which has no task.
+        Assert.Equal([1, 2, 3, null], (await h.Store.ListReviewsAsync(run.Id)).Select(r => r.Task));
         Assert.Equal([1, 2, 3], (await Reviews(h.Store, run.Id)).Select(e => e.Task));
         var second = RequestsOf(h, "review")[1].Prompt;
         Assert.Contains("\"title\": \"Second\"", TaskBlockOf(second));

@@ -269,7 +269,7 @@ public class StepsTests
         Assert.Empty(summarise.Checks);
 
         var repo = selector.For(NewRun(repo: "r"));
-        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "tasks"], repo.Select(s => s.Name));
+        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "tasks", "final-review"], repo.Select(s => s.Name));
         Assert.IsType<LoadRulesStep>(repo[0]);
         Assert.IsAssignableFrom<IFactoryStep>(repo[1]);
         // Investigate is on by default: a read-only agent whose result the step judges.
@@ -294,12 +294,12 @@ public class StepsTests
         var off = new FactoryConfig { Repos = new() { ["r"] = new RepoConfig { Path = @"C:\repos\r", Investigate = false } } };
         var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), off, @"C:\wt",
             new FakeCommandRunner(), NoRules);
-        Assert.Equal(["load-rules", "prepare-workspace", "tasks"],
+        Assert.Equal(["load-rules", "prepare-workspace", "tasks", "final-review"],
             selector.For(NewRun(repo: "r")).Select(s => s.Name));
 
         var on = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), Config(), @"C:\wt",
             new FakeCommandRunner(), NoRules);
-        Assert.Equal(["load-rules", "prepare-workspace", "tasks"],
+        Assert.Equal(["load-rules", "prepare-workspace", "tasks", "final-review"],
             on.For(NewRun(repo: "r") with { ProceedsFrom = 3 }).Select(s => s.Name));
     }
 
@@ -310,8 +310,10 @@ public class StepsTests
         var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), config, @"C:\wt",
             new FakeCommandRunner(), NoRules);
 
-        var implement = Assert.Single(selector.For(NewRun(repo: "r")).OfType<TaskLoopStep>()).Implement;
+        var steps = selector.For(NewRun(repo: "r"));
+        var implement = Assert.Single(steps.OfType<TaskLoopStep>()).Implement;
         Assert.IsType<NoChangesCheck>(Assert.Single(implement.Checks));
+        Assert.DoesNotContain(steps, s => s is FinalReviewStep);
     }
 
     [Fact]

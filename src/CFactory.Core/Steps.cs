@@ -31,10 +31,12 @@ public sealed class StepFailedException(string step, string error) : Exception($
 /// How a step ended: Ok, Fail (the run fails with Error), or Clarify (the step succeeded, but the run ends as
 /// NeedsClarification with Error as its reason).
 /// </summary>
-public sealed record StepResult(bool Success, string? Error, bool NeedsClarification = false)
+public sealed record StepResult(bool Success, string? Error, bool NeedsClarification = false, bool Verbatim = false)
 {
     public static StepResult Ok { get; } = new(true, null);
     public static StepResult Fail(string error) => new(false, error);
+    /// <summary>Fails the run with Error as its reason, without the "Step '...' failed: " prefix.</summary>
+    public static StepResult FailWith(string reason) => new(false, reason, Verbatim: true);
     public static StepResult Clarify(string reason) => new(false, reason, true);
 }
 
@@ -117,6 +119,12 @@ public interface IJudgedAgentStep : IStep
     /// <param name="write">Appends an output line to that execution: (kind, text).</param>
     Task<StepResult?> JudgeAsync(RunContext context, long executionId, string? finalText,
         Func<string, string, Task> write, CancellationToken ct);
+}
+
+/// <summary>A step that decides at run time whether it runs; a skipped step leaves no execution.</summary>
+public interface ISkippableStep : IStep
+{
+    Task<bool> ShouldRunAsync(RunContext context, CancellationToken ct);
 }
 
 public interface IPipelineSelector

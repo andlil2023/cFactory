@@ -94,6 +94,11 @@ internal static class Schema
         );
         """;
 
+    /// <summary>User_version 4 to 5: the per-criterion results of a review (JSON text; an empty list for older reviews).</summary>
+    public const string UpgradeToV5 = """
+        ALTER TABLE reviews ADD COLUMN criteria TEXT NOT NULL DEFAULT '[]';
+        """;
+
     /// <summary>User_version 3 to 4: the tasks of a run and its re-plans, and the task an execution, feedback or review belongs to; criteria, areas, changed files and met are JSON text.</summary>
     public const string UpgradeToV4 = """
         ALTER TABLE executions ADD COLUMN task INTEGER NULL;

@@ -19,6 +19,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 
     private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
 
+    private sealed record StoredCriterionResult(string Id, bool Met, string Reason);
+
     private sealed record StoredFinding(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
         string? Criterion = null);
 
@@ -62,6 +64,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 2) await ExecAsync(conn, Schema.UpgradeToV2 + "\nPRAGMA user_version = 2;");
             if (current < 3) await ExecAsync(conn, Schema.UpgradeToV3 + "\nPRAGMA user_version = 3;");
             if (current < 4) await ExecAsync(conn, Schema.UpgradeToV4 + "\nPRAGMA user_version = 4;");
+            if (current < 5) await ExecAsync(conn, Schema.UpgradeToV5 + "\nPRAGMA user_version = 5;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -239,9 +242,11 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         {
             await using var cmd = Cmd(conn,
                 """
-                INSERT INTO reviews (run_id, attempt, execution_id, approved, summary, rules, findings, created_at, task)
-                VALUES ($run, $attempt, $execution, $approved, $summary, $rules, $findings, $now, $task)
+                INSERT INTO reviews (run_id, attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria)
+                VALUES ($run, $attempt, $execution, $approved, $summary, $rules, $findings, $now, $task, $criteria)
                 """);
+            cmd.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(
+                review.Criteria.Select(c => new StoredCriterionResult(c.Id, c.Met, c.Reason)), FindingJson));
             cmd.Parameters.AddWithValue("$run", runId);
             cmd.Parameters.AddWithValue("$attempt", review.Attempt);
             cmd.Parameters.AddWithValue("$execution", review.ExecutionId);
@@ -266,7 +271,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
     {
         await using var conn = await OpenAsync();
         await using var cmd = Cmd(conn,
-            "SELECT attempt, execution_id, approved, summary, rules, findings, created_at, task FROM reviews WHERE run_id = $run ORDER BY id");
+            "SELECT attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria FROM reviews WHERE run_id = $run ORDER BY id");
         cmd.Parameters.AddWithValue("$run", runId);
         var list = new List<Review>();
         await using var r = await cmd.ExecuteReaderAsync();
@@ -278,7 +283,9 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 .ToList();
             list.Add(new Review(r.GetInt32(0), r.GetInt64(1), r.GetInt64(2) != 0, r.GetString(3),
                 JsonSerializer.Deserialize<string[]>(r.GetString(4))!, findings, ParseTime(r.GetString(6)),
-                r.IsDBNull(7) ? null : r.GetInt32(7)));
+                r.IsDBNull(7) ? null : r.GetInt32(7),
+                JsonSerializer.Deserialize<StoredCriterionResult[]>(r.GetString(8), FindingJson)!
+                    .Select(c => new CriterionResult(c.Id, c.Met, c.Reason)).ToList()));
         }
         return list;
     }

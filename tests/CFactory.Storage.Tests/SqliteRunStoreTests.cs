@@ -449,6 +449,22 @@ public sealed class SqliteRunStoreTests : IDisposable
         Assert.Null(findings[1].Criterion);
     }
 
+    [Fact]
+    public async Task A_review_keeps_its_criterion_results_and_a_task_review_has_none()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await store.AddReviewAsync(run.Id, new Review(2, 10, false, "s", [], [],
+            Criteria: [new CriterionResult("AC1", true, "done"), new CriterionResult("AC2", false, "missing")]));
+        await store.AddReviewAsync(run.Id, new Review(1, 11, true, "t", [], [], Task: 1));
+
+        var got = await store.ListReviewsAsync(run.Id);
+
+        Assert.Null(got[0].Task);
+        Assert.Equal([new CriterionResult("AC1", true, "done"), new CriterionResult("AC2", false, "missing")], got[0].Criteria);
+        Assert.Empty(got[1].Criteria);
+    }
+
     private static readonly TaskDraft DraftA = new("Add the model", "Add the records.", ["AC1", "AC2"], ["src/core", "src/model"]);
     private static readonly TaskDraft DraftB = new("Store it", "Add the tables.", [], ["src/storage"]);
 
