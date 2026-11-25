@@ -18,8 +18,10 @@ public sealed record Replan(int Plan, int FailedTask, long ExecutionId, bool Sol
 /// <summary>
 /// What the agents of one task are told. Plan is the current plan in order. Replan is the run's latest re-plan,
 /// null when the run was never re-planned.
+/// FailedTaskTitle is the title of the task whose failure caused the latest re-plan, null when the run was never re-planned.
 /// </summary>
-public sealed record TaskScope(PlanTask Task, int Position, int Size, IReadOnlyList<PlanTask> Plan, Replan? Replan);
+public sealed record TaskScope(PlanTask Task, int Position, int Size, IReadOnlyList<PlanTask> Plan, Replan? Replan,
+    string? FailedTaskTitle = null);
 
 /// <summary>Task: the task the feedback belongs to, or null.</summary>
 public sealed record StoredFeedback(string Step, int? Task, AttemptFeedback Feedback);

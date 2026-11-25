@@ -60,13 +60,38 @@ public class TaskPromptTests
     public void The_replan_block_holds_the_failed_tasks_title_the_reason_and_met()
     {
         var replan = new Replan(2, 1, 5, true, "It was too big.", ["AC1", "AC4"]);
+        var scope = ReplannedScope(replan, "First");
 
-        var json = Json(TaskPrompt.ReplanBlock(Scope(replan)), "replan");
+        var json = Json(TaskPrompt.ReplanBlock(scope), "replan");
 
         Assert.Equal("First", json.GetProperty("failedTask").GetString());
         Assert.Equal("It was too big.", json.GetProperty("reason").GetString());
         Assert.Equal(new[] { "AC1", "AC4" }, json.GetProperty("met").EnumerateArray().Select(e => e.GetString()).ToArray());
     }
+
+    [Fact]
+    public void The_replan_block_falls_back_to_the_task_number_without_a_title()
+    {
+        var replan = new Replan(2, 1, 5, true, "It was too big.", []);
+
+        var json = Json(TaskPrompt.ReplanBlock(ReplannedScope(replan, null)), "replan");
+
+        Assert.Equal("task 1", json.GetProperty("failedTask").GetString());
+    }
+
+    [Fact]
+    public void The_replan_block_finds_the_title_in_the_plan_and_prefers_the_given_title()
+    {
+        var replan = new Replan(2, 1, 5, true, "It was too big.", []);
+
+        Assert.Equal("First", Json(TaskPrompt.ReplanBlock(Scope(replan)), "replan").GetProperty("failedTask").GetString());
+        var given = new TaskScope(Task(2, "Second"), 1, 2, [Task(1, "First", TaskState.Done), Task(2, "Second")], replan, "Given");
+        Assert.Equal("Given", Json(TaskPrompt.ReplanBlock(given), "replan").GetProperty("failedTask").GetString());
+    }
+
+    // As in a real run: the failed task 1 is not in the plan, only the open tasks of the latest plan are.
+    private static TaskScope ReplannedScope(Replan replan, string? failedTaskTitle) =>
+        new(Task(2, "Second"), 1, 2, [Task(2, "Second"), Task(3, "Third")], replan, failedTaskTitle);
 
     [Fact]
     public void Closing_tags_inside_the_json_are_escaped()

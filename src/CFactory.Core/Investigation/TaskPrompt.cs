@@ -39,7 +39,9 @@ public static class TaskPrompt
     public static string ReplanBlock(TaskScope scope)
     {
         if (scope.Replan is not { } replan) return "";
-        var failed = scope.Plan.FirstOrDefault(t => t.Number == replan.FailedTask)?.Title ?? $"task {replan.FailedTask}";
+        var failed = scope.FailedTaskTitle
+            ?? scope.Plan.FirstOrDefault(t => t.Number == replan.FailedTask)?.Title
+            ?? $"task {replan.FailedTask}";
         return Block("replan", JsonSerializer.Serialize(new
         {
             failedTask = failed,
