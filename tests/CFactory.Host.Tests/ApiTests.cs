@@ -292,6 +292,32 @@ public class ApiTests
     }
 
     [Fact]
+    public async Task Run_details_carry_an_evidence_object_with_these_json_names()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var run = await factory.Store.AddRunAsync("pbi:43", "T", PbiSnapshot.Create("body"), "cfactory", @"C:\repos\cfactory");
+        await factory.Store.AddSpecificationAsync(run.Id, new Specification(11, SpecificationOutcome.Clear, "S",
+            [new Criterion("AC1", "Logout works.", null, CriterionCheck.Test, null)], [], []));
+        await factory.Store.AddReviewAsync(run.Id, new Review(1, 5, true, "ok", [], [],
+            Criteria: [new CriterionResult("AC1", true, "fine", [new CriterionEvidence("t.cs", 7, "Logout_works")])]));
+        await factory.Store.ReplaceVerifyResultsAsync(run.Id, [new VerifyResult("test", true, 0, TimeSpan.FromSeconds(2))]);
+
+        var json = await factory.Http.GetStringAsync($"/api/runs/{run.Id}");
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var evidence = doc.RootElement.GetProperty("evidence");
+        var row = evidence.GetProperty("criteria")[0];
+        Assert.Equal("met", row.GetProperty("status").GetString());
+        Assert.Equal("test", row.GetProperty("check").GetString());
+        Assert.Equal("t.cs", row.GetProperty("evidence")[0].GetProperty("file").GetString());
+        Assert.Equal(7, row.GetProperty("evidence")[0].GetProperty("line").GetInt32());
+        var verify = evidence.GetProperty("verify")[0];
+        Assert.Equal("test", verify.GetProperty("name").GetString());
+        Assert.True(verify.GetProperty("passed").GetBoolean());
+        Assert.Equal(0, verify.GetProperty("exitCode").GetInt32());
+        Assert.Equal(2000, verify.GetProperty("durationMs").GetInt64());
+    }
+
+    [Fact]
     public async Task Has_proposal_is_false_when_the_specification_gives_none()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
