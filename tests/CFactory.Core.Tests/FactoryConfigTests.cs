@@ -16,6 +16,32 @@ public class FactoryConfigTests
         Assert.Equal("haiku", config.ModelFor("summarise"));
     }
 
+    private static VerifyCommand LoadVerify(string commandJson)
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            File.WriteAllText(path, $$"""{ "repos": { "r": { "verify": [ {{commandJson}} ] } } }""");
+            return Assert.Single(FactoryConfig.Load(path).Repos["r"].Verify);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Verify_env_is_read_from_json()
+    {
+        var command = LoadVerify("""{ "name": "build", "command": "msbuild.exe", "env": { "PATH": "%PATH%;C:\\x", "A": "b" } }""");
+
+        Assert.Equal(new Dictionary<string, string> { ["PATH"] = "%PATH%;C:\\x", ["A"] = "b" }, command.Env);
+    }
+
+    [Fact]
+    public void Verify_without_env_has_an_empty_dictionary() =>
+        Assert.Empty(LoadVerify("""{ "name": "build", "command": "dotnet" }""").Env);
+
     [Fact]
     public void Save_then_Load_roundtrips()
     {

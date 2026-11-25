@@ -181,6 +181,12 @@ A repository can list build and test commands under `verify`. The factory runs t
 - `command`: a program name found on PATH, or a full path. A relative path with a folder is taken relative to the worktree. There is no shell: write `dotnet`, not `dotnet build && dotnet test`. A `.cmd` or `.bat` file is run through `cmd.exe`.
 - `args`: the arguments, one per entry. Optional.
 - `timeoutMinutes`: at least 1, default 30.
+- `env`: environment variables for this command, as an object from name to value. Optional. A value may use `%NAME%`, which is replaced by the factory's own variable of that name (an unknown one stays as written). A name must not be empty or contain `=`. The variables are set only on the started process and its children, never on the factory or on another command. The `command` itself is still found on the factory's PATH, not on a PATH set in `env`. Example, for a build that needs `vswhere.exe`:
+
+  ```json
+  { "name": "build", "command": "msbuild.exe", "args": ["App.sln"],
+    "env": { "PATH": "%PATH%;C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer" } }
+  ```
 - A repository without `verify` behaves as before.
 
 After each attempt the factory checks, in this order:

@@ -22,6 +22,8 @@ public sealed record VerifyCommand
     public string Command { get; init; } = "";
     public List<string> Args { get; init; } = [];
     public int TimeoutMinutes { get; init; } = 30;
+    /// <summary>Environment variables set on the started process only; values may use %NAME% of the factory's environment.</summary>
+    public Dictionary<string, string> Env { get; init; } = [];
 }
 
 public sealed record FactoryConfig

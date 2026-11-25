@@ -95,6 +95,14 @@ public static class ConfigLoader
             for (var j = 0; j < command.Args.Count; j++)
                 if (command.Args[j] is null) return $"{at}.args[{j}] must not be null.";
             if (command.TimeoutMinutes < 1) return $"{at}.timeoutMinutes must be at least 1.";
+            if (command.Env is null) return $"{at}.env must not be null.";
+            foreach (var (variable, value) in command.Env)
+            {
+                var where = $"repos.{repo}.verify '{command.Name}' env variable '{variable}'";
+                if (string.IsNullOrEmpty(variable)) return $"repos.{repo}.verify '{command.Name}' env variable name must not be empty.";
+                if (variable.Contains('=')) return $"{where}: the name must not contain '='.";
+                if (value is null) return $"{where}: the value must not be null.";
+            }
         }
         return null;
     }

@@ -116,6 +116,16 @@ public sealed class ConfigLoaderTests : IDisposable
             VerifyReason($$"""[ { "name": "build", "command": "dotnet", "timeoutMinutes": {{minutes}} } ]"""));
 
     [Fact]
+    public void An_empty_env_variable_name_is_refused() =>
+        Assert.Equal("repos.cfactory.verify 'build' env variable name must not be empty.",
+            VerifyReason("""[ { "name": "build", "command": "dotnet", "env": { "": "x" } } ]"""));
+
+    [Fact]
+    public void An_env_variable_name_with_equals_is_refused() =>
+        Assert.Equal("repos.cfactory.verify 'build' env variable 'A=B': the name must not contain '='.",
+            VerifyReason("""[ { "name": "build", "command": "dotnet", "env": { "A=B": "x" } } ]"""));
+
+    [Fact]
     public void A_repository_without_verify_has_none()
     {
         File.WriteAllText(ConfigLoader.ConfigPath(_directory),

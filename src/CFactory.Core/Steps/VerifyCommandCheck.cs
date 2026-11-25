@@ -22,7 +22,8 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
         var tail = new OutputTail(AttemptFeedback.MaxDetails);
         var lines = 0;
         var request = new CommandRequest(Command.Command, [.. Command.Args], context.WorkingDirectory,
-            TimeSpan.FromMinutes(Command.TimeoutMinutes));
+            TimeSpan.FromMinutes(Command.TimeoutMinutes),
+            Command.Env.ToDictionary(pair => pair.Key, pair => Environment.ExpandEnvironmentVariables(pair.Value)));
         CommandResult result;
         try
         {

@@ -37,6 +37,32 @@ public class VerifyCommandCheckTests
     }
 
     [Fact]
+    public async Task The_request_carries_the_expanded_env_and_the_output_line_does_not_show_it()
+    {
+        Environment.SetEnvironmentVariable("CFACTORY_TEST_VALUE", "from-factory");
+        try
+        {
+            var runner = new FakeCommandRunner();
+            var command = BuildCommand with
+            {
+                Env = new() { ["MY_PATH"] = "%CFACTORY_TEST_VALUE%;tail", ["OTHER"] = "%CFACTORY_NO_SUCH_VARIABLE%" },
+            };
+
+            var (_, lines) = await CheckAsync(runner, command);
+
+            var request = Assert.Single(runner.Requests);
+            Assert.Equal(
+                new Dictionary<string, string> { ["MY_PATH"] = "from-factory;tail", ["OTHER"] = "%CFACTORY_NO_SUCH_VARIABLE%" },
+                request.Env);
+            Assert.Equal(("system", "verify build: dotnet build"), lines[0]);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CFACTORY_TEST_VALUE", null);
+        }
+    }
+
+    [Fact]
     public async Task A_line_over_the_limit_is_cut_with_a_marker()
     {
         var runner = new FakeCommandRunner().On("dotnet build", FakeCommand.Fail(2, new string('x', 2500), "short"));

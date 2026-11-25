@@ -47,6 +47,30 @@ public sealed class ProcessCommandRunnerTests : IDisposable
         CancellationToken ct = default) =>
         _runner.RunAsync(new CommandRequest(file, args, _dir, timeout ?? Long), lines.OnLine, ct);
 
+    private async Task<string> EchoAsync(string variable, Dictionary<string, string>? env)
+    {
+        var lines = new Lines();
+        var result = await _runner.RunAsync(
+            new CommandRequest("cmd.exe", ["/c", $"echo %{variable}%"], _dir, Long, env), lines.OnLine, default);
+        Assert.Equal(0, result.ExitCode);
+        return Assert.Single(lines.All);
+    }
+
+    [Fact]
+    public async Task Env_is_seen_by_the_command_only()
+    {
+        Assert.Null(Environment.GetEnvironmentVariable("CFACTORY_MY_VAR"));
+
+        Assert.Equal("hello", await EchoAsync("CFACTORY_MY_VAR", new() { ["CFACTORY_MY_VAR"] = "hello" }));
+        Assert.Equal("%CFACTORY_MY_VAR%", await EchoAsync("CFACTORY_MY_VAR", null));
+        Assert.Null(Environment.GetEnvironmentVariable("CFACTORY_MY_VAR"));
+    }
+
+    [Fact]
+    public async Task Env_cannot_override_the_current_directory_safety_setting() =>
+        Assert.Equal("1", await EchoAsync("NoDefaultCurrentDirectoryInExePath",
+            new() { ["NoDefaultCurrentDirectoryInExePath"] = "0" }));
+
     private string Script(string body)
     {
         var path = Path.Combine(_dir, $"s{Guid.NewGuid():N}.ps1");

@@ -116,6 +116,10 @@ public sealed class ProcessCommandRunner : ICommandRunner
             psi.Arguments = $"/s /c \"{quotedPath} {string.Join(' ', request.Args.Select(ExecutableResolver.QuoteForCmd))}\"";
         }
 
+        // Set first, so that the safety setting below always wins.
+        if (request.Env is not null)
+            foreach (var (key, value) in request.Env) psi.Environment[key] = value;
+
         // The working directory is the worktree: programs the command starts by bare name are never taken from it.
         psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
         return psi;
