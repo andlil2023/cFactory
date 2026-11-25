@@ -329,6 +329,89 @@ public class RunDetailPageTests : BunitContext
         });
     }
 
+    private static TaskDto TaskOf(int number, string state = "Done", int plan = 1) =>
+        new(number, plan, $"task {number}", "d", ["AC1"], [], state, 1, null, []);
+
+    private static ExecutionDto ExecOf(long id, int? task) =>
+        new(id, 7, "implement", "implement", "opus", "Succeeded", T0, T0.AddMinutes(1), 1, 1, null, 1, task);
+
+    private IRenderedComponent<RunDetail> RenderWith(Func<RunDetailDto, RunDetailDto> change)
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = change(Detail(run));
+        return RenderDetail(7);
+    }
+
+    [Fact]
+    public void A_run_with_several_tasks_shows_the_tasks_block_above_executions()
+    {
+        var cut = RenderWith(d => d with { Tasks = [TaskOf(1), TaskOf(2, "Running")], Executions = [ExecOf(1, 1)] });
+
+        Assert.Equal(["tasks", "executions"],
+            cut.FindAll("section[data-section]").Select(s => s.GetAttribute("data-section")!).Take(2));
+        Assert.Contains("Task", cut.FindAll("section.executions th").Select(h => h.TextContent));
+    }
+
+    [Fact]
+    public void A_run_with_one_task_and_no_re_plan_has_no_tasks_block_and_no_task_column()
+    {
+        var cut = RenderWith(d => d with { Tasks = [TaskOf(1)], Replans = [], Executions = [ExecOf(1, 1)] });
+
+        Assert.Empty(cut.FindAll("section.tasks"));
+        Assert.DoesNotContain("Task", cut.FindAll("section.executions th").Select(h => h.TextContent));
+    }
+
+    [Fact]
+    public void A_one_task_run_that_was_re_planned_shows_the_block()
+    {
+        var cut = RenderWith(d => d with
+        {
+            Tasks = [TaskOf(2, "Running", plan: 2)],
+            Replans = [new ReplanDto(2, 1, true, "split", [], T0)],
+            Executions = [ExecOf(1, 2)],
+        });
+
+        Assert.Single(cut.FindAll("section.tasks"));
+        Assert.Contains("Task", cut.FindAll("section.executions th").Select(h => h.TextContent));
+    }
+
+    [Fact]
+    public void A_detail_without_tasks_renders_as_before()
+    {
+        var cut = RenderWith(d => d with
+        {
+            Tasks = null,
+            Replans = null,
+            Executions = [ExecOf(1, null)],
+            Feedback = [new AttemptFeedbackDto("build", 1, "verify", "exit-code", "s", "", [])],
+        });
+
+        Assert.Empty(cut.FindAll("section.tasks"));
+        Assert.DoesNotContain("Task", cut.FindAll("section.executions th").Select(h => h.TextContent));
+        Assert.Equal("Attempt 1 · build · exit-code", cut.Find(".attempt-head").TextContent.Trim());
+    }
+
+    [Fact]
+    public void Attempt_and_review_headings_name_the_task()
+    {
+        var cut = RenderWith(d => d with
+        {
+            Tasks = [TaskOf(1), TaskOf(2, "Running")],
+            Feedback =
+            [
+                new AttemptFeedbackDto("build", 1, "verify", "exit-code", "s", "", [], 2),
+                new AttemptFeedbackDto("test", 1, "verify", "tests", "s", "", []),
+            ],
+            Reviews = [new ReviewDto(1, 1, "approved", "ok", [], [], T0, 2)],
+        });
+
+        var heads = cut.FindAll(".attempt-head").Select(h => h.TextContent.Trim()).ToArray();
+        Assert.Equal("Task 2 · Attempt 1 · build · exit-code", heads[0]);
+        Assert.Equal("Attempt 1 · test · tests", heads[1]);
+        Assert.StartsWith("Task 2 · Attempt 1", cut.Find(".review-head").TextContent.Trim());
+    }
+
     [Fact]
     public void Detail_backfills_output_after_the_factory_reconnects()
     {

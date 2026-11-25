@@ -4,7 +4,9 @@
         <table class="exec-table">
             <thead>
                 <tr>
-                    <th>Stage</th><th>Attempt</th><th>Role</th><th>Model</th><th>State</th><th class="num">Duration</th>
+                    <th>Stage</th>
+                    @if (ShowTask) { <th>Task</th> }
+                    <th>Attempt</th><th>Role</th><th>Model</th><th>State</th><th class="num">Duration</th>
                     <th class="num">Input tokens</th><th class="num">Output tokens</th>
                     @if (withError) { <th>Error</th> }
                 </tr>
@@ -14,6 +16,7 @@
                 {
                     <tr>
                         <td>@execution.Stage</td>
+                        @if (ShowTask) { <td>@(execution.Task?.ToString() ?? RunFormat.None)</td> }
                         <td class="num">@execution.Attempt</td>
                         <td>@execution.Role</td>
                         <td>@RunFormat.Model(execution)</td>
@@ -37,6 +40,9 @@
 
     /// <summary>State of the run; an unfinished execution counts as running only while the run is. Null means unknown (counts).</summary>
     [Parameter] public string? RunState { get; set; }
+
+    /// <summary>Adds a Task column after Stage, for a run with several tasks.</summary>
+    [Parameter] public bool ShowTask { get; set; }
 
     private IEnumerable<ExecutionDto> ordered => Executions.OrderBy(e => e.Id);
     private bool withError => Executions.Any(e => !string.IsNullOrEmpty(e.Error));

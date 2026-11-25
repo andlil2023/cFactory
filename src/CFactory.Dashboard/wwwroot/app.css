@@ -494,7 +494,7 @@ details.snapshot pre {
 dl.meta .meta-path { flex-basis: 100%; }
 dl.meta .meta-path dd { overflow-wrap: anywhere; }
 
-.attempts, .specification, .reviews, .changed-files { margin-top: 1.5rem; }
+.attempts, .specification, .tasks, .reviews, .changed-files { margin-top: 1.5rem; }
 
 .attempt {
     margin-top: 0.5rem;
@@ -621,7 +621,11 @@ table.findings tr.finding-should td:first-child { color: var(--muted); font-weig
     border: 1px solid var(--border);
     border-radius: var(--radius);
 }
-.specification.collapsed .output-header { margin-bottom: 0; }
+.specification.collapsed .output-header, .tasks.collapsed .output-header { margin-bottom: 0; }
+.exec-table tr.task-muted td { color: var(--muted); }
+.task-replans { margin-top: 0.6rem; }
+.task-replan { margin: 0.2rem 0; color: var(--muted); overflow-wrap: anywhere; }
+.run-progress { margin-left: 0.4rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .output-toggle:hover { background: var(--hover); }
 .output-toggle:focus-visible { outline-offset: -2px; }
 .output-chevron { flex: none; width: 1rem; color: var(--muted); }

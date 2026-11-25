@@ -29,6 +29,32 @@ public class HomePageTests : BunitContext
         cut.Find($"[data-tile={tile}] .tile-value").TextContent;
 
     [Fact]
+    public void A_running_run_with_several_tasks_shows_its_progress()
+    {
+        IReadOnlyList<RunDto> runs = [Run(2, "Running", started: T0) with { TaskCount = 3, TasksDone = 2 }];
+
+        var cut = Render<Components.RunTable>(p => p.Add(c => c.Runs, runs));
+
+        Assert.Equal("2/3", cut.Find(".run-progress").TextContent.Trim());
+        Assert.Equal("2/3", RunFormat.Progress(runs[0]));
+    }
+
+    [Fact]
+    public void Other_runs_show_none()
+    {
+        IReadOnlyList<RunDto> runs = [
+            Run(2, "Running", started: T0) with { TaskCount = 1, TasksDone = 0 },
+            Run(3, "Queued") with { TaskCount = 3, TasksDone = 1 },
+            Run(1, "Succeeded", started: T0, finished: T0) with { TaskCount = 3, TasksDone = 3 },
+        ];
+
+        var cut = Render<Components.RunTable>(p => p.Add(c => c.Runs, runs));
+
+        Assert.Empty(cut.FindAll(".run-progress"));
+        Assert.All(runs, r => Assert.Equal("", RunFormat.Progress(r)));
+    }
+
+    [Fact]
     public void Home_tiles_show_counts()
     {
         _store.SetConnected("c1", new FactoryStateDto("BOX", [

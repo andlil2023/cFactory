@@ -27,6 +27,10 @@ public static class RunFormat
 
     public static string Model(ExecutionDto execution) => string.IsNullOrEmpty(execution.Model) ? None : execution.Model;
 
+    /// <summary><c>2/3</c> for a running run with several tasks, otherwise empty.</summary>
+    public static string Progress(RunDto run) =>
+        run.State == "Running" && run.TaskCount > 1 ? $"{run.TasksDone}/{run.TaskCount}" : "";
+
     public static string StateClass(string state) =>
         "state-" + (state == "NeedsClarification" ? "needs-clarification" : state.ToLowerInvariant());
 

@@ -98,6 +98,29 @@ public class ExecutionsBlockTests : BunitContext
     }
 
     [Fact]
+    public void The_task_column_is_shown_only_when_asked()
+    {
+        var execution = Execution(1, "implement", "implement", "opus") with { Task = 2 };
+
+        var without = RenderBlock(execution);
+        Assert.DoesNotContain("Task", without.FindAll("table.exec-table th").Select(h => h.TextContent));
+
+        var with = Render<ExecutionsBlock>(p => p.Add(c => c.Executions, new[] { execution }).Add(c => c.ShowTask, true));
+        Assert.Equal(["Stage", "Task", "Attempt"], with.FindAll("table.exec-table th").Select(h => h.TextContent).Take(3));
+        Assert.Equal(["implement", "2", "1"], Rows(with)[0].Take(3));
+    }
+
+    [Fact]
+    public void An_execution_without_a_task_shows_a_dash()
+    {
+        var cut = Render<ExecutionsBlock>(p => p
+            .Add(c => c.Executions, new[] { Execution(1, "investigate", "investigate", "sonnet") })
+            .Add(c => c.ShowTask, true));
+
+        Assert.Equal("—", Rows(cut)[0][1]);
+    }
+
+    [Fact]
     public void The_block_has_no_buttons()
     {
         var cut = RenderBlock(Execution(1, "implement", "implement", "opus"));

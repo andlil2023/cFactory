@@ -1,0 +1,70 @@
+<section class="tasks @(_open ? "open" : "collapsed")" data-section="tasks">
+    <h2 class="output-header">
+        <button type="button" class="output-toggle" aria-expanded="@(_open ? "true" : "false")" @onclick="Toggle">
+            <span class="output-chevron" aria-hidden="true">@(_open ? "▾" : "▸")</span>
+            <span class="output-title">Tasks</span>
+            <span class="output-count">@Done of @Size done</span>
+        </button>
+    </h2>
+    @if (_open)
+    {
+        <div class="table-scroll">
+            <table class="exec-table tasks-table">
+                <thead>
+                    <tr><th>#</th><th>Task</th><th>Criteria</th><th>State</th><th class="num">Attempts</th><th>Commit</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var task in ordered)
+                    {
+                        <tr class="@(task.State is "Failed" or "Replaced" ? "task-muted" : null)">
+                            <td>@task.Number</td>
+                            <td>@task.Title</td>
+                            <td>@(task.Criteria.Count > 0 ? string.Join(' ', task.Criteria) : RunFormat.None)</td>
+                            <td>@task.State</td>
+                            <td class="num">@task.Attempts</td>
+                            <td>@(string.IsNullOrEmpty(task.CommitSha) ? RunFormat.None : Short(task.CommitSha))</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (Replans is { Count: > 0 })
+        {
+            <div class="task-replans">
+                @foreach (var replan in Replans.OrderBy(r => r.Plan))
+                {
+                    <p class="task-replan">@(replan.Solvable
+                        ? $"Re-planned after task {replan.FailedTask} failed: {replan.Reason}"
+                        : $"Re-plan after task {replan.FailedTask} failed: cannot be solved: {replan.Reason}")</p>
+                    @if (replan.Met.Count > 0)
+                    {
+                        <p class="task-replan">Already met: @string.Join(' ', replan.Met)</p>
+                    }
+                }
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<TaskDto> Tasks { get; set; } = null!;
+
+    [Parameter] public IReadOnlyList<ReplanDto>? Replans { get; set; }
+
+    private bool _open = true;
+
+    private void Toggle() => _open = !_open;
+
+    private IEnumerable<TaskDto> ordered => Tasks.OrderBy(t => t.Number);
+    private int Done => Tasks.Count(t => t.State == "Done");
+    private int Size
+    {
+        get
+        {
+            var latest = Tasks.Count == 0 ? 0 : Tasks.Max(t => t.Plan);
+            return Done + Tasks.Count(t => t.Plan == latest && t.State is "Pending" or "Running");
+        }
+    }
+
+    private static string Short(string sha) => sha.Length <= 7 ? sha : sha[..7];
+}

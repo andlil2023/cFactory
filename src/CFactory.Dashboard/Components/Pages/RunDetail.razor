@@ -62,7 +62,7 @@
                     @foreach (var item in feedback)
                     {
                         <article class="attempt">
-                            <p class="attempt-head">Attempt @item.Attempt · @item.Step · @item.Reason</p>
+                            <p class="attempt-head">@Prefix(item.Task)Attempt @item.Attempt · @item.Step · @item.Reason</p>
                             <p class="attempt-summary">@item.Summary</p>
                             @if (!string.IsNullOrEmpty(item.Details))
                             {
@@ -76,9 +76,14 @@
                 </section>
             }
 
+            @if (ShowTasks && _detail.Tasks is { } tasks)
+            {
+                <TasksBlock Tasks="tasks" Replans="_detail.Replans" />
+            }
+
             @if (_detail.Executions is { Count: > 0 } executions)
             {
-                <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" />
+                <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" />
             }
 
             @if (_detail.Specification is { } specification)
@@ -93,7 +98,7 @@
                     @foreach (var review in reviews.OrderBy(r => r.Attempt).ThenBy(r => r.At))
                     {
                         <article class="review">
-                            <p class="review-head">Attempt @review.Attempt <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
+                            <p class="review-head">@Prefix(review.Task)Attempt @review.Attempt<span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
                             <p class="review-summary">@review.Summary</p>
                             @if (review.Findings.Count > 0)
                             {
@@ -366,6 +371,11 @@
         (run.Branch != loaded.Branch || run.CommitSha != loaded.CommitSha || run.State != loaded.State
             || run.ExecutionCount != loaded.ExecutionCount || run.FinishedExecutionCount != loaded.FinishedExecutionCount
             || run.TaskCount != loaded.TaskCount || run.TasksDone != loaded.TasksDone);
+
+    // The Tasks block, the Task column and the task prefixes appear together: for a run with several tasks or a re-plan.
+    private bool ShowTasks => _detail is { } d && (d.Tasks?.Count > 1 || d.Replans?.Count > 0);
+
+    private string Prefix(int? task) => ShowTasks && task is { } n ? $"Task {n} · " : "";
 
     private static string Location(ReviewFindingDto f) =>
         f.File is null ? "" : f.Line is { } line ? $"{f.File}:{line}" : f.File;
