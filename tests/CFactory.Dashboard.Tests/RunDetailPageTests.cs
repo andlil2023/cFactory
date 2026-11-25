@@ -393,6 +393,26 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public void A_review_heading_without_a_task_reads_attempt_and_outcome()
+    {
+        var cut = RenderWithReviews(Review(1, "approved", "ok"));
+
+        Assert.Equal("Attempt 1 approved", cut.Find(".review-head").TextContent.Trim());
+    }
+
+    [Fact]
+    public void A_review_heading_with_a_task_reads_task_attempt_and_outcome()
+    {
+        var cut = RenderWith(d => d with
+        {
+            Tasks = [TaskOf(1), TaskOf(2, "Running")],
+            Reviews = [new ReviewDto(1, 1, "approved", "ok", [], [], T0, 2)],
+        });
+
+        Assert.Equal("Task 2 · Attempt 1 approved", cut.Find(".review-head").TextContent.Trim());
+    }
+
+    [Fact]
     public void Attempt_and_review_headings_name_the_task()
     {
         var cut = RenderWith(d => d with
