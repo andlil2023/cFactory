@@ -169,13 +169,13 @@ public static class ReviewPrompt
         return string.Join(nl + nl, parts);
     }
 
-    private static string Block(string name, string content, string nl) => $"<{name}>{nl}{content}{nl}</{name}>";
+    internal static string Block(string name, string content, string nl) => $"<{name}>{nl}{content}{nl}</{name}>";
 
     /// <summary>
     /// Whole files of the diff, in order, while they fit in <see cref="MaxDiff"/>; the first file that does not fit and
     /// every later one are dropped and named by their "diff --git" line. A "&lt;/diff&gt;" inside the diff is escaped.
     /// </summary>
-    private static (string Shown, IReadOnlyList<string> Omitted) Cap(string diff)
+    internal static (string Shown, IReadOnlyList<string> Omitted) Cap(string diff)
     {
         var shown = new StringBuilder();
         var omitted = new List<string>();

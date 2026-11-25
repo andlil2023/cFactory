@@ -32,7 +32,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         return new ReviewVerdict(Text(root, "summary") ?? "", findings);
     }
 
-    private static ReviewFinding? ReadFinding(JsonElement item, IReadOnlyList<Rule> given)
+    internal static ReviewFinding? ReadFinding(JsonElement item, IReadOnlyList<Rule> given)
     {
         if (item.ValueKind != JsonValueKind.Object) return null;
         var problem = Text(item, "problem");
@@ -56,7 +56,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
     }
 
     /// <summary>The member when it is a JSON string; null when it is missing or of another type.</summary>
-    private static string? Text(JsonElement element, string name) =>
+    internal static string? Text(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     /// <summary>A JSON number or a string holding a whole number; anything else is no line.</summary>
