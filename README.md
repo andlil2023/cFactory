@@ -7,7 +7,7 @@ Everything runs on your machine, with your own Claude Code login. No API keys ar
 **Limits.** A submitted PBI is queued, snapshotted (frozen and hashed) and *summarised* by an agent.
 If you also name a repository, an agent first investigates the PBI and restates its acceptance criteria (see "Investigation"). A run can end there as "needs clarification", with no code written.
 Otherwise an agent implements the PBI in a git worktree and the factory commits the result
-(see "Running against a repository"). The result is built and tested when the repository has verify commands, and a second agent reviews it against your rules unless review is turned off for the repository. There is no task splitting, evidence report or pull request yet.
+(see "Running against a repository"). The result is built and tested when the repository has verify commands, and a second agent reviews it against your rules unless review is turned off for the repository. A big PBI is split into ordered tasks, with one commit each (see "Tasks"). There is no evidence report or pull request yet.
 For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-design.md`.
 
 ## Prerequisites
@@ -96,7 +96,9 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `claudePath` | `"claude"` | The `claude` executable |
 | `models` | `{ "summarise": "haiku", "implement": "sonnet", "review": "sonnet", "investigate": "sonnet" }` | Model per role |
 | `repos` | `{}` | Repositories a run can target, below |
-| `maxAttempts` | `3` | Attempts per agent step, at least 1 |
+| `maxAttempts` | `3` | Attempts per agent step, at least 1. For the implement step they are counted per task |
+| `maxTasks` | `8` | The most tasks a plan may hold, at least 1. See "Tasks" |
+| `maxReplans` | `1` | How many times one run may be re-planned, at least 0. `0` turns re-planning off |
 | `worktreeRoot` | `null` | Where worktrees are created, below |
 | `rulesPath` | `null` | The rules folder. `null` means `rules` in the state folder. Must be an absolute path |
 
@@ -113,13 +115,17 @@ Add the repositories the factory may work on to `config.json`, each with the pat
     "cfactory": { "path": "C:\\Users\\me\\source\\repos\\cFactory", "baseBranch": "main" }
   },
   "maxAttempts": 3,
+  "maxTasks": 8,
+  "maxReplans": 1,
   "worktreeRoot": null,
   "models": { "summarise": "haiku", "implement": "sonnet", "review": "sonnet", "investigate": "sonnet" }
 }
 ```
 
 - `repos`: name, local clone path and base branch. Empty by default. Each repository can also set `verify` (below), `review` (`true` by default, see "Review") and `investigate` (`true` by default, see "Investigation").
-- `maxAttempts`: how many times the implement step may run (default 3, at least 1). Another attempt follows when a verify command (below) failed or the review rejected the change. An attempt that changed no file is not repeated: the run fails with `Step 'implement' stopped after attempt <n>: The agent finished without changing any file.`, and the agent's explanation is in the Attempts block of the run page. Asking again would push the agent towards a change it had no reason to make.
+- `maxTasks`: the most tasks a plan may hold (default 8, at least 1). A plan with more tasks is not accepted, and the investigation runs once more.
+- `maxReplans`: how many times one run may be re-planned after a failed task (default 1, at least 0). `0` turns re-planning off. See "Tasks".
+- `maxAttempts`: how many times the implement step may run for one task (default 3, at least 1). Attempts are counted again for every task. Another attempt follows when a verify command (below) failed or the review rejected the change. An attempt that changed no file is not repeated: the run fails with `Step 'implement' stopped after attempt <n>: The agent finished without changing any file.`, and the agent's explanation is in the Attempts block of the run page. Asking again would push the agent towards a change it had no reason to make.
 - `rulesPath`: the rules folder, see "Rules". `cfactory start` refuses to start when the rules folder and the worktree root contain each other (the same folder, or one inside the other).
 - `worktreeRoot`: where worktrees are created. `null` means `%LOCALAPPDATA%\cFactory\worktrees`. A short path such as `C:\cf` helps against Windows path limits.
   A plain local folder is recommended. In a OneDrive-style synced folder the run may fail with `workspace tampered`, because such folders can contain placeholder directories that look like directory links.
@@ -135,7 +141,8 @@ cfactory submit --pbi 12345 --snapshot-file <file> --repo cfactory
 Or `/factory-submit 12345 cfactory` in Claude Code. An unknown name is refused and the configured names are listed.
 Without `--repo` a run only summarises, as before. `cfactory status` shows `[<repo>]` after the run id.
 
-A repository run has five steps: `load-rules`, `prepare-workspace`, `investigate`, `implement` and `commit`.
+A repository run has these steps: `load-rules`, `prepare-workspace`, `investigate`, and then `implement` and `commit` once for each task (see "Tasks").
+A run with one task has one `implement` and one `commit`, as before.
 The `investigate` step is left out when the repository has `"investigate": false`, and on a run started with `cfactory proceed` (see "Investigation").
 `load-rules` reads the rules folder first (see "Rules"), so a rule file that cannot be used fails the run before any worktree exists.
 
@@ -144,7 +151,7 @@ The `investigate` step is left out when the repository has `"investigate": false
   Your own checkout is not touched.
 - The implement agent only has the tools Read, Grep, Glob, Edit and Write. It cannot run commands. It uses `sonnet` by default.
   It is given the coding rules that apply to the repository (see "Rules").
-- The factory makes one commit on the branch, with your git identity. The run page on the dashboard shows the repository, attempts and changed files.
+- The factory makes one commit per task on the branch, with your git identity. A run with one task has one commit. The run page on the dashboard shows the repository, attempts and changed files.
 - The result is built and tested only when the repository has `verify` commands (below). Without them it is **not built or tested**. A review agent still reads it (see "Review"), but read it yourself too.
 - Commit hooks do not run on the factory's commit, and no hook of the repository ever runs on the factory's git commands.
 - A run fails with `workspace tampered: ...` if the worktree's `.git` file was changed, a nested git repository appeared, or the worktree contains a directory link (junction or symlink).
@@ -183,7 +190,7 @@ After each attempt the factory checks, in this order:
 3. Each verify command, in the order listed, must exit with code 0.
 4. The review agent finds nothing that must be fixed (see "Review"). It runs only when the repository has `review` on, and only after checks 1 to 3 passed.
 
-The first check that fails ends the attempt. `maxAttempts` counts every rejected attempt, whichever check rejected it. Its result becomes the feedback for the next attempt, and the remaining commands do not run.
+The first check that fails ends the attempt. `maxAttempts` counts every rejected attempt of the task, whichever check rejected it. Its result becomes the feedback for the next attempt, and the remaining commands do not run.
 The factory commits only after every check passed. When the last attempt fails, the run fails with, for example, `Step 'implement' did not succeed after 3 attempts: build failed with exit code 1.`
 
 - The commands' output streams to the dashboard as `verify` lines. At most 5 000 lines per command are stored, and a line longer than 2 000 characters is cut.
@@ -285,7 +292,7 @@ Known limits:
 
 Before any code is written, a repository run is investigated. A read-only agent, the investigator, reads the PBI and the repository and restates every acceptance criterion so that it can be checked.
 The result is the run's **specification**. The implement agent and the review agent both work from it. The investigator uses the model in `models.investigate` (`sonnet` by default).
-The run page has an Executions block, above the Specification block, with one row per execution: stage, attempt, role, model, state and input and output tokens. The investigation is the `investigate` row before `implement`, with its own model and token counts.
+The run page has an Executions block, above the Specification block, with one row per execution: stage, attempt, role, model, state and input and output tokens. When the run has a Tasks block (see "Tasks"), the table also has a Task column. The investigation is the `investigate` row before `implement`, with its own model and token counts.
 
 - The investigator has the tools Read, Grep and Glob only, in the run's worktree. It cannot edit files or run commands. It is given the PBI snapshot and the repository's verify commands, and no rules.
 - It lists every acceptance criterion. When the PBI states none, it derives them from the description.
@@ -342,7 +349,7 @@ cfactory proceed <run-id>     # Queued run #<n>: <title>
 
 - It is allowed only for a run that needs clarification. For a run in another state the message is `Run #<id> is <state>. Only a run that needs clarification can be proceeded.` and nothing is queued.
 - The run's repository must still be configured in `config.json`, else the message is `Repository '<name>' is no longer configured.`
-- The new run has the steps `load-rules`, `prepare-workspace`, `implement` and `commit`. It is not investigated again. The stored specification is copied to it with the outcome `proceeded`, and every blocking gap is marked accepted.
+- The new run has the steps `load-rules`, `prepare-workspace` and the task loop (`implement` and `commit`). It is not investigated again, so it has one task. The stored specification is copied to it with the outcome `proceeded`, and every blocking gap is marked accepted.
 - The implement agent is told to choose the most reasonable reading of an accepted gap and to say in its summary what it chose. The reviewer raises no finding about an accepted gap.
 - The repository may have moved on since the investigation, so the expected areas are hints only.
 - The run page shows "Proceeds from run #<n>". You can proceed from the same run more than once. Each call is a new run.
@@ -374,6 +381,68 @@ Known limits:
 - A proposal that you accept into the PBI carries the investigator's assumptions into a work item that other people read. The preview and your yes are the safeguard.
 - The stale check compares the PBI shortly before it writes. A change made in the seconds between is not noticed.
 - A branch `cfactory/run-<n>` with no commits stays after a run that needs clarification.
+
+## Tasks
+
+The investigator may split a PBI into **tasks**. A task is one change a developer would make in one commit, that builds and passes the tests on its own.
+The tasks are ordered. Each has a number, a title, a description and the ids of the criteria it covers. A repository with `"investigate": false` has no split: its run has one task.
+
+- **One task is today's behaviour.** The prompts, the commit message and the failure reasons are the same as before tasks existed. The run page has no Tasks block.
+- The investigate step writes one `task <n>: <title> (<criteria>)` line per task, only when the plan has more than one task. A one-task run's output is as before.
+- The factory runs the tasks one at a time, in order. For each task it runs `implement`, with the checks and the review described above, and then `commit`.
+  Attempts, feedback and reviews are per task. Attempt numbers start at 1 for every task.
+- There is one commit per task. With more than one task, or after a re-plan, the message is `cfactory run <id>, task <position> of <size>: <task title>`, then a blank line, `PBI: <run title>` and `Source: <source>`.
+  A one-task run keeps `cfactory run <id>: <run title>` and `Source: <source>`.
+- The review of a task sees the PBI, the specification and that task. The build and tests run on the whole worktree, so the last task's checks cover the whole.
+- The run is `Succeeded` when the last task is committed.
+- A repository without `verify` commands has no build or tests for any task, as before.
+
+### When a task fails
+
+A task fails when its attempts are used up, or when an attempt changed no file. The factory then **re-plans** once (`maxReplans`, default 1):
+
+1. The re-planner is a read-only agent with the `investigate` model. It is an execution with the stage `replan`. It reads the PBI, the plan, the failed task's feedback and the files the failed attempts left in the worktree.
+2. It answers either with a new plan for the rest of the work, or that no plan can work. The failed task and every task after it are replaced. Finished tasks stay.
+3. A new plan may list criteria in `met`: criteria the committed code already meets, so no task is needed for them. A task that needed no change ends this way.
+4. With a new plan, the worktree is reset to its last commit and the run goes on with the new tasks. An unreadable answer runs the re-planner once more. A second unreadable answer fails the run.
+5. A new plan with no tasks ends the run `Succeeded` when at least one task is done. With no task done it counts as "cannot be solved", because a run never succeeds without a commit.
+
+When no re-plan is left, or the re-planner says no plan can work, the run ends `Failed`. The commits of the finished tasks stay on the branch. The worktree is kept, with what the failed attempt left in it.
+In the reasons below, `<task>` is `Task <position> of <size> '<title>'` in the current plan:
+
+| Situation | Reason |
+|---|---|
+| One task, never re-planned, attempts used up | `Step 'implement' did not succeed after <n> attempts: <summary>` |
+| One task, never re-planned, an attempt that cannot be repeated | `Step 'implement' stopped after attempt <n>: <summary>` |
+| Another task, no re-plan left (or `maxReplans` is `0`), attempts used up | `<task> did not succeed after <n> attempts: <summary>` |
+| Another task, no re-plan left, an attempt that cannot be repeated | `<task> stopped after attempt <n>: <summary>` |
+| The re-planner says no plan can work | `<task> failed and cannot be solved by a new plan: <reason>` (the reason is cut at 500 characters) |
+| The re-planner's answer is unreadable twice | `<task> failed and the re-plan produced no result. The task's own failure: <summary>` |
+| The re-planner's agent fails | `Step 'replan' failed: <error>` |
+
+The `replan` execution writes system lines: `replan: <n> tasks` (or `replan: 1 task`) followed by one `task <number>: <title> (<criteria>)` line per new task and `replan: already met: <ids>`, or `replan: cannot be solved: <reason>`.
+A `claude` error, a review without a verdict, a tampered worktree and a failed commit fail the run as before. They are not a problem of the plan, so they are not re-planned.
+
+With `"maxReplans": 0` there is no re-plan: a failed task fails the run at once.
+A run that is stopped ends `Stopped`, with its commits kept.
+
+### The Tasks block
+
+The run page shows a Tasks block above Executions only when the run has more than one task or was re-planned. It starts open and can be collapsed. It lists every task of the run in number order: number, title, criteria, state, attempts and commit.
+Failed and replaced tasks stay in the list, shown muted. Under the table, one line per re-plan gives its reason.
+Then the Executions table has a Task column, and the headings in Attempts and Reviews start with `Task <n> · `.
+
+`cfactory status` and the dashboard's run list show `<done>/<size>`, for example `2/3`, beside a Running run with more than one task.
+
+### Known limits
+
+- Nothing checks the whole diff against the whole PBI. Two tasks that are each fine but do not fit together are not found by the factory. You find them in the diff.
+- `met` is the re-planner's own judgement that the committed code meets a criterion. No review checks it.
+- A failed run is not resumed. To try again, submit the PBI again.
+- A re-plan cannot change a finished task. If one was wrong, the re-plan can only add a task that corrects it.
+- The new implementer of a re-planned task starts from the last commit. It gets its task and the re-planner's reason, not the feedback of the failed attempts.
+- A plan with more than `maxTasks` tasks twice fails the run with `investigation produced no result`, which does not say why.
+- How well the investigator splits, and how often a re-plan helps, is not yet known from real runs.
 
 ## Upgrade
 
@@ -427,7 +496,7 @@ With rules and review (use a repository that has `verify` commands):
 9. Restart the factory, then `cfactory submit --text "Add a method Hello() to a class under src and leave a TODO comment in it" --repo cfactory` : the run page shows `load-rules` first, with one line per rule that applies.
 10. Watch the first attempt pass the build and tests and then the review: the output shows `review: rejected (1 blocking, 0 advisory)`.
 11. The run page shows a Reviews block with the attempt, the badge `rejected`, and a finding with the rule `cfactory/no-todo`, its file and line, the problem and the fix.
-12. The next attempt gets that finding as feedback, removes the comment and is approved (`review: approved`). The run page lists both reviews, oldest first, and the branch has one commit.
+12. The next attempt gets that finding as feedback, removes the comment and is approved (`review: approved`). The run page lists both reviews, oldest first, and the branch has one commit (for a run with one task).
 13. Set `"review": false` for the repository, restart and submit again : no review runs.
 
 ## Manual end-to-end check for investigation
@@ -444,10 +513,10 @@ $env:CFACTORY_HOME = "$env:TEMP\cfactory-check"
 2. In a second terminal with the same `CFACTORY_HOME`: `cfactory submit --text "Make the greeting friendlier" --repo myrepo` : prints `Queued run #<id>`. The text is vague on purpose.
 3. `cfactory status` shows the run finish. No command prints the output of a run, so read the run from the API: `Invoke-RestMethod http://127.0.0.1:5180/api/runs/<id> | ConvertTo-Json -Depth 6` (or open that address in a browser).
    `executions` lists `investigate` before `implement`. `output` holds the `system` lines of the investigation: a `criterion` line per criterion, a `gap [note]` line per assumption, then `investigation: clear`.
-   `specification` holds the outcome, criteria, gaps and areas. The branch `cfactory/run-<id>` has one commit.
+   `specification` holds the outcome, criteria, gaps and areas. The branch `cfactory/run-<id>` has one commit per task (one, for a small change like this).
 4. `cfactory submit --text "The page must show the total in euros. The page must never show any currency." --repo myrepo` : the two criteria contradict each other.
 5. The run ends `NeedsClarification` with the reason `Needs clarification: 1 blocking gap.` (or more gaps). `cfactory status` shows the state. In the API JSON, `run.state` is `NeedsClarification` and `specification.outcome` is `needs-clarification`. The worktree is gone and no commit was made on the branch.
-6. `cfactory proceed <id>` : prints `Queued run #<n>: <title>`. The new run has no `investigate` step, finishes, and has one commit. In its API JSON, `run.proceedsFrom` is `<id>` and `specification.outcome` is `proceeded`.
+6. `cfactory proceed <id>` : prints `Queued run #<n>: <title>`. The new run has no `investigate` step, finishes, and has one task and one commit. In its API JSON, `run.proceedsFrom` is `<id>` and `specification.outcome` is `proceeded`.
 7. `cfactory proceed <n>` for the new run once it is `Succeeded` : `Run #<n> is Succeeded. Only a run that needs clarification can be proceeded.` Nothing is queued.
 8. `cfactory clean <id>` for each run that still has a worktree, then `cfactory shutdown`, then delete the folder `%TEMP%\cfactory-check`, and delete the `cfactory/run-<id>` branches in `myrepo` with `git branch -D`.
 
@@ -460,6 +529,31 @@ With a real PBI. Use a PBI where a wrong Acceptance Criteria field does no harm,
 11. Answer yes. The skill reports `Wrote <n> acceptance criteria to PBI <id> and added a comment.`
 12. In Azure DevOps, look at the PBI: the Acceptance Criteria field is the proposed list, and the discussion has the comment `Acceptance criteria updated from cFactory run <id>.` The History tab holds the earlier value.
 13. `/factory-update-pbi <run id>` again : it refuses with `PBI <id> changed after run #<id> was submitted. Nothing was written. Submit the PBI again.`, because the Acceptance Criteria field is not what the run was given any more.
+
+## Manual end-to-end check for tasks
+
+Use the same temporary state folder and free ports as in "Manual end-to-end check for investigation". Do not start a factory on the default ports and do not use your normal state folder.
+Create the folder `%TEMP%\cfactory-check` if it is not there. In PowerShell, in every terminal you use for this check:
+
+```
+$env:CFACTORY_HOME = "$env:TEMP\cfactory-check"
+```
+
+The `config.json` in that folder is as in the investigation check: `apiPort` 5180, `dashboardPort` 8180 and the repository `myrepo`. Use a repository you can spare, and start the factory with `cfactory start --no-dashboard`.
+Read a run from the API: `Invoke-RestMethod http://127.0.0.1:5180/api/runs/<id> | ConvertTo-Json -Depth 6`.
+
+1. **Two changes.** `cfactory submit --text "Add a function Add(a, b) to a new file src/Calc.cs and a test for it in a new file tests/CalcTests.cs" --repo myrepo` (use two changes that fit your repository).
+   While it runs, `cfactory status` shows `<done>/<size>`, for example `1/2`. In the API JSON, `output` has a `task 1: ...` and a `task 2: ...` line, `tasks` lists two tasks, and `executions` has two groups of `implement` and `commit`, each with its task number.
+   `git -C <your clone> log --oneline cfactory/run-<id>` shows two commits above the base branch. The second has a message of the form `cfactory run <id>, task 2 of 2: <title>`.
+2. **One change.** `cfactory submit --text "Add a line 'hello' to README.md" --repo myrepo` : the API JSON has one task and no `task <n>:` line in `output`. `git log --oneline cfactory/run-<id>` shows one commit, with the message `cfactory run <id>: <title>`.
+3. **A failure.** In `config.json`, give `myrepo` a `verify` command that fails for a named file, for example `{ "name": "no-forbidden", "command": "powershell.exe", "args": ["-NoProfile", "-Command", "if (Test-Path forbidden.txt) { exit 1 }"] }`. Restart the factory.
+   Submit `cfactory submit --text "Add a file forbidden.txt and a file allowed.txt, each with the line hello" --repo myrepo`. The task that creates `forbidden.txt` fails its attempts.
+   `executions` then has a `replan` execution, and `output` holds `replan after task ...`. Then either you see `replan: <n> tasks` with new `task <number>: ...` lines and the run goes on,
+   or `replan: cannot be solved: <reason>` and the run ends `Failed` with `Task <position> of <size> '<title>' failed and cannot be solved by a new plan: <reason>`. Commits of finished tasks stay on the branch.
+4. `cfactory clean <id>` for each run that still has a worktree, then `cfactory shutdown`, then delete the folder `%TEMP%\cfactory-check`, and delete the `cfactory/run-<id>` branches in `myrepo` with `git branch -D`.
+
+A temporary factory cannot have its own dashboard (see the investigation check), so the steps use the API JSON and `cfactory status`. To see the Tasks block, do steps 1 to 3 on your normal factory, or on a machine where no `cfactory-dashboard` container exists, and open http://localhost:8080.
+The block shows for step 1 and step 3 only. Step 2 has none. Do not remove the container of a factory that is running.
 
 ## Development
 
