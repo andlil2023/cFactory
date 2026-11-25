@@ -67,6 +67,12 @@ public interface IAttemptServices
 
 public interface IAttemptCheck
 {
+    /// <summary>
+    /// True when a rejection by this check ends the step instead of leading to another attempt: asking the agent
+    /// again would only push it towards a change it had no reason to make.
+    /// </summary>
+    bool Final => false;
+
     /// <summary>Null when the attempt is accepted.</summary>
     Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, CancellationToken ct);
 }

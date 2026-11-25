@@ -98,9 +98,7 @@ public partial class RunSchedulerTests
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
         Assert.Empty(h.Commands.Requests);
-        var feedback = await h.Store.ListFeedbackAsync(run.Id);
-        Assert.Equal(2, feedback.Count);
-        Assert.All(feedback, f => Assert.Equal("no-changes", f.Feedback.Reason));
+        Assert.Equal("no-changes", Assert.Single(await h.Store.ListFeedbackAsync(run.Id)).Feedback.Reason);
     }
 
     [Fact]

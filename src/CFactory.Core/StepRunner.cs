@@ -133,9 +133,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             var header = retried ? $"{step.Name}, attempt {attempt} of {maxAttempts}" : step.Name;
             var current = attempt;
             AttemptFeedback? feedback;
+            bool final;
             try
             {
-                feedback = await RunExecutionAsync<AttemptFeedback?>(runId, step.Name, step.Role, model, attempt, header, step.Notes(context),
+                (feedback, final) = await RunExecutionAsync<(AttemptFeedback?, bool)>(runId, step.Name, step.Role, model, attempt, header, step.Notes(context),
                     async () =>
                     {
                         // An earlier attempt may have tampered with the worktree in a way its check did not judge (a
@@ -150,12 +151,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     async (execution, _, output) =>
                     {
                         var services = new AttemptServices(this, context, execution.Id, current, maxAttempts);
-                        var rejection = await CheckAsync(step, context, new AttemptInfo(current, output), services, ct);
+                        var (rejection, isFinal) = await CheckAsync(step, context, new AttemptInfo(current, output), services, ct);
                         ct.ThrowIfCancellationRequested();
 
-                        if (rejection is null) return (null, ExecutionState.Succeeded, null);
+                        if (rejection is null) return ((null, false), ExecutionState.Succeeded, null);
                         await store.AddFeedbackAsync(runId, step.Name, rejection);
-                        return (rejection, ExecutionState.Failed, rejection.Summary);
+                        return ((rejection, isFinal), ExecutionState.Failed, rejection.Summary);
                     },
                     ct);
             }
@@ -167,6 +168,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             }
 
             if (feedback is null) return null;
+            // A final rejection is not retried, however many attempts are left.
+            if (final) return $"Step '{step.Name}' stopped after attempt {attempt}: {feedback.Summary}";
             if (attempt >= maxAttempts)
                 return $"Step '{step.Name}' did not succeed after {attempt} attempts: {feedback.Summary}";
         }
@@ -259,15 +262,15 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         }
     }
 
-    /// <summary>The first rejection, or null when every check accepts the attempt.</summary>
-    private static async Task<AttemptFeedback?> CheckAsync(IAgentStep step, RunContext context, AttemptInfo attempt,
-        IAttemptServices services, CancellationToken ct)
+    /// <summary>The first rejection and whether its check makes it final, or null when every check accepts the attempt.</summary>
+    private static async Task<(AttemptFeedback? Feedback, bool Final)> CheckAsync(IAgentStep step, RunContext context,
+        AttemptInfo attempt, IAttemptServices services, CancellationToken ct)
     {
         foreach (var check in step.Checks)
         {
-            if (await check.CheckAsync(context, attempt, services, ct) is { } feedback) return feedback;
+            if (await check.CheckAsync(context, attempt, services, ct) is { } feedback) return (feedback, check.Final);
         }
-        return null;
+        return (null, false);
     }
 
     /// <summary>What the checks of one attempt can do: write to its execution, run an agent as an execution of its own.</summary>

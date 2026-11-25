@@ -1,9 +1,14 @@
 namespace CFactory.Core;
 
-/// <summary>Rejects an attempt that left the worktree unchanged.</summary>
+/// <summary>
+/// Rejects an attempt that left the worktree unchanged. The rejection is final: an agent that found nothing to change
+/// and is told to try again tends to invent a change.
+/// </summary>
 public sealed class NoChangesCheck(IWorkspaceProvider workspaces) : IAttemptCheck
 {
     public const string Summary = "The agent finished without changing any file.";
+
+    public bool Final => true;
 
     public async Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt, IAttemptServices services,
         CancellationToken ct)

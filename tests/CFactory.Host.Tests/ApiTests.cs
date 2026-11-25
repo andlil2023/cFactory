@@ -79,17 +79,17 @@ public class ApiTests
     [Fact]
     public async Task Detail_lists_feedback_records()
     {
-        var workspaces = new CFactory.Core.Tests.FakeWorkspaceProvider { ChangedFiles = [[], ["a.cs"]] };
+        var workspaces = new CFactory.Core.Tests.FakeWorkspaceProvider { ChangedFiles = [[]] };
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), workspaces, Repos);
         var created = await SubmitAsync(factory, ForRepo("cfactory"));
-        await WaitForStateAsync(factory, created.Id, "Succeeded");
+        await WaitForStateAsync(factory, created.Id, "Failed");
 
         var detail = await DetailAsync(factory, created.Id);
         var feedback = Assert.Single(detail.Feedback!);
         Assert.Equal("implement", feedback.Step);
         Assert.Equal("no-changes", feedback.Reason);
         Assert.Equal(1, feedback.Attempt);
-        Assert.Contains(2, detail.Executions.Select(e => e.Attempt));
+        Assert.DoesNotContain(2, detail.Executions.Select(e => e.Attempt));
     }
 
     [Fact]

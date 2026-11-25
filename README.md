@@ -119,7 +119,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
 ```
 
 - `repos`: name, local clone path and base branch. Empty by default. Each repository can also set `verify` (below), `review` (`true` by default, see "Review") and `investigate` (`true` by default, see "Investigation").
-- `maxAttempts`: how many times the implement step may run (default 3, at least 1). Another attempt follows when the agent changed no file, or when a verify command (below) failed.
+- `maxAttempts`: how many times the implement step may run (default 3, at least 1). Another attempt follows when a verify command (below) failed or the review rejected the change. An attempt that changed no file is not repeated: the run fails with `Step 'implement' stopped after attempt <n>: The agent finished without changing any file.`, and the agent's explanation is in the Attempts block of the run page. Asking again would push the agent towards a change it had no reason to make.
 - `rulesPath`: the rules folder, see "Rules". `cfactory start` refuses to start when the rules folder and the worktree root contain each other (the same folder, or one inside the other).
 - `worktreeRoot`: where worktrees are created. `null` means `%LOCALAPPDATA%\cFactory\worktrees`. A short path such as `C:\cf` helps against Windows path limits.
   A plain local folder is recommended. In a OneDrive-style synced folder the run may fail with `workspace tampered`, because such folders can contain placeholder directories that look like directory links.

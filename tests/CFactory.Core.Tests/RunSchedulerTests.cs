@@ -557,19 +557,21 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task No_changes_gives_feedback_and_a_second_attempt_that_sees_it()
+    public async Task No_changes_gives_feedback_and_ends_the_step_without_another_attempt()
     {
-        await using var h = new Harness();
+        // An agent that found nothing to change is not asked again: a retry pushes it towards an invented change.
+        await using var h = new Harness(maxAttempts: 3);
         h.Runner.Script(Ok);
         h.Workspaces.ChangedFiles = [[], ["a.cs"]];
 
         var run = await h.SubmitRepoRunAsync();
-        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        var implements = (await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Stage == "implement").ToList();
-        Assert.Equal([1, 2], implements.Select(e => e.Attempt));
-        Assert.Equal([ExecutionState.Failed, ExecutionState.Succeeded], implements.Select(e => e.State));
-        Assert.Equal(NoChangesSummary, implements[0].Error);
+        Assert.Equal($"Step 'implement' stopped after attempt 1: {NoChangesSummary}", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        var implement = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "implement");
+        Assert.Equal(1, implement.Attempt);
+        Assert.Equal(ExecutionState.Failed, implement.State);
+        Assert.Equal(NoChangesSummary, implement.Error);
 
         var (step, feedback) = Assert.Single(await h.Store.ListFeedbackAsync(run.Id));
         Assert.Equal("implement", step);
@@ -580,25 +582,23 @@ public partial class RunSchedulerTests
         Assert.Equal("", feedback.Details);
         Assert.Empty(feedback.ChangedFiles);
 
-        var prompts = h.Runner.Requests.Select(r => r.Prompt).ToList();
-        Assert.Equal(2, prompts.Count);
-        Assert.DoesNotContain("<previous_attempts>", prompts[0]);
-        Assert.Contains("<previous_attempts>", prompts[1]);
-        Assert.Contains("\"reason\": \"no-changes\"", prompts[1]);
+        Assert.Single(h.Runner.Requests);
+        Assert.DoesNotContain("commit", h.Workspaces.Calls);
+        await AssertNoExecutionRunningAsync(h.Store, run.Id);
     }
 
     [Fact]
     public async Task Attempts_used_up_fails_the_run_with_the_last_summary()
     {
-        await using var h = new Harness(maxAttempts: 2);
+        await using var h = new Harness(maxAttempts: 2, verify: BuildAndTest);
         h.Runner.Script(Ok);
-        h.Workspaces.ChangedFiles = [[]];
+        h.Commands.On(Build, FakeCommand.Fail(1, "error"));
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
         var stored = (await h.Store.GetRunAsync(run.Id))!;
-        Assert.Equal($"Step 'implement' did not succeed after 2 attempts: {NoChangesSummary}", stored.FailureReason);
+        Assert.Equal("Step 'implement' did not succeed after 2 attempts: build failed with exit code 1.", stored.FailureReason);
         var executions = await h.Store.ListExecutionsAsync(run.Id);
         Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "implement"], executions.Select(e => e.Stage));
         Assert.Equal(2, (await h.Store.ListFeedbackAsync(run.Id, "implement")).Count);
@@ -875,9 +875,9 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task Tampering_found_before_the_next_attempt_fails_the_run_without_starting_the_agent()
     {
-        await using var h = new Harness();
+        await using var h = new Harness(verify: BuildAndTest);
         h.Runner.Script(Ok);
-        h.Workspaces.ChangedFiles = [[]];
+        h.Commands.On(Build, FakeCommand.Fail(1, "error"));
         h.Workspaces.ThrowsOnCall["verify"] = (2, new WorkspaceException(Tampered));
 
         var run = await h.SubmitRepoRunAsync();
@@ -950,7 +950,7 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task Feedback_details_carry_the_attempts_text_and_errors_to_the_next_attempt()
+    public async Task Feedback_details_carry_the_attempts_text_and_errors()
     {
         await using var h = new Harness();
         h.Runner.Handler = async (call, index, _) =>
@@ -963,22 +963,14 @@ public partial class RunSchedulerTests
             }
             return Ok;
         };
-        h.Workspaces.ChangedFiles = [[], ["a.cs"]];
+        h.Workspaces.ChangedFiles = [[]];
 
         var run = await h.SubmitRepoRunAsync();
-        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
+        // What the agent said is kept with the run: it is the only explanation of why nothing changed.
         var feedback = Assert.Single(await h.Store.ListFeedbackAsync(run.Id)).Feedback;
         Assert.Equal("text: I could not find the file\nerror: Tool error: denied", feedback.Details);
-
-        var prompt = h.Runner.Requests[1].Prompt;
-        var start = prompt.IndexOf("<previous_attempts>", StringComparison.Ordinal);
-        var end = prompt.IndexOf("</previous_attempts>", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start);
-        var block = prompt[start..end];
-        var text = block.IndexOf("text: I could not find the file", StringComparison.Ordinal);
-        var error = block.IndexOf("error: Tool error: denied", StringComparison.Ordinal);
-        Assert.True(text >= 0 && error > text, block);
     }
 
     private sealed class WritingCheck : IAttemptCheck
