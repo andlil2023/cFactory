@@ -349,7 +349,7 @@ cfactory proceed <run-id>     # Queued run #<n>: <title>
 
 - It is allowed only for a run that needs clarification. For a run in another state the message is `Run #<id> is <state>. Only a run that needs clarification can be proceeded.` and nothing is queued.
 - The run's repository must still be configured in `config.json`, else the message is `Repository '<name>' is no longer configured.`
-- The new run has the steps `load-rules`, `prepare-workspace` and the task loop (`implement` and `commit`). It is not investigated again, so it has one task. The stored specification is copied to it with the outcome `proceeded`, and every blocking gap is marked accepted.
+- The new run has the steps `load-rules`, `prepare-workspace` and the task loop (`implement` and `commit`). It is not investigated again: it gets the original run's tasks, or one task when the original run has none. The stored specification is copied to it with the outcome `proceeded`, and every blocking gap is marked accepted.
 - The implement agent is told to choose the most reasonable reading of an accepted gap and to say in its summary what it chose. The reviewer raises no finding about an accepted gap.
 - The repository may have moved on since the investigation, so the expected areas are hints only.
 - The run page shows "Proceeds from run #<n>". You can proceed from the same run more than once. Each call is a new run.
@@ -412,13 +412,15 @@ In the reasons below, `<task>` is `Task <position> of <size> '<title>'` in the c
 
 | Situation | Reason |
 |---|---|
-| One task, never re-planned, attempts used up | `Step 'implement' did not succeed after <n> attempts: <summary>` |
-| One task, never re-planned, an attempt that cannot be repeated | `Step 'implement' stopped after attempt <n>: <summary>` |
+| One task, never re-planned and no re-plan left (for example `maxReplans: 0`), attempts used up | `Step 'implement' did not succeed after <n> attempts: <summary>` |
+| One task, never re-planned and no re-plan left (for example `maxReplans: 0`), an attempt that cannot be repeated | `Step 'implement' stopped after attempt <n>: <summary>` |
 | Another task, no re-plan left (or `maxReplans` is `0`), attempts used up | `<task> did not succeed after <n> attempts: <summary>` |
 | Another task, no re-plan left, an attempt that cannot be repeated | `<task> stopped after attempt <n>: <summary>` |
 | The re-planner says no plan can work | `<task> failed and cannot be solved by a new plan: <reason>` (the reason is cut at 500 characters) |
 | The re-planner's answer is unreadable twice | `<task> failed and the re-plan produced no result. The task's own failure: <summary>` |
 | The re-planner's agent fails | `Step 'replan' failed: <error>` |
+
+With the default config a failed task, also the only one, is re-planned first. If the re-planner says it cannot be solved, the reason is `<task> failed and cannot be solved by a new plan: <reason>`.
 
 The `replan` execution writes system lines: `replan: <n> tasks` (or `replan: 1 task`) followed by one `task <number>: <title> (<criteria>)` line per new task and `replan: already met: <ids>`, or `replan: cannot be solved: <reason>`.
 A `claude` error, a review without a verdict, a tampered worktree and a failed commit fail the run as before. They are not a problem of the plan, so they are not re-planned.
