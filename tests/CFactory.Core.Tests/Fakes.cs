@@ -425,6 +425,8 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
     public string CommitSha { get; set; } = "0123456789abcdef0123456789abcdef01234567";
     /// <summary>Returned by DiffAsync.</summary>
     public string Diff { get; set; } = "";
+    /// <summary>Returned by DiffFromBaseAsync (call key "diff-base").</summary>
+    public string BaseDiff { get; set; } = "";
 
     /// <summary>Method keys in call order.</summary>
     public IReadOnlyList<string> Calls
@@ -471,6 +473,12 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
     {
         await EnterAsync("diff", ct);
         return Diff;
+    }
+
+    public async Task<string> DiffFromBaseAsync(Workspace workspace, CancellationToken ct)
+    {
+        await EnterAsync("diff-base", ct);
+        return BaseDiff;
     }
 
     public Task ResetAsync(Workspace workspace, CancellationToken ct) => EnterAsync("reset", ct);

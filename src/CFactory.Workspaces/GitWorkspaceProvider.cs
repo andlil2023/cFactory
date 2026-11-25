@@ -90,7 +90,7 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         var gitFileContent = await File.ReadAllTextAsync(GitFilePath(worktreePath), ct);
         Directory.CreateDirectory(Path.Combine(gitDir, NoHooksFolder));
 
-        return new Workspace(repoPath, worktreePath, branch, gitDir, gitFileContent);
+        return new Workspace(repoPath, worktreePath, branch, gitDir, gitFileContent, baseCommit.Stdout.Trim());
     }
 
     public async Task VerifyAsync(Workspace workspace, CancellationToken ct)
@@ -147,7 +147,16 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         return (await RunInWorktreeAsync(workspace, ["rev-parse", "HEAD"], ct)).Trim();
     }
 
-    public async Task<string> DiffAsync(Workspace workspace, CancellationToken ct)
+    public Task<string> DiffAsync(Workspace workspace, CancellationToken ct) => DiffAgainstAsync(workspace, "HEAD", ct);
+
+    public Task<string> DiffFromBaseAsync(Workspace workspace, CancellationToken ct)
+    {
+        if (workspace.BaseCommit.Length == 0)
+            throw new WorkspaceException("the workspace has no base commit.");
+        return DiffAgainstAsync(workspace, workspace.BaseCommit, ct);
+    }
+
+    private async Task<string> DiffAgainstAsync(Workspace workspace, string against, CancellationToken ct)
     {
         using var _ = await LockRepoAsync(workspace.RepoPath, ct);
 
@@ -166,7 +175,7 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
 
             // core.quotepath is a git option, not part of the command: a failure then reads "git diff failed: ...".
             return await git.RunCheckedAsync(workspace.Path, [.. WorktreeOptions(workspace), "-c", "core.quotepath=false"],
-                ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "HEAD"], ct, env);
+                ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M", against, "--"], ct, env);
         }
         finally
         {

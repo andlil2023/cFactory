@@ -264,6 +264,27 @@ public sealed class GitWorkspaceProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task DiffFromBase_covers_all_commits_and_uncommitted_files()
+    {
+        var ws = await CreateRun1Async();
+        Assert.Equal(repo.Git("rev-parse", "HEAD").Trim(), ws.BaseCommit);
+
+        File.WriteAllText(Path.Combine(ws.Path, "first.txt"), "one\n");
+        await provider.CommitAllAsync(ws, "first", CancellationToken.None);
+        File.WriteAllText(Path.Combine(ws.Path, "second.txt"), "two\n");
+        await provider.CommitAllAsync(ws, "second", CancellationToken.None);
+        File.WriteAllText(Path.Combine(ws.Path, "loose.txt"), "three\n");
+
+        var diff = await provider.DiffFromBaseAsync(ws, CancellationToken.None);
+        var headDiff = await provider.DiffAsync(ws, CancellationToken.None);
+
+        Assert.Contains("first.txt", diff);
+        Assert.Contains("second.txt", diff);
+        Assert.Contains("loose.txt", diff);
+        Assert.DoesNotContain("first.txt", headDiff);
+    }
+
+    [Fact]
     public async Task A_hook_in_the_tree_does_not_run()
     {
         var marker = InstallTreeHooks();
