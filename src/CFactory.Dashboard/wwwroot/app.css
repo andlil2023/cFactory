@@ -425,6 +425,9 @@ table.runs td.title a:hover { color: var(--accent); }
     min-height: 100%;
 }
 
+/* Sections keep their content height so .main's scroll height covers them; only the output section flexes. */
+.run-view > :not(.output-section) { flex-shrink: 0; }
+
 .run-view > h1 + .empty { margin-top: 0.6rem; }
 
 .run-header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
