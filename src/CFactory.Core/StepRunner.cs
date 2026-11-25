@@ -70,7 +70,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     }
 
     /// <summary>
-    /// Runs the agent of a judged step as an execution of its own (header the step name, no notes) and lets the step
+    /// Runs the agent of a judged step as an execution of its own (header the step name, then the step's notes) and lets the step
     /// judge its final message while the execution is still Running. An unreadable result finishes that execution
     /// Failed and runs the agent once more, as attempt 2; it is not a rejected attempt and leaves no feedback. A second
     /// unreadable result fails the run with the step's Unreadable text. An agent error is never retried.
