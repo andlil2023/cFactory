@@ -91,6 +91,11 @@
                 <SpecificationBlock Specification="specification" RunId="_run.Id" State="@_run.State" />
             }
 
+            @if (_detail.Evidence is { } evidence)
+            {
+                <EvidenceBlock Evidence="evidence" />
+            }
+
             @if (_detail.Reviews is { Count: > 0 } reviews)
             {
                 <section class="reviews" data-section="reviews">

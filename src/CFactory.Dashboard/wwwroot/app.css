@@ -497,7 +497,13 @@ details.snapshot pre {
 dl.meta .meta-path { flex-basis: 100%; }
 dl.meta .meta-path dd { overflow-wrap: anywhere; }
 
-.attempts, .specification, .tasks, .reviews, .changed-files { margin-top: 1.5rem; }
+.attempts, .specification, .tasks, .evidence, .reviews, .changed-files { margin-top: 1.5rem; }
+.evidence table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
+.evidence th, .evidence td { text-align: left; vertical-align: top; padding: 0.3rem 0.5rem; border-bottom: 1px solid #ddd; }
+.evidence-not-met { background: #fde8e8; color: #8a1c1c; font-weight: 600; }
+.evidence-not-met td:first-child { border-left: 4px solid #c62828; }
+.evidence-verify { margin: 0.6rem 0 0; padding-left: 1.2rem; }
+.evidence-verify .verify-failed { color: #8a1c1c; font-weight: 600; }
 
 .attempt {
     margin-top: 0.5rem;

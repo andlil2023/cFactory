@@ -31,6 +31,12 @@ public class RunViewStylesTests
     }
 
     [Fact]
+    public void NotMetEvidenceRowsHaveAStyle()
+    {
+        Assert.False(string.IsNullOrWhiteSpace(Body(Css(), ".evidence-not-met")));
+    }
+
+    [Fact]
     public void NarrowLayoutOverridesRemain()
     {
         var css = Css();
