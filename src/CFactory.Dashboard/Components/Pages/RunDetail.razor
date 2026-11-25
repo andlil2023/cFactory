@@ -78,7 +78,7 @@
 
             @if (_detail.Executions is { Count: > 0 } executions)
             {
-                <ExecutionsBlock Executions="executions" />
+                <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" />
             }
 
             @if (_detail.Specification is { } specification)

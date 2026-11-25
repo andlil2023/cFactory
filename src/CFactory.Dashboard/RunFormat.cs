@@ -39,7 +39,19 @@ public static class RunFormat
         if (run.StartedAt is not { } started) return None;
         var end = run.FinishedAt ?? (run.State == "Running" ? now : (DateTimeOffset?)null);
         if (end is null) return None;
-        var span = end.Value - started;
+        return Span(started, end.Value);
+    }
+
+    /// <summary>Same format as the run's. An execution without an end counts up to <paramref name="now"/> while <paramref name="running"/>, else shows nothing.</summary>
+    public static string Duration(ExecutionDto execution, DateTimeOffset now, bool running = true)
+    {
+        var end = execution.FinishedAt ?? (running ? now : (DateTimeOffset?)null);
+        return end is null ? None : Span(execution.StartedAt, end.Value);
+    }
+
+    private static string Span(DateTimeOffset started, DateTimeOffset end)
+    {
+        var span = end - started;
         if (span < TimeSpan.Zero) span = TimeSpan.Zero;
         return span.TotalHours >= 1
             ? $"{(int)span.TotalHours}:{span.Minutes:00}:{span.Seconds:00}"

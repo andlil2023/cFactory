@@ -26,13 +26,52 @@ public class ExecutionsBlockTests : BunitContext
             Execution(11, "investigate", "investigate", "sonnet", input: 1200, output: 340));
 
         Assert.Equal("Executions", cut.Find("section.executions[data-section=\"executions\"] h2").TextContent);
-        Assert.Equal(["Stage", "Attempt", "Role", "Model", "State", "Input tokens", "Output tokens"],
+        Assert.Equal(["Stage", "Attempt", "Role", "Model", "State", "Duration", "Input tokens", "Output tokens"],
             cut.FindAll("table.exec-table th").Select(h => h.TextContent));
         var rows = Rows(cut);
         Assert.Equal(2, rows.Length);
         // counts group thousands with a no-break space, as the run's token total does
-        Assert.Equal(["investigate", "1", "investigate", "sonnet", "Succeeded", "1 200", "340"], rows[0]);
-        Assert.Equal(["implement", "1", "implement", "opus", "Succeeded", "25 000", "3 100"], rows[1]);
+        Assert.Equal(["investigate", "1", "investigate", "sonnet", "Succeeded", "1:00", "1 200", "340"], rows[0]);
+        Assert.Equal(["implement", "1", "implement", "opus", "Succeeded", "1:00", "25 000", "3 100"], rows[1]);
+    }
+
+    [Fact]
+    public void A_running_execution_counts_up_with_the_page_clock()
+    {
+        var running = Execution(1, "implement", "implement", "opus", "Running") with { FinishedAt = null };
+        var cut = Render<ExecutionsBlock>(p => p
+            .Add(c => c.Executions, new[] { running })
+            .Add(c => c.Now, T0.AddSeconds(5))
+            .Add(c => c.RunState, "Running"));
+        Assert.Equal("0:05", Rows(cut)[0][5]);
+
+        cut.Render(p => p
+            .Add(c => c.Executions, new[] { running })
+            .Add(c => c.Now, T0.AddSeconds(3725))
+            .Add(c => c.RunState, "Running"));
+        Assert.Equal("1:02:05", Rows(cut)[0][5]);
+    }
+
+    [Fact]
+    public void An_unfinished_execution_in_a_stopped_run_shows_a_dash()
+    {
+        var open = Execution(1, "implement", "implement", "opus", "Failed") with { FinishedAt = null };
+        var cut = Render<ExecutionsBlock>(p => p
+            .Add(c => c.Executions, new[] { open })
+            .Add(c => c.RunState, "Failed"));
+        Assert.Equal("—", Rows(cut)[0][5]);
+    }
+
+    [Theory]
+    [InlineData(5, "0:05")]
+    [InlineData(3599, "59:59")]
+    [InlineData(3600, "1:00:00")]
+    [InlineData(43384, "12:03:04")]
+    [InlineData(-10, "0:00")]
+    public void Execution_duration_uses_the_run_format(int seconds, string expected)
+    {
+        var e = Execution(1, "s", "r", "m") with { FinishedAt = T0.AddSeconds(seconds) };
+        Assert.Equal(expected, RunFormat.Duration(e, T0));
     }
 
     [Fact]
@@ -55,7 +94,7 @@ public class ExecutionsBlockTests : BunitContext
         Assert.Equal("Error", failed.FindAll("table.exec-table th").Last().TextContent);
         var rows = Rows(failed);
         Assert.Equal("", rows[0][^1]);
-        Assert.Equal(["implement", "2", "implement", "opus", "Failed", "0", "0", "agent exploded"], rows[1]);
+        Assert.Equal(["implement", "2", "implement", "opus", "Failed", "1:00", "0", "0", "agent exploded"], rows[1]);
     }
 
     [Fact]
