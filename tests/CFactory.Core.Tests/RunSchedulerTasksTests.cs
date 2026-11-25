@@ -151,6 +151,20 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task A_run_read_error_right_after_a_task_starts_fails_the_task_not_leaves_it_running()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(wrapStore: inner => flaky = new FlakyRunStore(inner));
+        flaky.FailGetRunAfterTaskRunning = true;
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        var task = Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        Assert.Equal(TaskState.Failed, task.State);
+    }
+
+    [Fact]
     public async Task A_task_that_fails_sends_a_run_change()
     {
         FlakyRunStore flaky = null!;

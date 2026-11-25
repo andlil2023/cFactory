@@ -37,13 +37,13 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
     {
         var runId = context.Run.Id;
         var running = await store.SetTaskStateAsync(runId, task.Number, TaskState.Running);
-        await ShowRunAsync(context);
         IReadOnlyList<PlanTask> tasks;
         TaskScope? scope;
         AgentStepEnd? implemented;
         StepEnd? committed = null;
         try
         {
+            await ShowRunAsync(context);
             tasks = await store.ListTasksAsync(runId);
             var replan = (await store.ListReplansAsync(runId)).LastOrDefault();
             scope = ScopeFor(tasks, running, replan);
@@ -76,7 +76,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         // Stop wins over a failure recorded while the stop was landing.
         ct.ThrowIfCancellationRequested();
         await SetTaskStateAsync(store, runId, task.Number, TaskState.Failed);
-        await ShowRunAsync(context);
+        await TryShowRunAsync(context);
         if (implemented is { Rejection: { } rejection })
         {
             if ((await store.ListReplansAsync(runId)).Count < config.EffectiveMaxReplans)

@@ -680,7 +680,19 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public TaskCompletionSource FeedbackEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null, long? proceedsFrom = null) => inner.AddRunAsync(source, title, snapshot, repo, repoPath, proceedsFrom);
-    public Task<Run?> GetRunAsync(long id) => inner.GetRunAsync(id);
+    /// <summary>When set, the first GetRunAsync after a task was marked Running throws once.</summary>
+    public bool FailGetRunAfterTaskRunning { get; set; }
+    private bool _taskRunning;
+
+    public Task<Run?> GetRunAsync(long id)
+    {
+        if (FailGetRunAfterTaskRunning && _taskRunning)
+        {
+            _taskRunning = false;
+            throw new InvalidOperationException("cannot read run");
+        }
+        return inner.GetRunAsync(id);
+    }
 
     public Task<IReadOnlyList<Run>> ListRunsAsync()
     {
@@ -747,7 +759,11 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<IReadOnlyList<PlanTask>> AddTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) => inner.AddTasksAsync(runId, plan, drafts);
     public Task<IReadOnlyList<PlanTask>> ReplacePendingTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) => inner.ReplacePendingTasksAsync(runId, plan, drafts);
     public Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId) => inner.ListTasksAsync(runId);
-    public Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state) => inner.SetTaskStateAsync(runId, number, state);
+    public Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state)
+    {
+        if (state == TaskState.Running) _taskRunning = true;
+        return inner.SetTaskStateAsync(runId, number, state);
+    }
     public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetTaskDoneAsync(runId, number, commitSha, changedFiles);
     public Task AddReplanAsync(long runId, Replan replan) => inner.AddReplanAsync(runId, replan);
     /// <summary>When set, ListReplansAsync runs this first with the run's id; what it throws, the call throws.</summary>
