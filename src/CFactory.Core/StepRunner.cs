@@ -173,6 +173,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     },
                     async (execution, _, output) =>
                     {
+                        context.VerifyResults.Clear();
                         var services = new AttemptServices(this, context, execution.Id, current, maxAttempts);
                         var (rejection, isFinal) = await CheckAsync(step, context, new AttemptInfo(current, output), services, ct);
                         ct.ThrowIfCancellationRequested();

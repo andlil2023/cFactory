@@ -473,6 +473,34 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Verify_results_are_replaced_and_survive_a_restart()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        var other = await store.AddRunAsync("text", "U", PbiSnapshot.Create("b"));
+        await store.ReplaceVerifyResultsAsync(run.Id, [new VerifyResult("old", false, 1, TimeSpan.FromSeconds(1))]);
+        await store.ReplaceVerifyResultsAsync(other.Id, [new VerifyResult("keep", true, 0, TimeSpan.FromSeconds(1))]);
+        await store.ReplaceVerifyResultsAsync(run.Id,
+        [
+            new VerifyResult("build", true, 0, TimeSpan.FromMilliseconds(65500)),
+            new VerifyResult("test", false, null, TimeSpan.FromMinutes(30)),
+        ]);
+        await store.DisposeAsync();
+        SqliteConnection.ClearAllPools();
+
+        var again = await OpenAsync();
+
+        Assert.Equal(
+        [
+            new VerifyResult("build", true, 0, TimeSpan.FromMilliseconds(65500)),
+            new VerifyResult("test", false, null, TimeSpan.FromMinutes(30)),
+        ], await again.ListVerifyResultsAsync(run.Id));
+        Assert.Equal("keep", Assert.Single(await again.ListVerifyResultsAsync(other.Id)).Name);
+        await again.ReplaceVerifyResultsAsync(run.Id, []);
+        Assert.Empty(await again.ListVerifyResultsAsync(run.Id));
+    }
+
+    [Fact]
     public async Task A_review_keeps_its_criterion_results_and_a_task_review_has_none()
     {
         var store = await OpenAsync();

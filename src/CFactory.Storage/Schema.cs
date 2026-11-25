@@ -99,6 +99,19 @@ internal static class Schema
         ALTER TABLE reviews ADD COLUMN criteria TEXT NOT NULL DEFAULT '[]';
         """;
 
+    /// <summary>User_version 5 to 6: the verify results of a run's last accepted attempt.</summary>
+    public const string UpgradeToV6 = """
+        CREATE TABLE verify_results (
+            run_id      INTEGER NOT NULL REFERENCES runs(id),
+            seq         INTEGER NOT NULL,
+            name        TEXT NOT NULL,
+            passed      INTEGER NOT NULL,
+            exit_code   INTEGER NULL,
+            duration_ms INTEGER NOT NULL,
+            PRIMARY KEY (run_id, seq)
+        );
+        """;
+
     /// <summary>User_version 3 to 4: the tasks of a run and its re-plans, and the task an execution, feedback or review belongs to; criteria, areas, changed files and met are JSON text.</summary>
     public const string UpgradeToV4 = """
         ALTER TABLE executions ADD COLUMN task INTEGER NULL;

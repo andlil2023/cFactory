@@ -51,7 +51,9 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             context.Scope = scope;
 
             implemented = await steps.RunAgentStepAsync(step.Implement, context, ct);
-            if (implemented is null) committed = await steps.RunFactoryStepAsync(step.Commit, context, ct);
+            // The accepted attempt's verify results replace those of earlier tasks.
+            if (implemented is null) await store.ReplaceVerifyResultsAsync(runId, [.. context.VerifyResults]);
+            if (implemented is null) committed =await steps.RunFactoryStepAsync(step.Commit, context, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {

@@ -115,6 +115,27 @@ public class VerifyCommandCheckTests
         Assert.Equal("waiting", feedback.Details);
     }
 
+    [Theory]
+    [InlineData("pass", true, 0)]
+    [InlineData("fail", false, 3)]
+    [InlineData("timeout", false, null)]
+    public async Task Each_command_records_its_result_on_the_context(string kind, bool passed, int? exitCode)
+    {
+        var behaviour = kind switch
+        {
+            "pass" => FakeCommand.Pass("ok"),
+            "fail" => FakeCommand.Fail(3, "bad"),
+            _ => FakeCommand.Timeout("waiting"),
+        };
+        var runner = new FakeCommandRunner().On("dotnet build", behaviour);
+        var context = Context();
+
+        await new VerifyCommandCheck(BuildCommand, runner)
+            .CheckAsync(context, new AttemptInfo(1, []), new FakeAttemptServices(), CancellationToken.None);
+
+        Assert.Equal(new VerifyResult("build", passed, exitCode, TimeSpan.FromSeconds(65)), Assert.Single(context.VerifyResults));
+    }
+
     [Fact]
     public async Task A_command_that_cannot_start_throws_with_the_verify_name()
     {
