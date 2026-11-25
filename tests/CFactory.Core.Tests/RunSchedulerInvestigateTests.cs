@@ -231,6 +231,31 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Two_rejected_task_plans_log_their_reasons_and_fail_the_run()
+    {
+        await using var h = Investigating();
+        const string uncovered =
+            """{"summary":"S","criteria":[{"id":"AC1","text":"One.","check":"review"},{"id":"AC2","text":"Two.","check":"review"}]""" +
+            ""","gaps":[],"areas":[],"tasks":[{"title":"T","description":"D","criteria":["AC1"],"areas":[]}]}""";
+        h.Runner.Script(new AgentResult(true, null, 5, 3, uncovered), new AgentResult(true, null, 5, 3, uncovered), Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Step 'investigate' failed: investigation produced no result", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Equal(2, h.Runner.Calls.Count);
+        var investigations = await Investigations(h.Store, run.Id);
+        Assert.Equal(2, investigations.Count);
+        var reason = ("system", "investigation: task plan not valid: criterion AC2 is not covered by any task");
+        var first = await OutputOf(h.Store, investigations[0]);
+        Assert.Contains(reason, first);
+        Assert.Equal(("system", "investigation: result unreadable, running the investigation once more"), first[^1]);
+        var second = await OutputOf(h.Store, investigations[1]);
+        Assert.Contains(reason, second);
+        Assert.DoesNotContain(("system", "investigation: result unreadable, running the investigation once more"), second);
+    }
+
+    [Fact]
     public async Task Two_unreadable_results_fail_the_run()
     {
         await using var h = Investigating();

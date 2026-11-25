@@ -83,7 +83,8 @@ public class InvestigationPromptTests
 
         Assert.Contains("Use at most 5 tasks", prompt);
         Assert.Contains("A task is one change a developer would make in one commit", prompt);
-        Assert.Contains("Every criterion must be covered by at least one task.", prompt);
+        Assert.Contains("Every test and review criterion must be covered by at least one task.", prompt);
+        Assert.Contains("A manual criterion for work outside the repository (documentation, test documents) may be left out of the tasks.", prompt);
         Assert.Contains("\"tasks\": [", prompt);
         Assert.Contains("criteria on a task are criterion ids", prompt);
         // The split rule follows the bullet about expected areas; the tasks follow the areas in the example.

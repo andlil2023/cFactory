@@ -123,7 +123,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
 ```
 
 - `repos`: name, local clone path and base branch. Empty by default. Each repository can also set `verify` (below), `review` (`true` by default, see "Review") and `investigate` (`true` by default, see "Investigation").
-- `maxTasks`: the most tasks a plan may hold (default 8, at least 1). A plan with more tasks is not accepted, and the investigation runs once more.
+- `maxTasks`: the most tasks a plan may hold (default 8, at least 1). A plan with more tasks is not accepted, the log says why (`investigation: task plan not valid: ...`), and the investigation runs once more.
 - `maxReplans`: how many times one run may be re-planned after a failed task (default 1, at least 0). `0` turns re-planning off. See "Tasks".
 - `maxAttempts`: how many times the implement step may run for one task (default 3, at least 1). Attempts are counted again for every task. Another attempt follows when a verify command (below) failed or the review rejected the change. An attempt that changed no file is not repeated: the run fails with `Step 'implement' stopped after attempt <n>: The agent finished without changing any file.`, and the agent's explanation is in the Attempts block of the run page. Asking again would push the agent towards a change it had no reason to make.
 - `rulesPath`: the rules folder, see "Rules". `cfactory start` refuses to start when the rules folder and the worktree root contain each other (the same folder, or one inside the other).
@@ -313,7 +313,7 @@ The run page has an Executions block, above the Specification block, with one ro
 - The factory decides the outcome, not the investigator. The run **needs clarification** when at least one gap is blocking, or when the investigator found no criteria at all (the factory then adds the gap "No acceptance criteria could be found or derived."). Otherwise the outcome is `clear` and the run goes on to `implement`.
 - A run that needs clarification is a final state. Its reason is `Needs clarification: <n> blocking gaps.` (`1 blocking gap.` for one), no code was written, and the factory removes its worktree. The branch `cfactory/run-<id>` is kept.
   If the worktree cannot be removed, the run still needs clarification, a line in the output says so, and `cfactory clean <run-id>` removes it later.
-- The investigator ends with one JSON object. When it cannot be read, the investigation runs once more. A second unreadable result fails the run with `investigation produced no result`.
+- The investigator ends with one JSON object. When it cannot be read, the investigation runs once more. A second unreadable result fails the run with `investigation produced no result`. Every `test` and `review` criterion must be covered by a task; a `manual` criterion may be left out. When the task plan is the cause, the log line `investigation: task plan not valid: <reason>` names it, for each attempt.
   An error from `claude`, a usage limit or an unknown model fails the run. It is not retried.
 - A run that is stopped during the investigation ends `Stopped`.
 
@@ -394,6 +394,8 @@ The investigator may split a PBI into **tasks**. A task is one change a develope
 The tasks are ordered. Each has a number, a title, a description and the ids of the criteria it covers. A repository with `"investigate": false` has no split: its run has one task.
 
 - **One task is today's behaviour.** The prompts, the commit message and the failure reasons are the same as before tasks existed. The run page has no Tasks block.
+- Every criterion with check `test` or `review` must be covered by at least one task. A `manual` criterion (for example documentation or a test document outside the repository) may be left out; if a task names it, it is accepted.
+- A plan that is not valid (a criterion not covered, a task without title, an unknown criterion id, more than `maxTasks` tasks) is rejected, and the log says why: `investigation: task plan not valid: criterion AC7 is not covered by any task`.
 - The investigate step writes one `task <n>: <title> (<criteria>)` line per task, only when the plan has more than one task. A one-task run's output is as before.
 - The factory runs the tasks one at a time, in order. For each task it runs `implement`, with the checks and the review described above, and then `commit`.
   Attempts, feedback and reviews are per task. Attempt numbers start at 1 for every task.
@@ -449,7 +451,7 @@ Then the Executions table has a Task column, and the headings in Attempts and Re
 - A failed run is not resumed. To try again, submit the PBI again.
 - A re-plan cannot change a finished task. If one was wrong, the re-plan can only add a task that corrects it.
 - The new implementer of a re-planned task starts from the last commit. It gets its task and the re-planner's reason, not the feedback of the failed attempts.
-- A plan with more than `maxTasks` tasks twice fails the run with `investigation produced no result`, which does not say why.
+- A plan with more than `maxTasks` tasks twice fails the run with `investigation produced no result`; the run log names the reason for each rejection (`investigation: task plan not valid: plan has 9 tasks, more than maxTasks 8`).
 - How well the investigator splits, and how often a re-plan helps, is not yet known from real runs.
 
 ## Upgrade

@@ -22,11 +22,15 @@ public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspac
     public async Task<StepResult?> JudgeAsync(RunContext context, long executionId, string? finalText,
         Func<string, string, Task> write, CancellationToken ct)
     {
-        var result = InvestigationResult.Parse(finalText, hasVerifyCommands: verify.Count > 0, maxTasks, context.Run.Title);
+        var result = InvestigationResult.Parse(finalText, hasVerifyCommands: verify.Count > 0, maxTasks, context.Run.Title,
+            out var planRejection);
         if (result is null)
         {
             // Only the first unreadable result is followed by another investigation.
-            if (Interlocked.Increment(ref _unreadable) == 1)
+            var first = Interlocked.Increment(ref _unreadable) == 1;
+            if (planRejection is not null)
+                await write("system", $"investigation: task plan not valid: {planRejection}");
+            if (first)
                 await write("system", "investigation: result unreadable, running the investigation once more");
             return null;
         }
