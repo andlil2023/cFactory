@@ -41,6 +41,10 @@ public interface IRunStore
     Task AddReviewAsync(long runId, Review review);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<Review>> ListReviewsAsync(long runId);
+    /// <summary>Replaces all verify results of the run with the given ones.</summary>
+    Task ReplaceVerifyResultsAsync(long runId, IReadOnlyList<VerifyResult> results);
+    /// <summary>In the order they ran.</summary>
+    Task<IReadOnlyList<VerifyResult>> ListVerifyResultsAsync(long runId);
     /// <summary>Written once per run: a second call for the same run throws InvalidOperationException.</summary>
     Task AddSpecificationAsync(long runId, Specification specification);
     Task<Specification?> GetSpecificationAsync(long runId);

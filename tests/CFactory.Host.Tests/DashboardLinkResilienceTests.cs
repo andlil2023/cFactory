@@ -219,6 +219,8 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
     public Task<IReadOnlyList<StoredFeedback>> ListStoredFeedbackAsync(long runId) => inner.ListStoredFeedbackAsync(runId);
     public Task AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
+    public Task ReplaceVerifyResultsAsync(long runId, IReadOnlyList<VerifyResult> results) => inner.ReplaceVerifyResultsAsync(runId, results);
+    public Task<IReadOnlyList<VerifyResult>> ListVerifyResultsAsync(long runId) => inner.ListVerifyResultsAsync(runId);
     public Task AddSpecificationAsync(long runId, Specification specification) => inner.AddSpecificationAsync(runId, specification);
     public Task<Specification?> GetSpecificationAsync(long runId) => inner.GetSpecificationAsync(runId);
     public Task<IReadOnlyList<PlanTask>> AddTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) => inner.AddTasksAsync(runId, plan, drafts);

@@ -29,7 +29,7 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         if (configured && repo.Investigate && run.ProceedsFrom is null)
             steps.Add(new InvestigateStep(store, workspaces, verify, config.EffectiveMaxTasks));
         steps.Add(new TaskLoopStep(new ImplementStep(checks, verify), new CommitStep(store, workspaces)));
-        // The final review decides at run time whether it runs (more than one task, or a re-plan).
+        // The final review decides at run time whether it runs (a specification with at least one criterion).
         if (configured && repo.Review) steps.Add(new FinalReviewStep(store, workspaces, verify));
         return steps;
     }

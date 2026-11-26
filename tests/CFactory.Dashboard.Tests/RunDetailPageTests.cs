@@ -904,6 +904,26 @@ public class RunDetailPageTests : BunitContext
         cut.WaitForAssertion(() => Assert.Equal(["implement line", "review line", "review again"], Lines(cut)));
     }
 
+    [Fact]
+    public void Evidence_block_is_shown_with_evidence_and_absent_without()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        var evidence = new EvidenceDto(
+            [new EvidenceCriterionDto("AC1", "Text", "test", "not met", "why", [])],
+            [new VerifyResultDto("build", true, 0, 1000)]);
+        _source.Detail = Detail(run) with { Evidence = evidence };
+
+        var cut = RenderDetail(7);
+
+        Assert.Single(cut.FindAll("[data-section=evidence]"));
+        Assert.Single(cut.FindAll("tr.evidence-not-met"));
+
+        _source.Detail = Detail(run);
+        var without = RenderDetail(7);
+        Assert.Empty(without.FindAll("[data-section=evidence]"));
+    }
+
     private sealed class FakeDetailSource : IRunDetailSource
     {
         public RunDetailDto? Detail { get; set; }

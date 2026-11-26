@@ -174,7 +174,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         await OpenAsync();
         var store = await OpenAsync();
 
-        Assert.Equal(5, await UserVersionAsync());
+        Assert.Equal(6, await UserVersionAsync());
         Assert.Single(await store.ListRunsAsync());
     }
 
@@ -198,7 +198,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(5, await UserVersionAsync());
+        Assert.Equal(6, await UserVersionAsync());
         Assert.Equal("Old run", (await store.GetRunAsync(1))!.Title);
         var feedback = Assert.Single(await store.ListFeedbackAsync(1));
         Assert.Equal("implement", feedback.Step);
@@ -214,7 +214,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         await CreateSlice1DatabaseAsync();
         var store = await OpenAsync();
 
-        Assert.Equal(5, await UserVersionAsync());
+        Assert.Equal(6, await UserVersionAsync());
         Assert.Empty(await store.ListReviewsAsync(1));
         await store.AddReviewAsync(1, new Review(1, 1, false, "no", ["r"],
             [new ReviewFinding(RuleSeverity.Must, "r", null, null, "p", null)]));
@@ -241,12 +241,36 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(5, await UserVersionAsync());
+        Assert.Equal(6, await UserVersionAsync());
         var run = (await store.GetRunAsync(1))!;
         Assert.Equal("Old run", run.Title);
         Assert.Null(run.ProceedsFrom);
         Assert.Null(await store.GetSpecificationAsync(1));
         Assert.Equal("fine", Assert.Single(await store.ListReviewsAsync(1)).Summary);
+    }
+
+    [Fact]
+    public async Task A_review_stored_before_evidence_existed_reads_back_with_empty_evidence()
+    {
+        await CreateSlice1DatabaseAsync();
+        var store = await OpenAsync();
+        await using (var conn = RawConnection())
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO reviews (run_id, attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria)
+                VALUES (1, 1, 1, 1, 'legacy', '[]', '[]', '2026-01-01T00:00:00.0000000+00:00', NULL,
+                        '[{"id":"AC1","met":true,"reason":"r"}]');
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var review = Assert.Single(await store.ListReviewsAsync(1));
+        var criterion = Assert.Single(review.Criteria);
+        Assert.Equal("AC1", criterion.Id);
+        Assert.True(criterion.Met);
+        Assert.Empty(criterion.Evidence);
     }
 
     [Fact]
@@ -271,7 +295,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(5, await UserVersionAsync());
+        Assert.Equal(6, await UserVersionAsync());
         Assert.Equal("Old run", (await store.GetRunAsync(1))!.Title);
         var execution = Assert.Single(await store.ListExecutionsAsync(1));
         Assert.Equal("summarise", execution.Stage);
@@ -326,15 +350,26 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         await Task.WhenAll(Task.Run(a.InitializeAsync), Task.Run(b.InitializeAsync));
 
-        Assert.Equal(5, await UserVersionAsync());
+        Assert.Equal(6, await UserVersionAsync());
         Assert.Equal("Old run", (await a.GetRunAsync(1))!.Title);
         Assert.Single(await b.ListRunsAsync());
+    }
+
+    [Fact]
+    public async Task A_slice_1_database_gains_an_empty_verify_results_table()
+    {
+        await CreateSlice1DatabaseAsync();
+        var store = await OpenAsync();
+
+        Assert.Empty(await store.ListVerifyResultsAsync(1));
+        await store.ReplaceVerifyResultsAsync(1, [new VerifyResult("build", true, 0, TimeSpan.FromSeconds(2))]);
+        Assert.Single(await store.ListVerifyResultsAsync(1));
     }
 
     [Fact]
     public async Task A_fresh_database_is_at_version_4()
     {
         await OpenAsync();
-        Assert.Equal(5, await UserVersionAsync());
+        Assert.Equal(6, await UserVersionAsync());
     }
 }

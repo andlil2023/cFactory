@@ -19,7 +19,10 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 
     private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
 
-    private sealed record StoredCriterionResult(string Id, bool Met, string Reason);
+    private sealed record StoredEvidence(string File, int? Line, string Note);
+
+    private sealed record StoredCriterionResult(string Id, bool Met, string Reason,
+        StoredEvidence[]? Evidence = null);
 
     private sealed record StoredFinding(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
         string? Criterion = null);
@@ -65,6 +68,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 3) await ExecAsync(conn, Schema.UpgradeToV3 + "\nPRAGMA user_version = 3;");
             if (current < 4) await ExecAsync(conn, Schema.UpgradeToV4 + "\nPRAGMA user_version = 4;");
             if (current < 5) await ExecAsync(conn, Schema.UpgradeToV5 + "\nPRAGMA user_version = 5;");
+            if (current < 6) await ExecAsync(conn, Schema.UpgradeToV6 + "\nPRAGMA user_version = 6;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -246,7 +250,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 VALUES ($run, $attempt, $execution, $approved, $summary, $rules, $findings, $now, $task, $criteria)
                 """);
             cmd.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(
-                review.Criteria.Select(c => new StoredCriterionResult(c.Id, c.Met, c.Reason)), FindingJson));
+                review.Criteria.Select(c => new StoredCriterionResult(c.Id, c.Met, c.Reason,
+                    c.Evidence.Select(e => new StoredEvidence(e.File, e.Line, e.Note)).ToArray())), FindingJson));
             cmd.Parameters.AddWithValue("$run", runId);
             cmd.Parameters.AddWithValue("$attempt", review.Attempt);
             cmd.Parameters.AddWithValue("$execution", review.ExecutionId);
@@ -285,8 +290,62 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 JsonSerializer.Deserialize<string[]>(r.GetString(4))!, findings, ParseTime(r.GetString(6)),
                 r.IsDBNull(7) ? null : r.GetInt32(7),
                 JsonSerializer.Deserialize<StoredCriterionResult[]>(r.GetString(8), FindingJson)!
-                    .Select(c => new CriterionResult(c.Id, c.Met, c.Reason)).ToList()));
+                    .Select(c => new CriterionResult(c.Id, c.Met, c.Reason,
+                        (c.Evidence ?? []).Select(e => new CriterionEvidence(e.File, e.Line, e.Note ?? "")).ToList())).ToList()));
         }
+        return list;
+    }
+
+    public async Task ReplaceVerifyResultsAsync(long runId, IReadOnlyList<VerifyResult> results)
+    {
+        await WriteAsync(async conn =>
+        {
+            await ExecAsync(conn, "BEGIN IMMEDIATE");
+            try
+            {
+                await using (var del = Cmd(conn, "DELETE FROM verify_results WHERE run_id = $run"))
+                {
+                    del.Parameters.AddWithValue("$run", runId);
+                    await del.ExecuteNonQueryAsync();
+                }
+                for (var i = 0; i < results.Count; i++)
+                {
+                    await using var cmd = Cmd(conn,
+                        "INSERT INTO verify_results (run_id, seq, name, passed, exit_code, duration_ms) VALUES ($run, $seq, $name, $passed, $exit, $ms)");
+                    cmd.Parameters.AddWithValue("$run", runId);
+                    cmd.Parameters.AddWithValue("$seq", i);
+                    cmd.Parameters.AddWithValue("$name", results[i].Name);
+                    cmd.Parameters.AddWithValue("$passed", results[i].Passed ? 1 : 0);
+                    cmd.Parameters.AddWithValue("$exit", (object?)results[i].ExitCode ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("$ms", (long)results[i].Duration.TotalMilliseconds);
+                    try { await cmd.ExecuteNonQueryAsync(); }
+                    catch (SqliteException e) when (e.SqliteErrorCode == 19)
+                    {
+                        throw new KeyNotFoundException($"Run {runId} not found.", e);
+                    }
+                }
+                await ExecAsync(conn, "COMMIT");
+            }
+            catch
+            {
+                await ExecAsync(conn, "ROLLBACK");
+                throw;
+            }
+            return 0;
+        });
+    }
+
+    public async Task<IReadOnlyList<VerifyResult>> ListVerifyResultsAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn,
+            "SELECT name, passed, exit_code, duration_ms FROM verify_results WHERE run_id = $run ORDER BY seq");
+        cmd.Parameters.AddWithValue("$run", runId);
+        var list = new List<VerifyResult>();
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+            list.Add(new VerifyResult(r.GetString(0), r.GetInt64(1) != 0, r.IsDBNull(2) ? null : r.GetInt32(2),
+                TimeSpan.FromMilliseconds(r.GetInt64(3))));
         return list;
     }
 

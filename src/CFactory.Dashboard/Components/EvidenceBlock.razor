@@ -1,0 +1,56 @@
+<section class="evidence" data-section="evidence">
+    <h2>Evidence</h2>
+    <div class="table-scroll">
+        <table class="evidence-criteria">
+            <thead>
+                <tr><th>Id</th><th>Criterion</th><th>Check</th><th>Status</th><th>Reason</th><th>Evidence</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var row in Evidence.Criteria)
+                {
+                    <tr class="evidence-row @RowClass(row.Status)">
+                        <td>@row.Id</td>
+                        <td>@row.Text</td>
+                        <td>@row.Check</td>
+                        <td class="evidence-status">@row.Status</td>
+                        <td>@row.Reason</td>
+                        <td>
+                            @foreach (var entry in row.Evidence)
+                            {
+                                <div class="evidence-entry"><code>@Location(entry)</code>@if (!string.IsNullOrEmpty(entry.Note)) { <span class="evidence-note"> @entry.Note</span> }</div>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    @if (Evidence.Verify.Count > 0)
+    {
+        <ul class="evidence-verify">
+            @foreach (var v in Evidence.Verify)
+            {
+                <li class="verify-@(v.Passed ? "passed" : "failed")"><strong>@v.Name</strong> @(v.Passed ? "passed" : "failed") <span class="verify-duration">@Duration(v.DurationMs)</span></li>
+            }
+        </ul>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public EvidenceDto Evidence { get; set; } = null!;
+
+    private static string RowClass(string status) => status switch
+    {
+        "not met" => "evidence-not-met",
+        "met" => "evidence-met",
+        _ => "evidence-other",
+    };
+
+    private static string Location(EvidenceEntryDto e) => e.Line is { } line ? $"{e.File}:{line}" : e.File;
+
+    private static string Duration(long ms)
+    {
+        var t = TimeSpan.FromMilliseconds(ms);
+        return $"{(int)t.TotalMinutes}:{t.Seconds:00}";
+    }
+}

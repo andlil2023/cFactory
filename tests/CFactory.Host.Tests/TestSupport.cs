@@ -16,6 +16,9 @@ public sealed class FakeAgentRunner : IAgentRunner
 {
     private const string Approval = "{\"summary\":\"Fine.\",\"findings\":[]}";
 
+    private const string FinalApproval =
+        """{"approved":true,"summary":"Fine.","criteria":[{"id":"AC1","met":true,"reason":"done"}],"findings":[]}""";
+
     private const string ClearInvestigation =
         """{"summary":"Investigated.","criteria":[{"id":"AC1","text":"The PBI is done.","check":"review"}],"gaps":[]}""";
 
@@ -31,6 +34,7 @@ public sealed class FakeAgentRunner : IAgentRunner
         if (Hold) await Task.Delay(Timeout.Infinite, ct);
         return new AgentResult(true, null, 11, 22, request.Role switch
         {
+            "review" when request.Prompt.StartsWith("Review the whole change on the branch", StringComparison.Ordinal) => FinalApproval,
             "review" => Approval,
             "investigate" => ClearInvestigation,
             _ => null,

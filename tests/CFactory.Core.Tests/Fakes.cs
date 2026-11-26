@@ -159,6 +159,23 @@ public sealed class InMemoryRunStore : IRunStore
             return Task.FromResult<IReadOnlyList<Review>>([.. _reviews.Where(r => r.RunId == runId).Select(r => r.Review)]);
     }
 
+    private readonly Dictionary<long, List<VerifyResult>> _verifyResults = [];
+
+    public Task ReplaceVerifyResultsAsync(long runId, IReadOnlyList<VerifyResult> results)
+    {
+        lock (_lock)
+        {
+            if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
+            _verifyResults[runId] = [.. results];
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<IReadOnlyList<VerifyResult>> ListVerifyResultsAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<VerifyResult>>([.. _verifyResults.GetValueOrDefault(runId) ?? []]);
+    }
+
     public Task AddSpecificationAsync(long runId, Specification specification)
     {
         lock (_lock)
@@ -759,6 +776,8 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
 
     public Task AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
+    public Task ReplaceVerifyResultsAsync(long runId, IReadOnlyList<VerifyResult> results) => inner.ReplaceVerifyResultsAsync(runId, results);
+    public Task<IReadOnlyList<VerifyResult>> ListVerifyResultsAsync(long runId) => inner.ListVerifyResultsAsync(runId);
     public bool FailAddSpecification { get; set; }
 
     public Task AddSpecificationAsync(long runId, Specification specification) =>

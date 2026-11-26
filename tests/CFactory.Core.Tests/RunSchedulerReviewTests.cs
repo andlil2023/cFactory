@@ -19,7 +19,7 @@ public partial class RunSchedulerTests
     public async Task An_approved_review_lets_the_run_commit()
     {
         await using var h = new Harness(review: true);
-        h.Runner.Script(Ok, Approve);
+        h.Runner.Script(Ok, Approve, FinalApprove);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -27,7 +27,8 @@ public partial class RunSchedulerTests
         var stored = (await h.Store.GetRunAsync(run.Id))!;
         Assert.Equal(h.Workspaces.CommitSha, stored.CommitSha);
         var executions = await h.Store.ListExecutionsAsync(run.Id);
-        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "review", "commit"], executions.Select(e => e.Stage));
+        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "review", "commit", "final-review"],
+            executions.Select(e => e.Stage));
 
         var review = executions[4];
         Assert.Equal("review", review.Role);
@@ -40,7 +41,7 @@ public partial class RunSchedulerTests
         Assert.Equal(ToolProfile.WorktreeRead, request.Tools);
         Assert.Equal(stored.WorktreePath, request.WorkingDirectory);
 
-        var storedReview = Assert.Single(await h.Store.ListReviewsAsync(run.Id));
+        var storedReview = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Task is not null);
         Assert.True(storedReview.Approved);
         Assert.Equal(1, storedReview.Attempt);
         Assert.Equal(review.Id, storedReview.ExecutionId);
@@ -54,7 +55,7 @@ public partial class RunSchedulerTests
     public async Task A_rejected_review_becomes_feedback_for_the_next_implement_attempt()
     {
         await using var h = new Harness(review: true);
-        h.Runner.Script(Ok, Reject, Ok, Approve);
+        h.Runner.Script(Ok, Reject, Ok, Approve, FinalApprove);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -71,14 +72,14 @@ public partial class RunSchedulerTests
         Assert.Equal("review-rejected", feedback.Reason);
         Assert.Equal(["a.cs"], feedback.ChangedFiles);
 
-        Assert.Equal(["implement", "review", "implement", "review"], h.Runner.Requests.Select(r => r.Role));
+        Assert.Equal(["implement", "review", "implement", "review", "review"], h.Runner.Requests.Select(r => r.Role));
         var secondImplement = h.Runner.Requests[2].Prompt;
         Assert.Contains("review-rejected", secondImplement);
         Assert.Contains("Problem: P", secondImplement);
         Assert.DoesNotContain("<previous_reviews>", h.Runner.Requests[1].Prompt);
         Assert.Contains("<previous_reviews>", h.Runner.Requests[3].Prompt);
 
-        Assert.Equal([false, true], (await h.Store.ListReviewsAsync(run.Id)).Select(r => r.Approved));
+        Assert.Equal([false, true], (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Task is not null).Select(r => r.Approved));
     }
 
     [Fact]
@@ -88,7 +89,7 @@ public partial class RunSchedulerTests
             ("general.md", GeneralRule),
             ("api.md", "---\nkind: review\npaths: [\"src/Api/**\"]\n---\nKeep the API stable.\n"));
         await using var h = new Harness(review: true, rulesFolder: rules.Folder);
-        h.Runner.Script(Ok, Approve);
+        h.Runner.Script(Ok, Approve, FinalApprove);
         h.Workspaces.ChangedFiles = [["src/Web/a.cs"]];
         h.Workspaces.Diff = "diff --git a/x b/x\n+new";
 
@@ -105,7 +106,7 @@ public partial class RunSchedulerTests
 
         var review = Assert.Single(await Reviews(h.Store, run.Id));
         Assert.Equal(("system", "rules: general"), (await OutputOf(h.Store, review))[1]);
-        Assert.Equal(["general"], Assert.Single(await h.Store.ListReviewsAsync(run.Id)).Rules);
+        Assert.Equal(["general"], Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Task is not null).Rules);
     }
 
     [Fact]
@@ -178,7 +179,7 @@ public partial class RunSchedulerTests
     public async Task An_unreadable_verdict_is_reviewed_once_more()
     {
         await using var h = new Harness(review: true);
-        h.Runner.Script(Ok, Unreadable, Approve);
+        h.Runner.Script(Ok, Unreadable, Approve, FinalApprove);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -186,7 +187,7 @@ public partial class RunSchedulerTests
         var reviews = await Reviews(h.Store, run.Id);
         Assert.Equal([1, 1], reviews.Select(e => e.Attempt));
         Assert.Equal(h.Runner.Requests[1].Prompt, h.Runner.Requests[2].Prompt);
-        Assert.Equal(reviews[1].Id, Assert.Single(await h.Store.ListReviewsAsync(run.Id)).ExecutionId);
+        Assert.Equal(reviews[1].Id, Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Task is not null).ExecutionId);
         var implement = Assert.Single(await Implements(h.Store, run.Id));
         Assert.Contains(("system", "review: verdict unreadable, running the review once more"), await OutputOf(h.Store, implement));
     }
@@ -213,12 +214,13 @@ public partial class RunSchedulerTests
     {
         await using var h = new Harness(review: true);
         h.Runner.Script(Ok, new AgentResult(true, null, 5, 3,
-            "{\"summary\":\"minor\",\"findings\":[{\"severity\":\"should\",\"file\":\"a.cs\",\"problem\":\"Rename x.\"}]}"));
+            "{\"summary\":\"minor\",\"findings\":[{\"severity\":\"should\",\"file\":\"a.cs\",\"problem\":\"Rename x.\"}]}"),
+            FinalApprove);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
-        var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id));
+        var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Task is not null);
         Assert.True(review.Approved);
         Assert.Equal(new ReviewFinding(RuleSeverity.Should, null, "a.cs", null, "Rename x.", null), Assert.Single(review.Findings));
         var implement = Assert.Single(await Implements(h.Store, run.Id));
@@ -255,7 +257,7 @@ public partial class RunSchedulerTests
     public async Task Tokens_are_recorded_per_execution()
     {
         await using var h = new Harness(review: true);
-        h.Runner.Script(Ok, Approve);
+        h.Runner.Script(Ok, Approve, FinalApprove);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);

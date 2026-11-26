@@ -88,6 +88,41 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Only_the_last_passing_attempts_verify_results_are_stored()
+    {
+        await using var h = new Harness(verify: BuildAndTest);
+        h.Runner.Script(Ok);
+        h.Commands.On(Build, FakeCommand.Fail(1, "error"), FakeCommand.Pass());
+        h.Commands.On(Test, FakeCommand.Pass());
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var results = await h.Store.ListVerifyResultsAsync(run.Id);
+        Assert.Equal(
+        [
+            new VerifyResult("build", true, 0, TimeSpan.FromSeconds(65)),
+            new VerifyResult("test", true, 0, TimeSpan.FromSeconds(65)),
+        ], results);
+    }
+
+    [Fact]
+    public async Task A_rejected_attempt_of_a_later_task_does_not_replace_the_results_of_the_earlier_task()
+    {
+        await using var h = new Harness(verify: BuildAndTest, maxAttempts: 1);
+        Answer(h, Investigation("First", "Second"));
+        h.Workspaces.ChangedFiles = [["a"], ["a"], ["b", "a"], ["b", "a"]];
+        h.Commands.On(Build, FakeCommand.Pass());
+        h.Commands.On(Test, FakeCommand.Pass(), FakeCommand.Fail(1, "boom"));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal(["build", "test"], (await h.Store.ListVerifyResultsAsync(run.Id)).Select(r => r.Name));
+        Assert.All(await h.Store.ListVerifyResultsAsync(run.Id), r => Assert.True(r.Passed));
+    }
+
+    [Fact]
     public async Task Verify_does_not_run_when_the_agent_changed_nothing()
     {
         await using var h = new Harness(verify: BuildAndTest, maxAttempts: 2);

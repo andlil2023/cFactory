@@ -1,8 +1,8 @@
 namespace CFactory.Core;
 
 /// <summary>
-/// After the last task: one read-only review of the whole branch against the whole PBI. It runs only for a run with
-/// more than one task or a re-plan; otherwise it is skipped and leaves no execution. The factory decides the outcome
+/// After the last task: one read-only review of the whole branch against the whole PBI. It runs for every run whose
+/// specification has at least one criterion, also a one-task run; otherwise it is skipped and leaves no execution. The factory decides the outcome
 /// from the verdict; a rejected verdict fails the run, and the commits and the worktree stay. An unreadable verdict gets
 /// one more review (the judged-step path); a second one fails the run.
 /// </summary>
@@ -27,7 +27,7 @@ public sealed class FinalReviewStep(IRunStore store, IWorkspaceProvider workspac
         var run = context.Run;
         var tasks = await store.ListTasksAsync(run.Id);
         var replans = await store.ListReplansAsync(run.Id);
-        if (tasks.Count <= 1 && replans.Count == 0) return false;
+        if (context.Specification is not { Criteria.Count: > 0 }) return false;
 
         var workspace = context.Workspace ?? throw new InvalidOperationException("The run has no workspace to review.");
         var repo = run.Repo ?? throw new InvalidOperationException("The run has no repository to review.");

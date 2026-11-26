@@ -1,3 +1,4 @@
+using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Core.Tests;
 
@@ -67,6 +68,58 @@ public class DtoMapperTests
         Assert.Equal("rejected", review.Outcome);
         Assert.Equal([("AC1", true, "ok"), ("AC2", false, "missing")], review.Criteria.Select(c => (c.Id, c.Met, c.Reason)));
         Assert.Single(review.Findings);
+    }
+
+    private static async Task<(InMemoryRunStore Store, Run Run)> SeedSpecAsync()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "title", PbiSnapshot.Create("text"));
+        await store.AddSpecificationAsync(run.Id, new Specification(1, SpecificationOutcome.Clear, "S",
+            [new Criterion("AC1", "One", null, CriterionCheck.Test, null),
+             new Criterion("AC2", "Two", null, CriterionCheck.Review, null),
+             new Criterion("AC3", "Three", null, CriterionCheck.Manual, null)], [], []));
+        return (store, run);
+    }
+
+    [Fact]
+    public async Task Evidence_has_one_row_per_criterion_with_status_from_the_final_review()
+    {
+        var (store, run) = await SeedSpecAsync();
+        await store.AddReviewAsync(run.Id, new Review(1, 5, false, "no", [], [],
+            Criteria: [new CriterionResult("AC1", true, "ok", [new CriterionEvidence("a.cs", 3, "T1")]),
+                       new CriterionResult("AC2", false, "missing")]));
+        await store.ReplaceVerifyResultsAsync(run.Id, [new VerifyResult("build", false, 1, TimeSpan.FromMilliseconds(1500)),
+            new VerifyResult("test", false, null, TimeSpan.FromSeconds(3))]);
+
+        var evidence = (await new DtoMapper().BuildDetailAsync(store, run.Id))!.Evidence!;
+
+        Assert.Equal([("AC1", "One", "test", "met", "ok"), ("AC2", "Two", "review", "not met", "missing"),
+            ("AC3", "Three", "manual", "manual", "")],
+            evidence.Criteria.Select(c => (c.Id, c.Text, c.Check, c.Status, c.Reason)));
+        Assert.Equal(new EvidenceEntryDto("a.cs", 3, "T1"), Assert.Single(evidence.Criteria[0].Evidence));
+        Assert.Empty(evidence.Criteria[1].Evidence);
+        Assert.Equal([new VerifyResultDto("build", false, 1, 1500), new VerifyResultDto("test", false, null, 3000)], evidence.Verify);
+    }
+
+    [Fact]
+    public async Task Evidence_is_not_judged_without_a_final_review_and_ignores_task_reviews()
+    {
+        var (store, run) = await SeedSpecAsync();
+        await store.AddReviewAsync(run.Id, new Review(1, 5, true, "ok", [], [], Task: 1));
+
+        var evidence = (await new DtoMapper().BuildDetailAsync(store, run.Id))!.Evidence!;
+
+        Assert.Equal(["not judged", "not judged", "manual"], evidence.Criteria.Select(c => c.Status));
+        Assert.Empty(evidence.Verify);
+    }
+
+    [Fact]
+    public async Task Evidence_is_null_for_a_run_without_a_specification()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "title", PbiSnapshot.Create("text"));
+
+        Assert.Null((await new DtoMapper().BuildDetailAsync(store, run.Id))!.Evidence);
     }
 
     [Fact]

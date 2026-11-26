@@ -61,7 +61,30 @@ public sealed class DtoMapper
         return new RunDetailDto(ToDto(run, executions, tasks), run.Snapshot.Text, [.. executions.Select(e => ToDto(e))], output,
             run.WorktreePath, run.ChangedFiles ?? [], feedback, reviews,
             specification is null ? null : ToDto(specification, Proposal.For(run, specification).Proposal is not null),
-            [.. tasks.Select(t => ToDto(t, executions))], [.. replans.Select(r => ToDto(r))]);
+            [.. tasks.Select(t => ToDto(t, executions))], [.. replans.Select(r => ToDto(r))],
+            specification is null ? null : await BuildEvidenceAsync(store, runId, specification));
+    }
+
+    private static async Task<EvidenceDto> BuildEvidenceAsync(IRunStore store, long runId, Specification specification)
+    {
+        var finalReview = (await store.ListReviewsAsync(runId))
+            .Where(r => r.Task is null && r.Criteria.Count > 0)
+            .OrderBy(r => r.At).ThenBy(r => r.ExecutionId)
+            .LastOrDefault();
+        var rows = specification.Criteria.Select(c =>
+        {
+            var result = finalReview?.Criteria.FirstOrDefault(x => x.Id == c.Id);
+            IReadOnlyList<CriterionEvidence> evidence = result?.Evidence ?? [];
+            var status = c.Check == CriterionCheck.Manual ? "manual"
+                : result is null ? "not judged"
+                : result.Met ? "met" : "not met";
+            return new EvidenceCriterionDto(c.Id, c.Text, Word(c.Check), status, result?.Reason ?? "",
+                [.. evidence.Select(e => new EvidenceEntryDto(e.File, e.Line, e.Note))]);
+        }).ToList();
+        var verify = (await store.ListVerifyResultsAsync(runId))
+            .Select(v => new VerifyResultDto(v.Name, v.Passed, v.ExitCode, (long)v.Duration.TotalMilliseconds))
+            .ToList();
+        return new EvidenceDto(rows, verify);
     }
 
     public ProposalDto ToDto(Proposal p) => new(p.PbiId, p.SnapshotText, p.Criteria, p.BlockingGaps);

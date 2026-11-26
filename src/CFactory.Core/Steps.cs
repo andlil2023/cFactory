@@ -17,6 +17,9 @@ public sealed class RunContext(Run run, string workingDirectory)
     /// <summary>Set by InvestigateStep, or loaded by the scheduler for a proceed run; null when the run was not investigated.</summary>
     public Specification? Specification { get; set; }
 
+    /// <summary>The verify results of the attempt being checked; cleared before each attempt's checks.</summary>
+    public List<VerifyResult> VerifyResults { get; } = [];
+
     /// <summary>The task being worked on; null outside the task loop.</summary>
     public int? TaskNumber { get; set; }
 

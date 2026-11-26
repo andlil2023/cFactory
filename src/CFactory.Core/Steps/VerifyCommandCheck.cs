@@ -43,11 +43,13 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
 
         if (result.TimedOut)
         {
+            context.VerifyResults.Add(new VerifyResult(name, false, null, result.Duration));
             await services.WriteAsync("system", $"verify {name}: timed out after {Command.TimeoutMinutes} min");
             return AttemptFeedback.Create(attempt.Number, name, "timeout",
                 $"{name} did not finish within {Command.TimeoutMinutes} minutes.", tail.ToString(), []);
         }
 
+        context.VerifyResults.Add(new VerifyResult(name, result.ExitCode == 0, result.ExitCode, result.Duration));
         var duration = Format(result.Duration);
         if (result.ExitCode == 0)
         {

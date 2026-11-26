@@ -29,6 +29,16 @@ public class FinalReviewPromptTests
             spec ?? Spec(), Tasks, met ?? ["AC1"]);
 
     [Fact]
+    public void The_prompt_asks_for_evidence_and_shows_it_in_the_example()
+    {
+        var prompt = Build_();
+        Assert.Contains("For a \"test\" criterion, give the test(s) that prove it", prompt);
+        Assert.Contains("For a \"review\" criterion, give the code that meets it", prompt);
+        Assert.Contains("\"evidence\": [", prompt);
+        Assert.Contains("\"note\": \"Rejects_empty_order\"", prompt);
+    }
+
+    [Fact]
     public void The_prompt_holds_every_block_and_instruction()
     {
         var prompt = Build_();

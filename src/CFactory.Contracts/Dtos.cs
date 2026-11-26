@@ -49,11 +49,22 @@ public sealed record SpecificationDto(long ExecutionId, string Outcome, string S
 
 public sealed record ProposalDto(int PbiId, string SnapshotText, IReadOnlyList<string> Criteria, IReadOnlyList<string> BlockingGaps);
 
+public sealed record EvidenceEntryDto(string File, int? Line, string Note);
+
+/// <summary>Status: "met" | "not met" | "manual" | "not judged". Check: "test" | "review" | "manual".</summary>
+public sealed record EvidenceCriterionDto(string Id, string Text, string Check, string Status, string Reason,
+    IReadOnlyList<EvidenceEntryDto> Evidence);
+
+public sealed record VerifyResultDto(string Name, bool Passed, int? ExitCode, long DurationMs);
+
+public sealed record EvidenceDto(IReadOnlyList<EvidenceCriterionDto> Criteria, IReadOnlyList<VerifyResultDto> Verify);
+
 public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList<ExecutionDto> Executions,
     IReadOnlyList<OutputEventDto> Output, string? WorktreePath = null,
     IReadOnlyList<string>? ChangedFiles = null, IReadOnlyList<AttemptFeedbackDto>? Feedback = null,
     IReadOnlyList<ReviewDto>? Reviews = null, SpecificationDto? Specification = null,
-    IReadOnlyList<TaskDto>? Tasks = null, IReadOnlyList<ReplanDto>? Replans = null);
+    IReadOnlyList<TaskDto>? Tasks = null, IReadOnlyList<ReplanDto>? Replans = null,
+    EvidenceDto? Evidence = null);
 
 public sealed record SubmitRequest(string Source, string Title, string SnapshotText, string? Repo = null);
 

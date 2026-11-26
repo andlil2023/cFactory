@@ -63,7 +63,7 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task A_run_with_one_task_and_no_re_plan_gets_no_final_review()
+    public async Task A_run_with_one_task_and_no_re_plan_gets_a_final_review()
     {
         await using var h = new Harness(review: true);
         AnswerFinal(h, Investigation("Only task"), FinalApprove);
@@ -71,9 +71,24 @@ public partial class RunSchedulerTests
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
+        Assert.Single(await FinalReviews(h.Store, run.Id));
+        Assert.Single(h.Runner.Requests, IsFinalReview);
+        Assert.Contains("diff-base", h.Workspaces.Calls);
+        Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Task is null);
+    }
+
+    [Fact]
+    public async Task A_run_without_a_specification_gets_no_final_review()
+    {
+        await using var h = new Harness(review: true, investigate: false);
+        Answer(h, Investigation("Only task"), (call, _, _) =>
+            Task.FromResult(call.Request.Role == "review" ? Approve : Ok));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
         Assert.Empty(await FinalReviews(h.Store, run.Id));
         Assert.DoesNotContain(h.Runner.Requests, IsFinalReview);
-        Assert.DoesNotContain("diff-base", h.Workspaces.Calls);
         Assert.DoesNotContain(await h.Store.ListReviewsAsync(run.Id), r => r.Task is null);
     }
 
