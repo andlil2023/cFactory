@@ -56,6 +56,8 @@ public class FinalReviewPromptTests
         Assert.Contains("+new", prompt);
         Assert.Contains("whether the whole change meets it", prompt);
         Assert.Contains("tasks whose changes do not fit together", prompt);
+        Assert.Contains(ReviewPrompt.MustCases, prompt);
+        Assert.Contains("Read the other implementers and callers of every interface, method and class the change touched", prompt);
         Assert.EndsWith("End your answer with that JSON object and write nothing after it.", prompt);
     }
 

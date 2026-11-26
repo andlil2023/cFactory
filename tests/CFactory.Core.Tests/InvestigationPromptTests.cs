@@ -77,6 +77,17 @@ public class InvestigationPromptTests
     }
 
     [Fact]
+    public void The_prompt_asks_for_criteria_that_keep_unrequested_behaviour_unchanged()
+    {
+        var prompt = InvestigationPrompt.Build(NewRun(), [], maxTasks: 5);
+
+        Assert.Contains("read every implementer and every caller of each interface, method and class you plan to change", prompt);
+        Assert.Contains("Add a criterion that it stays as it is", prompt);
+        Assert.Contains("For a bug, everything outside the bug stays as it is.", prompt);
+        Assert.Contains("never write a criterion that changes their behaviour unless the PBI asks for it", prompt);
+    }
+
+    [Fact]
     public void The_prompt_holds_the_split_rule_and_the_limit()
     {
         var prompt = InvestigationPrompt.Build(NewRun(), [], maxTasks: 5);
