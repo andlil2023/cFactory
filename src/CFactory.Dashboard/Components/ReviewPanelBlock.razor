@@ -1,0 +1,193 @@
+@inject IRunActionSource Actions
+
+@if (Evidence.Reviewers.Count > 0)
+{
+    <section class="review-panel" data-section="review-panel">
+        <h2>
+            Review panel — round @Latest of @Evidence.MaxReviewRounds
+            @if (Failed) { <StateBadge State="@State" /> }
+        </h2>
+
+        @foreach (var reviewer in InRound(Latest))
+        {
+            @Row(reviewer, Failed)
+        }
+
+        @if (Accepted is { } accepted)
+        {
+            <p class="panel-accepted">@AcceptedText(accepted)</p>
+        }
+
+        @if (Failed)
+        {
+            <div class="panel-controls">
+                <label>Note <input type="text" class="panel-note" value="@_note" @oninput="e => _note = e.Value?.ToString() ?? string.Empty" /></label>
+                <button type="button" class="action-button panel-send-selected" disabled="@(Busy || LastRound || _selected.Count == 0)" @onclick="SendSelectedAsync">Send back selected</button>
+                <button type="button" class="action-button panel-send-all" disabled="@(Busy || LastRound || BlockingRefs.Count == 0)" @onclick="SendAllAsync">Send back all blocking</button>
+                <button type="button" class="action-button panel-accept" disabled="@Busy" @onclick="AcceptAsync">Accept anyway</button>
+                @if (LastRound)
+                {
+                    <span class="panel-hint">Last round: accept or stop.</span>
+                }
+            </div>
+        }
+        @if (_result is { } result)
+        {
+            <p class="action-result @(result.Success ? "action-ok" : "action-error")" role="status">@result.Message</p>
+        }
+
+        @foreach (var round in Evidence.Reviewers.Select(r => r.Round).Where(r => r < Latest).Distinct().OrderByDescending(r => r))
+        {
+            var rows = InRound(round).ToList();
+            var decision = Evidence.Decisions.FirstOrDefault(d => d.Round == round);
+            <details class="earlier-round">
+                <summary>@RoundSummary(round, rows, decision)</summary>
+                @foreach (var reviewer in rows)
+                {
+                    @Row(reviewer, false)
+                }
+            </details>
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired] public EvidenceDto Evidence { get; set; } = null!;
+    [Parameter] public long RunId { get; set; }
+    [Parameter] public string State { get; set; } = "";
+
+    private readonly HashSet<string> _selected = [];
+    private string _note = "";
+    private bool _busy;
+    private RunActionResultDto? _result;
+
+    private bool Failed => State == "ReviewFailed";
+    private bool Busy => _busy;
+    private int Latest => Evidence.Reviewers.Count == 0 ? 1 : Evidence.Reviewers.Max(r => r.Round);
+    private bool LastRound => Latest >= Evidence.MaxReviewRounds;
+    private ReviewDecisionDto? Accepted => Evidence.Decisions.LastOrDefault(d => d.Action == "accept");
+
+    private IEnumerable<ReviewerResultDto> InRound(int round) => Evidence.Reviewers.Where(r => r.Round == round);
+
+    private List<string> BlockingRefs => [.. InRound(Latest).SelectMany(Blocking).Select(i => i.Ref)];
+
+    private sealed record Item(string Ref, string Text);
+
+    private static IEnumerable<Item> Blocking(ReviewerResultDto r)
+    {
+        foreach (var f in r.Findings.Where(f => f.Severity == "must"))
+            yield return new Item(f.Ref, $"Must {Location(f)} {f.Problem}{(string.IsNullOrWhiteSpace(f.Fix) ? "" : "  fix: " + f.Fix)}");
+        if (r.UnmetRefs.Count == r.UnmetCriteria.Count)
+            for (var i = 0; i < r.UnmetRefs.Count; i++)
+                yield return new Item(r.UnmetRefs[i], $"Criterion not met {r.UnmetCriteria[i]}");
+        if (r.ErrorRef is { } error)
+            yield return new Item(error, "Reviewer failed to give a verdict. Selecting this reruns the reviewer.");
+    }
+
+    private static string Location(ReviewerFindingDto f) =>
+        f.File is null ? "" : f.Line is { } line ? $"{f.File}:{line}" : f.File;
+
+    private static string AcceptedText(ReviewDecisionDto d) =>
+        $"Accepted with {d.Dismissed.Count} open findings" + (string.IsNullOrWhiteSpace(d.Note) ? "" : ": " + d.Note);
+
+    private static string RoundSummary(int round, List<ReviewerResultDto> rows, ReviewDecisionDto? decision)
+    {
+        var failed = rows.Count(r => r.Status is "fail" or "error");
+        var text = $"Round {round} ({rows.Count} {(rows.Count == 1 ? "reviewer" : "reviewers")}, {failed} failed";
+        if (decision is { Action: "send-back" })
+            text += $", sent back {decision.Selected.Count} {(decision.Selected.Count == 1 ? "item" : "items")}";
+        return text + ")";
+    }
+
+    private static string StatusLabel(string status) => status == "passed-by-decision" ? "passed by decision" : status;
+
+    private static string DecisionLabel(string decision) => decision switch
+    {
+        "sent-back" => "sent back",
+        "dismissed" => "dismissed",
+        "accepted-open" => "accepted open",
+        _ => "",
+    };
+
+    private RenderFragment Row(ReviewerResultDto r, bool interactive) => __builder =>
+    {
+        var blocking = Blocking(r).ToList();
+        var must = r.Findings.Count(f => f.Severity == "must") + r.UnmetCriteria.Count + (r.ErrorRef is null ? 0 : 1);
+        var advisory = r.Findings.Count(f => f.Severity != "must");
+        var open = r.Status is "fail" or "error";
+        <details class="panel-reviewer reviewer-@r.Status" open="@(interactive && open)">
+            <summary class="reviewer-row">
+                <span class="reviewer-badge badge-@r.Status">@StatusLabel(r.Status)</span>
+                <strong class="reviewer-name">@r.Name</strong>
+                <span class="reviewer-model">@(r.Model ?? RunFormat.None)</span>
+                <span class="reviewer-counts">@must blocking, @advisory advisory</span>
+            </summary>
+            @if (!string.IsNullOrWhiteSpace(r.Summary))
+            {
+                <p class="panel-summary">@r.Summary</p>
+            }
+            @foreach (var f in r.Findings)
+            {
+                var isBlocking = f.Severity == "must";
+                <div class="panel-item finding-@f.Severity">
+                    @if (interactive && isBlocking)
+                    {
+                        <input type="checkbox" class="panel-check" checked="@_selected.Contains(f.Ref)" @onchange="e => Toggle(f.Ref, e)" />
+                    }
+                    <span class="panel-severity">@(isBlocking ? "Must" : "Should")</span>
+                    <code>@Location(f)</code>
+                    <span class="panel-problem">@f.Problem</span>
+                    @if (!string.IsNullOrWhiteSpace(f.Fix)) { <span class="panel-fix">fix: @f.Fix</span> }
+                    @if (DecisionLabel(f.Decision) is { Length: > 0 } label) { <span class="panel-decision">@label</span> }
+                </div>
+            }
+            @foreach (var item in blocking.Where(i => i.Ref.Contains(":criterion:") || i.Ref.EndsWith(":error", StringComparison.Ordinal)))
+            {
+                <div class="panel-item">
+                    @if (interactive)
+                    {
+                        <input type="checkbox" class="panel-check" checked="@_selected.Contains(item.Ref)" @onchange="e => Toggle(item.Ref, e)" />
+                    }
+                    <span class="panel-problem">@item.Text</span>
+                </div>
+            }
+        </details>
+    };
+
+    private void Toggle(string reference, ChangeEventArgs e)
+    {
+        if (e.Value is true) _selected.Add(reference);
+        else _selected.Remove(reference);
+    }
+
+    private Task SendSelectedAsync() =>
+        RunAsync(() => Actions.FixRunAsync(RunId, new FixRequest([.. _selected], NoteOrNull(), false)));
+
+    private Task SendAllAsync() =>
+        RunAsync(() => Actions.FixRunAsync(RunId, new FixRequest([], NoteOrNull(), true)));
+
+    private Task AcceptAsync() =>
+        RunAsync(() => Actions.AcceptRunAsync(RunId, new AcceptRequest(NoteOrNull())));
+
+    private string? NoteOrNull() => string.IsNullOrWhiteSpace(_note) ? null : _note.Trim();
+
+    private async Task RunAsync(Func<Task<RunActionResultDto>> act)
+    {
+        if (_busy) return;
+        _busy = true;
+        _result = null;
+        try
+        {
+            _result = await act();
+            if (_result.Success) _selected.Clear();
+        }
+        catch (Exception ex)
+        {
+            _result = new RunActionResultDto(false, ex.Message);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

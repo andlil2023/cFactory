@@ -12,6 +12,16 @@ public class FactoryStateStoreTests
             finished ? T0.AddMinutes(minute) : null, null, 0, 0);
 
     [Fact]
+    public void Active_includes_ReviewFailed_runs()
+    {
+        var store = new FactoryStateStore();
+        store.SetConnected("c1", new FactoryStateDto("BOX", [Run(1, "Running"), Run(2, "ReviewFailed"), Run(3, "Succeeded", 5, true)]));
+
+        Assert.Equal([1L, 2L], store.Active.Select(r => r.Id));
+        Assert.Equal([3L], store.Finished.Select(r => r.Id));
+    }
+
+    [Fact]
     public void A_paused_run_is_listed_as_active()
     {
         var store = new FactoryStateStore();

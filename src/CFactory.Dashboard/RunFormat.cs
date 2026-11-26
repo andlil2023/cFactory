@@ -32,9 +32,11 @@ public static class RunFormat
         run.State == "Running" && run.TaskCount > 1 ? $"{run.TasksDone}/{run.TaskCount}" : "";
 
     public static string StateClass(string state) =>
-        "state-" + (state == "NeedsClarification" ? "needs-clarification" : state.ToLowerInvariant());
+        "state-" + (state == "NeedsClarification" ? "needs-clarification"
+            : state == "ReviewFailed" ? "review-failed" : state.ToLowerInvariant());
 
-    public static string StateLabel(string state) => state == "NeedsClarification" ? "Needs clarification" : state;
+    public static string StateLabel(string state) =>
+        state == "NeedsClarification" ? "Needs clarification" : state == "ReviewFailed" ? "Review failed" : state;
 
     /// <summary><c>Paused until 2025-11-26 14:05</c> (local time) for a paused run with a resume time, otherwise empty.</summary>
     public static string PausedUntil(RunDto run) =>

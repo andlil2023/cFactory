@@ -26,7 +26,8 @@ public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role
 
 /// <summary>State is the task state's name. Attempts is the highest implement attempt, 0 when none.</summary>
 public sealed record TaskDto(int Number, int Plan, string Title, string Description, IReadOnlyList<string> Criteria,
-    IReadOnlyList<string> Areas, string State, int Attempts, string? CommitSha, IReadOnlyList<string> ChangedFiles);
+    IReadOnlyList<string> Areas, string State, int Attempts, string? CommitSha, IReadOnlyList<string> ChangedFiles,
+    int? FixRound = null, string? Explanation = null);
 
 public sealed record ReplanDto(int Plan, int FailedTask, bool Solvable, string Reason, IReadOnlyList<string> Met, DateTimeOffset At);
 
@@ -67,7 +68,31 @@ public sealed record EvidenceCriterionDto(string Id, string Text, string Check, 
 
 public sealed record VerifyResultDto(string Name, bool Passed, int? ExitCode, long DurationMs);
 
-public sealed record EvidenceDto(IReadOnlyList<EvidenceCriterionDto> Criteria, IReadOnlyList<VerifyResultDto> Verify);
+/// <summary>Decision is "sent-back" | "dismissed" | "accepted-open" | "".</summary>
+public sealed record ReviewerFindingDto(string Ref, string Severity, string? File, int? Line, string Problem, string? Fix,
+    string Decision);
+
+/// <summary>Status is "pass" | "fail" | "error" | "passed-by-decision".</summary>
+public sealed record ReviewerResultDto(string Name, string? Model, int Round, string Status, string Summary, long ExecutionId,
+    IReadOnlyList<ReviewerFindingDto> Findings, IReadOnlyList<string> UnmetCriteria)
+{
+    /// <summary>Item references of the unmet criteria, parallel to UnmetCriteria ("&lt;reviewId&gt;:criterion:&lt;id&gt;").</summary>
+    public IReadOnlyList<string> UnmetRefs { get; init; } = [];
+    /// <summary>Item reference of an errored reviewer ("&lt;reviewId&gt;:error"), else null.</summary>
+    public string? ErrorRef { get; init; }
+}
+
+/// <summary>Action is "send-back" | "accept".</summary>
+public sealed record ReviewDecisionDto(int Round, string Action, IReadOnlyList<string> Selected, IReadOnlyList<string> Dismissed,
+    string? Note, DateTimeOffset At);
+
+public sealed record EvidenceDto(IReadOnlyList<EvidenceCriterionDto> Criteria, IReadOnlyList<VerifyResultDto> Verify,
+    IReadOnlyList<ReviewerResultDto>? ReviewerResults = null, IReadOnlyList<ReviewDecisionDto>? DecisionList = null,
+    int MaxReviewRounds = 3)
+{
+    public IReadOnlyList<ReviewerResultDto> Reviewers { get; init; } = ReviewerResults ?? [];
+    public IReadOnlyList<ReviewDecisionDto> Decisions { get; init; } = DecisionList ?? [];
+}
 
 public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList<ExecutionDto> Executions,
     IReadOnlyList<OutputEventDto> Output, string? WorktreePath = null,

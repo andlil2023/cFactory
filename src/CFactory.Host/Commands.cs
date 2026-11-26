@@ -478,7 +478,19 @@ public static class Commands
         var config = ConfigLoader.Load(context.StateDirectory);
         using var client = context.CreateClient(config.ApiPort, null);
         var runs = await client.ListRunsAsync(ct);
-        StatusFormatter.Write(context.Out, runs, context.Time.GetUtcNow());
+        var evidence = new Dictionary<long, EvidenceDto>();
+        foreach (var run in runs.Where(r => r.State == "ReviewFailed"))
+        {
+            try
+            {
+                if ((await client.GetRunAsync(run.Id, ct))?.Evidence is { } e) evidence[run.Id] = e;
+            }
+            catch (Exception ex) when (ex is FactoryApiException or HttpRequestException)
+            {
+                // The run line is still shown without its reviewer lines.
+            }
+        }
+        StatusFormatter.Write(context.Out, runs, context.Time.GetUtcNow(), evidence);
         return ExitCodes.Ok;
     }
 

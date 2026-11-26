@@ -103,6 +103,7 @@
             @if (_detail.Evidence is { } evidence)
             {
                 <EvidenceBlock Evidence="evidence" />
+                <ReviewPanelBlock Evidence="evidence" RunId="_run.Id" State="@_run.State" />
             }
 
             @if (_detail.Reviews is { Count: > 0 } reviews)

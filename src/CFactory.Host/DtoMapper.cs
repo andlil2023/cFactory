@@ -26,7 +26,7 @@ public sealed class DtoMapper
     public TaskDto ToDto(PlanTask t, IReadOnlyList<AgentExecution> executions) => new(
         t.Number, t.Plan, t.Title, t.Description, t.Criteria, t.Areas, t.State.ToString(),
         executions.Where(e => e.Stage == "implement" && e.Task == t.Number).Select(e => e.Attempt).DefaultIfEmpty(0).Max(),
-        t.CommitSha, t.ChangedFiles ?? []);
+        t.CommitSha, t.ChangedFiles ?? [], t.FixRound, t.Explanation);
 
     public ReplanDto ToDto(Replan r) => new(r.Plan, r.FailedTask, r.Solvable, r.Reason, r.Met, r.At);
 
@@ -64,16 +64,72 @@ public sealed class DtoMapper
             run.WorktreePath, run.ChangedFiles ?? [], feedback, reviews,
             specification is null ? null : ToDto(specification, Proposal.For(run, specification).Proposal is not null),
             [.. tasks.Select(t => ToDto(t, executions))], [.. replans.Select(r => ToDto(r))],
-            specification is null ? null : await BuildEvidenceAsync(store, runId, specification));
+            await BuildEvidenceAsync(store, runId, specification));
     }
 
-    private static async Task<EvidenceDto> BuildEvidenceAsync(IRunStore store, long runId, Specification specification)
+    /// <summary>The configuration that gives the reviewer order and maxReviewRounds; without it the defaults apply.</summary>
+    public FactoryConfig? Config { get; set; }
+
+    private const string AcceptanceName = "acceptance";
+
+    private sealed record Entry(Review Review, string Name, int Round, string Status);
+
+    private async Task<EvidenceDto?> BuildEvidenceAsync(IRunStore store, long runId, Specification? specification)
     {
-        var finalReview = (await store.ListReviewsAsync(runId))
+        var allReviews = await store.ListReviewsAsync(runId);
+        var decisions = (await store.ListReviewDecisionsAsync(runId)).OrderBy(d => d.At).ToList();
+        // Without a specification (investigate off) the evidence exists only to carry panel results and decisions.
+        if (specification is null
+            && decisions.Count == 0
+            && !allReviews.Any(r => r.Reviewer is not null || (r.Task is null && r.Reviewer is null && r.Criteria.Count > 0)))
+            return null;
+        var order = ReviewerOrder();
+
+        var finalReview = allReviews
             .Where(r => r.Task is null && r.Criteria.Count > 0)
             .OrderBy(r => r.At).ThenBy(r => r.ExecutionId)
             .LastOrDefault();
-        var rows = specification.Criteria.Select(c =>
+        var entries = new List<Entry>();
+        foreach (var r in allReviews)
+        {
+            if (r.Reviewer is not null && r.Round is { } round)
+                entries.Add(new Entry(r, r.Reviewer, round, r.Status switch
+                {
+                    ReviewStatus.Pass => "pass",
+                    ReviewStatus.Error => "error",
+                    ReviewStatus.Fail => "fail",
+                    _ => r.Approved ? "pass" : "fail",
+                }));
+            else if (r.Task is null && r.Reviewer is null && r.Criteria.Count > 0)
+                entries.Add(new Entry(r, AcceptanceName, 1, r.Approved ? "pass" : "fail"));
+        }
+
+        var reviewers = new List<ReviewerResultDto>();
+        foreach (var e in entries.OrderBy(x => x.Round).ThenBy(x => order.TryGetValue(x.Name, out var i) ? i : int.MaxValue)
+                     .ThenBy(x => x.Review.Id))
+        {
+            var decision = decisions.FirstOrDefault(d => d.Round == e.Round);
+            var previousDismissed = DismissedCriteria(decisions, e.Round);
+            reviewers.Add(ToDto(e, decision, previousDismissed));
+        }
+
+        // A reviewer whose blocking items were all dismissed in a send back passes the next round by decision.
+        foreach (var d in decisions.Where(x => x.Action == ReviewAction.SendBack))
+        {
+            var next = d.Round + 1;
+            var dismissed = new HashSet<string>(d.Dismissed, StringComparer.OrdinalIgnoreCase);
+            foreach (var e in entries.Where(x => x.Round == d.Round && x.Status is "fail" or "error")
+                         .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.MaxBy(x => x.Review.Id)!))
+            {
+                var blocking = BlockingRefs(e, DismissedCriteria(decisions, e.Round));
+                if (blocking.Count == 0 || !blocking.All(dismissed.Contains)) continue;
+                if (entries.Any(x => x.Round == next && string.Equals(x.Name, e.Name, StringComparison.OrdinalIgnoreCase))) continue;
+                reviewers.Add(new ReviewerResultDto(e.Name, e.Review.Model, next, "passed-by-decision",
+                    "All blocking items were dismissed.", e.Review.ExecutionId, [], []));
+            }
+        }
+        reviewers = [.. reviewers.OrderBy(r => r.Round).ThenBy(r => order.TryGetValue(r.Name, out var i) ? i : int.MaxValue)];
+        var rows = (specification?.Criteria ?? []).Select(c =>
         {
             var result = finalReview?.Criteria.FirstOrDefault(x => x.Id == c.Id);
             IReadOnlyList<CriterionEvidence> evidence = result?.Evidence ?? [];
@@ -86,7 +142,72 @@ public sealed class DtoMapper
         var verify = (await store.ListVerifyResultsAsync(runId))
             .Select(v => new VerifyResultDto(v.Name, v.Passed, v.ExitCode, (long)v.Duration.TotalMilliseconds))
             .ToList();
-        return new EvidenceDto(rows, verify);
+        var decisionDtos = decisions.Select(x => new ReviewDecisionDto(x.Round, x.Action == ReviewAction.Accept ? "accept" : "send-back",
+            x.Selected, x.Dismissed, x.Note, x.At)).ToList();
+        return new EvidenceDto(rows, verify, reviewers, decisionDtos, Config?.EffectiveMaxReviewRounds ?? 3);
+    }
+
+    private Dictionary<string, int> ReviewerOrder()
+    {
+        var order = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (Config is null) return order;
+        IEnumerable<ReviewerConfig> list = Config.Reviewers ?? [new ReviewerConfig { Name = AcceptanceName }];
+        foreach (var r in list) order.TryAdd(r.Name, order.Count);
+        return order;
+    }
+
+    /// <summary>Criteria dismissed by the send back that ended the round before <paramref name="round"/>: they do not block again.</summary>
+    private static HashSet<string> DismissedCriteria(IReadOnlyList<ReviewDecision> decisions, int round)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var previous = decisions.FirstOrDefault(d => d.Action == ReviewAction.SendBack && d.Round == round - 1);
+        foreach (var reference in previous?.Dismissed ?? [])
+            if (ReviewItemRef.Parse(reference) is { Kind: ReviewItemKind.Criterion } parsed) set.Add(parsed.CriterionId!);
+        return set;
+    }
+
+    /// <summary>The references of the blocking items of one reviewer result: an error, Must findings and unmet criteria.</summary>
+    private static List<string> BlockingRefs(Entry e, HashSet<string> dismissedCriteria)
+    {
+        var refs = new List<string>();
+        var review = e.Review;
+        if (e.Status == "error")
+        {
+            refs.Add(new ReviewItemRef(review.Id, ReviewItemKind.Error, null, null).ToString());
+            return refs;
+        }
+        if (e.Status != "fail") return refs;
+        for (var i = 0; i < review.Findings.Count; i++)
+            if (review.Findings[i].Severity == RuleSeverity.Must)
+                refs.Add(new ReviewItemRef(review.Id, ReviewItemKind.Finding, i, null).ToString());
+        foreach (var c in review.Criteria.Where(c => !c.Met && !dismissedCriteria.Contains(c.Id)))
+            refs.Add(new ReviewItemRef(review.Id, ReviewItemKind.Criterion, null, c.Id).ToString());
+        return refs;
+    }
+
+    private static ReviewerResultDto ToDto(Entry e, ReviewDecision? decision, HashSet<string> previousDismissed)
+    {
+        var review = e.Review;
+        var selected = new HashSet<string>(decision?.Selected ?? [], StringComparer.OrdinalIgnoreCase);
+        var dismissed = new HashSet<string>(decision?.Dismissed ?? [], StringComparer.OrdinalIgnoreCase);
+        string DecisionFor(string reference) =>
+            selected.Contains(reference) ? "sent-back"
+            : dismissed.Contains(reference) ? (decision!.Action == ReviewAction.Accept ? "accepted-open" : "dismissed")
+            : "";
+
+        var findings = review.Findings.Select((f, i) =>
+        {
+            var reference = new ReviewItemRef(review.Id, ReviewItemKind.Finding, i, null).ToString();
+            return new ReviewerFindingDto(reference, f.Severity.ToString().ToLowerInvariant(), f.File, f.Line, f.Problem, f.Fix,
+                DecisionFor(reference));
+        }).ToList();
+        var unmet = review.Criteria.Where(c => !c.Met && !previousDismissed.Contains(c.Id)).ToList();
+        return new ReviewerResultDto(e.Name, review.Model, e.Round, e.Status, review.Summary, review.ExecutionId, findings,
+            [.. unmet.Select(c => $"{c.Id}: {c.Reason}")])
+        {
+            UnmetRefs = [.. unmet.Select(c => new ReviewItemRef(review.Id, ReviewItemKind.Criterion, null, c.Id).ToString())],
+            ErrorRef = e.Status == "error" ? new ReviewItemRef(review.Id, ReviewItemKind.Error, null, null).ToString() : null,
+        };
     }
 
     public ProposalDto ToDto(Proposal p) => new(p.PbiId, p.SnapshotText, p.Criteria, p.BlockingGaps);

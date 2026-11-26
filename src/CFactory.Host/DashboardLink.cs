@@ -46,6 +46,13 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
     /// <summary>The shared run actions; set by FactoryApp.Build once the app exists. Until then actions report "not ready".</summary>
     public RunActions? Actions { get; set; }
 
+    /// <summary>The factory configuration, for the reviewer order and maxReviewRounds in the evidence; set by FactoryApp.Build.</summary>
+    public FactoryConfig? Config
+    {
+        get => _mapper.Config;
+        set => _mapper.Config = value;
+    }
+
     private async Task<RunActionResultDto> ActAsync(Func<RunActions, Task<RunActionOutcome>> act)
     {
         var actions = Actions;

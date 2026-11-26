@@ -42,8 +42,8 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     /// <summary>Queued runs, oldest first.</summary>
     public IReadOnlyList<RunDto> Queue => Snapshot(r => r.State == "Queued", r => r.CreatedAt, descending: false);
 
-    /// <summary>Running and paused runs, oldest first.</summary>
-    public IReadOnlyList<RunDto> Active => Snapshot(r => r.State is "Running" or "Paused", r => r.StartedAt ?? r.CreatedAt, descending: false);
+    /// <summary>Running, paused and review-failed runs, oldest first.</summary>
+    public IReadOnlyList<RunDto> Active => Snapshot(r => r.State is "Running" or "Paused" or "ReviewFailed",r => r.StartedAt ?? r.CreatedAt, descending: false);
 
     /// <summary>Succeeded, failed, stopped and needs-clarification runs, newest first.</summary>
     public IReadOnlyList<RunDto> Finished =>

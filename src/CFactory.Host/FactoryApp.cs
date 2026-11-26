@@ -35,7 +35,7 @@ public static class FactoryApp
         var notifier = new CompositeNotifier(notifierList);
         builder.Services.AddSingleton(config);
         builder.Services.AddSingleton(store);
-        builder.Services.AddSingleton(new DtoMapper());
+        builder.Services.AddSingleton(new DtoMapper { Config = config });
         builder.Services.AddSingleton<IRunNotifier>(notifier);
         builder.Services.AddSingleton(workspaces);
         builder.Services.AddSingleton(new PullRequestService(store, commands, config));
@@ -53,7 +53,11 @@ public static class FactoryApp
 
         var app = builder.Build();
         var actions = app.Services.GetRequiredService<RunActions>();
-        foreach (var link in notifierList.OfType<DashboardLink>()) link.Actions = actions;
+        foreach (var link in notifierList.OfType<DashboardLink>())
+        {
+            link.Actions = actions;
+            link.Config = config;
+        }
         // Browsers can reach loopback: refuse cross-site requests (Origin) and DNS rebinding (foreign Host).
         var allowedHosts = new[] { $"127.0.0.1:{config.ApiPort}", $"localhost:{config.ApiPort}" };
         app.Use(async (context, next) =>
