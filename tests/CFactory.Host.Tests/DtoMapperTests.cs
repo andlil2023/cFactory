@@ -58,6 +58,17 @@ public class DtoMapperTests
     }
 
     [Fact]
+    public void The_resume_time_is_mapped()
+    {
+        var mapper = new DtoMapper();
+        var paused = mapper.ToDto(NewRun() with { State = RunState.Paused, ResumeAt = T0.AddHours(1) }, []);
+
+        Assert.Equal("Paused", paused.State);
+        Assert.Equal(T0.AddHours(1), paused.ResumeAt);
+        Assert.Null(mapper.ToDto(NewRun(), []).ResumeAt);
+    }
+
+    [Fact]
     public void A_run_without_tasks_has_zero_counts()
     {
         var dto = new DtoMapper().ToDto(NewRun(), []);

@@ -1,15 +1,17 @@
 namespace CFactory.Core;
 
-public enum RunState { Queued, Running, Succeeded, Failed, Stopped, NeedsClarification }
+public enum RunState { Queued, Running, Succeeded, Failed, Stopped, NeedsClarification, Paused }
 
-public enum ExecutionState { Running, Succeeded, Failed, Stopped }
+/// <summary>Limited: the agent was stopped by a usage limit.</summary>
+public enum ExecutionState { Running, Succeeded, Failed, Stopped, Limited }
 
 /// <summary>Source is "pbi:&lt;id&gt;" or "text".</summary>
 public sealed record Run(long Id, string Source, string Title, PbiSnapshot Snapshot, RunState State,
     string? FailureReason, DateTimeOffset CreatedAt, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt,
     string? Repo = null, string? RepoPath = null, string? Branch = null, string? WorktreePath = null,
     string? CommitSha = null, IReadOnlyList<string>? ChangedFiles = null, long? ProceedsFrom = null,
-    long? PullRequestId = null, string? PullRequestUrl = null);
+    long? PullRequestId = null, string? PullRequestUrl = null,
+    DateTimeOffset? ResumeAt = null);
 
 public sealed record AgentExecution(long Id, long RunId, string Stage, string Role, string Model,
     ExecutionState State, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt,

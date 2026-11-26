@@ -347,6 +347,59 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task PauseRun_stores_ResumeAt_and_resume_keeps_StartedAt_and_clears_it()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "t", PbiSnapshot.Create("a"));
+        var started = _time.GetUtcNow();
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => store.PauseRunAsync(9, started));
+
+        var at = started.AddHours(2);
+        var paused = await store.PauseRunAsync(run.Id, at);
+        Assert.Equal(RunState.Paused, paused.State);
+        Assert.Equal(at, (await store.GetRunAsync(run.Id))!.ResumeAt);
+        Assert.Null(paused.FinishedAt);
+
+        _time.Advance(TimeSpan.FromHours(3));
+        var resumed = await store.SetRunStateAsync(run.Id, RunState.Running);
+        Assert.Equal(started, resumed.StartedAt);
+        Assert.Null(resumed.ResumeAt);
+
+        await store.PauseRunAsync(run.Id, at);
+        var stopped = await store.SetRunStateAsync(run.Id, RunState.Stopped);
+        Assert.Null(stopped.ResumeAt);
+        Assert.NotNull(stopped.FinishedAt);
+    }
+
+    [Fact]
+    public async Task FailInterruptedRuns_leaves_a_paused_run_and_its_tasks_alone()
+    {
+        var store = await OpenAsync();
+        var running = await store.AddRunAsync("text", "running", PbiSnapshot.Create("a"));
+        var paused = await store.AddRunAsync("text", "paused", PbiSnapshot.Create("b"));
+        await store.SetRunStateAsync(running.Id, RunState.Running);
+        await store.SetRunStateAsync(paused.Id, RunState.Running);
+        await store.AddTasksAsync(paused.Id, 1, [new TaskDraft("T", "d", ["c"], [])]);
+        await store.SetTaskStateAsync(paused.Id, 1, TaskState.Running);
+        var exec = await store.AddExecutionAsync(paused.Id, "implement", "implement", "sonnet");
+        await store.FinishExecutionAsync(exec.Id, ExecutionState.Limited, 0, 0, "usage limit");
+        var at = _time.GetUtcNow().AddHours(1);
+        await store.PauseRunAsync(paused.Id, at);
+
+        var n = await store.FailInterruptedRunsAsync("factory restarted");
+
+        Assert.Equal(1, n);
+        Assert.Equal(RunState.Failed, (await store.GetRunAsync(running.Id))!.State);
+        var kept = (await store.GetRunAsync(paused.Id))!;
+        Assert.Equal(RunState.Paused, kept.State);
+        Assert.Null(kept.FailureReason);
+        Assert.Equal(at, kept.ResumeAt);
+        Assert.Equal(TaskState.Running, Assert.Single(await store.ListTasksAsync(paused.Id)).State);
+        Assert.Equal(ExecutionState.Limited, Assert.Single(await store.ListExecutionsAsync(paused.Id)).State);
+    }
+
+    [Fact]
     public async Task SetRunState_rejects_illegal_transition()
     {
         var store = await OpenAsync();

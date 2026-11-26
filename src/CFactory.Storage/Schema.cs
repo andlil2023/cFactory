@@ -105,6 +105,11 @@ internal static class Schema
         ALTER TABLE runs ADD COLUMN pr_url TEXT NULL;
         """;
 
+    /// <summary>User_version 7 to 8: when a Paused run resumes.</summary>
+    public const string UpgradeToV8 = """
+        ALTER TABLE runs ADD COLUMN resume_at TEXT NULL;
+        """;
+
     /// <summary>User_version 5 to 6: the verify results of a run's last accepted attempt.</summary>
     public const string UpgradeToV6 = """
         CREATE TABLE verify_results (

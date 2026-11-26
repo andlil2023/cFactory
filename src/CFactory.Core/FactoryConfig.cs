@@ -49,6 +49,10 @@ public sealed record FactoryConfig
     [JsonIgnore] public int EffectiveMaxTasks => Math.Max(1, MaxTasks);
     /// <summary>MaxReplans, at least 0.</summary>
     [JsonIgnore] public int EffectiveMaxReplans => Math.Max(0, MaxReplans);
+    /// <summary>Minutes to wait after a usage limit without a reset time.</summary>
+    public int UsageLimitWaitMinutes { get; init; } = 30;
+    /// <summary>UsageLimitWaitMinutes, at least 1.</summary>
+    [JsonIgnore] public int EffectiveUsageLimitWaitMinutes => Math.Max(1, UsageLimitWaitMinutes);
     public string? WorktreeRoot { get; init; }
     public string? RulesPath { get; init; }
 
