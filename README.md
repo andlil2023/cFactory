@@ -7,7 +7,7 @@ Everything runs on your machine, with your own Claude Code login. No API keys ar
 **Limits.** A submitted PBI is queued, snapshotted (frozen and hashed) and *summarised* by an agent.
 If you also name a repository, an agent first investigates the PBI and restates its acceptance criteria (see "Investigation"). A run can end there as "needs clarification", with no code written.
 Otherwise an agent implements the PBI in a git worktree and the factory commits the result
-(see "Running against a repository"). The result is built and tested when the repository has verify commands, and a second agent reviews it against your rules unless review is turned off for the repository. A big PBI is split into ordered tasks, with one commit each (see "Tasks"). There is no evidence report or pull request yet.
+(see "Running against a repository"). The result is built and tested when the repository has verify commands, and a second agent reviews it against your rules unless review is turned off for the repository. A big PBI is split into ordered tasks, with one commit each (see "Tasks"). A successful run has an evidence report, and `cfactory pr <run-id>` opens a draft Azure DevOps pull request with it (see "Pull request").
 For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-design.md`.
 
 ## Prerequisites
@@ -147,7 +147,7 @@ The `investigate` step is left out when the repository has `"investigate": false
 `load-rules` reads the rules folder first (see "Rules"), so a rule file that cannot be used fails the run before any worktree exists.
 
 - The worktree is `<worktreeRoot>\run-<id>` and the branch is `cfactory/run-<id>`.
-- The branch is cut from `baseBranch` as it is in your local clone. The factory does not fetch, push or open a pull request.
+- The branch is cut from `baseBranch` as it is in your local clone. The factory does not fetch, and it pushes and opens a pull request only when you run `cfactory pr` (see "Pull request").
   Your own checkout is not touched.
 - The implement agent only has the tools Read, Grep, Glob, Edit and Write. It cannot run commands. It uses `sonnet` by default.
   It is given the coding rules that apply to the repository (see "Rules").
@@ -457,6 +457,25 @@ Then the Executions table has a Task column, and the headings in Attempts and Re
 - The new implementer of a re-planned task starts from the last commit. It gets its task and the re-planner's reason, not the feedback of the failed attempts.
 - A plan with more than `maxTasks` tasks twice fails the run with `investigation produced no result`; the run log names the reason for each rejection (`investigation: task plan not valid: plan has 9 tasks, more than maxTasks 8`).
 - How well the investigator splits, and how often a re-plan helps, is not yet known from real runs.
+
+## Pull request
+
+`cfactory pr <run-id>` opens a draft Azure DevOps pull request for a successful run. Nothing is pushed or opened automatically; look at the run first. The factory must be running.
+
+What it does:
+
+1. Pushes the branch `cfactory/run-<id>` to `origin` (`git push`).
+2. Runs `az repos pr create --draft` from that branch to the repository's `baseBranch`. The title is the run title. When the run source is `pbi:<id>`, the pull request is linked to that work item (`--work-items <id>`). A run submitted with `--text` gets no link. The pull request is always a draft.
+3. Stores the pull request id and URL with the run, shows the URL, and adds a link on the run page. The URL is also in the API JSON of the run (`pullRequestId`, `pullRequestUrl`).
+
+The description is the evidence report in Markdown: a line naming the run and the PBI, the evidence table (id, text, check, status, reason, evidence), the verify results and the task list with commits.
+Azure DevOps limits a description to 4000 characters. When it is longer, the reasons and notes are shortened first, then rows are cut from the end, with a final line saying how many were left out and pointing to the run page.
+
+Prerequisites: the Azure CLI `az` with the `azure-devops` extension (`az extension add --name azure-devops`), logged in (`az login`), and a git remote `origin` on Azure DevOps. The factory never asks for or stores credentials; `az` and git use your own.
+
+The command is refused, with a message and a non-zero exit code, when the run does not exist, is not Succeeded, has no repository or branch, the repository is no longer configured or has no remote `origin`, or the run already has a pull request (the message shows its URL).
+When the push or `az repos pr create` fails (non-zero exit, `az` not installed, not logged in), the output of the failing command is printed, the exit code is non-zero and nothing is stored. Run the command again: it pushes again (a no-op if nothing changed) and retries the creation.
+Out of scope: completing or merging, reviewers, auto-complete, GitHub, and updating a pull request after it was created.
 
 ## Upgrade
 

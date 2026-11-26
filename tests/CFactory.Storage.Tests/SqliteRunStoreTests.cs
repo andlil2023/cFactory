@@ -29,6 +29,26 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task The_pull_request_is_stored_survives_a_restart_and_is_set_once()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        Assert.Null(run.PullRequestId);
+
+        var updated = await store.SetRunPullRequestAsync(run.Id, 42, "https://dev.azure.com/o/p/_git/r/pullrequest/42");
+        Assert.Equal(42, updated.PullRequestId);
+
+        SqliteConnection.ClearAllPools();
+        var reopened = await OpenAsync();
+        var read = (await reopened.GetRunAsync(run.Id))!;
+        Assert.Equal(42, read.PullRequestId);
+        Assert.Equal("https://dev.azure.com/o/p/_git/r/pullrequest/42", read.PullRequestUrl);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => reopened.SetRunPullRequestAsync(run.Id, 43, "u"));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => reopened.SetRunPullRequestAsync(999, 1, "u"));
+    }
+
+    [Fact]
     public async Task Reviews_round_trip_oldest_first()
     {
         var store = await OpenAsync();

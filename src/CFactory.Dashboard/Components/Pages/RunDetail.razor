@@ -34,6 +34,10 @@
                 <div><dt>Branch</dt><dd><code>@(_run.Branch ?? RunFormat.None)</code></dd></div>
                 <div><dt>Commit</dt><dd><code>@(_run.CommitSha is { } sha ? Hash(sha) : RunFormat.None)</code></dd></div>
             }
+            @if (_run.PullRequestUrl is { } prUrl)
+            {
+                <div><dt>Pull request</dt><dd><a class="pull-request-link" href="@prUrl" target="_blank" rel="noopener">#@_run.PullRequestId</a></dd></div>
+            }
             @if (_detail?.WorktreePath is { } worktree)
             {
                 <div class="meta-path"><dt>Worktree</dt><dd><code>@worktree</code></dd></div>
@@ -399,6 +403,7 @@
     private bool RunMovedOn() =>
         _run is { } run && _detail?.Run is { } loaded &&
         (run.Branch != loaded.Branch || run.CommitSha != loaded.CommitSha || run.State != loaded.State
+            || run.PullRequestId != loaded.PullRequestId
             || run.ExecutionCount != loaded.ExecutionCount || run.FinishedExecutionCount != loaded.FinishedExecutionCount
             || run.TaskCount != loaded.TaskCount || run.TasksDone != loaded.TasksDone);
 

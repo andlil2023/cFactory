@@ -214,6 +214,7 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
     public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath) => inner.SetRunWorkspaceAsync(id, branch, worktreePath);
     public Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetRunCommitAsync(id, commitSha, changedFiles);
     public Task<Run> ClearRunWorktreeAsync(long id) => inner.ClearRunWorktreeAsync(id);
+    public Task<Run> SetRunPullRequestAsync(long id, long pullRequestId, string pullRequestUrl) => inner.SetRunPullRequestAsync(id, pullRequestId, pullRequestUrl);
     public Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null) => inner.AddFeedbackAsync(runId, step, feedback, task);
     public Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null, int? task = null) => inner.ListFeedbackAsync(runId, step, task);
     public Task<IReadOnlyList<StoredFeedback>> ListStoredFeedbackAsync(long runId) => inner.ListStoredFeedbackAsync(runId);

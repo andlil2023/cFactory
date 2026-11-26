@@ -14,7 +14,8 @@ public sealed class DtoMapper
         run.Repo, run.Branch, run.CommitSha, run.ProceedsFrom,
         executions.Count, executions.Count(e => e.FinishedAt is not null),
         tasks is null ? 0 : TaskPlan.Current(tasks).Count,
-        tasks?.Count(t => t.State == TaskState.Done) ?? 0);
+        tasks?.Count(t => t.State == TaskState.Done) ?? 0,
+        run.PullRequestId, run.PullRequestUrl);
 
     public ExecutionDto ToDto(AgentExecution e) => new(
         e.Id, e.RunId, e.Stage, e.Role, e.Model, e.State.ToString(), e.StartedAt, e.FinishedAt,

@@ -230,6 +230,157 @@ public class ApiTests
         Assert.NotNull((await DetailAsync(factory, created.Id)).WorktreePath);
     }
 
+    internal const string AzJson = """{"pullRequestId": 42, "repository": {"webUrl": "https://dev.azure.com/o/p/_git/r"}}""";
+    internal const string PrUrl = "https://dev.azure.com/o/p/_git/r/pullrequest/42";
+
+    /// <summary>A succeeded repository run with a branch, put in the store directly.</summary>
+    internal static async Task<Run> SeedSucceededRepoRunAsync(TestFactory factory, string source = "pbi:7")
+    {
+        var run = await factory.Store.AddRunAsync(source, "Add logout", PbiSnapshot.Create("body"), "cfactory", Repos["cfactory"].Path);
+        await factory.Store.SetRunWorkspaceAsync(run.Id, $"cfactory/run-{run.Id}", @"C:\w");
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Succeeded);
+        return run;
+    }
+
+    private static async Task<(string Body, HttpStatusCode Status)> PostPrAsync(TestFactory factory, long id)
+    {
+        var response = await factory.Http.PostAsync($"/api/runs/{id}/pull-request", null);
+        return (await response.Content.ReadAsStringAsync(), response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Pull_request_pushes_creates_a_draft_and_shows_in_the_detail()
+    {
+        var commands = new FakeCommandRunner();
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, commands: new ScriptedAz(commands, AzJson));
+        var run = await SeedSucceededRepoRunAsync(factory);
+
+        var (_, status) = await PostPrAsync(factory, run.Id);
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        var detail = await DetailAsync(factory, run.Id);
+        Assert.Equal((42, PrUrl), (detail.Run.PullRequestId, detail.Run.PullRequestUrl));
+        Assert.Equal(new[] { "git remote get-url origin", $"git push origin cfactory/run-{run.Id}" }, commands.CommandLines.Take(2).ToArray());
+        var az = commands.Requests[2];
+        Assert.Contains("--draft", az.Args);
+        Assert.Equal("7", az.Args[az.Args.ToList().IndexOf("--work-items") + 1]);
+        Assert.Contains("cFactory run #" + run.Id + " for PBI 7", az.Args[az.Args.ToList().IndexOf("--description") + 1]);
+    }
+
+    [Fact]
+    public async Task Pull_request_of_an_unknown_run_is_404()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        Assert.Equal(HttpStatusCode.NotFound, (await PostPrAsync(factory, 999)).Status);
+    }
+
+    [Fact]
+    public async Task Pull_request_is_refused_for_a_run_that_is_not_succeeded_and_runs_nothing()
+    {
+        var commands = new FakeCommandRunner();
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, commands: commands);
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path);
+
+        var (body, status) = await PostPrAsync(factory, run.Id);
+
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Contains("not Succeeded", body);
+        Assert.Empty(commands.Requests);
+    }
+
+    [Fact]
+    public async Task Pull_request_is_refused_for_a_run_without_repository()
+    {
+        var commands = new FakeCommandRunner();
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), commands: commands);
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Succeeded);
+
+        var (body, status) = await PostPrAsync(factory, run.Id);
+
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Contains("no repository or branch", body);
+        Assert.Empty(commands.Requests);
+    }
+
+    [Fact]
+    public async Task Pull_request_is_refused_without_origin_and_nothing_is_pushed()
+    {
+        var commands = new FakeCommandRunner().On("git remote get-url origin", FakeCommand.Fail(2, "no such remote"));
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, commands: commands);
+        var run = await SeedSucceededRepoRunAsync(factory);
+
+        var (body, status) = await PostPrAsync(factory, run.Id);
+
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Contains("no git remote 'origin'", body);
+        Assert.DoesNotContain(commands.CommandLines, l => l.StartsWith("git push") || l.StartsWith("az"));
+    }
+
+    [Fact]
+    public async Task Pull_request_is_refused_when_one_exists_and_shows_its_url()
+    {
+        var commands = new FakeCommandRunner();
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, commands: commands);
+        var run = await SeedSucceededRepoRunAsync(factory);
+        await factory.Store.SetRunPullRequestAsync(run.Id, 5, "https://x/pullrequest/5");
+
+        var (body, status) = await PostPrAsync(factory, run.Id);
+
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Contains("https://x/pullrequest/5", body);
+        Assert.Empty(commands.Requests);
+    }
+
+    [Fact]
+    public async Task Pull_request_push_failure_returns_the_output_and_stores_nothing()
+    {
+        var commands = new FakeCommandRunner().On("git push origin cfactory/run-1", FakeCommand.Fail(1, "remote: access denied"));
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, commands: commands);
+        var run = await SeedSucceededRepoRunAsync(factory);
+
+        var (body, status) = await PostPrAsync(factory, run.Id);
+
+        Assert.Equal(HttpStatusCode.BadGateway, status);
+        Assert.Contains("remote: access denied", body);
+        Assert.Null((await DetailAsync(factory, run.Id)).Run.PullRequestId);
+    }
+
+    [Fact]
+    public async Task Pull_request_az_failure_can_be_retried()
+    {
+        var commands = new FakeCommandRunner();
+        var az = new ScriptedAz(commands, ("ERROR: not logged in", 1), (AzJson, 0));
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, commands: az);
+        var run = await SeedSucceededRepoRunAsync(factory);
+
+        var (body, status) = await PostPrAsync(factory, run.Id);
+        Assert.Equal(HttpStatusCode.BadGateway, status);
+        Assert.Contains("not logged in", body);
+        Assert.Null((await DetailAsync(factory, run.Id)).Run.PullRequestId);
+
+        Assert.Equal(HttpStatusCode.OK, (await PostPrAsync(factory, run.Id)).Status);
+        Assert.Equal(42, (await DetailAsync(factory, run.Id)).Run.PullRequestId);
+        Assert.Equal(2, commands.CommandLines.Count(l => l.StartsWith("git push")));
+    }
+
+    [Fact]
+    public async Task Pull_request_az_that_is_not_installed_is_a_failure_and_stores_nothing()
+    {
+        var commands = new FakeCommandRunner();
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos,
+            commands: new ScriptedAz(commands, "", 0, throws: true));
+        var run = await SeedSucceededRepoRunAsync(factory);
+
+        var (body, status) = await PostPrAsync(factory, run.Id);
+
+        Assert.Equal(HttpStatusCode.BadGateway, status);
+        Assert.Contains("not found", body);
+        Assert.Null((await DetailAsync(factory, run.Id)).Run.PullRequestId);
+    }
+
     /// <summary>A run that ended needing clarification, with its stored specification, put in the store directly.</summary>
     internal static async Task<Run> SeedNeedsClarificationAsync(TestFactory factory)
     {

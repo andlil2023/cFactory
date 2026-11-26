@@ -8,7 +8,8 @@ public sealed record RunDto(long Id, string Source, string Title, string State, 
     string SnapshotSha256, DateTimeOffset CreatedAt, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt,
     string? Model, int InputTokens, int OutputTokens,
     string? Repo = null, string? Branch = null, string? CommitSha = null, long? ProceedsFrom = null,
-    int ExecutionCount = 0, int FinishedExecutionCount = 0, int TaskCount = 0, int TasksDone = 0);
+    int ExecutionCount = 0, int FinishedExecutionCount = 0, int TaskCount = 0, int TasksDone = 0,
+    long? PullRequestId = null, string? PullRequestUrl = null);
 
 public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role, string Model, string State,
     DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int InputTokens, int OutputTokens, string? Error, int Attempt = 1,

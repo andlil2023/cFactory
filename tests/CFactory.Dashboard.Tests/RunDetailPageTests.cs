@@ -45,6 +45,30 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public void A_run_with_a_pull_request_shows_a_link_to_it()
+    {
+        var run = Run(7, "Succeeded") with { PullRequestId = 12, PullRequestUrl = "https://dev.azure.com/o/p/_git/r/pullrequest/12" };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run);
+
+        var cut = RenderDetail(7);
+
+        var link = cut.Find("a.pull-request-link");
+        Assert.Equal("https://dev.azure.com/o/p/_git/r/pullrequest/12", link.GetAttribute("href"));
+        Assert.Contains("12", link.TextContent);
+    }
+
+    [Fact]
+    public void A_run_without_a_pull_request_shows_no_link()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run);
+
+        Assert.Empty(RenderDetail(7).FindAll("a.pull-request-link"));
+    }
+
+    [Fact]
     public void Output_is_collapsed_by_default_and_the_header_shows_the_count()
     {
         var run = Run(7);

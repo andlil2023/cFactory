@@ -99,6 +99,12 @@ internal static class Schema
         ALTER TABLE reviews ADD COLUMN criteria TEXT NOT NULL DEFAULT '[]';
         """;
 
+    /// <summary>User_version 6 to 7: the pull request of a run.</summary>
+    public const string UpgradeToV7 = """
+        ALTER TABLE runs ADD COLUMN pr_id INTEGER NULL;
+        ALTER TABLE runs ADD COLUMN pr_url TEXT NULL;
+        """;
+
     /// <summary>User_version 5 to 6: the verify results of a run's last accepted attempt.</summary>
     public const string UpgradeToV6 = """
         CREATE TABLE verify_results (
