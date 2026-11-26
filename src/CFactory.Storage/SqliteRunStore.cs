@@ -9,7 +9,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
-        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url";
+        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at";
 
     private const string ExecutionColumns =
         "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task";
@@ -70,6 +70,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 5) await ExecAsync(conn, Schema.UpgradeToV5 + "\nPRAGMA user_version = 5;");
             if (current < 6) await ExecAsync(conn, Schema.UpgradeToV6 + "\nPRAGMA user_version = 6;");
             if (current < 7) await ExecAsync(conn, Schema.UpgradeToV7 + "\nPRAGMA user_version = 7;");
+            if (current < 8) await ExecAsync(conn, Schema.UpgradeToV8 + "\nPRAGMA user_version = 8;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -134,13 +135,30 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 UPDATE runs SET
                     state = $state,
                     failure_reason = $reason,
-                    started_at = CASE WHEN $state = 'Running' THEN $now ELSE started_at END,
-                    finished_at = CASE WHEN $state IN ('Succeeded', 'Failed', 'Stopped', 'NeedsClarification') THEN $now ELSE finished_at END
+                    started_at = CASE WHEN $state = 'Running' AND started_at IS NULL THEN $now ELSE started_at END,
+                    finished_at = CASE WHEN $state IN ('Succeeded', 'Failed', 'Stopped', 'NeedsClarification') THEN $now ELSE finished_at END,
+                    resume_at = NULL
                 WHERE id = $id
                 """);
             cmd.Parameters.AddWithValue("$state", state.ToString());
             cmd.Parameters.AddWithValue("$reason", (object?)failureReason ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$now", now);
+            cmd.Parameters.AddWithValue("$id", id);
+            await cmd.ExecuteNonQueryAsync();
+            return (await GetRunAsync(conn, id))!;
+        });
+    }
+
+    public async Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt)
+    {
+        return await WriteAsync(async conn =>
+        {
+            var current = await GetRunAsync(conn, id) ?? throw new KeyNotFoundException($"Run {id} not found.");
+            if (!RunTransitions.CanTransition(current.State, RunState.Paused))
+                throw new InvalidOperationException($"Illegal run transition {current.State} -> Paused for run {id}.");
+            await using var cmd = Cmd(conn,
+                "UPDATE runs SET state = 'Paused', failure_reason = NULL, resume_at = $at WHERE id = $id");
+            cmd.Parameters.AddWithValue("$at", resumeAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
             cmd.Parameters.AddWithValue("$id", id);
             await cmd.ExecuteNonQueryAsync();
             return (await GetRunAsync(conn, id))!;
@@ -799,7 +817,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         Text(r, 10), Text(r, 11), Text(r, 12), Text(r, 13), Text(r, 14),
         r.IsDBNull(15) ? null : JsonSerializer.Deserialize<string[]>(r.GetString(15)),
         r.IsDBNull(16) ? null : r.GetInt64(16),
-        r.IsDBNull(17) ? null : r.GetInt64(17), Text(r, 18));
+        r.IsDBNull(17) ? null : r.GetInt64(17), Text(r, 18),
+        r.IsDBNull(19) ? null : ParseTime(r.GetString(19)));
 
     private static string? Text(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 

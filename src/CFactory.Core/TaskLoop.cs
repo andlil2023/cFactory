@@ -27,7 +27,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         {
             ct.ThrowIfCancellationRequested();
             var tasks = await store.ListTasksAsync(runId);
-            if (TaskPlan.Current(tasks).FirstOrDefault(t => t.State == TaskState.Pending) is not { } next) return null;
+            // A Running task is the one a usage limit interrupted: it is repeated. (A stop or a restart makes it Stopped.)
+            if (TaskPlan.Current(tasks).FirstOrDefault(t => t.State is TaskState.Pending or TaskState.Running) is not { } next) return null;
             if (await RunTaskAsync(step, context, next, ct) is { } end) return end;
         }
     }
@@ -55,7 +56,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             if (implemented is null) await store.ReplaceVerifyResultsAsync(runId, [.. context.VerifyResults]);
             if (implemented is null) committed =await steps.RunFactoryStepAsync(step.Commit, context, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        catch (Exception ex) when (ex is not UsageLimitException && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
         {
             // The run fails unexpectedly, and the task with it. This holds once a stop was requested too: only a
             // cancellation stops the run, and then the scheduler stops the Running task.
@@ -82,7 +83,19 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         if (implemented is { Rejection: { } rejection })
         {
             if ((await store.ListReplansAsync(runId)).Count < config.EffectiveMaxReplans)
-                return await ReplanAsync(step, context, running, rejection, ct);
+            {
+                try
+                {
+                    return await ReplanAsync(step, context, running, rejection, ct);
+                }
+                catch (UsageLimitException)
+                {
+                    // The task is repeated when the run resumes (its last attempt is checked again, then it is re-planned).
+                    await SetTaskStateAsync(store, runId, task.Number, TaskState.Running);
+                    await TryShowRunAsync(context);
+                    throw;
+                }
+            }
             return RejectedForGood(tasks, running, scope, implemented);
         }
         // An agent error, a review without a verdict, a tampered worktree or a failed commit is not a problem of the

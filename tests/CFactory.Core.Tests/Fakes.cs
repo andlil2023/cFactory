@@ -82,11 +82,25 @@ public sealed class InMemoryRunStore : IRunStore
             {
                 State = state,
                 FailureReason = failureReason,
-                StartedAt = state == RunState.Running ? now : run.StartedAt,
+                StartedAt = state == RunState.Running ? run.StartedAt ?? now : run.StartedAt,
                 FinishedAt = state is RunState.Succeeded or RunState.Failed or RunState.Stopped or RunState.NeedsClarification ? now : run.FinishedAt,
+                ResumeAt = null,
             };
             _runs[index] = updated;
             return Task.FromResult(updated);
+        }
+    }
+
+    public Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt)
+    {
+        lock (_lock)
+        {
+            var index = _runs.FindIndex(r => r.Id == id);
+            if (index < 0) throw new InvalidOperationException($"Run {id} not found.");
+            var run = _runs[index];
+            if (!RunTransitions.CanTransition(run.State, RunState.Paused))
+                throw new InvalidOperationException($"Illegal transition {run.State} -> Paused.");
+            return Task.FromResult(_runs[index] = run with { State = RunState.Paused, FailureReason = null, ResumeAt = resumeAt });
         }
     }
 
@@ -477,6 +491,13 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
             "gitdir: fake");
     }
 
+    public async Task<Workspace> OpenAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
+    {
+        await EnterAsync("open", ct);
+        return new Workspace(repoPath, worktreePath, branch, Path.Combine(repoPath, ".git", "worktrees", Path.GetFileName(worktreePath)),
+            "gitdir: fake");
+    }
+
     public Task VerifyAsync(Workspace workspace, CancellationToken ct) => EnterAsync("verify", ct);
 
     public async Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace workspace, CancellationToken ct)
@@ -740,6 +761,8 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
         if (state == FailSetStateTo) throw new InvalidOperationException("cannot write state");
         return inner.SetRunStateAsync(id, state, failureReason);
     }
+
+    public Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt) => inner.PauseRunAsync(id, resumeAt);
 
     public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null) => inner.AddExecutionAsync(runId, stage, role, model, attempt, task);
     private readonly HashSet<long> _finishFailed = [];

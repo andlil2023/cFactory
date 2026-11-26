@@ -55,7 +55,8 @@ cfactory submit --text "say hello"
 cfactory submit --text "<prompt>" --repo <name>   # implement in a repository, see below
 cfactory submit --pbi <id> --snapshot-file <file> --repo <name>
 cfactory status                # queued, active and recent runs
-cfactory stop <run-id>         # stop a queued or running run
+cfactory stop <run-id>         # stop a queued, running or paused run
+cfactory resume <run-id>       # resume a run paused by a usage limit at once, see "Usage limit"
 cfactory clean <run-id>        # remove the worktree of a finished repository run
 cfactory proceed <run-id>      # implement a run that needs clarification anyway, see "Investigation"
 cfactory proposal <run-id> --out <file>   # write the restated criteria of a PBI run to a file, see "Investigation"
@@ -99,6 +100,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `maxAttempts` | `3` | Attempts per agent step, at least 1. For the implement step they are counted per task |
 | `maxTasks` | `8` | The most tasks a plan may hold, at least 1. See "Tasks" |
 | `maxReplans` | `1` | How many times one run may be re-planned, at least 0. `0` turns re-planning off |
+| `usageLimitWaitMinutes` | `30` | How long a run stays paused after a usage limit when `claude` gives no reset time, at least 1. See "Usage limit" |
 | `worktreeRoot` | `null` | Where worktrees are created, below |
 | `rulesPath` | `null` | The rules folder. `null` means `rules` in the state folder. Must be an absolute path |
 
@@ -117,6 +119,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
   "maxAttempts": 3,
   "maxTasks": 8,
   "maxReplans": 1,
+  "usageLimitWaitMinutes": 30,
   "worktreeRoot": null,
   "models": { "summarise": "haiku", "implement": "sonnet", "review": "sonnet", "investigate": "sonnet" }
 }
@@ -156,7 +159,20 @@ The `investigate` step is left out when the repository has `"investigate": false
 - Commit hooks do not run on the factory's commit, and no hook of the repository ever runs on the factory's git commands.
 - A run fails with `workspace tampered: ...` if the worktree's `.git` file was changed, a nested git repository appeared, or the worktree contains a directory link (junction or symlink).
   So a repository that legitimately contains directory symlinks cannot be committed by the factory.
-- A `claude` error or a usage limit fails the run. It is not retried.
+- A `claude` error that is not a usage limit fails the run. It is not retried.
+- A usage limit pauses the run instead of failing it, see "Usage limit".
+
+### Usage limit
+
+The factory runs on one Claude subscription, so a usage limit applies to every run. When an agent step is stopped by the limit:
+
+- The execution ends `limited`, and the attempt is not counted against `maxAttempts`.
+- The run becomes `Paused` with a resume time: the reset time reported by `claude` plus 1 minute, or, when `claude` gives none, now plus `usageLimitWaitMinutes`. The log says `usage limit: paused until <local time>`.
+- While a run is `Paused` the factory starts no agent for any run. Queued runs stay queued.
+- At the resume time the run goes back to `Running` and repeats the step that was stopped, from the same task and the same worktree, with the commits made so far. Finished steps and tasks are not redone. If the step is stopped by the limit again, the run is paused again; there is no limit on how often.
+- `cfactory resume <run-id>` resumes a paused run at once. `cfactory stop <run-id>` ends a paused run `Stopped`.
+- A factory restart keeps a paused run `Paused` with its resume time. After `cfactory start` it resumes at that time, or at once if the time has passed.
+- `cfactory status` and the dashboard show `Paused until <time>` for the run.
 
 ### Verify commands
 
@@ -314,7 +330,7 @@ The run page has an Executions block, above the Specification block, with one ro
 - A run that needs clarification is a final state. Its reason is `Needs clarification: <n> blocking gaps.` (`1 blocking gap.` for one), no code was written, and the factory removes its worktree. The branch `cfactory/run-<id>` is kept.
   If the worktree cannot be removed, the run still needs clarification, a line in the output says so, and `cfactory clean <run-id>` removes it later.
 - The investigator ends with one JSON object. When it cannot be read, the investigation runs once more. A second unreadable result fails the run with `investigation produced no result`. Every `test` and `review` criterion must be covered by a task; a `manual` criterion may be left out. When the task plan is the cause, the log line `investigation: task plan not valid: <reason>` names it, for each attempt.
-  An error from `claude`, a usage limit or an unknown model fails the run. It is not retried.
+  An error from `claude` or an unknown model fails the run. It is not retried. A usage limit does not fail the run: it pauses it, see "Usage limit".
 - A run that is stopped during the investigation ends `Stopped`.
 
 ### The specification on the run page

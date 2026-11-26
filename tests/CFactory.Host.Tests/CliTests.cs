@@ -828,6 +828,38 @@ public class CliTests
     }
 
     [Fact]
+    public void Status_lists_a_paused_run_in_active_with_its_resume_time()
+    {
+        var at = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var resumeAt = at.AddHours(2);
+        var run = new RunDto(1, "text", "Job", "Paused", null, "sha", at, at, null, "sonnet", 0, 0, ResumeAt: resumeAt);
+        var writer = new StringWriter();
+        StatusFormatter.Write(writer, [run], at.AddMinutes(5));
+        var lines = writer.ToString().Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries).ToList();
+
+        var active = lines.IndexOf("Active");
+        Assert.Contains($"Paused until {resumeAt.ToLocalTime():yyyy-MM-dd HH:mm}", lines[active + 1]);
+        Assert.Equal("Finished", lines[active + 2]);
+    }
+
+    [Fact]
+    public async Task Resume_reports_not_found_and_conflict_with_an_error_exit()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("body"));
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Failed, "boom");
+
+        var unknown = await RunAsync(factory.Directory, ["resume", "99"]);
+        Assert.Equal((1, "Run #99 not found."), (unknown.Exit, unknown.Err.TrimEnd()));
+
+        var refused = await RunAsync(factory.Directory, ["resume", run.Id.ToString()]);
+        Assert.Equal(1, refused.Exit);
+        Assert.Contains("Only a paused run can be resumed", refused.Err);
+        Assert.Equal("", refused.Out);
+    }
+
+    [Fact]
     public async Task Shutdown_command_stops_the_factory()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());

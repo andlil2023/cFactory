@@ -7,8 +7,11 @@ namespace CFactory.Core;
 /// cfactory clean does. The tasks of the result are stored as plan 1, for either outcome.
 /// </summary>
 public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspaces, IReadOnlyList<VerifyCommand> verify,
-    int maxTasks) : IJudgedAgentStep
+    int maxTasks) : IJudgedAgentStep, ISkippableStep
 {
+    /// <summary>A run that resumes after a usage limit and already has its specification is not investigated again.</summary>
+    public Task<bool> ShouldRunAsync(RunContext context, CancellationToken ct) => Task.FromResult(context.Specification is null);
+
     // One step instance per run (PipelineSelector builds the pipeline for each run): counts this run's unreadable results.
     private int _unreadable;
 

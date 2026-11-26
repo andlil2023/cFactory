@@ -238,6 +238,16 @@ public class FactoryConfigTests
     }
 
     [Fact]
+    public void UsageLimitWaitMinutes_defaults_to_30_and_is_at_least_1()
+    {
+        Assert.Equal(30, new FactoryConfig().UsageLimitWaitMinutes);
+        Assert.Equal(30, new FactoryConfig().EffectiveUsageLimitWaitMinutes);
+        Assert.Equal(1, new FactoryConfig { UsageLimitWaitMinutes = 0 }.EffectiveUsageLimitWaitMinutes);
+        Assert.Equal(1, new FactoryConfig { UsageLimitWaitMinutes = -5 }.EffectiveUsageLimitWaitMinutes);
+        Assert.Equal(45, new FactoryConfig { UsageLimitWaitMinutes = 45 }.EffectiveUsageLimitWaitMinutes);
+    }
+
+    [Fact]
     public void Values_below_the_floor_count_as_the_floor()
     {
         var config = new FactoryConfig { MaxTasks = 0, MaxReplans = -3 };

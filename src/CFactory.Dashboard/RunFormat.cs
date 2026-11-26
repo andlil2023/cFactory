@@ -36,6 +36,17 @@ public static class RunFormat
 
     public static string StateLabel(string state) => state == "NeedsClarification" ? "Needs clarification" : state;
 
+    /// <summary><c>Paused until 2025-11-26 14:05</c> (local time) for a paused run with a resume time, otherwise empty.</summary>
+    public static string PausedUntil(RunDto run) =>
+        run.State == "Paused" && run.ResumeAt is { } at
+            ? $"Paused until {at.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}"
+            : "";
+
+    /// <summary>The text of an execution state: <c>Limited</c> reads <c>limited</c>.</summary>
+    public static string ExecutionStateLabel(string state) => state == "Limited" ? "limited" : state;
+
+    public static string ExecutionStateClass(string state) => "exec-" + state.ToLowerInvariant();
+
     /// <summary>m:ss (h:mm:ss from an hour up). Running runs count up to <paramref name="now"/>; queued runs show nothing.</summary>
     public static string Duration(RunDto run, DateTimeOffset now)
     {

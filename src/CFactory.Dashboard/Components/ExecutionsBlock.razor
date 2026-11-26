@@ -20,7 +20,7 @@
                         <td class="num">@execution.Attempt</td>
                         <td>@execution.Role</td>
                         <td>@RunFormat.Model(execution)</td>
-                        <td>@execution.State</td>
+                        <td class="@RunFormat.ExecutionStateClass(execution.State)">@RunFormat.ExecutionStateLabel(execution.State)</td>
                         <td class="num">@RunFormat.Duration(execution, Now ?? DateTimeOffset.UtcNow, RunState is null or "Running")</td>
                         <td class="num">@RunFormat.Number(execution.InputTokens)</td>
                         <td class="num">@RunFormat.Number(execution.OutputTokens)</td>

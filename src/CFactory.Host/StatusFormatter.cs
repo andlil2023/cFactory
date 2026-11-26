@@ -9,7 +9,7 @@ public static class StatusFormatter
     public static void Write(TextWriter output, IReadOnlyList<RunDto> runs, DateTimeOffset now)
     {
         var queued = runs.Where(r => r.State == "Queued").OrderBy(r => r.Id).ToList();
-        var active = runs.Where(r => r.State == "Running").OrderBy(r => r.Id).ToList();
+        var active = runs.Where(r => r.State is "Running" or "Paused").OrderBy(r => r.Id).ToList();
         var finished = runs.Where(r => r.State is "Succeeded" or "Failed" or "Stopped" or "NeedsClarification")
             .OrderByDescending(r => r.FinishedAt ?? r.CreatedAt).ThenByDescending(r => r.Id)
             .Take(FinishedShown).ToList();
@@ -36,6 +36,8 @@ public static class StatusFormatter
         {
             var repo = run.Repo is null ? "" : $" [{run.Repo}]";
             var state = run.State == "Running" && run.TaskCount > 1 ? $"{run.State} {run.TasksDone}/{run.TaskCount}" : run.State;
+            if (run.State == "Paused" && run.ResumeAt is { } resumeAt)
+                state = $"Paused until {resumeAt.ToLocalTime():yyyy-MM-dd HH:mm}";
             output.WriteLine($"  #{run.Id}{repo}  {run.Title}  {run.Model ?? "-"}  {state}  {Duration(run, now)}".TrimEnd());
         }
     }

@@ -7,9 +7,23 @@ public sealed class ProceedRefusedException(string message) : Exception(message)
 
 public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipelineSelector pipelines,
     IWorkspaceProvider workspaces, FactoryConfig config, IRunNotifier notifier, string workRoot,
-    Action<string, Exception>? onError = null, TimeSpan? passRetryDelay = null)
+    Action<string, Exception>? onError = null, TimeSpan? passRetryDelay = null, TimeProvider? timeProvider = null,
+    Action<string>? log = null)
 {
+    /// <summary>A paused run resumes this long after the limit's reset time.</summary>
+    private static readonly TimeSpan ResetMargin = TimeSpan.FromMinutes(1);
+    /// <summary>The longest single wait; a longer pause waits in several rounds.</summary>
+    private static readonly TimeSpan MaxWait = TimeSpan.FromDays(20);
+
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+    private readonly Dictionary<long, CancellationTokenSource> _waits = [];
+    private readonly List<Task> _waitTasks = [];
+    private readonly Dictionary<long, RunContext> _paused = [];
+    private readonly Dictionary<long, RunContext> _contexts = [];
     private readonly TimeSpan _passRetryDelay = passRetryDelay ?? TimeSpan.FromSeconds(2);
+
+    /// <summary>The local time as the "usage limit: paused until" line shows it.</summary>
+    public static string FormatLocalTime(DateTimeOffset time) => time.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
     private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(
         new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -106,6 +120,17 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     if (cts is null) return false;
                     cts.Cancel();
                     return true;
+                case RunState.Paused:
+                    CancelWait(runId);
+                    lock (_sync)
+                    {
+                        _paused.Remove(runId);
+                        _contexts.Remove(runId);
+                    }
+                    await TryStopRunningTasksAsync(runId);
+                    var pausedStopped = await store.SetRunStateAsync(runId, RunState.Stopped);
+                    await NotifyAsync(n => n.RunChangedAsync(pausedStopped));
+                    return true;
                 default:
                     return false;
             }
@@ -116,16 +141,161 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         }
     }
 
+    /// <summary>
+    /// Resumes a Paused run at once. Null when the run does not exist; throws ProceedRefusedException when it is not Paused.
+    /// </summary>
+    public async Task<Run?> ResumeAsync(long runId)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            var run = await store.GetRunAsync(runId);
+            if (run is null) return null;
+            if (run.State != RunState.Paused)
+                throw new ProceedRefusedException($"Run #{runId} is {run.State}. Only a paused run can be resumed.");
+            return await ResumeLockedAsync(runId);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Paused to Running and the pipeline runs again. The gate is held.</summary>
+    private async Task<Run> ResumeLockedAsync(long runId)
+    {
+        CancelWait(runId);
+        var run = await store.SetRunStateAsync(runId, RunState.Running);
+        await NotifyAsync(n => n.RunChangedAsync(run));
+        StartRun(run);
+        return run;
+    }
+
+    private void StartRun(Run run)
+    {
+        var cts = new CancellationTokenSource();
+        lock (_sync)
+        {
+            _running[run.Id] = cts;
+            _tasks[run.Id] = Task.Run(() => ExecuteRunAsync(run, cts));
+        }
+    }
+
+    private void CancelWait(long runId)
+    {
+        CancellationTokenSource? cts;
+        lock (_sync)
+        {
+            if (!_waits.Remove(runId, out cts)) return;
+        }
+        cts.Cancel();
+    }
+
+    private void StartWait(long runId, DateTimeOffset resumeAt)
+    {
+        var cts = new CancellationTokenSource();
+        lock (_sync)
+        {
+            _waits[runId] = cts;
+            _waitTasks.Add(Task.Run(() => WaitAndResumeAsync(runId, resumeAt, cts)));
+        }
+    }
+
+    private async Task WaitAndResumeAsync(long runId, DateTimeOffset resumeAt, CancellationTokenSource wait)
+    {
+        try
+        {
+            while (_time.GetUtcNow() < resumeAt)
+            {
+                var left = resumeAt - _time.GetUtcNow();
+                await Task.Delay(left < MaxWait ? left : MaxWait, _time, wait.Token);
+            }
+
+            await _gate.WaitAsync(wait.Token);
+            try
+            {
+                // Stopped or resumed by hand while this wait was cancelled: it is no longer the wait of the run.
+                wait.Token.ThrowIfCancellationRequested();
+                var run = await store.GetRunAsync(runId);
+                if (run is { State: RunState.Paused }) await ResumeLockedAsync(runId);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped, resumed by hand, or factory shutdown.
+        }
+        catch (Exception ex)
+        {
+            Report($"could not resume run {runId}", ex);
+        }
+    }
+
+    /// <summary>
+    /// The run was stopped by a usage limit: it becomes Paused with its resume time (the reset time plus a minute, or now
+    /// plus usageLimitWaitMinutes), and its wait starts. Queued runs do not start while it is Paused.
+    /// </summary>
+    private async Task PauseAsync(Run run, RunContext context, UsageLimitException limit)
+    {
+        DateTimeOffset resumeAt;
+        Run paused;
+        await _gate.WaitAsync();
+        try
+        {
+            resumeAt = limit.ResetsAt is { } reset
+                ? reset + ResetMargin
+                : _time.GetUtcNow().AddMinutes(config.EffectiveUsageLimitWaitMinutes);
+            paused = await store.PauseRunAsync(run.Id, resumeAt);
+            lock (_sync) _paused[run.Id] = context;
+            StartWait(run.Id, resumeAt);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        var line = $"usage limit: paused until {FormatLocalTime(resumeAt)}";
+        try
+        {
+            log?.Invoke($"run {run.Id} {line}");
+        }
+        catch (Exception)
+        {
+            // The log sink must never affect the scheduler.
+        }
+        try
+        {
+            var output = await store.AppendOutputAsync(limit.ExecutionId, "system", line);
+            await NotifyAsync(n => n.OutputAppendedAsync(run.Id, output));
+        }
+        catch (Exception ex)
+        {
+            Report($"could not write the pause line of run {run.Id}", ex);
+        }
+        await NotifyAsync(n => n.RunChangedAsync(paused));
+    }
+
     public async Task RunLoopAsync(CancellationToken ct)
     {
         try
         {
             await store.FailInterruptedRunsAsync("factory restarted");
+            // A run that was Paused when the factory stopped stays Paused: it resumes at its time (at once when overdue).
+            var adopted = false;
             while (true)
             {
                 var passFailed = false;
                 try
                 {
+                    if (!adopted)
+                    {
+                        foreach (var paused in (await store.ListRunsAsync()).Where(r => r.State == RunState.Paused))
+                            StartWait(paused.Id, paused.ResumeAt ?? _time.GetUtcNow());
+                        adopted = true;
+                    }
                     await StartQueuedRunsAsync();
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -158,7 +328,11 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             var free = config.MaxActiveRuns - active;
             if (free <= 0) return;
 
-            var queued = (await store.ListRunsAsync())
+            var all = await store.ListRunsAsync();
+            // The limit is per account: while a run is Paused no agent starts for any run.
+            if (all.Any(r => r.State == RunState.Paused)) return;
+
+            var queued = all
                 .Where(r => r.State == RunState.Queued)
                 .OrderBy(r => r.Id)
                 .Take(free)
@@ -168,12 +342,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             {
                 var run = await store.SetRunStateAsync(queuedRun.Id, RunState.Running);
                 await NotifyAsync(n => n.RunChangedAsync(run));
-                var cts = new CancellationTokenSource();
-                lock (_sync)
-                {
-                    _running[run.Id] = cts;
-                    _tasks[run.Id] = Task.Run(() => ExecuteRunAsync(run, cts.Token));
-                }
+                StartRun(run);
             }
         }
         finally
@@ -188,16 +357,36 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         lock (_sync)
         {
             foreach (var cts in _running.Values) cts.Cancel();
-            tasks = [.. _tasks.Values];
+            foreach (var cts in _waits.Values) cts.Cancel();
+            tasks = [.. _tasks.Values, .. _waitTasks];
         }
         await Task.WhenAll(tasks);
     }
 
-    private async Task ExecuteRunAsync(Run run, CancellationToken ct)
+    private async Task ExecuteRunAsync(Run run, CancellationTokenSource source)
     {
+        var ct = source.Token;
+        var keepContext = false;
         try
         {
             await ExecuteStepsAsync(run, ct);
+        }
+        catch (UsageLimitException limit) when (!ct.IsCancellationRequested)
+        {
+            // Not a failure: the run waits for the limit to reset and repeats the step that was stopped.
+            RunContext? context;
+            lock (_sync) _contexts.TryGetValue(run.Id, out context);
+            try
+            {
+                await PauseAsync(run, context ?? new RunContext(run, ""), limit);
+                keepContext = true;
+            }
+            catch (Exception ex)
+            {
+                Report($"could not pause run {run.Id}", ex);
+                await TryStopRunningTasksAsync(run.Id);
+                await TrySetStateAsync(run.Id, RunState.Failed, $"Usage limit: {limit.Message}");
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -213,8 +402,13 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         {
             lock (_sync)
             {
-                _running.Remove(run.Id);
-                _tasks.Remove(run.Id);
+                // A paused run may already have been resumed: its new execution owns these entries then.
+                if (_running.TryGetValue(run.Id, out var current) && current == source)
+                {
+                    _running.Remove(run.Id);
+                    _tasks.Remove(run.Id);
+                }
+                if (!keepContext) _contexts.Remove(run.Id);
             }
             _wake.Writer.TryWrite(true);
         }
@@ -232,8 +426,14 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         // Only a run without a repository works in <workRoot>\run-<id>; a repository run works in its worktree.
         var workDir = Path.Combine(workRoot, $"run-{run.Id}");
         if (run.Repo is null) Directory.CreateDirectory(workDir);
+        // A run that resumes after a usage limit keeps its context: the worktree, the rules and the specification it had.
+        RunContext? kept;
+        lock (_sync) _paused.Remove(run.Id, out kept);
         // A proceed run starts with the specification copied to it; any other run has none until it is investigated.
-        var context = new RunContext(run, workDir) { Specification = await store.GetSpecificationAsync(run.Id) };
+        var context = kept ?? new RunContext(run, workDir);
+        context.Run = run;
+        context.Specification ??= await store.GetSpecificationAsync(run.Id);
+        lock (_sync) _contexts[run.Id] = context;
         // A proceed run is never investigated: without its copied specification it would implement uninvestigated.
         if (run.ProceedsFrom is { } from && context.Specification is null)
         {

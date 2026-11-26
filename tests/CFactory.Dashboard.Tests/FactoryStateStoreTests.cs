@@ -12,6 +12,31 @@ public class FactoryStateStoreTests
             finished ? T0.AddMinutes(minute) : null, null, 0, 0);
 
     [Fact]
+    public void A_paused_run_is_listed_as_active()
+    {
+        var store = new FactoryStateStore();
+        store.SetConnected("c1", new FactoryStateDto("BOX", [Run(1, "Running"), Run(2, "Paused"), Run(3, "Queued")]));
+
+        Assert.Equal([1L, 2L], store.Active.Select(r => r.Id));
+        Assert.Equal([3L], store.Queue.Select(r => r.Id));
+        Assert.Empty(store.Finished);
+    }
+
+    [Fact]
+    public void RunFormat_shows_paused_until_and_limited()
+    {
+        var at = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var paused = Run(1, "Paused") with { ResumeAt = at };
+
+        Assert.Equal($"Paused until {at.ToLocalTime():yyyy-MM-dd HH:mm}", RunFormat.PausedUntil(paused));
+        Assert.Equal("", RunFormat.PausedUntil(Run(2, "Running") with { ResumeAt = at }));
+        Assert.Equal("", RunFormat.PausedUntil(paused with { ResumeAt = null }));
+        Assert.Equal("state-paused", RunFormat.StateClass("Paused"));
+        Assert.Equal("limited", RunFormat.ExecutionStateLabel("Limited"));
+        Assert.Equal("Succeeded", RunFormat.ExecutionStateLabel("Succeeded"));
+    }
+
+    [Fact]
     public void Starts_disconnected_and_empty()
     {
         var store = new FactoryStateStore();

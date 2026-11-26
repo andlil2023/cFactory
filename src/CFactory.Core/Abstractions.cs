@@ -6,7 +6,8 @@ public sealed record AgentRequest(string Role, string Model, string Prompt, stri
     ToolProfile Tools = ToolProfile.None);
 public sealed record AgentOutput(string Kind, string Text);
 /// <summary>FinalText: the result line's "result" string when the run succeeded, else null.</summary>
-public sealed record AgentResult(bool Success, string? Error, int InputTokens, int OutputTokens, string? FinalText = null);
+public sealed record AgentResult(bool Success, string? Error, int InputTokens, int OutputTokens, string? FinalText = null,
+    bool UsageLimited = false, DateTimeOffset? LimitResetsAt = null);
 
 public interface IAgentRunner
 {
@@ -23,6 +24,8 @@ public interface IRunStore
     Task<IReadOnlyList<Run>> ListRunsAsync();
     /// <summary>Sets StartedAt/FinishedAt as appropriate.</summary>
     Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null);
+    /// <summary>Running to Paused with the resume time; SetRunStateAsync to any other state clears it.</summary>
+    Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt);
     Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null);
     Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error);
     /// <summary>Assigns the next Seq.</summary>
@@ -61,7 +64,7 @@ public interface IRunStore
     Task AddReplanAsync(long runId, Replan replan);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<Replan>> ListReplansAsync(long runId);
-    /// <summary>Running to Failed, and the Running tasks of those runs to Stopped; returns count.</summary>
+    /// <summary>Paused runs and their tasks are left alone. Running to Failed, and the Running tasks of those runs to Stopped; returns count.</summary>
     Task<int> FailInterruptedRunsAsync(string reason);
 }
 

@@ -12,6 +12,9 @@ public class RunTransitionsTests
         (RunState.Running, RunState.Failed),
         (RunState.Running, RunState.Stopped),
         (RunState.Running, RunState.NeedsClarification),
+        (RunState.Running, RunState.Paused),
+        (RunState.Paused, RunState.Running),
+        (RunState.Paused, RunState.Stopped),
     ];
 
     public static TheoryData<RunState, RunState, bool> Cases()
@@ -43,6 +46,7 @@ public class RunTransitionsTests
     [InlineData(RunState.Failed)]
     [InlineData(RunState.Stopped)]
     [InlineData(RunState.NeedsClarification)]
+    [InlineData(RunState.Paused)]
     public void Needs_clarification_is_final(RunState to)
     {
         Assert.False(RunTransitions.CanTransition(RunState.NeedsClarification, to));
