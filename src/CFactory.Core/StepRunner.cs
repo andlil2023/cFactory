@@ -96,7 +96,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     internal async Task<StepEnd?> RunJudgedStepAsync(IJudgedAgentStep step, RunContext context, CancellationToken ct)
     {
         var runId = context.Run.Id;
-        var model = config.ModelFor(step.Role);
+        var model = step.Model ?? config.ModelFor(step.Role);
 
         // A step repeated after a usage limit continues with the attempt that was stopped: a limited run counts for nothing.
         for (var attempt = await FirstAttemptAsync(runId, step.Name, context.TaskNumber, JudgedRuns); attempt <= JudgedRuns; attempt++)

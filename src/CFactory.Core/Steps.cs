@@ -110,6 +110,9 @@ public interface IJudgedAgentStep : IStep
     string Role { get; }
     ToolProfile Tools { get; }
 
+    /// <summary>The model of this step; null uses the model of its role.</summary>
+    string? Model => null;
+
     /// <summary>The run's failure reason after two unreadable results, without the "Step '...' failed: " prefix.</summary>
     string Unreadable { get; }
 
