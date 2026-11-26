@@ -22,6 +22,13 @@ public static class InvestigationPrompt
             "\"test\" when a unit test run by the verify commands can prove it (whether the test exists or has to be written), " +
             "\"review\" when a reviewer can judge it by reading the change, " +
             "\"manual\" when a person must look, for example because it needs a running application or hardware.",
+        "- Before you design the change, read every implementer and every caller of each interface, method and class " +
+            "you plan to change. Name the behaviour the change could reach that the PBI does not ask to change: other " +
+            "implementers or providers, other callers, values that are saved, the thread work runs on. Add a criterion " +
+            "that it stays as it is (\"X still ...\"), checked by \"test\" where a test can prove it. For a bug, " +
+            "everything outside the bug stays as it is.",
+        "- Plan the narrowest change that meets the criteria. Do not send cases the PBI does not name through new code " +
+            "paths, and never write a criterion that changes their behaviour unless the PBI asks for it.",
         "- Where the PBI leaves something open, choose the most reasonable reading, state it as an assumption and report " +
             "it as a gap with severity \"note\". This is the normal case.",
         "- Report a gap with severity \"blocking\" only when no defensible reading exists: criteria that contradict each " +
