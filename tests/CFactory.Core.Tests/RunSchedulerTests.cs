@@ -45,7 +45,8 @@ public partial class RunSchedulerTests
             Func<IRunStore, IRunStore>? wrapStore = null, Action<string, Exception>? onError = null, TimeSpan? retryDelay = null,
             int maxAttempts = 3, IReadOnlyList<VerifyCommand>? verify = null, bool review = false, string? rulesFolder = null,
             bool investigate = true, int? maxReplans = 0, int? maxTasks = null, string? reviewModel = null,
-            TimeProvider? time = null, Action<string>? log = null, int? usageLimitWaitMinutes = null)
+            TimeProvider? time = null, Action<string>? log = null, int? usageLimitWaitMinutes = null,
+            List<ReviewerConfig>? reviewers = null)
         {
             seed?.Invoke(Store);
             var config = new FactoryConfig
@@ -65,6 +66,7 @@ public partial class RunSchedulerTests
             if (maxTasks is { } tasks) config = config with { MaxTasks = tasks };
             if (reviewModel is not null) config.Models["review"] = reviewModel;
             if (usageLimitWaitMinutes is { } wait) config = config with { UsageLimitWaitMinutes = wait };
+            if (reviewers is not null) config = config with { Reviewers = reviewers };
             Config = config;
             // Without a rules folder the location is a folder that does not exist and is not explicit: no rules.
             var rules = rulesFolder is null

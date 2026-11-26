@@ -8,7 +8,7 @@ namespace CFactory.Core;
 /// then ReviewCheck when the repository has review on.
 /// </summary>
 public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspaces, FactoryConfig config,
-    string worktreeRoot, ICommandRunner commands, RulesLocation rules) : IPipelineSelector
+    string worktreeRoot, ICommandRunner commands, RulesLocation rules, string reviewersPath = "") : IPipelineSelector
 {
     public IReadOnlyList<IStep> For(Run run)
     {
@@ -29,8 +29,8 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         if (configured && repo.Investigate && run.ProceedsFrom is null)
             steps.Add(new InvestigateStep(store, workspaces, verify, config.EffectiveMaxTasks));
         steps.Add(new TaskLoopStep(new ImplementStep(checks, verify), new CommitStep(store, workspaces)));
-        // The final review decides at run time whether it runs (a specification with at least one criterion).
-        if (configured && repo.Review) steps.Add(new FinalReviewStep(store, workspaces, verify));
+        // The review panel decides at run time which reviewers run (acceptance needs a criterion).
+        if (configured && repo.Review) steps.Add(new ReviewPanelStep(store, workspaces, config, repo, reviewersPath));
         return steps;
     }
 }

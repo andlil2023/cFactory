@@ -34,7 +34,7 @@ public sealed class FakeAgentRunner : IAgentRunner
         if (Hold) await Task.Delay(Timeout.Infinite, ct);
         return new AgentResult(true, null, 11, 22, request.Role switch
         {
-            "review" when request.Prompt.StartsWith("Review the whole change on the branch", StringComparison.Ordinal) => FinalApproval,
+            "review" when request.Prompt.Contains("Review the whole change on the branch", StringComparison.Ordinal) => FinalApproval,
             "review" => Approval,
             "investigate" => ClearInvestigation,
             _ => null,

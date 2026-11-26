@@ -49,6 +49,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     private async Task<StepEnd?> RunStepAsync(IStep step, RunContext context, CancellationToken ct) => step switch
     {
         TaskLoopStep loop => await new TaskLoop(store, this, workspaces, config, notify).RunAsync(loop, context, ct),
+        ReviewPanelStep panel => await RunPanelAsync(panel, context, ct),
         IFactoryStep factory => await RunFactoryStepAsync(factory, context, ct),
         IJudgedAgentStep judged => await RunJudgedStepAsync(judged, context, ct),
         IAgentStep agent => StepEnd.FailedWith((await RunAgentStepAsync(agent, context, ct))?.Reason),
@@ -84,6 +85,67 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             await FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
             return StepEnd.FailedWith(Failed(step, ex.Message));
         }
+    }
+
+    /// <summary>
+    /// Runs the reviewers of the panel's round in parallel, each as its own judged execution. Every reviewer finishes before
+    /// an exception surfaces. A reviewer that ended in error gets an Error review. A usage limit or a stop is rethrown after
+    /// that. The run goes on (null) when every reviewer of the round passed, else it ends ReviewFailed.
+    /// </summary>
+    internal async Task<StepEnd?> RunPanelAsync(ReviewPanelStep panel, RunContext context, CancellationToken ct)
+    {
+        var runId = context.Run.Id;
+        PanelPlan plan;
+        try
+        {
+            plan = await panel.PrepareAsync(context, ct);
+        }
+        catch (InvalidOperationException ex) when (!ct.IsCancellationRequested)
+        {
+            return StepEnd.FailedWith(Failed(panel, ex.Message));
+        }
+
+        var results = await Task.WhenAll(plan.Entries.Select(async entry =>
+        {
+            try
+            {
+                return (Entry: entry, End: await RunJudgedStepAsync(entry.Step, context, ct), Error: (Exception?)null);
+            }
+            catch (Exception ex)
+            {
+                return (Entry: entry, End: (StepEnd?)null, Error: ex);
+            }
+        }));
+
+        foreach (var (entry, end, _) in results.Where(r => r.End is not null))
+        {
+            var executions = await store.ListExecutionsAsync(runId);
+            var last = executions.Where(e => e.Stage == entry.Step.Name).Max(e => (long?)e.Id) ?? 0;
+            await store.AddReviewAsync(runId, new Review(1, last, false, end!.Reason, [], [], Task: null)
+            {
+                Reviewer = entry.Reviewer.Name,
+                Round = plan.Round,
+                Model = entry.Model,
+                Status = ReviewStatus.Error,
+            });
+        }
+
+        var thrown = results.Select(r => r.Error).Where(e => e is not null).ToList();
+        if (thrown.Count > 0)
+        {
+            var first = thrown.OfType<OperationCanceledException>().FirstOrDefault()
+                ?? thrown.OfType<UsageLimitException>().FirstOrDefault() ?? thrown[0]!;
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
+        }
+
+        var reviews = (await store.ListReviewsAsync(runId))
+            .Where(r => r.Round == plan.Round && r.Reviewer is not null)
+            .GroupBy(r => r.Reviewer!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.MaxBy(r => r.Id)!, StringComparer.OrdinalIgnoreCase);
+        var failed = plan.Configured.Where(n => reviews.TryGetValue(n, out var r) && r.Status != ReviewStatus.Pass).ToList();
+        return failed.Count == 0
+            ? null
+            : new StepEnd(RunState.ReviewFailed, $"review panel round {plan.Round}: {string.Join(", ", failed)} failed");
     }
 
     /// <summary>

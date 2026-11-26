@@ -33,9 +33,11 @@ public class ReviewCheckTests
             Specification = hasSpecification ? new Specification(5, SpecificationOutcome.Clear, "s", criteria, [], []) : null,
         };
 
-        var runs = await new FinalReviewStep(store, new FakeWorkspaceProvider(), []).ShouldRunAsync(context, CancellationToken.None);
+        var repo = new RepoConfig { Path = @"C:\repos\r" };
+        var plan = await new ReviewPanelStep(store, new FakeWorkspaceProvider(), new FactoryConfig(), repo, "")
+            .PrepareAsync(context, CancellationToken.None);
 
-        Assert.Equal(hasSpecification && hasCriteria, runs);
+        Assert.Equal(hasSpecification && hasCriteria, plan.Entries.Count == 1);
     }
 
     private static async Task<string> ReviewPromptAsync(Specification? specification)
