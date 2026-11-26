@@ -38,6 +38,7 @@ public class CliTests
     [InlineData("stop", "1")]
     [InlineData("clean", "1")]
     [InlineData("proceed", "1")]
+    [InlineData("pr", "1")]
     [InlineData("proposal", "1", "--out", "x.json")]
     [InlineData("shutdown")]
     public async Task Client_commands_without_factory_exit_2_with_message(params string[] args)
@@ -324,6 +325,59 @@ public class CliTests
         Assert.Equal((1, "Run #1 has no worktree."), (again.Exit, again.Err.TrimEnd()));
         var unknown = await RunAsync(factory.Directory, ["clean", "99"]);
         Assert.Equal((1, "Run #99 not found."), (unknown.Exit, unknown.Err.TrimEnd()));
+    }
+
+    [Fact]
+    public async Task Pr_prints_the_url_on_success_and_refuses_a_second_time_with_it()
+    {
+        var commands = new CFactory.Core.Tests.FakeCommandRunner();
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos,
+            commands: new CFactory.Core.Tests.ScriptedAz(commands, ApiTests.AzJson));
+        var run = await ApiTests.SeedSucceededRepoRunAsync(factory);
+
+        var result = await RunAsync(factory.Directory, ["pr", run.Id.ToString()]);
+        Assert.Equal(0, result.Exit);
+        Assert.Contains(ApiTests.PrUrl, result.Out);
+
+        var again = await RunAsync(factory.Directory, ["pr", run.Id.ToString()]);
+        Assert.Equal(1, again.Exit);
+        Assert.Contains(ApiTests.PrUrl, again.Err);
+        Assert.Equal(1, commands.CommandLines.Count(l => l.StartsWith("git push")));
+    }
+
+    [Fact]
+    public async Task Pr_of_an_unknown_run_exits_1()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var result = await RunAsync(factory.Directory, ["pr", "99"]);
+        Assert.Equal((1, "Run #99 not found."), (result.Exit, result.Err.TrimEnd()));
+    }
+
+    [Fact]
+    public async Task Pr_of_a_run_that_is_not_succeeded_exits_1_with_the_reason()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path);
+        var result = await RunAsync(factory.Directory, ["pr", run.Id.ToString()]);
+        Assert.Equal(1, result.Exit);
+        Assert.Contains("not Succeeded", result.Err);
+        Assert.Equal("", result.Out);
+    }
+
+    [Fact]
+    public async Task Pr_failure_prints_the_command_output_and_exits_1()
+    {
+        var commands = new CFactory.Core.Tests.FakeCommandRunner();
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos,
+            commands: new CFactory.Core.Tests.ScriptedAz(commands, "ERROR: Please run 'az login'", 1));
+        var run = await ApiTests.SeedSucceededRepoRunAsync(factory);
+
+        var result = await RunAsync(factory.Directory, ["pr", run.Id.ToString()]);
+
+        Assert.Equal(1, result.Exit);
+        Assert.Contains("az login", result.Err);
+        Assert.Equal("", result.Out);
+        Assert.Null((await factory.Http.GetFromJsonAsyncRun(run.Id))!.Run.PullRequestId);
     }
 
     [Fact]

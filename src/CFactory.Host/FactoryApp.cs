@@ -38,6 +38,7 @@ public static class FactoryApp
         builder.Services.AddSingleton(new DtoMapper());
         builder.Services.AddSingleton<IRunNotifier>(notifier);
         builder.Services.AddSingleton(workspaces);
+        builder.Services.AddSingleton(new PullRequestService(store, commands, config));
         builder.Services.AddSingleton(sp =>
         {
             var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.Scheduler");
@@ -158,6 +159,30 @@ public static class FactoryApp
             catch (ProceedRefusedException ex)
             {
                 return Results.Conflict(new { error = ex.Message });
+            }
+        });
+
+        api.MapPost("/runs/{id:long}/pull-request", async (long id, IRunStore store, PullRequestService pullRequests,
+            IRunNotifier notifier, DtoMapper mapper, FactoryConfig config) =>
+        {
+            try
+            {
+                var run = await pullRequests.OpenAsync(id, async () =>
+                {
+                    var detail = await mapper.BuildDetailAsync(store, id);
+                    return PullRequestDescription.Build(detail!, $"http://localhost:{config.DashboardPort}/runs/{id}");
+                });
+                if (run is null) return Results.NotFound();
+                await notifier.RunChangedAsync(run);
+                return Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)));
+            }
+            catch (PullRequestRefusedException ex)
+            {
+                return Results.Conflict(new { error = ex.Message });
+            }
+            catch (PullRequestFailedException ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status502BadGateway);
             }
         });
 

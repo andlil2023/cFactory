@@ -52,6 +52,8 @@ public static class Commands
     private const int TitleLength = 60;
     /// <summary>Removing the worktree of a large repository can take minutes.</summary>
     private static readonly TimeSpan CleanTimeout = TimeSpan.FromMinutes(5);
+    /// <summary>A git push and az call can take minutes.</summary>
+    private static readonly TimeSpan PrTimeout = TimeSpan.FromMinutes(10);
     private static readonly System.Text.RegularExpressions.Regex PbiHeading = new(@"^# PBI \d+:\s*(.*)$");
 
     public static async Task<int> RunAsync(string[] args, CliContext context, CancellationToken ct = default)
@@ -101,6 +103,7 @@ public static class Commands
         root.Subcommands.Add(BuildStop(context));
         root.Subcommands.Add(BuildClean(context));
         root.Subcommands.Add(BuildProceed(context));
+        root.Subcommands.Add(BuildPr(context));
         root.Subcommands.Add(BuildProposal(context));
         root.Subcommands.Add(BuildShutdown(context));
         root.Subcommands.Add(BuildRules(context));
@@ -166,6 +169,37 @@ public static class Commands
         command.Arguments.Add(runId);
         command.SetAction((parse, ct) => ProceedAsync(context, parse.GetValue(runId), ct));
         return command;
+    }
+
+    private static Command BuildPr(CliContext context)
+    {
+        var runId = new Argument<long>("run-id") { Description = "Id of the succeeded run to open a pull request for." };
+        var command = new Command("pr", "Push the branch of a succeeded run and open a draft Azure DevOps pull request with the evidence report.");
+        command.Arguments.Add(runId);
+        command.SetAction((parse, ct) => PrAsync(context, parse.GetValue(runId), ct));
+        return command;
+    }
+
+    private static async Task<int> PrAsync(CliContext context, long runId, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, PrTimeout);
+        try
+        {
+            var run = await client.OpenPullRequestAsync(runId, ct);
+            if (run is null)
+            {
+                context.Err.WriteLine($"Run #{runId} not found.");
+                return ExitCodes.Error;
+            }
+            context.Out.WriteLine($"Opened draft pull request #{run.PullRequestId} for run #{runId}: {run.PullRequestUrl}");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
     }
 
     private static Command BuildProposal(CliContext context)

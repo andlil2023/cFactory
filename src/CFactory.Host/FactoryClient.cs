@@ -93,6 +93,16 @@ public sealed class FactoryClient : IDisposable
         return await response.Content.ReadFromJsonAsync<RunDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
     }
 
+    /// <summary>Opens a draft pull request for a run and returns the run; null when it does not exist. Throws FactoryApiException with the reason or the command output on refusal or failure.</summary>
+    public async Task<RunDto?> OpenPullRequestAsync(long id, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(() => _http.PostAsync($"/api/runs/{id}/pull-request", null, ct), ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));
+        return await response.Content.ReadFromJsonAsync<RunDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
+    }
+
     /// <summary>Queues a run that implements a run needing clarification; null when the run does not exist.</summary>
     public async Task<RunDto?> ProceedRunAsync(long id, CancellationToken ct = default)
     {
