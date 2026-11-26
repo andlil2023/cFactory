@@ -9,6 +9,80 @@ public class ClaudeStreamParserTests
             .SelectMany(ClaudeStreamParser.ParseLine)
             .ToList();
 
+    private static ClaudeRateLimit? Rl(string line) => ClaudeStreamParser.ParseLine(line).OfType<ClaudeRateLimit>().SingleOrDefault();
+
+    [Fact]
+    public void Rate_limit_event_carries_status_and_reset()
+    {
+        var allowed = Rl("""{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1764158400,"rateLimitType":"five_hour"}}""");
+        Assert.Equal(new ClaudeRateLimit("allowed", 1764158400), allowed);
+        var rejected = Rl("""{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":0}}""");
+        Assert.Equal(new ClaudeRateLimit("rejected", 0), rejected);
+        var noReset = Rl("""{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}""");
+        Assert.Equal(new ClaudeRateLimit("rejected", null), noReset);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"rate_limit_event"}""")]
+    [InlineData("""{"type":"rate_limit_event","rate_limit_info":{}}""")]
+    [InlineData("""{"type":"rate_limit_event","rate_limit_info":"x"}""")]
+    [InlineData("""{"type":"rate_limit_event","rate_limit_info":{"status":""")]
+    public void Malformed_rate_limit_event_yields_nothing(string line) =>
+        Assert.Empty(ClaudeStreamParser.ParseLine(line));
+
+    private static ClaudeResult Err(string? text) => new(true, text, 0, 0);
+
+    [Fact]
+    public void Rejected_event_with_error_result_is_limited_with_reset()
+    {
+        var (limited, resets) = ClaudeStreamParser.EvaluateLimit(Err("boom"), new ClaudeRateLimit("rejected", 1764158400));
+        Assert.True(limited);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1764158400), resets);
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(null)]
+    public void Reset_is_none_when_zero_or_missing(long? resetsAt)
+    {
+        var (limited, resets) = ClaudeStreamParser.EvaluateLimit(Err("x"), new ClaudeRateLimit("rejected", resetsAt));
+        Assert.True(limited);
+        Assert.Null(resets);
+    }
+
+    [Theory]
+    [InlineData("Claude AI USAGE LIMIT reached")]
+    [InlineData("You hit the Rate Limit")]
+    [InlineData("5-hour Limit Reached")]
+    public void Error_text_patterns_are_limits_even_with_allowed_event(string text)
+    {
+        Assert.True(ClaudeStreamParser.EvaluateLimit(Err(text), new ClaudeRateLimit("allowed", 5)).Limited);
+        var (limited, resets) = ClaudeStreamParser.EvaluateLimit(Err(text), null);
+        Assert.True(limited);
+        Assert.Null(resets);
+    }
+
+    [Fact]
+    public void Non_limit_cases_are_not_limited()
+    {
+        Assert.False(ClaudeStreamParser.EvaluateLimit(Err("some error"), new ClaudeRateLimit("allowed", 5)).Limited);
+        Assert.False(ClaudeStreamParser.EvaluateLimit(Err(null), null).Limited);
+        var ok = new ClaudeResult(false, null, 1, 1, "done");
+        Assert.False(ClaudeStreamParser.EvaluateLimit(ok, new ClaudeRateLimit("rejected", 5)).Limited);
+    }
+
+    [Fact]
+    public void Runner_maps_limit_into_agent_result()
+    {
+        var r = ClaudeAgentRunner.ToAgentResult(Err("usage limit"), new ClaudeRateLimit("rejected", 1764158400));
+        Assert.False(r.Success);
+        Assert.True(r.UsageLimited);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1764158400), r.LimitResetsAt);
+        var plain = ClaudeAgentRunner.ToAgentResult(Err("nope"), null);
+        Assert.False(plain.UsageLimited);
+        Assert.Null(plain.LimitResetsAt);
+    }
+
     [Fact]
     public void Success_sample_yields_text_then_result()
     {

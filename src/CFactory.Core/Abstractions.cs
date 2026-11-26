@@ -6,7 +6,8 @@ public sealed record AgentRequest(string Role, string Model, string Prompt, stri
     ToolProfile Tools = ToolProfile.None);
 public sealed record AgentOutput(string Kind, string Text);
 /// <summary>FinalText: the result line's "result" string when the run succeeded, else null.</summary>
-public sealed record AgentResult(bool Success, string? Error, int InputTokens, int OutputTokens, string? FinalText = null);
+public sealed record AgentResult(bool Success, string? Error, int InputTokens, int OutputTokens, string? FinalText = null,
+    bool UsageLimited = false, DateTimeOffset? LimitResetsAt = null);
 
 public interface IAgentRunner
 {

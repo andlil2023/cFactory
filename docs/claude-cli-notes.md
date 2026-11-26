@@ -164,10 +164,21 @@ One JSON object per line. Event types seen:
 | `system` / `permission_denied`, `thinking_tokens` | a denied tool call (also reported as an error tool result); thinking counters | skipped |
 | `assistant` | `message.content[]` blocks; `message.usage` | see below |
 | `user` | tool results: `message.content[]` blocks of `type: "tool_result"` | see below |
-| `rate_limit_event` | rate limit info | skipped |
+| `rate_limit_event` | `rate_limit_info`: `status` (`allowed`, `rejected` ...), `resetsAt` (Unix seconds), `rateLimitType` | `ClaudeRateLimit(Status, ResetsAt)` |
 | `result` | final line | `ClaudeResult` |
 
 Unknown `type`s (including future ones) are skipped; the parser never throws.
+
+### Usage limit detection
+
+`ClaudeAgentRunner` remembers the last `rate_limit_event`. An execution is stopped by a usage limit when its `result` is an
+error (`is_error`) and either the last event's `status` is not `allowed`, or the result's error text matches (case-insensitive)
+`usage limit`, `rate limit` or `limit reached`. A successful result is never limited. The reset time is the last event's
+`resetsAt` when it is greater than 0, otherwise there is none. An event without `rate_limit_info.status` is ignored.
+The result is reported as `AgentResult.UsageLimited` with `LimitResetsAt`.
+
+The exact error text the CLI writes when the limit is hit is **not confirmed** from a real sample; the patterns above are a guess,
+and the `rejected` status is the more reliable signal.
 
 `assistant.message.content[]` blocks:
 - `{"type":"text","text":"..."}` carries assistant text -> kind `text`.

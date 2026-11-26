@@ -7,6 +7,9 @@ public abstract record ClaudeEvent;
 public sealed record ClaudeOutput(AgentOutput Output) : ClaudeEvent;
 public sealed record ClaudeResult(bool IsError, string? ErrorText, int InputTokens, int OutputTokens, string? ResultText = null) : ClaudeEvent;
 
+/// <summary>A rate_limit_event line: its status and resetsAt (Unix seconds, null when missing).</summary>
+public sealed record ClaudeRateLimit(string Status, long? ResetsAt) : ClaudeEvent;
+
 /// <summary>
 /// Parses one line of `claude -p --output-format stream-json --verbose` output.
 /// Shapes are documented in docs/claude-cli-notes.md. Unknown or malformed lines yield no events.
@@ -27,6 +30,7 @@ public static class ClaudeStreamParser
                 "assistant" => ParseAssistant(root),
                 "user" => ParseUser(root),
                 "result" => [ParseResult(root)],
+                "rate_limit_event" => ParseRateLimit(root),
                 _ => [],
             };
         }
@@ -34,6 +38,32 @@ public static class ClaudeStreamParser
         {
             return [];
         }
+    }
+
+    private static IReadOnlyList<ClaudeEvent> ParseRateLimit(JsonElement root)
+    {
+        if (!root.TryGetProperty("rate_limit_info", out var info) || info.ValueKind != JsonValueKind.Object) return [];
+        var status = GetString(info, "status");
+        if (string.IsNullOrWhiteSpace(status)) return [];
+        long? resetsAt = info.TryGetProperty("resetsAt", out var r) && r.ValueKind == JsonValueKind.Number && r.TryGetInt64(out var n) ? n : null;
+        return [new ClaudeRateLimit(status, resetsAt)];
+    }
+
+    private static readonly string[] LimitTexts = ["usage limit", "rate limit", "limit reached"];
+
+    /// <summary>
+    /// Decides whether a result stopped the agent by a usage limit: the result is an error and either the last
+    /// rate_limit_event had a status other than "allowed" or the error text matches a limit pattern.
+    /// The reset time is the last event's resetsAt when greater than 0.
+    /// </summary>
+    public static (bool Limited, DateTimeOffset? ResetsAt) EvaluateLimit(ClaudeResult result, ClaudeRateLimit? lastEvent)
+    {
+        if (!result.IsError) return (false, null);
+        var limited = (lastEvent is not null && !string.Equals(lastEvent.Status, "allowed", StringComparison.OrdinalIgnoreCase))
+            || (result.ErrorText is { } text && LimitTexts.Any(p => text.Contains(p, StringComparison.OrdinalIgnoreCase)));
+        if (!limited) return (false, null);
+        DateTimeOffset? resets = lastEvent?.ResetsAt is > 0 and <= 253402300799 and var s ?DateTimeOffset.FromUnixTimeSeconds(s) : null;
+        return (true, resets);
     }
 
     private static IReadOnlyList<ClaudeEvent> ParseSystem(JsonElement root)

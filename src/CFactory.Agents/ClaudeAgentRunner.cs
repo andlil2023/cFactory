@@ -57,7 +57,7 @@ public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
             return Failure($"could not start claude ({claudePath}): {ex.Message}");
         }
 
-        Task<ClaudeResult?>? pumpTask = null;
+        Task<PumpResult?>? pumpTask = null;
         try
         {
             using var killOnCancel = ct.Register(() => KillTree(process));
@@ -73,7 +73,7 @@ public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
             var stderr = (await stderrTask).Trim();
 
             if (result is not null)
-                return new AgentResult(!result.IsError, result.ErrorText, result.InputTokens, result.OutputTokens, result.ResultText);
+                return ToAgentResult(result.Result, result.LastLimit);
 
             var detail = stderr.Length > 0 ? $": {stderr}" : "";
             return process.ExitCode == 0
@@ -129,20 +129,31 @@ public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
         return psi;
     }
 
-    private static async Task<ClaudeResult?> PumpStdoutAsync(Process process, Func<AgentOutput, Task> onOutput, CancellationToken ct)
+    internal sealed record PumpResult(ClaudeResult Result, ClaudeRateLimit? LastLimit);
+
+    /// <summary>Builds the AgentResult for a result line, applying the usage-limit rule.</summary>
+    internal static AgentResult ToAgentResult(ClaudeResult result, ClaudeRateLimit? lastLimit)
+    {
+        var (limited, resetsAt) = ClaudeStreamParser.EvaluateLimit(result, lastLimit);
+        return new AgentResult(!result.IsError, result.ErrorText, result.InputTokens, result.OutputTokens, result.ResultText, limited, resetsAt);
+    }
+
+    private static async Task<PumpResult?> PumpStdoutAsync(Process process, Func<AgentOutput, Task> onOutput, CancellationToken ct)
     {
         try
         {
             ClaudeResult? result = null;
+            ClaudeRateLimit? lastLimit = null;
             while (await process.StandardOutput.ReadLineAsync(ct) is { } line)
             {
                 foreach (var ev in ClaudeStreamParser.ParseLine(line))
                 {
                     if (ev is ClaudeOutput output) await onOutput(output.Output);
                     else if (ev is ClaudeResult r) result = r;
+                    else if (ev is ClaudeRateLimit rl) lastLimit = rl;
                 }
             }
-            return result;
+            return result is null ? null : new PumpResult(result, lastLimit);
         }
         catch
         {
