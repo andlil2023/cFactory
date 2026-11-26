@@ -29,7 +29,7 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         var run = await store.GetRunAsync(id);
         if (run is null) return NotFound(id);
         var refused = new RunActionOutcome(RunActionKind.Refused, $"Run #{id} has already finished.");
-        if (run.State is not (RunState.Queued or RunState.Running or RunState.Paused)) return refused;
+        if (run.State is not (RunState.Queued or RunState.Running or RunState.Paused or RunState.ReviewFailed)) return refused;
         return await scheduler.StopAsync(id) ? new(RunActionKind.Ok, $"Stopping run #{id}.") : refused;
     }
 

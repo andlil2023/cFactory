@@ -19,7 +19,7 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         IReadOnlyList<VerifyCommand> verify = configured ? [.. repo.Verify] : [];
         // NoChangesCheck comes first: it also verifies the worktree before anything is executed in it.
         // The review comes last: it judges only an attempt the build and the tests accepted.
-        var checks = new List<IAttemptCheck> { new NoChangesCheck(workspaces) };
+        var checks = new List<IAttemptCheck> { new NoChangesCheck(workspaces, store) };
         checks.AddRange(verify.Select(v => new VerifyCommandCheck(v, commands)));
         if (configured && repo.Review) checks.Add(new ReviewCheck(store, workspaces, verify));
 

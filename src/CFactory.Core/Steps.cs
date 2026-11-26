@@ -23,6 +23,9 @@ public sealed class RunContext(Run run, string workingDirectory)
     /// <summary>The task being worked on; null outside the task loop.</summary>
     public int? TaskNumber { get; set; }
 
+    /// <summary>The review round a fix task answers; null outside a fix task. Set by the task loop.</summary>
+    public int? FixRound { get; set; }
+
     /// <summary>Null when the plan has one task and the run was never re-planned: the prompts are then unchanged.</summary>
     public TaskScope? Scope { get; set; }
 }

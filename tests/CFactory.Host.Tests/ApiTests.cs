@@ -651,6 +651,19 @@ public class ApiTests
     }
 
     [Fact]
+    public async Task Stop_ReviewFailed_run_returns_200_and_state_stopped()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var run = await factory.Store.AddRunAsync("text", "title", PbiSnapshot.Create("text"));
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.ReviewFailed, "review panel round 1: acceptance failed");
+
+        var response = await factory.Http.PostAsync($"/api/runs/{run.Id}/stop", null);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(RunState.Stopped, (await factory.Store.GetRunAsync(run.Id))!.State);
+    }
+
+    [Fact]
     public async Task Shutdown_returns_202_stops_running_agents_and_exits()
     {
         var runner = new FakeAgentRunner { Hold = true };
