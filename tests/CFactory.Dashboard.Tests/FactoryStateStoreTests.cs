@@ -222,6 +222,7 @@ public class FactoryStateStoreTests
             await store.StopRunAsync(1), await store.ResumeRunAsync(1), await store.ProceedRunAsync(1),
             await store.CleanRunAsync(1), await store.OpenPullRequestAsync(1),
             await store.FixRunAsync(1, new FixRequest(["1:0"], "n", false)), await store.AcceptRunAsync(1, new AcceptRequest("n")),
+            await store.RetryRunAsync(1, new RetryRequest("n")),
         };
 
         Assert.All(results, r =>
@@ -230,6 +231,59 @@ public class FactoryStateStoreTests
             Assert.Equal("Factory not connected.", r.Message);
             Assert.Null(r.PullRequestUrl);
         });
+    }
+
+    [Fact]
+    public async Task RetryRunAsync_invokes_RetryRun_with_the_run_id_and_request()
+    {
+        var proxy = new RecordingProxy();
+        var store = new FactoryStateStore(new FakeHub(proxy));
+        store.SetConnected("c1", new FactoryStateDto("BOX", []));
+        var request = new RetryRequest("try again");
+
+        var result = await store.RetryRunAsync(7, request);
+
+        Assert.True(result.Success);
+        Assert.Equal(HubContract.RetryRun, proxy.Method);
+        Assert.NotNull(proxy.Args);
+        Assert.Equal(2, proxy.Args!.Length);
+        Assert.Equal(7L, proxy.Args[0]);
+        Assert.Same(request, proxy.Args[1]);
+    }
+
+    private sealed class RecordingProxy : Microsoft.AspNetCore.SignalR.ISingleClientProxy
+    {
+        public string? Method { get; private set; }
+        public object?[]? Args { get; private set; }
+
+        public Task SendCoreAsync(string method, object?[] args, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<T> InvokeCoreAsync<T>(string method, object?[] args, CancellationToken cancellationToken = default)
+        {
+            Method = method;
+            Args = args;
+            return Task.FromResult((T)(object)new RunActionResultDto(true, "ok"));
+        }
+    }
+
+    private sealed class FakeHub(RecordingProxy proxy) : Microsoft.AspNetCore.SignalR.IHubContext<FactoryHub>
+    {
+        public Microsoft.AspNetCore.SignalR.IHubClients Clients { get; } = new FakeClients(proxy);
+        public Microsoft.AspNetCore.SignalR.IGroupManager Groups => throw new NotSupportedException();
+    }
+
+    private sealed class FakeClients(RecordingProxy proxy) : Microsoft.AspNetCore.SignalR.IHubClients
+    {
+        public Microsoft.AspNetCore.SignalR.IClientProxy All => throw new NotSupportedException();
+        public Microsoft.AspNetCore.SignalR.IClientProxy AllExcept(IReadOnlyList<string> excludedConnectionIds) => throw new NotSupportedException();
+        public Microsoft.AspNetCore.SignalR.ISingleClientProxy Client(string connectionId) => proxy;
+        Microsoft.AspNetCore.SignalR.IClientProxy Microsoft.AspNetCore.SignalR.IHubClients<Microsoft.AspNetCore.SignalR.IClientProxy>.Client(string connectionId) => proxy;
+        public Microsoft.AspNetCore.SignalR.IClientProxy Clients(IReadOnlyList<string> connectionIds) => throw new NotSupportedException();
+        public Microsoft.AspNetCore.SignalR.IClientProxy Group(string groupName) => throw new NotSupportedException();
+        public Microsoft.AspNetCore.SignalR.IClientProxy GroupExcept(string groupName, IReadOnlyList<string> excludedConnectionIds) => throw new NotSupportedException();
+        public Microsoft.AspNetCore.SignalR.IClientProxy Groups(IReadOnlyList<string> groupNames) => throw new NotSupportedException();
+        public Microsoft.AspNetCore.SignalR.IClientProxy User(string userId) => throw new NotSupportedException();
+        public Microsoft.AspNetCore.SignalR.IClientProxy Users(IReadOnlyList<string> userIds) => throw new NotSupportedException();
     }
 
     [Fact]
