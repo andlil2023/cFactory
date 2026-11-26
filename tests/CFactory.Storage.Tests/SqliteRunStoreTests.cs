@@ -656,6 +656,46 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task ReplaceTasksAsync_replaces_given_and_pending_tasks_and_adds_copies()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA, DraftB, DraftA]);
+        await store.SetTaskStateAsync(run, 1, TaskState.Done);
+        await store.SetTaskStateAsync(run, 2, TaskState.Failed);
+        var done = (await store.ListTasksAsync(run))[0];
+
+        var added = await store.ReplaceTasksAsync(run, 3, [2], [DraftB with { FixRound = 2 }, DraftA]);
+
+        Assert.Equal([4, 5], added.Select(t => t.Number));
+        var got = await store.ListTasksAsync(run);
+        Assert.Equal(
+            [TaskState.Done, TaskState.Replaced, TaskState.Replaced, TaskState.Pending, TaskState.Pending],
+            got.Select(t => t.State));
+        Assert.Equal(done with { Criteria = [], Areas = [] }, got[0] with { Criteria = [], Areas = [] });
+        Assert.Equal(done.Criteria, got[0].Criteria);
+        Assert.Equal(done.Areas, got[0].Areas);
+        Assert.Equal([3, 3], got.Skip(3).Select(t => t.Plan));
+        Assert.Equal(2, got[3].FixRound);
+        Assert.Null(got[4].FixRound);
+        AssertDraft(DraftB, got[3]);
+        AssertDraft(DraftA, got[4]);
+    }
+
+    [Fact]
+    public async Task ReplaceTasksAsync_for_an_unknown_run_fails_and_changes_nothing()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA]);
+
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => store.ReplaceTasksAsync(run + 100, 2, [1], [DraftB]));
+
+        var got = Assert.Single(await store.ListTasksAsync(run));
+        Assert.Equal(TaskState.Pending, got.State);
+    }
+
+    [Fact]
     public async Task SetTaskDoneAsync_stores_the_commit_and_the_files()
     {
         var store = await OpenAsync();

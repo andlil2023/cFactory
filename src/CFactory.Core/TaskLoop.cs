@@ -85,7 +85,9 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         if (implemented is { Rejection: { } rejection })
         {
             // A fix task is never re-planned: the developer's send back is the plan.
-            if (running.FixRound is null && (await store.ListReplansAsync(runId)).Count < config.EffectiveMaxReplans)
+            var lastRetry = (await store.ListExecutionsAsync(runId)).Where(e => e.Stage == "retry" && e.State == ExecutionState.Succeeded).Select(e => e.Id).DefaultIfEmpty(0).Max();
+            if (running.FixRound is null &&
+                (await store.ListReplansAsync(runId)).Count(r => r.ExecutionId > lastRetry) < config.EffectiveMaxReplans)
             {
                 try
                 {

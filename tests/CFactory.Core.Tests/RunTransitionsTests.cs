@@ -19,6 +19,8 @@ public class RunTransitionsTests
         (RunState.ReviewFailed, RunState.Queued),
         (RunState.ReviewFailed, RunState.Succeeded),
         (RunState.ReviewFailed, RunState.Stopped),
+        (RunState.Failed, RunState.Queued),
+        (RunState.Stopped, RunState.Queued),
     ];
 
     [Theory]

@@ -225,6 +225,101 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
     }
 
     /// <summary>
+    /// Queues a Failed or Stopped repository run again after its worktree is reset to its last commit. Null when the run does
+    /// not exist; throws ProceedRefusedException when it cannot be retried.
+    /// </summary>
+    public async Task<Run?> RetryAsync(long runId, string? note)
+    {
+        Run queued;
+        AgentExecution execution;
+        OutputEvent output;
+        await _gate.WaitAsync();
+        try
+        {
+            var run = await store.GetRunAsync(runId);
+            if (run is null) return null;
+            if (run.State is not (RunState.Failed or RunState.Stopped))
+                throw new ProceedRefusedException($"Run #{runId} is {run.State}. Only a failed or stopped run can be retried.");
+            if (run.Repo is null)
+                throw new ProceedRefusedException($"Run #{runId} has no repository. Only a repository run can be retried.");
+            if (!config.TryGetRepo(run.Repo, out _, out var repo))
+                throw new ProceedRefusedException($"Repository '{run.Repo}' is no longer configured.");
+            if (run.Branch is not null && run.WorktreePath is null)
+                throw new ProceedRefusedException($"The worktree of run #{runId} was removed by clean. It cannot be retried.");
+
+            if (run.WorktreePath is not null)
+            {
+                var repoPath = string.IsNullOrEmpty(run.RepoPath) ? repo.Path : run.RepoPath;
+                try
+                {
+                    var workspace = await workspaces.OpenAsync(repoPath, repo.BaseBranch, run.WorktreePath,
+                        run.Branch ?? $"cfactory/run-{run.Id}", CancellationToken.None);
+                    await workspaces.ResetAsync(workspace, CancellationToken.None);
+                }
+                catch (WorkspaceException ex)
+                {
+                    throw new ProceedRefusedException($"The worktree of run #{runId} cannot be reset: {ex.Message}");
+                }
+            }
+
+            var tasks = await store.ListTasksAsync(runId);
+            var latestPlan = tasks.Count == 0 ? 0 : tasks.Max(t => t.Plan);
+            var latest = tasks.Where(t => t.Plan == latestPlan).OrderBy(t => t.Number).ToList();
+            var open = latest.Count(t => t.State is not (TaskState.Done or TaskState.Replaced));
+            var line = tasks.Count == 0 ? "retry: from the start"
+                : open == 0 ? "retry: final verification only"
+                : $"retry: {open} task(s) to run again";
+            if (!string.IsNullOrWhiteSpace(note)) line += $". Note: {note}";
+
+            // The retry execution is written first: TaskLoop counts re-plans only after the latest one. If replacing the tasks
+            // or queueing fails, the execution is marked Failed, so the log never shows a retry that did not happen, and a
+            // second retry starts from the tasks as they are then.
+            execution = await store.AddExecutionAsync(runId, "retry", "factory", "");
+            output = await store.AppendOutputAsync(execution.Id, "system", line);
+            try
+            {
+                if (open > 0)
+                {
+                    var why = run.State == RunState.Stopped ? "stopped by the developer" : run.FailureReason ?? "it failed";
+                    var drafts = new List<TaskDraft>();
+                    var replaceNumbers = new List<int>();
+                    foreach (var t in latest.Where(t => t.State is not (TaskState.Done or TaskState.Replaced)))
+                    {
+                        if (t.State == TaskState.Pending)
+                        {
+                            drafts.Add(new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound));
+                            continue;
+                        }
+                        replaceNumbers.Add(t.Number);
+                        var description = $"{t.Description}\n\nAn earlier try of this task ended: {why}." +
+                            (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
+                        drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound));
+                    }
+                    await store.ReplaceTasksAsync(runId, latestPlan, replaceNumbers, drafts);
+                }
+                execution = await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
+                queued = await store.SetRunStateAsync(runId, RunState.Queued);
+            }
+            catch (Exception ex)
+            {
+                try { await store.FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message); }
+                catch (Exception finishError) { Report($"could not mark the retry of run {runId} failed", finishError); }
+                throw;
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        await NotifyAsync(n => n.ExecutionChangedAsync(execution));
+        await NotifyAsync(n => n.OutputAppendedAsync(runId, output));
+        await NotifyAsync(n => n.RunChangedAsync(queued));
+        _wake.Writer.TryWrite(true);
+        return queued;
+    }
+
+    /// <summary>
     /// Accepts a ReviewFailed run with its open items: the decision is stored and the run Succeeded. Null when the run does
     /// not exist; throws ProceedRefusedException when its review did not fail.
     /// </summary>
