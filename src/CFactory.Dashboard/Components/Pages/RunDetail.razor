@@ -22,6 +22,7 @@
                 <span class="run-paused">@paused</span>
             }
         </header>
+        <RunActions Run="_run" Connected="Store.FactoryConnected" />
         @if (!string.IsNullOrEmpty(_run.FailureReason))
         {
             <p class="failure"><strong>@(_run.State == "NeedsClarification" ? "Reason:" : "Failure reason:")</strong> @_run.FailureReason</p>

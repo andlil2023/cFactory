@@ -18,7 +18,10 @@ public class RunDetailPageTests : BunitContext
         JSInterop.Mode = JSRuntimeMode.Loose;
         Services.AddSingleton(_store);
         Services.AddSingleton<IRunDetailSource>(_source);
+        Services.AddSingleton<IRunActionSource>(_actions);
     }
+
+    private readonly FakeActionSource _actions = new();
 
     private static RunDto Run(long id, string state = "Running", string? failure = null, string sha = "0123456789abcdef0123") =>
         new(id, "pbi:42", $"title {id}", state, failure, sha, T0, T0, null, "haiku", 1000, 204);
@@ -946,6 +949,181 @@ public class RunDetailPageTests : BunitContext
         _source.Detail = Detail(run);
         var without = RenderDetail(7);
         Assert.Empty(without.FindAll("[data-section=evidence]"));
+    }
+
+    private static RunDto ActRun(string state, bool repo = true, bool worktree = false, long? pr = null) =>
+        Run(7, state) with { Repo = repo ? "cfactory" : null, HasWorktree = worktree, PullRequestId = pr };
+
+    private IRenderedComponent<RunDetail> RenderActions(RunDto run)
+    {
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run);
+        return RenderDetail(7);
+    }
+
+    private static string[] Buttons(IRenderedComponent<RunDetail> cut) =>
+        [.. cut.FindAll(".action-button").Select(b => b.ClassList.First(c => c != "action-button").Substring(7))];
+
+    [Theory]
+    [InlineData("Queued", true, false, null, "stop")]
+    [InlineData("Running", true, false, null, "stop")]
+    [InlineData("Paused", true, false, null, "stop,resume")]
+    [InlineData("NeedsClarification", true, false, null, "proceed")]
+    [InlineData("NeedsClarification", true, true, null, "proceed,clean")]
+    [InlineData("Succeeded", true, false, null, "pull-request")]
+    [InlineData("Succeeded", true, true, null, "clean,pull-request")]
+    [InlineData("Succeeded", true, true, 5L, "clean")]
+    [InlineData("Succeeded", false, true, null, "")]
+    [InlineData("Failed", true, true, null, "clean")]
+    [InlineData("Failed", true, false, null, "")]
+    [InlineData("Stopped", true, true, null, "clean")]
+    public void Buttons_are_shown_only_when_allowed(string state, bool repo, bool worktree, long? pr, string expected)
+    {
+        var cut = RenderActions(ActRun(state, repo, worktree, pr));
+
+        var want = expected.Length == 0 ? [] : expected.Split(',');
+        Assert.Equal(want.OrderBy(x => x), Buttons(cut).OrderBy(x => x));
+    }
+
+    [Fact]
+    public void Buttons_update_when_the_run_changes()
+    {
+        var cut = RenderActions(ActRun("Running"));
+        Assert.Equal(["stop"], Buttons(cut));
+
+        _store.Apply(ActRun("Succeeded", worktree: true));
+
+        cut.WaitForAssertion(() => Assert.Equal(["clean", "pull-request"], Buttons(cut).OrderBy(x => x)));
+    }
+
+    [Fact]
+    public void Resume_and_proceed_run_on_the_first_click()
+    {
+        var cut = RenderActions(ActRun("Paused"));
+        cut.Find(".action-resume").Click();
+        Assert.Equal(["resume:7"], _actions.Calls);
+
+        var cut2 = RenderActions(ActRun("NeedsClarification"));
+        cut2.Find(".action-proceed").Click();
+        Assert.Equal(["resume:7", "proceed:7"], _actions.Calls);
+    }
+
+    [Theory]
+    [InlineData("Running", false, null, "stop", "stop", "ends")]
+    [InlineData("Failed", true, null, "clean", "clean", "branch is kept")]
+    [InlineData("Succeeded", false, null, "pull-request", "pull-request", "pushed to origin")]
+    public void Confirmed_actions_wait_for_confirm_and_cancel_sends_nothing(string state, bool worktree, long? pr, string key, string call, string text)
+    {
+        var cut = RenderActions(ActRun(state, worktree: worktree, pr: pr));
+
+        cut.Find($".action-{key}").Click();
+        Assert.Empty(_actions.Calls);
+        Assert.Contains(text, cut.Find(".action-confirm-text").TextContent);
+
+        cut.Find(".action-confirm-no").Click();
+        Assert.Empty(_actions.Calls);
+        Assert.Empty(cut.FindAll(".action-confirm"));
+
+        cut.Find($".action-{key}").Click();
+        cut.Find(".action-confirm-yes").Click();
+        Assert.Single(_actions.Calls);
+        Assert.StartsWith(call, _actions.Calls[0]);
+    }
+
+    [Fact]
+    public void Pull_request_confirmation_names_origin_and_draft_pull_request()
+    {
+        var cut = RenderActions(ActRun("Succeeded"));
+        cut.Find(".action-pull-request").Click();
+        var text = cut.Find(".action-confirm-text").TextContent;
+        Assert.Contains("origin", text);
+        Assert.Contains("draft pull request", text);
+        Assert.Contains("Azure DevOps", text);
+    }
+
+    [Fact]
+    public void A_running_action_disables_its_button_and_is_sent_once()
+    {
+        var cut = RenderActions(ActRun("Paused"));
+        var gate = new TaskCompletionSource<RunActionResultDto>();
+        _actions.Pending = gate.Task;
+
+        cut.Find(".action-resume").Click();
+
+        var button = cut.Find(".action-resume");
+        Assert.True(button.HasAttribute("disabled"));
+        Assert.Contains("Resuming", button.TextContent);
+        button.Click();
+        Assert.Single(_actions.Calls);
+
+        gate.SetResult(new RunActionResultDto(true, "Resuming run #7."));
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("Resuming run #7.", cut.Find(".action-result").TextContent);
+            Assert.False(cut.Find(".action-resume").HasAttribute("disabled"));
+        });
+    }
+
+    [Fact]
+    public void A_refusal_is_shown_as_an_error()
+    {
+        var cut = RenderActions(ActRun("Paused"));
+        _actions.Result = new RunActionResultDto(false, "Run #7 is not paused.");
+
+        cut.Find(".action-resume").Click();
+
+        var result = cut.Find(".action-result");
+        Assert.Contains("Run #7 is not paused.", result.TextContent);
+        Assert.Contains("action-error", result.ClassList);
+    }
+
+    [Fact]
+    public void Open_pull_request_shows_the_url_as_a_link()
+    {
+        var cut = RenderActions(ActRun("Succeeded"));
+        _actions.Result = new RunActionResultDto(true, "Opened draft pull request #3.", "https://dev.azure.com/o/p/_git/r/pullrequest/3");
+
+        cut.Find(".action-pull-request").Click();
+        cut.Find(".action-confirm-yes").Click();
+
+        var link = cut.Find("a.action-pr-link");
+        Assert.Equal("https://dev.azure.com/o/p/_git/r/pullrequest/3", link.GetAttribute("href"));
+        Assert.Contains("Opened draft pull request #3.", cut.Find(".action-result").TextContent);
+    }
+
+    [Fact]
+    public void Buttons_are_disabled_with_a_reason_when_the_factory_is_not_connected()
+    {
+        var run = ActRun("Paused");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _store.SetDisconnected("c1");
+
+        var cut = RenderDetail(7);
+
+        Assert.All(cut.FindAll(".action-button"), b => Assert.True(b.HasAttribute("disabled")));
+        Assert.NotEmpty(cut.FindAll(".action-button"));
+        Assert.Contains("Factory not connected", cut.Find(".action-note").TextContent);
+        cut.Find(".action-resume").Click();
+        Assert.Empty(_actions.Calls);
+    }
+
+    private sealed class FakeActionSource : IRunActionSource
+    {
+        public List<string> Calls { get; } = [];
+        public Task<RunActionResultDto>? Pending { get; set; }
+        public RunActionResultDto Result { get; set; } = new(true, "done");
+
+        private Task<RunActionResultDto> Do(string name, long id)
+        {
+            Calls.Add($"{name}:{id}");
+            return Pending ?? Task.FromResult(Result);
+        }
+
+        public Task<RunActionResultDto> StopRunAsync(long runId) => Do("stop", runId);
+        public Task<RunActionResultDto> ResumeRunAsync(long runId) => Do("resume", runId);
+        public Task<RunActionResultDto> ProceedRunAsync(long runId) => Do("proceed", runId);
+        public Task<RunActionResultDto> CleanRunAsync(long runId) => Do("clean", runId);
+        public Task<RunActionResultDto> OpenPullRequestAsync(long runId) => Do("pull-request", runId);
     }
 
     private sealed class FakeDetailSource : IRunDetailSource

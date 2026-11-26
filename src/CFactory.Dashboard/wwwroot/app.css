@@ -417,6 +417,15 @@ table.runs td.title a:hover { color: var(--accent); }
 .state.state-stopped { color: var(--stop); background: var(--stop-bg); }
 .state.state-paused { color: var(--stop); background: var(--stop-bg); }
 .run-paused { color: var(--stop); font-size: 0.9em; }
+
+.run-actions { margin: 0.75rem 0; }
+.action-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.action-button:disabled { opacity: 0.6; cursor: not-allowed; }
+.action-note { color: var(--stop); font-size: 0.9em; margin: 0.25rem 0; }
+.action-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.5rem 0; padding: 0.5rem 0.75rem; border: 1px solid currentColor; border-radius: 4px; }
+.action-confirm-text { margin: 0; flex: 1 1 100%; }
+.action-result { margin: 0.5rem 0; }
+.action-error { color: var(--stop); }
 .exec-limited { color: var(--stop); font-style: italic; }
 .state.state-needs-clarification { color: var(--clarify); background: var(--clarify-bg); }
 
