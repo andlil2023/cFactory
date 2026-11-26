@@ -16,4 +16,9 @@ public static class HubContract
 
     // dashboard -> factory (client result invocation)
     public const string GetRunDetail = "GetRunDetail";
+    public const string StopRun = "StopRun";
+    public const string ResumeRun = "ResumeRun";
+    public const string ProceedRun = "ProceedRun";
+    public const string CleanRun = "CleanRun";
+    public const string OpenPullRequest = "OpenPullRequest";
 }

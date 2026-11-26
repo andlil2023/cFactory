@@ -198,6 +198,14 @@ public class DashboardGuardTests
                 await SendAsync(HttpMethod.Post, HubContract.Path + "/negotiate?negotiateVersion=1"));
             Assert.NotEqual(HttpStatusCode.Forbidden,
                 await SendAsync(HttpMethod.Post, "/_blazor/negotiate?negotiateVersion=1", origin: $"http://127.0.0.1:{port}"));
+            Assert.NotEqual(HttpStatusCode.Forbidden,
+                await SendAsync(HttpMethod.Post, "/_blazor/negotiate?negotiateVersion=1"));
+            Assert.Equal(HttpStatusCode.Forbidden,
+                await SendAsync(HttpMethod.Post, "/_blazor/negotiate?negotiateVersion=1", origin: "http://evil.example"));
+            Assert.Equal(HttpStatusCode.Forbidden,
+                await SendAsync(HttpMethod.Post, "/_blazor/negotiate?negotiateVersion=1", origin: $"http://127.0.0.1:{port + 1}"));
+            Assert.NotEqual(HttpStatusCode.Forbidden,
+                await SendAsync(HttpMethod.Post, "/_blazor/negotiate?negotiateVersion=1", host: $"localhost:{port}", origin: $"http://localhost:{port}"));
         }
         finally
         {

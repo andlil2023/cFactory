@@ -25,6 +25,7 @@ public static class FactoryHubExtensions
             });
         services.AddSingleton<FactoryStateStore>();
         services.AddSingleton<IRunDetailSource>(sp => sp.GetRequiredService<FactoryStateStore>());
+        services.AddSingleton<IRunActionSource>(sp => sp.GetRequiredService<FactoryStateStore>());
         return services;
     }
 
@@ -39,6 +40,26 @@ public static class FactoryHubExtensions
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;
+            }
+            await next();
+        });
+
+    /// <summary>
+    /// Only the dashboard's own page may drive the Blazor circuit: refuse a /_blazor request whose Origin
+    /// is present and is not this request's own scheme://host:port.
+    /// </summary>
+    public static IApplicationBuilder UseBlazorOriginGuard(this IApplicationBuilder app) =>
+        app.Use(async (context, next) =>
+        {
+            if (context.Request.Path.StartsWithSegments("/_blazor")
+                && context.Request.Headers.TryGetValue("Origin", out var origin))
+            {
+                var own = context.Request.Scheme + "://" + context.Request.Host;
+                if (!string.Equals(origin.ToString(), own, StringComparison.OrdinalIgnoreCase))
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return;
+                }
             }
             await next();
         });

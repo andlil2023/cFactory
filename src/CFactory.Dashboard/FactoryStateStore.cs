@@ -6,8 +6,9 @@ namespace CFactory.Dashboard;
 
 /// <summary>In-memory picture of the factory, fed by <see cref="FactoryHub"/>. Nothing here is durable.</summary>
 public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogger<FactoryStateStore>? logger = null)
-    : IRunDetailSource
+    : IRunDetailSource, IRunActionSource
 {
+    private static readonly TimeSpan ActionTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan DetailTimeout = TimeSpan.FromSeconds(15);
 
     private readonly object _lock = new();
@@ -15,6 +16,12 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     private string? _connectionId;
     private string? _machineName;
     private long _generation;
+
+    /// <summary>The SignalR connection id of the connected factory, null when none is connected.</summary>
+    public string? ConnectionId
+    {
+        get { lock (_lock) return _connectionId; }
+    }
 
     public bool FactoryConnected
     {
@@ -124,6 +131,37 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
         {
             // The factory went away or did not answer: the page shows "not available".
             return null;
+        }
+    }
+
+    public Task<RunActionResultDto> StopRunAsync(long runId) => InvokeActionAsync(HubContract.StopRun, runId);
+    public Task<RunActionResultDto> ResumeRunAsync(long runId) => InvokeActionAsync(HubContract.ResumeRun, runId);
+    public Task<RunActionResultDto> ProceedRunAsync(long runId) => InvokeActionAsync(HubContract.ProceedRun, runId);
+    public Task<RunActionResultDto> CleanRunAsync(long runId) => InvokeActionAsync(HubContract.CleanRun, runId);
+    public Task<RunActionResultDto> OpenPullRequestAsync(long runId) => InvokeActionAsync(HubContract.OpenPullRequest, runId);
+
+    private async Task<RunActionResultDto> InvokeActionAsync(string method, long runId)
+    {
+        string? connectionId;
+        lock (_lock) connectionId = _connectionId;
+        if (connectionId is null || hub is null)
+            return new RunActionResultDto(false, "Factory not connected.");
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(ActionTimeout);
+            var result = await hub.Clients.Client(connectionId)
+                .InvokeAsync<RunActionResultDto?>(method, runId, timeout.Token);
+            return result ?? new RunActionResultDto(false, "The factory sent no answer.");
+        }
+        catch (OperationCanceledException)
+        {
+            return new RunActionResultDto(false,
+                "The factory did not answer in time. The action may still finish; the page will show its effect.");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HubException or IOException)
+        {
+            return new RunActionResultDto(false, "The factory is not connected or the connection was lost.");
         }
     }
 

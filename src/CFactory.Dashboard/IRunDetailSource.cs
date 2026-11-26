@@ -7,3 +7,13 @@ public interface IRunDetailSource
 {
     Task<RunDetailDto?> GetRunDetailAsync(long runId);
 }
+
+/// <summary>Where the run page sends its actions; the store invokes them on the connected factory. Never throws: failures come back as unsuccessful results.</summary>
+public interface IRunActionSource
+{
+    Task<RunActionResultDto> StopRunAsync(long runId);
+    Task<RunActionResultDto> ResumeRunAsync(long runId);
+    Task<RunActionResultDto> ProceedRunAsync(long runId);
+    Task<RunActionResultDto> CleanRunAsync(long runId);
+    Task<RunActionResultDto> OpenPullRequestAsync(long runId);
+}

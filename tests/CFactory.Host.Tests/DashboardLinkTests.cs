@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Core.Tests;
@@ -6,6 +7,7 @@ using CFactory.Dashboard;
 using CFactory.Host;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -27,6 +29,11 @@ public sealed class HubHost : IAsyncDisposable
     public int Port { get; }
     public FactoryStateStore Store { get; }
     public Uri Url => new($"http://127.0.0.1:{Port}");
+
+    /// <summary>Invokes a dashboard -> factory action on the connected factory, as the dashboard's state store does.</summary>
+    public Task<RunActionResultDto> InvokeActionAsync(string method, long runId) =>
+        _app.Services.GetRequiredService<IHubContext<FactoryHub>>().Clients.Client(Store.ConnectionId!)
+            .InvokeAsync<RunActionResultDto>(method, runId, CancellationToken.None);
 
     public static async Task<HubHost> StartAsync(int? port = null)
     {
@@ -282,6 +289,205 @@ public class DashboardLinkTests
         {
             await link.StopAsync(CancellationToken.None);
             if (second is not null) await second.DisposeAsync();
+        }
+    }
+
+    private static readonly Dictionary<string, RepoConfig> ActionRepos =
+        new() { ["cfactory"] = new RepoConfig { Path = @"C:\repos\cfactory" } };
+
+    /// <summary>A started factory whose DashboardLink is connected to an in-process dashboard hub.</summary>
+    private sealed class ActionRig : IAsyncDisposable
+    {
+        private ActionRig(HubHost hub, TestFactory factory)
+        {
+            Hub = hub;
+            Factory = factory;
+        }
+
+        public HubHost Hub { get; }
+        public TestFactory Factory { get; }
+
+        public static async Task<ActionRig> StartAsync(ICommandRunner? commands = null)
+        {
+            var hub = await HubHost.StartAsync();
+            var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: ActionRepos, commands: commands,
+                notifiers: store => [new DashboardLink(hub.Url, store, FastRetry)]);
+            await WaitForAsync(() => hub.Store.FactoryConnected, "factory connected");
+            return new ActionRig(hub, factory);
+        }
+
+        public Task<RunActionResultDto> InvokeAsync(string method, long id) => Hub.InvokeActionAsync(method, id);
+
+        public async Task<(HttpStatusCode Status, string Error)> PostAsync(long id, string action)
+        {
+            var response = await Factory.Http.PostAsync($"/api/runs/{id}/{action}", null);
+            var body = await response.Content.ReadAsStringAsync();
+            var error = body.Length > 0 && body[0] == '{'
+                ? System.Text.Json.JsonDocument.Parse(body).RootElement.GetProperty("error").GetString()!
+                : "";
+            return (response.StatusCode, error);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Factory.DisposeAsync();
+            await Hub.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(HubContract.StopRun)]
+    [InlineData(HubContract.ResumeRun)]
+    [InlineData(HubContract.ProceedRun)]
+    [InlineData(HubContract.CleanRun)]
+    [InlineData(HubContract.OpenPullRequest)]
+    public async Task An_action_on_a_missing_run_says_not_found(string method)
+    {
+        await using var rig = await ActionRig.StartAsync();
+
+        var result = await rig.InvokeAsync(method, 999);
+
+        Assert.False(result.Success);
+        Assert.Equal("Run #999 not found.", result.Message);
+        Assert.Null(result.PullRequestUrl);
+    }
+
+    [Fact]
+    public async Task The_stores_action_call_reaches_the_factory()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var paused = await SeedPausedAsync(rig.Factory);
+
+        var result = await rig.Hub.Store.StopRunAsync(paused.Id);
+        var missing = await rig.Hub.Store.ResumeRunAsync(999);
+
+        Assert.True(result.Success);
+        Assert.Equal($"Stopping run #{paused.Id}.", result.Message);
+        Assert.Equal(RunState.Stopped, (await rig.Factory.Store.GetRunAsync(paused.Id))!.State);
+        Assert.False(missing.Success);
+        Assert.Equal("Run #999 not found.", missing.Message);
+    }
+
+    private static async Task<Run> SeedPausedAsync(TestFactory factory)
+    {
+        var run = await factory.Store.AddRunAsync("text", "Paused one", PbiSnapshot.Create("body"));
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await factory.Store.PauseRunAsync(run.Id, DateTimeOffset.UtcNow.AddHours(1));
+        return run;
+    }
+
+    [Fact]
+    public async Task StopRun_stops_a_paused_run_and_refuses_a_finished_one_like_the_api()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var paused = await SeedPausedAsync(rig.Factory);
+
+        var stopped = await rig.InvokeAsync(HubContract.StopRun, paused.Id);
+
+        Assert.True(stopped.Success);
+        Assert.Equal($"Stopping run #{paused.Id}.", stopped.Message);
+        Assert.Equal(RunState.Stopped, (await rig.Factory.Store.GetRunAsync(paused.Id))!.State);
+
+        var finished = await ApiTests.SeedSucceededRepoRunAsync(rig.Factory);
+        var refused = await rig.InvokeAsync(HubContract.StopRun, finished.Id);
+        Assert.False(refused.Success);
+        Assert.Equal($"Run #{finished.Id} has already finished.", refused.Message);
+        Assert.Equal(HttpStatusCode.Conflict, (await rig.PostAsync(finished.Id, "stop")).Status);
+    }
+
+    [Fact]
+    public async Task ResumeRun_resumes_a_paused_run_and_refuses_a_finished_one_like_the_api()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var paused = await SeedPausedAsync(rig.Factory);
+
+        var resumed = await rig.InvokeAsync(HubContract.ResumeRun, paused.Id);
+
+        Assert.True(resumed.Success);
+        Assert.Equal($"Resuming run #{paused.Id}.", resumed.Message);
+
+        var finished = await ApiTests.SeedSucceededRepoRunAsync(rig.Factory);
+        var refused = await rig.InvokeAsync(HubContract.ResumeRun, finished.Id);
+        var api = await rig.PostAsync(finished.Id, "resume");
+        Assert.False(refused.Success);
+        Assert.Equal($"Run #{finished.Id} is Succeeded. Only a paused run can be resumed.", refused.Message);
+        Assert.Equal((HttpStatusCode.Conflict, refused.Message), api);
+    }
+
+    [Fact]
+    public async Task ProceedRun_queues_a_new_run_and_refuses_a_run_that_needs_no_clarification_like_the_api()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var original = await ApiTests.SeedNeedsClarificationAsync(rig.Factory);
+
+        var proceeded = await rig.InvokeAsync(HubContract.ProceedRun, original.Id);
+
+        Assert.True(proceeded.Success);
+        Assert.StartsWith("Queued run #", proceeded.Message);
+        Assert.Contains("Add a logout button", proceeded.Message);
+
+        var finished = await ApiTests.SeedSucceededRepoRunAsync(rig.Factory);
+        var refused = await rig.InvokeAsync(HubContract.ProceedRun, finished.Id);
+        Assert.False(refused.Success);
+        Assert.Equal($"Run #{finished.Id} is Succeeded. Only a run that needs clarification can be proceeded.", refused.Message);
+        Assert.Equal((HttpStatusCode.Conflict, refused.Message), await rig.PostAsync(finished.Id, "proceed"));
+    }
+
+    [Fact]
+    public async Task CleanRun_removes_the_worktree_and_then_refuses_like_the_api()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var run = await ApiTests.SeedSucceededRepoRunAsync(rig.Factory);
+
+        var cleaned = await rig.InvokeAsync(HubContract.CleanRun, run.Id);
+
+        Assert.True(cleaned.Success);
+        Assert.Equal($"Removed worktree of run #{run.Id}. Branch cfactory/run-{run.Id} was kept.", cleaned.Message);
+        Assert.Null((await rig.Factory.Store.GetRunAsync(run.Id))!.WorktreePath);
+
+        var refused = await rig.InvokeAsync(HubContract.CleanRun, run.Id);
+        Assert.False(refused.Success);
+        Assert.Equal($"Run #{run.Id} has no worktree.", refused.Message);
+        Assert.Equal((HttpStatusCode.Conflict, refused.Message), await rig.PostAsync(run.Id, "clean"));
+    }
+
+    [Fact]
+    public async Task OpenPullRequest_returns_the_url_and_then_refuses_like_the_api()
+    {
+        await using var rig = await ActionRig.StartAsync(new ScriptedAz(new FakeCommandRunner(), ApiTests.AzJson));
+        var run = await ApiTests.SeedSucceededRepoRunAsync(rig.Factory);
+
+        var opened = await rig.InvokeAsync(HubContract.OpenPullRequest, run.Id);
+
+        Assert.True(opened.Success);
+        Assert.Equal(ApiTests.PrUrl, opened.PullRequestUrl);
+        Assert.Equal($"Opened draft pull request #42 for run #{run.Id}: {ApiTests.PrUrl}", opened.Message);
+
+        var refused = await rig.InvokeAsync(HubContract.OpenPullRequest, run.Id);
+        Assert.False(refused.Success);
+        Assert.Null(refused.PullRequestUrl);
+        Assert.Equal($"Run #{run.Id} already has a pull request: {ApiTests.PrUrl}", refused.Message);
+        Assert.Equal((HttpStatusCode.Conflict, refused.Message), await rig.PostAsync(run.Id, "pull-request"));
+    }
+
+    [Fact]
+    public async Task Actions_report_not_ready_while_the_link_has_no_action_service()
+    {
+        var runs = new InMemoryRunStore();
+        await using var hub = await HubHost.StartAsync();
+        var link = await StartLinkAsync(hub.Url, runs);
+        try
+        {
+            await WaitForAsync(() => hub.Store.FactoryConnected, "factory connected");
+
+            var result = await hub.InvokeActionAsync(HubContract.StopRun, 1);
+
+            Assert.False(result.Success);
+            Assert.Contains("not ready", result.Message);
+        }
+        finally
+        {
+            await link.StopAsync(CancellationToken.None);
         }
     }
 

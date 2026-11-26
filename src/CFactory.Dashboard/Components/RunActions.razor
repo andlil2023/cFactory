@@ -1,0 +1,129 @@
+@inject IRunActionSource Actions
+
+@if (Visible.Count > 0 || _result is not null)
+{
+    <section class="run-actions">
+        @if (Visible.Count > 0)
+        {
+            <div class="action-buttons">
+                @foreach (var action in Visible)
+                {
+                    <button type="button" class="action-button action-@action.Key" disabled="@(!Connected || _busy is not null)" @onclick="() => Click(action)">
+                        @(_busy == action.Key ? action.Working : action.Label)
+                    </button>
+                }
+            </div>
+            @if (!Connected)
+            {
+                <p class="action-note">Factory not connected</p>
+            }
+        }
+        @if (_confirm is { } pending && Connected && _busy is null)
+        {
+            <div class="action-confirm" role="alertdialog">
+                <p class="action-confirm-text">@pending.Question</p>
+                <button type="button" class="action-confirm-yes" @onclick="ConfirmAsync">Confirm</button>
+                <button type="button" class="action-confirm-no" @onclick="Cancel">Cancel</button>
+            </div>
+        }
+        @if (_result is { } result)
+        {
+            <p class="action-result @(result.Success ? "action-ok" : "action-error")" role="status">
+                @result.Message
+                @if (result.Success && !string.IsNullOrEmpty(result.PullRequestUrl))
+                {
+                    <text> </text><a class="action-pr-link" href="@result.PullRequestUrl" target="_blank" rel="noopener">@result.PullRequestUrl</a>
+                }
+            </p>
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired] public RunDto Run { get; set; } = default!;
+    [Parameter] public bool Connected { get; set; }
+
+    private sealed record ActionDef(string Key, string Label, string Working, string? Question, Func<long, Task<RunActionResultDto>> Invoke);
+
+    private ActionDef? _confirm;
+    private string? _busy;
+    private RunActionResultDto? _result;
+    private long _resultRun = -1;
+
+    private static readonly string[] FinishedStates = ["Succeeded", "Failed", "Stopped", "NeedsClarification"];
+
+    private ActionDef Stop => new("stop", "Stop", "Stopping…", "Stop this run? The run ends.", Actions.StopRunAsync);
+    private ActionDef Resume => new("resume", "Resume", "Resuming…", null, Actions.ResumeRunAsync);
+    private ActionDef Proceed => new("proceed", "Proceed", "Proceeding…", null, Actions.ProceedRunAsync);
+    private ActionDef Clean => new("clean", "Clean", "Cleaning…",
+        "Remove the worktree of this run? The branch is kept.", Actions.CleanRunAsync);
+    private ActionDef Pr => new("pull-request", "Open pull request", "Opening pull request…",
+        "Open a pull request? The branch is pushed to origin and a draft pull request is opened in Azure DevOps.",
+        Actions.OpenPullRequestAsync);
+
+    private List<ActionDef> Visible
+    {
+        get
+        {
+            var list = new List<ActionDef>();
+            var state = Run.State;
+            var repo = Run.Repo is not null;
+            if (state is "Queued" or "Running" or "Paused") list.Add(Stop);
+            if (state == "Paused") list.Add(Resume);
+            if (state == "NeedsClarification") list.Add(Proceed);
+            if (repo && FinishedStates.Contains(state) && Run.HasWorktree) list.Add(Clean);
+            if (repo && state == "Succeeded" && Run.PullRequestId is null) list.Add(Pr);
+            return list;
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (_confirm is { } c && !Visible.Any(a => a.Key == c.Key)) _confirm = null;
+        if (_resultRun != Run.Id)
+        {
+            _result = null;
+            _confirm = null;
+        }
+    }
+
+    private async Task Click(ActionDef action)
+    {
+        if (_busy is not null || !Connected) return;
+        if (action.Question is null)
+        {
+            await RunAsync(action);
+            return;
+        }
+        _confirm = action;
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_confirm is not { } action || _busy is not null) return;
+        _confirm = null;
+        await RunAsync(action);
+    }
+
+    private void Cancel() => _confirm = null;
+
+    private async Task RunAsync(ActionDef action)
+    {
+        _busy = action.Key;
+        _result = null;
+        var id = Run.Id;
+        _resultRun = id;
+        StateHasChanged();
+        RunActionResultDto result;
+        try
+        {
+            result = await action.Invoke(id);
+        }
+        catch (Exception ex)
+        {
+            result = new RunActionResultDto(false, ex.Message);
+        }
+        _busy = null;
+        if (_resultRun == id) _result = result;
+    }
+}

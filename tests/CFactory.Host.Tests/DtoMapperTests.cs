@@ -45,6 +45,16 @@ public class DtoMapperTests
     }
 
     [Fact]
+    public void HasWorktree_follows_the_worktree_path()
+    {
+        var mapper = new DtoMapper();
+
+        Assert.True(mapper.ToDto(NewRun() with { WorktreePath = @"C:\wt\7" }, []).HasWorktree);
+        Assert.False(mapper.ToDto(NewRun(), []).HasWorktree);
+        Assert.False(mapper.ToDto(NewRun() with { WorktreePath = "" }, []).HasWorktree);
+    }
+
+    [Fact]
     public void The_pull_request_id_and_url_are_mapped()
     {
         var mapper = new DtoMapper();

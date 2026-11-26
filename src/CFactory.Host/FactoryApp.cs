@@ -48,9 +48,12 @@ public static class FactoryApp
                 (context, ex) => logger.LogError(ex, "{Context}", context),
                 log: message => logger.LogWarning("{Message}", message));
         });
+        builder.Services.AddSingleton<RunActions>();
         builder.Services.AddHostedService<SchedulerService>();
 
         var app = builder.Build();
+        var actions = app.Services.GetRequiredService<RunActions>();
+        foreach (var link in notifierList.OfType<DashboardLink>()) link.Actions = actions;
         // Browsers can reach loopback: refuse cross-site requests (Origin) and DNS rebinding (foreign Host).
         var allowedHosts = new[] { $"127.0.0.1:{config.ApiPort}", $"localhost:{config.ApiPort}" };
         app.Use(async (context, next) =>
@@ -119,88 +122,32 @@ public static class FactoryApp
             return detail is null ? Results.NotFound() : Results.Ok(detail);
         });
 
-        api.MapPost("/runs/{id:long}/stop", async (long id, IRunStore store, RunScheduler scheduler) =>
+        api.MapPost("/runs/{id:long}/stop", async (long id, RunActions actions) =>
         {
-            var run = await store.GetRunAsync(id);
-            if (run is null) return Results.NotFound();
-            if (run.State is not (RunState.Queued or RunState.Running or RunState.Paused)) return Results.Conflict();
-            return await scheduler.StopAsync(id) ? Results.Ok() : Results.Conflict();
+            var outcome = await actions.StopAsync(id);
+            return outcome.Kind switch
+            {
+                RunActionKind.Ok => Results.Ok(),
+                RunActionKind.NotFound => Results.NotFound(),
+                _ => Results.Conflict(),
+            };
         });
 
-        api.MapPost("/runs/{id:long}/resume", async (long id, RunScheduler scheduler, DtoMapper mapper, IRunStore store) =>
-        {
-            try
-            {
-                var run = await scheduler.ResumeAsync(id);
-                return run is null
-                    ? Results.NotFound()
-                    : Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)));
-            }
-            catch (ProceedRefusedException ex)
-            {
-                return Results.Conflict(new { error = ex.Message });
-            }
-        });
+        api.MapPost("/runs/{id:long}/resume", async (long id, RunActions actions, DtoMapper mapper, IRunStore store) =>
+            await ToResultAsync(await actions.ResumeAsync(id), StatusCodes.Status500InternalServerError,
+                async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
 
-        api.MapPost("/runs/{id:long}/clean", async (long id, IRunStore store, IWorkspaceProvider provider,
-            IRunNotifier notifier, DtoMapper mapper) =>
-        {
-            var run = await store.GetRunAsync(id);
-            if (run is null) return Results.NotFound();
-            if (run.State is RunState.Queued or RunState.Running)
-                return Results.Conflict(new { error = $"Run #{id} is still {run.State}." });
-            if (run.WorktreePath is null || run.RepoPath is null)
-                return Results.Conflict(new { error = $"Run #{id} has no worktree." });
+        api.MapPost("/runs/{id:long}/clean", async (long id, RunActions actions, IRunStore store, DtoMapper mapper) =>
+            await ToResultAsync(await actions.CleanAsync(id), StatusCodes.Status500InternalServerError,
+                async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
 
-            try
-            {
-                await provider.RemoveAsync(run.RepoPath, run.WorktreePath, run.Branch, CancellationToken.None);
-            }
-            catch (WorkspaceException ex)
-            {
-                return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status500InternalServerError);
-            }
-            var cleaned = await store.ClearRunWorktreeAsync(id);
-            await notifier.RunChangedAsync(cleaned);
-            return Results.Ok(mapper.ToDto(cleaned, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)));
-        });
+        api.MapPost("/runs/{id:long}/proceed", async (long id, RunActions actions, DtoMapper mapper) =>
+            await ToResultAsync(await actions.ProceedAsync(id), StatusCodes.Status500InternalServerError,
+                run => Task.FromResult(Results.Created($"/api/runs/{run.Id}", mapper.ToDto(run, [])))));
 
-        api.MapPost("/runs/{id:long}/proceed", async (long id, RunScheduler scheduler, DtoMapper mapper) =>
-        {
-            try
-            {
-                var run = await scheduler.ProceedAsync(id);
-                return run is null ? Results.NotFound() : Results.Created($"/api/runs/{run.Id}", mapper.ToDto(run, []));
-            }
-            catch (ProceedRefusedException ex)
-            {
-                return Results.Conflict(new { error = ex.Message });
-            }
-        });
-
-        api.MapPost("/runs/{id:long}/pull-request", async (long id, IRunStore store, PullRequestService pullRequests,
-            IRunNotifier notifier, DtoMapper mapper, FactoryConfig config) =>
-        {
-            try
-            {
-                var run = await pullRequests.OpenAsync(id, async () =>
-                {
-                    var detail = await mapper.BuildDetailAsync(store, id);
-                    return PullRequestDescription.Build(detail!, $"http://localhost:{config.DashboardPort}/runs/{id}");
-                });
-                if (run is null) return Results.NotFound();
-                await notifier.RunChangedAsync(run);
-                return Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)));
-            }
-            catch (PullRequestRefusedException ex)
-            {
-                return Results.Conflict(new { error = ex.Message });
-            }
-            catch (PullRequestFailedException ex)
-            {
-                return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status502BadGateway);
-            }
-        });
+        api.MapPost("/runs/{id:long}/pull-request", async (long id, RunActions actions, IRunStore store, DtoMapper mapper) =>
+            await ToResultAsync(await actions.OpenPullRequestAsync(id), StatusCodes.Status502BadGateway,
+                async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
 
         api.MapGet("/runs/{id:long}/proposal", async (long id, IRunStore store, DtoMapper mapper) =>
         {
@@ -221,6 +168,15 @@ public static class FactoryApp
             return Results.Accepted();
         });
     }
+
+    private static async Task<IResult> ToResultAsync(RunActionOutcome outcome, int failedStatus, Func<Run, Task<IResult>> ok) =>
+        outcome.Kind switch
+        {
+            RunActionKind.Ok => await ok(outcome.Run!),
+            RunActionKind.NotFound => Results.NotFound(),
+            RunActionKind.Refused => Results.Conflict(new { error = outcome.Message }),
+            _ => Results.Json(new { error = outcome.Message }, statusCode: failedStatus),
+        };
 
     private sealed class SchedulerService(RunScheduler scheduler) : BackgroundService
     {
