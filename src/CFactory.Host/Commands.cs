@@ -104,6 +104,7 @@ public static class Commands
         root.Subcommands.Add(BuildResume(context));
         root.Subcommands.Add(BuildFix(context));
         root.Subcommands.Add(BuildAccept(context));
+        root.Subcommands.Add(BuildRetry(context));
         root.Subcommands.Add(BuildClean(context));
         root.Subcommands.Add(BuildProceed(context));
         root.Subcommands.Add(BuildPr(context));
@@ -254,6 +255,39 @@ public static class Commands
                 return ExitCodes.Error;
             }
             context.Out.WriteLine($"Accepted run #{runId}.");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+    }
+
+    private static Command BuildRetry(CliContext context)
+    {
+        var runId = new Argument<long>("run-id") { Description = "Id of the failed or stopped run to retry." };
+        var note = new Option<string?>("--note") { Description = "A note stored in the retry log line." };
+        var command = new Command("retry", "Queue a failed or stopped run again from the task that failed.");
+        command.Arguments.Add(runId);
+        command.Options.Add(note);
+        command.SetAction((parse, ct) => RetryAsync(context, parse.GetValue(runId), parse.GetValue(note), ct));
+        return command;
+    }
+
+    private static async Task<int> RetryAsync(CliContext context, long runId, string? note, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, null);
+        try
+        {
+            var run = await client.RetryRunAsync(runId, note, ct);
+            if (run is null)
+            {
+                context.Err.WriteLine($"Run #{runId} not found.");
+                return ExitCodes.Error;
+            }
+            context.Out.WriteLine($"Retrying run #{runId}.");
             return ExitCodes.Ok;
         }
         catch (FactoryApiException ex)

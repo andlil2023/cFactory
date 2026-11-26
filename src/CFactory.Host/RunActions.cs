@@ -72,6 +72,19 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         }
     }
 
+    public async Task<RunActionOutcome> RetryAsync(long id, string? note)
+    {
+        try
+        {
+            var run = await scheduler.RetryAsync(id, note);
+            return run is null ? NotFound(id) : new(RunActionKind.Ok, $"Retrying run #{id}.", run);
+        }
+        catch (ProceedRefusedException ex)
+        {
+            return new(RunActionKind.Refused, ex.Message);
+        }
+    }
+
     public async Task<RunActionOutcome> ProceedAsync(long id)
     {
         try

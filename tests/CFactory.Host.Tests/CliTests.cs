@@ -928,6 +928,34 @@ public class CliTests
     }
 
     [Fact]
+    public async Task Retry_posts_the_note()
+    {
+        var (app, port, requests) = await StartStubAsync();
+        await using var _ = app;
+        var result = await RunAsync(DirectoryForPort(port), ["retry", "7", "--note", "once more"]);
+
+        Assert.Equal(0, result.Exit);
+        Assert.Equal("Retrying run #7.", result.Out.TrimEnd());
+        var request = Assert.Single(requests);
+        Assert.Equal("/api/runs/7/retry", request.Path);
+        Assert.Equal("once more", System.Text.Json.JsonSerializer.Deserialize<RetryRequest>(request.Body, Web)!.Note);
+    }
+
+    [Fact]
+    public async Task Retry_reports_not_found_and_refusal()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("body"));
+
+        var unknown = await RunAsync(factory.Directory, ["retry", "99"]);
+        Assert.Equal((1, "Run #99 not found."), (unknown.Exit, unknown.Err.TrimEnd()));
+
+        var refused = await RunAsync(factory.Directory, ["retry", run.Id.ToString()]);
+        Assert.Equal(1, refused.Exit);
+        Assert.Contains("Only a failed or stopped run can be retried.", refused.Err);
+    }
+
+    [Fact]
     public async Task Fix_without_a_selection_prints_a_message_and_exits_1()
     {
         var result = await RunAsync(NewDirectory(), ["fix", "7"]);
