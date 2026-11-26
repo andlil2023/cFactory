@@ -9,7 +9,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
-        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from";
+        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url";
 
     private const string ExecutionColumns =
         "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task";
@@ -69,6 +69,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 4) await ExecAsync(conn, Schema.UpgradeToV4 + "\nPRAGMA user_version = 4;");
             if (current < 5) await ExecAsync(conn, Schema.UpgradeToV5 + "\nPRAGMA user_version = 5;");
             if (current < 6) await ExecAsync(conn, Schema.UpgradeToV6 + "\nPRAGMA user_version = 6;");
+            if (current < 7) await ExecAsync(conn, Schema.UpgradeToV7 + "\nPRAGMA user_version = 7;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -177,6 +178,22 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         UpdateRunAsync(id, "commit_sha = $a, changed_files = $b", commitSha, JsonSerializer.Serialize(changedFiles));
 
     public Task<Run> ClearRunWorktreeAsync(long id) => UpdateRunAsync(id, "worktree_path = NULL", null, null);
+
+    public async Task<Run> SetRunPullRequestAsync(long id, long pullRequestId, string pullRequestUrl)
+    {
+        return await WriteAsync(async conn =>
+        {
+            var current = await GetRunAsync(conn, id) ?? throw new KeyNotFoundException($"Run {id} not found.");
+            if (current.PullRequestId is not null)
+                throw new InvalidOperationException($"Run {id} already has a pull request.");
+            await using var cmd = Cmd(conn, "UPDATE runs SET pr_id = $pid, pr_url = $url WHERE id = $id");
+            cmd.Parameters.AddWithValue("$pid", pullRequestId);
+            cmd.Parameters.AddWithValue("$url", pullRequestUrl);
+            cmd.Parameters.AddWithValue("$id", id);
+            await cmd.ExecuteNonQueryAsync();
+            return (await GetRunAsync(conn, id))!;
+        });
+    }
 
     private async Task<Run> UpdateRunAsync(long id, string assignments, string? a, string? b)
     {
@@ -781,7 +798,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         r.IsDBNull(9) ? null : ParseTime(r.GetString(9)),
         Text(r, 10), Text(r, 11), Text(r, 12), Text(r, 13), Text(r, 14),
         r.IsDBNull(15) ? null : JsonSerializer.Deserialize<string[]>(r.GetString(15)),
-        r.IsDBNull(16) ? null : r.GetInt64(16));
+        r.IsDBNull(16) ? null : r.GetInt64(16),
+        r.IsDBNull(17) ? null : r.GetInt64(17), Text(r, 18));
 
     private static string? Text(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 

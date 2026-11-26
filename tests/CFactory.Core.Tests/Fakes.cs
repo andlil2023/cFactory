@@ -118,6 +118,16 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock) return Task.FromResult(UpdateRun(id, r => r with { WorktreePath = null }));
     }
 
+    public Task<Run> SetRunPullRequestAsync(long id, long pullRequestId, string pullRequestUrl)
+    {
+        lock (_lock)
+        {
+            if (_runs.FirstOrDefault(r => r.Id == id) is { PullRequestId: not null })
+                throw new InvalidOperationException($"Run {id} already has a pull request.");
+            return Task.FromResult(UpdateRun(id, r => r with { PullRequestId = pullRequestId, PullRequestUrl = pullRequestUrl }));
+        }
+    }
+
     public Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null)
     {
         lock (_lock)
@@ -754,6 +764,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath) => inner.SetRunWorkspaceAsync(id, branch, worktreePath);
     public Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetRunCommitAsync(id, commitSha, changedFiles);
     public Task<Run> ClearRunWorktreeAsync(long id) => inner.ClearRunWorktreeAsync(id);
+    public Task<Run> SetRunPullRequestAsync(long id, long pullRequestId, string pullRequestUrl) => inner.SetRunPullRequestAsync(id, pullRequestId, pullRequestUrl);
 
     public async Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null)
     {

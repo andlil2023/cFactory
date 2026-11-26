@@ -45,6 +45,19 @@ public class DtoMapperTests
     }
 
     [Fact]
+    public void The_pull_request_id_and_url_are_mapped()
+    {
+        var mapper = new DtoMapper();
+        var with = mapper.ToDto(NewRun() with { PullRequestId = 5, PullRequestUrl = "https://x/pullrequest/5" }, []);
+        var without = mapper.ToDto(NewRun(), []);
+
+        Assert.Equal(5, with.PullRequestId);
+        Assert.Equal("https://x/pullrequest/5", with.PullRequestUrl);
+        Assert.Null(without.PullRequestId);
+        Assert.Null(without.PullRequestUrl);
+    }
+
+    [Fact]
     public void A_run_without_tasks_has_zero_counts()
     {
         var dto = new DtoMapper().ToDto(NewRun(), []);
