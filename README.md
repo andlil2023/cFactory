@@ -528,6 +528,29 @@ Run this after installing to confirm everything works:
 7. Press Ctrl+C in the factory terminal during a run : that run ends as `Stopped`; queued runs stay queued and proceed after `cfactory start`.
 8. Start a run, then kill the process hard (`taskkill /F /IM cfactory.exe`) and run `cfactory start` again : that run is `Failed: factory restarted`; queued runs proceed.
 9. `cfactory shutdown` : the factory exits; the dashboard shows `Factory not connected`.
+10. Run page buttons: on a Running run click Stop and Confirm (the run ends as `Stopped`, `cfactory status` agrees); on a Paused run click Resume (runs at once); on a Succeeded repository run click Open pull request and Confirm (the URL is shown as a link); then Clean on a finished run (the worktree is removed). With the factory stopped, the buttons are disabled and say `Factory not connected`.
+
+## Run page action buttons
+
+The run page on the dashboard has buttons for the actions that otherwise need the CLI. Each button does exactly what the matching command and API endpoint does (`cfactory stop`, `resume`, `proceed`, `clean`, `pr`), with the same refusals and messages: the dashboard sends the action through the factory's connection to the dashboard, and the factory runs the same code as the API. The CLI commands still work as before.
+
+A button is shown only when its action is allowed for the run's current state. A button that is not allowed is not shown. When the run changes, the buttons update without a page reload.
+
+| Button | Shown when | Confirmation |
+|---|---|---|
+| Stop | the run is Queued, Running or Paused | yes: the run will be ended |
+| Resume | the run is Paused | no, runs at once |
+| Proceed | the run needs clarification | no, runs at once |
+| Clean | a repository run is finished (Succeeded, Failed, Stopped or needs clarification) and still has a worktree | yes: the worktree is removed, the branch is kept |
+| Open pull request | a repository run is Succeeded and has no pull request yet | yes: the branch is pushed to `origin` and a draft pull request is opened in Azure DevOps |
+
+Stop, Clean and Open pull request show the confirmation in the page, with Confirm and Cancel. Nothing is sent until you press Confirm.
+
+While an action runs, its button is disabled and shows that it is working, so it cannot be sent twice. When it ends, the page shows the result message: success, or the refusal or error text. Open pull request shows the pull request URL as a link. If the factory does not answer in time (opening a pull request can take a while) or the connection is lost, the page says so; the action may still finish, and the page then updates by itself.
+
+When the factory is not connected, all buttons are disabled and say `Factory not connected`.
+
+Only the dashboard's own page can use the buttons: the dashboard refuses a Blazor connection (`/_blazor`) whose `Origin` header is present and is not the dashboard's own origin, so a page on another site cannot click them for you. There are no users or login; the dashboard listens on `127.0.0.1` only.
 
 ## Manual end-to-end check for a repository run
 
