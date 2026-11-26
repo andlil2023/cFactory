@@ -7,6 +7,17 @@ internal sealed record StepEnd(RunState State, string Reason)
 }
 
 /// <summary>
+/// An agent was stopped by a usage limit. Thrown by StepRunner after it finished the agent's execution as Limited; the
+/// scheduler pauses the run. ResetsAt is the reset time when the CLI gave one; ExecutionId is the limited execution.
+/// </summary>
+public sealed class UsageLimitException(long executionId, DateTimeOffset? resetsAt, string? error)
+    : Exception(error ?? "usage limit")
+{
+    public long ExecutionId { get; } = executionId;
+    public DateTimeOffset? ResetsAt { get; } = resetsAt;
+}
+
+/// <summary>
 /// How an agent step failed: Reason is the run's failure reason. Rejection is the feedback of the last attempt when
 /// the checks rejected the step for good (attempts used up, or a final rejection at attempt Attempt); null when the
 /// step failed for another reason (an agent error, say), which is never a rejection.
@@ -87,7 +98,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var runId = context.Run.Id;
         var model = config.ModelFor(step.Role);
 
-        for (var attempt = 1; attempt <= JudgedRuns; attempt++)
+        // A step repeated after a usage limit continues with the attempt that was stopped: a limited run counts for nothing.
+        for (var attempt = await FirstAttemptAsync(runId, step.Name, context.TaskNumber, JudgedRuns); attempt <= JudgedRuns; attempt++)
         {
             ct.ThrowIfCancellationRequested();
 
@@ -148,7 +160,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var retried = step.Checks.Count > 0;
         var maxAttempts = retried ? Math.Max(1, config.MaxAttempts) : 1;
 
-        for (var attempt = 1; ; attempt++)
+        for (var attempt = await FirstAttemptAsync(runId, step.Name, context.TaskNumber, maxAttempts); ; attempt++)
         {
             ct.ThrowIfCancellationRequested();
 
@@ -200,6 +212,17 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     }
 
     /// <summary>
+    /// The attempt a step starts with: one more than its executions that were not stopped by a usage limit (capped at
+    /// <paramref name="last"/>), so a repeated step keeps the attempt number it had. 1 for a step that never ran.
+    /// </summary>
+    private async Task<int> FirstAttemptAsync(long runId, string stage, int? task, int last)
+    {
+        var finished = (await store.ListExecutionsAsync(runId))
+            .Count(e => e.Stage == stage && e.Task == task && e.State is not (ExecutionState.Limited or ExecutionState.Running));
+        return Math.Min(finished + 1, last);
+    }
+
+    /// <summary>
     /// Runs one agent as its own execution: starts the row, writes the header and the notes, builds the request with
     /// <paramref name="prepare"/> and runs the agent, streaming its output to the row. On success <paramref name="judge"/>
     /// decides, while the row is still Running, the state the row finishes with (with the agent's tokens).
@@ -235,6 +258,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             // Stop landed while the runner was finishing (or it reported failure after being killed).
             ct.ThrowIfCancellationRequested();
 
+            // The agent stopped at a usage limit: nothing is judged, no feedback is written, no attempt is counted.
+            if (result is { Success: false, UsageLimited: true })
+                throw new UsageLimitException(execution.Id, result.LimitResetsAt, result.Error);
+
             if (result.Success)
             {
                 var (value, state, judged) = await judge(execution, result, output);
@@ -254,6 +281,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             {
                 ct.ThrowIfCancellationRequested();
             }
+            throw;
+        }
+        catch (UsageLimitException ex)
+        {
+            // This agent, or the agent of a check it ran, hit the limit: the execution is Limited, not failed.
+            await FinishOrRetryAsync(execution.Id, ExecutionState.Limited, inputTokens, outputTokens, ex.Message);
             throw;
         }
         catch (StepFailedException ex)

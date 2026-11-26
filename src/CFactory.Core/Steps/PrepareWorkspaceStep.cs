@@ -2,9 +2,12 @@ namespace CFactory.Core;
 
 /// <summary>Creates the run's worktree on branch cfactory/run-&lt;id&gt; from the repository's base branch.</summary>
 public sealed class PrepareWorkspaceStep(IRunStore store, IWorkspaceProvider workspaces, FactoryConfig config,
-    string worktreeRoot) : IFactoryStep
+    string worktreeRoot) : IFactoryStep, ISkippableStep
 {
     public string Name => "prepare-workspace";
+
+    /// <summary>A run that resumes after a usage limit keeps the worktree it has: the step does not run again.</summary>
+    public Task<bool> ShouldRunAsync(RunContext context, CancellationToken ct) => Task.FromResult(context.Workspace is null);
 
     public async Task<StepResult> ExecuteAsync(RunContext context, Func<string, string, Task> write, CancellationToken ct)
     {
@@ -18,7 +21,10 @@ public sealed class PrepareWorkspaceStep(IRunStore store, IWorkspaceProvider wor
         Workspace workspace;
         try
         {
-            workspace = await workspaces.CreateAsync(repoPath, repo.BaseBranch, path, branch, ct);
+            // The run already has its worktree: it was paused by a usage limit and the factory restarted since.
+            workspace = run.WorktreePath is not null
+                ? await workspaces.OpenAsync(repoPath, repo.BaseBranch, run.WorktreePath, run.Branch ?? branch, ct)
+                : await workspaces.CreateAsync(repoPath, repo.BaseBranch, path, branch, ct);
         }
         catch (WorkspaceException ex)
         {

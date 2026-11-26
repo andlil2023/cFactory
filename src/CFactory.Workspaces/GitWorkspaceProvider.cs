@@ -93,6 +93,30 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         return new Workspace(repoPath, worktreePath, branch, gitDir, gitFileContent, baseCommit.Stdout.Trim());
     }
 
+    public async Task<Workspace> OpenAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
+    {
+        repoPath = Path.GetFullPath(repoPath);
+        worktreePath = Path.GetFullPath(worktreePath);
+
+        using var _ = await LockRepoAsync(repoPath, ct);
+
+        var (repoGitDir, commonDir) = await ProbeRepositoryAsync(repoPath, ct);
+        var repoOptions = RepoOptions(repoPath, repoGitDir);
+
+        // The registration is the repository's own record: the worktree's .git file must name it, and is read, not followed.
+        var registration = FindRegistration(commonDir, Path.TrimEndingDirectorySeparator(worktreePath))
+            ?? throw new WorkspaceException($"'{worktreePath}' is not a worktree of '{repoPath}'.");
+        if (!GitFilePointsAt(worktreePath, registration))
+            throw new WorkspaceException($"workspace tampered: the .git file of '{worktreePath}' does not name its registration.");
+
+        var gitFileContent = await File.ReadAllTextAsync(GitFilePath(worktreePath), ct);
+        var baseCommit = await git.RunAsync(null, repoOptions,
+            ["merge-base", "--end-of-options", baseBranch, "refs/heads/" + branch], ct);
+        Directory.CreateDirectory(Path.Combine(registration, NoHooksFolder));
+        return new Workspace(repoPath, worktreePath, branch, registration, gitFileContent,
+            baseCommit.ExitCode == 0 ? baseCommit.Stdout.Trim() : "");
+    }
+
     public async Task VerifyAsync(Workspace workspace, CancellationToken ct)
     {
         using var _ = await LockRepoAsync(workspace.RepoPath, ct);

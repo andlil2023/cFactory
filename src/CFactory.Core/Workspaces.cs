@@ -9,6 +9,12 @@ public interface IWorkspaceProvider
 {
     Task<Workspace> CreateAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct);
     /// <summary>
+    /// Takes over the worktree that an earlier <see cref="CreateAsync"/> made (a run that resumes after a factory restart).
+    /// Throws <see cref="WorkspaceException"/> when it is no longer a registered worktree of the repository.
+    /// </summary>
+    Task<Workspace> OpenAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct) =>
+        throw new WorkspaceException("this workspace provider cannot open an existing worktree.");
+    /// <summary>
     /// Returns normally when the worktree is safe for git to act on; throws <see cref="WorkspaceException"/>
     /// ("workspace tampered: ...") when its <c>.git</c> file was changed or removed, or it holds a nested git
     /// repository or a directory link.

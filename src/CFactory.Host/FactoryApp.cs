@@ -45,7 +45,8 @@ public static class FactoryApp
             var pipelines = new PipelineSelector(store, workspaces, config, config.ResolveWorktreeRoot(stateDirectory),
                 commands, config.ResolveRules(stateDirectory));
             return new RunScheduler(store, runner, pipelines, workspaces, config, notifier, workRoot,
-                (context, ex) => logger.LogError(ex, "{Context}", context));
+                (context, ex) => logger.LogError(ex, "{Context}", context),
+                log: message => logger.LogWarning("{Message}", message));
         });
         builder.Services.AddHostedService<SchedulerService>();
 

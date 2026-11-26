@@ -44,7 +44,8 @@ public partial class RunSchedulerTests
         public Harness(int maxActiveRuns = 1, IReadOnlyList<IStep>? steps = null, Action<InMemoryRunStore>? seed = null, bool startLoop = true,
             Func<IRunStore, IRunStore>? wrapStore = null, Action<string, Exception>? onError = null, TimeSpan? retryDelay = null,
             int maxAttempts = 3, IReadOnlyList<VerifyCommand>? verify = null, bool review = false, string? rulesFolder = null,
-            bool investigate = true, int? maxReplans = 0, int? maxTasks = null, string? reviewModel = null)
+            bool investigate = true, int? maxReplans = 0, int? maxTasks = null, string? reviewModel = null,
+            TimeProvider? time = null, Action<string>? log = null, int? usageLimitWaitMinutes = null)
         {
             seed?.Invoke(Store);
             var config = new FactoryConfig
@@ -63,6 +64,7 @@ public partial class RunSchedulerTests
             if (maxReplans is { } replans) config = config with { MaxReplans = replans };
             if (maxTasks is { } tasks) config = config with { MaxTasks = tasks };
             if (reviewModel is not null) config.Models["review"] = reviewModel;
+            if (usageLimitWaitMinutes is { } wait) config = config with { UsageLimitWaitMinutes = wait };
             Config = config;
             // Without a rules folder the location is a folder that does not exist and is not explicit: no rules.
             var rules = rulesFolder is null
@@ -72,7 +74,7 @@ public partial class RunSchedulerTests
             IPipelineSelector pipelines = steps is null
                 ? new PipelineSelector(store, Workspaces, Config, WorktreeRoot, Commands, rules)
                 : new FixedPipeline(steps);
-            Scheduler = new RunScheduler(store, Runner, pipelines, Workspaces, Config, Notifier, _workRoot, onError, retryDelay);
+            Scheduler = new RunScheduler(store, Runner, pipelines, Workspaces, Config, Notifier, _workRoot, onError, retryDelay, time, log);
             _loop = startLoop ? Scheduler.RunLoopAsync(_cts.Token) : Task.CompletedTask;
         }
 

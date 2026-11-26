@@ -491,6 +491,13 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
             "gitdir: fake");
     }
 
+    public async Task<Workspace> OpenAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
+    {
+        await EnterAsync("open", ct);
+        return new Workspace(repoPath, worktreePath, branch, Path.Combine(repoPath, ".git", "worktrees", Path.GetFileName(worktreePath)),
+            "gitdir: fake");
+    }
+
     public Task VerifyAsync(Workspace workspace, CancellationToken ct) => EnterAsync("verify", ct);
 
     public async Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace workspace, CancellationToken ct)
