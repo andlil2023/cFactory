@@ -1,0 +1,107 @@
+using CFactory.Contracts;
+using CFactory.Core;
+
+namespace CFactory.Host;
+
+public enum RunActionKind { Ok, NotFound, Refused, Failed }
+
+/// <summary>What an action did. Run is the run to report on (the new run for Proceed); null for Stop.</summary>
+public sealed record RunActionOutcome(RunActionKind Kind, string Message, Run? Run = null, string? PullRequestUrl = null)
+{
+    public bool Success => Kind == RunActionKind.Ok;
+
+    public RunActionResultDto ToDto() => new(Success, Message, PullRequestUrl);
+}
+
+/// <summary>
+/// The stop, resume, proceed, clean and pull request actions with their refusals and messages. The API endpoints and
+/// the dashboard link both call this, so they cannot drift apart.
+/// </summary>
+public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspaceProvider workspaces,
+    PullRequestService pullRequests, IRunNotifier notifier, DtoMapper mapper, FactoryConfig config)
+{
+    public static string NotFoundMessage(long id) => $"Run #{id} not found.";
+
+    private static RunActionOutcome NotFound(long id) => new(RunActionKind.NotFound, NotFoundMessage(id));
+
+    public async Task<RunActionOutcome> StopAsync(long id)
+    {
+        var run = await store.GetRunAsync(id);
+        if (run is null) return NotFound(id);
+        var refused = new RunActionOutcome(RunActionKind.Refused, $"Run #{id} has already finished.");
+        if (run.State is not (RunState.Queued or RunState.Running or RunState.Paused)) return refused;
+        return await scheduler.StopAsync(id) ? new(RunActionKind.Ok, $"Stopping run #{id}.") : refused;
+    }
+
+    public async Task<RunActionOutcome> ResumeAsync(long id)
+    {
+        try
+        {
+            var run = await scheduler.ResumeAsync(id);
+            return run is null ? NotFound(id) : new(RunActionKind.Ok, $"Resuming run #{id}.", run);
+        }
+        catch (ProceedRefusedException ex)
+        {
+            return new(RunActionKind.Refused, ex.Message);
+        }
+    }
+
+    public async Task<RunActionOutcome> ProceedAsync(long id)
+    {
+        try
+        {
+            var run = await scheduler.ProceedAsync(id);
+            return run is null ? NotFound(id) : new(RunActionKind.Ok, $"Queued run #{run.Id}: {run.Title}", run);
+        }
+        catch (ProceedRefusedException ex)
+        {
+            return new(RunActionKind.Refused, ex.Message);
+        }
+    }
+
+    public async Task<RunActionOutcome> CleanAsync(long id)
+    {
+        var run = await store.GetRunAsync(id);
+        if (run is null) return NotFound(id);
+        if (run.State is RunState.Queued or RunState.Running)
+            return new(RunActionKind.Refused, $"Run #{id} is still {run.State}.");
+        if (run.WorktreePath is null || run.RepoPath is null)
+            return new(RunActionKind.Refused, $"Run #{id} has no worktree.");
+
+        try
+        {
+            await workspaces.RemoveAsync(run.RepoPath, run.WorktreePath, run.Branch, CancellationToken.None);
+        }
+        catch (WorkspaceException ex)
+        {
+            return new(RunActionKind.Failed, ex.Message);
+        }
+        var cleaned = await store.ClearRunWorktreeAsync(id);
+        await notifier.RunChangedAsync(cleaned);
+        return new(RunActionKind.Ok, $"Removed worktree of run #{id}. Branch {run.Branch} was kept.", cleaned);
+    }
+
+    public async Task<RunActionOutcome> OpenPullRequestAsync(long id)
+    {
+        try
+        {
+            var run = await pullRequests.OpenAsync(id, async () =>
+            {
+                var detail = await mapper.BuildDetailAsync(store, id);
+                return PullRequestDescription.Build(detail!, $"http://localhost:{config.DashboardPort}/runs/{id}");
+            });
+            if (run is null) return NotFound(id);
+            await notifier.RunChangedAsync(run);
+            return new(RunActionKind.Ok, $"Opened draft pull request #{run.PullRequestId} for run #{id}: {run.PullRequestUrl}",
+                run, run.PullRequestUrl);
+        }
+        catch (PullRequestRefusedException ex)
+        {
+            return new(RunActionKind.Refused, ex.Message);
+        }
+        catch (PullRequestFailedException ex)
+        {
+            return new(RunActionKind.Failed, ex.Message);
+        }
+    }
+}

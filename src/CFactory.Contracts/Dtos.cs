@@ -11,6 +11,9 @@ public sealed record RunDto(long Id, string Source, string Title, string State, 
     int ExecutionCount = 0, int FinishedExecutionCount = 0, int TaskCount = 0, int TasksDone = 0,
     long? PullRequestId = null, string? PullRequestUrl = null, DateTimeOffset? ResumeAt = null);
 
+/// <summary>Result of a dashboard action. PullRequestUrl is set only by a successful OpenPullRequest.</summary>
+public sealed record RunActionResultDto(bool Success, string Message, string? PullRequestUrl = null);
+
 public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role, string Model, string State,
     DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int InputTokens, int OutputTokens, string? Error, int Attempt = 1,
     int? Task = null);

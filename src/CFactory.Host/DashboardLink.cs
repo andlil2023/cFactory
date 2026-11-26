@@ -43,6 +43,24 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
     private CancellationTokenSource? _session;
     private bool _connectWarned; // only touched by the connect loop
 
+    /// <summary>The shared run actions; set by FactoryApp.Build once the app exists. Until then actions report "not ready".</summary>
+    public RunActions? Actions { get; set; }
+
+    private async Task<RunActionResultDto> ActAsync(Func<RunActions, Task<RunActionOutcome>> act)
+    {
+        var actions = Actions;
+        if (actions is null) return new RunActionResultDto(false, "The factory is not ready yet. Try again in a moment.");
+        try
+        {
+            return (await act(actions)).ToDto();
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Dashboard action failed.");
+            return new RunActionResultDto(false, $"The action failed: {ex.Message}");
+        }
+    }
+
     public Task RunChangedAsync(Run run)
     {
         Enqueue(async ct =>
@@ -109,6 +127,11 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         connection.ServerTimeout = HubContract.ClientTimeoutInterval;
 
         connection.On<long, RunDetailDto?>(HubContract.GetRunDetail, runId => _mapper.BuildDetailAsync(store, runId));
+        connection.On<long, RunActionResultDto>(HubContract.StopRun, id => ActAsync(a => a.StopAsync(id)));
+        connection.On<long, RunActionResultDto>(HubContract.ResumeRun, id => ActAsync(a => a.ResumeAsync(id)));
+        connection.On<long, RunActionResultDto>(HubContract.ProceedRun, id => ActAsync(a => a.ProceedAsync(id)));
+        connection.On<long, RunActionResultDto>(HubContract.CleanRun, id => ActAsync(a => a.CleanAsync(id)));
+        connection.On<long, RunActionResultDto>(HubContract.OpenPullRequest, id => ActAsync(a => a.OpenPullRequestAsync(id)));
         connection.Reconnecting += _ =>
         {
             StopAccepting();

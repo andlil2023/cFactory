@@ -16,6 +16,12 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     private string? _machineName;
     private long _generation;
 
+    /// <summary>The SignalR connection id of the connected factory, null when none is connected.</summary>
+    public string? ConnectionId
+    {
+        get { lock (_lock) return _connectionId; }
+    }
+
     public bool FactoryConnected
     {
         get { lock (_lock) return _connectionId is not null; }
