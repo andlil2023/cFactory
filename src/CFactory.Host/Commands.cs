@@ -102,6 +102,8 @@ public static class Commands
         root.Subcommands.Add(BuildStatus(context));
         root.Subcommands.Add(BuildStop(context));
         root.Subcommands.Add(BuildResume(context));
+        root.Subcommands.Add(BuildFix(context));
+        root.Subcommands.Add(BuildAccept(context));
         root.Subcommands.Add(BuildClean(context));
         root.Subcommands.Add(BuildProceed(context));
         root.Subcommands.Add(BuildPr(context));
@@ -176,6 +178,82 @@ public static class Commands
                 return ExitCodes.Error;
             }
             context.Out.WriteLine($"Resuming run #{runId}.");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+    }
+
+    private static Command BuildFix(CliContext context)
+    {
+        var runId = new Argument<long>("run-id") { Description = "Id of the run whose review failed." };
+        var all = new Option<bool>("--all") { Description = "Send back every blocking item." };
+        var findings = new Option<string[]>("--finding") { Description = "Item reference to send back, e.g. 12:0, 12:criterion:AC2 or 12:error. Repeatable.", AllowMultipleArgumentsPerToken = false };
+        var note = new Option<string?>("--note") { Description = "A note stored with the decision." };
+        var command = new Command("fix", "Send review findings of a run with failed review back for a fix round.");
+        command.Arguments.Add(runId);
+        command.Options.Add(all);
+        command.Options.Add(findings);
+        command.Options.Add(note);
+        command.SetAction((parse, ct) => FixAsync(context, parse.GetValue(runId), parse.GetValue(all),
+            parse.GetValue(findings) ?? [], parse.GetValue(note), ct));
+        return command;
+    }
+
+    private static async Task<int> FixAsync(CliContext context, long runId, bool all, string[] findings, string? note, CancellationToken ct)
+    {
+        if (!all && findings.Length == 0)
+        {
+            context.Err.WriteLine("Give --all or at least one --finding.");
+            return ExitCodes.Error;
+        }
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, null);
+        try
+        {
+            var run = await client.FixRunAsync(runId, new FixRequest(findings, note, all), ct);
+            if (run is null)
+            {
+                context.Err.WriteLine($"Run #{runId} not found.");
+                return ExitCodes.Error;
+            }
+            context.Out.WriteLine($"Sent run #{runId} back for a fix round.");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+    }
+
+    private static Command BuildAccept(CliContext context)
+    {
+        var runId = new Argument<long>("run-id") { Description = "Id of the run whose review failed." };
+        var note = new Option<string?>("--note") { Description = "A note stored with the decision." };
+        var command = new Command("accept", "Accept a run with failed review with its open findings; it becomes Succeeded.");
+        command.Arguments.Add(runId);
+        command.Options.Add(note);
+        command.SetAction((parse, ct) => AcceptAsync(context, parse.GetValue(runId), parse.GetValue(note), ct));
+        return command;
+    }
+
+    private static async Task<int> AcceptAsync(CliContext context, long runId, string? note, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, null);
+        try
+        {
+            var run = await client.AcceptRunAsync(runId, note, ct);
+            if (run is null)
+            {
+                context.Err.WriteLine($"Run #{runId} not found.");
+                return ExitCodes.Error;
+            }
+            context.Out.WriteLine($"Accepted run #{runId}.");
             return ExitCodes.Ok;
         }
         catch (FactoryApiException ex)
@@ -400,7 +478,19 @@ public static class Commands
         var config = ConfigLoader.Load(context.StateDirectory);
         using var client = context.CreateClient(config.ApiPort, null);
         var runs = await client.ListRunsAsync(ct);
-        StatusFormatter.Write(context.Out, runs, context.Time.GetUtcNow());
+        var evidence = new Dictionary<long, EvidenceDto>();
+        foreach (var run in runs.Where(r => r.State == "ReviewFailed"))
+        {
+            try
+            {
+                if ((await client.GetRunAsync(run.Id, ct))?.Evidence is { } e) evidence[run.Id] = e;
+            }
+            catch (Exception ex) when (ex is FactoryApiException or HttpRequestException)
+            {
+                // The run line is still shown without its reviewer lines.
+            }
+        }
+        StatusFormatter.Write(context.Out, runs, context.Time.GetUtcNow(), evidence);
         return ExitCodes.Ok;
     }
 

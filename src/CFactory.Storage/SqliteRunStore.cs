@@ -15,7 +15,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task";
 
     private const string TaskColumns =
-        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files";
+        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation";
 
     private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
 
@@ -71,6 +71,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 6) await ExecAsync(conn, Schema.UpgradeToV6 + "\nPRAGMA user_version = 6;");
             if (current < 7) await ExecAsync(conn, Schema.UpgradeToV7 + "\nPRAGMA user_version = 7;");
             if (current < 8) await ExecAsync(conn, Schema.UpgradeToV8 + "\nPRAGMA user_version = 8;");
+            if (current < 9) await ExecAsync(conn, Schema.UpgradeToV9 + "\nPRAGMA user_version = 9;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -275,15 +276,22 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         return list;
     }
 
-    public async Task AddReviewAsync(long runId, Review review)
+    public async Task<long> AddReviewAsync(long runId, Review review)
     {
-        await WriteAsync(async conn =>
+        return await WriteAsync(async conn =>
         {
             await using var cmd = Cmd(conn,
                 """
-                INSERT INTO reviews (run_id, attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria)
-                VALUES ($run, $attempt, $execution, $approved, $summary, $rules, $findings, $now, $task, $criteria)
+                INSERT INTO reviews (run_id, attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria,
+                                     reviewer, round, model, status)
+                VALUES ($run, $attempt, $execution, $approved, $summary, $rules, $findings, $now, $task, $criteria,
+                        $reviewer, $round, $model, $status)
+                RETURNING id
                 """);
+            cmd.Parameters.AddWithValue("$reviewer", (object?)review.Reviewer ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$round", (object?)review.Round ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$model", (object?)review.Model ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$status", (object?)review.Status?.ToString() ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(
                 review.Criteria.Select(c => new StoredCriterionResult(c.Id, c.Met, c.Reason,
                     c.Evidence.Select(e => new StoredEvidence(e.File, e.Line, e.Note)).ToArray())), FindingJson));
@@ -298,12 +306,11 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                     f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion)), FindingJson));
             cmd.Parameters.AddWithValue("$now", Now());
             cmd.Parameters.AddWithValue("$task", (object?)review.Task ?? DBNull.Value);
-            try { await cmd.ExecuteNonQueryAsync(); }
+            try { return (long)(await cmd.ExecuteScalarAsync())!; }
             catch (SqliteException e) when (e.SqliteErrorCode == 19)
             {
                 throw new KeyNotFoundException($"Run {runId} not found.", e);
             }
-            return 0;
         });
     }
 
@@ -311,7 +318,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
     {
         await using var conn = await OpenAsync();
         await using var cmd = Cmd(conn,
-            "SELECT attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria FROM reviews WHERE run_id = $run ORDER BY id");
+            "SELECT attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria, id, reviewer, round, model, status FROM reviews WHERE run_id = $run ORDER BY id");
         cmd.Parameters.AddWithValue("$run", runId);
         var list = new List<Review>();
         await using var r = await cmd.ExecuteReaderAsync();
@@ -326,7 +333,14 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 r.IsDBNull(7) ? null : r.GetInt32(7),
                 JsonSerializer.Deserialize<StoredCriterionResult[]>(r.GetString(8), FindingJson)!
                     .Select(c => new CriterionResult(c.Id, c.Met, c.Reason,
-                        (c.Evidence ?? []).Select(e => new CriterionEvidence(e.File, e.Line, e.Note ?? "")).ToList())).ToList()));
+                        (c.Evidence ?? []).Select(e => new CriterionEvidence(e.File, e.Line, e.Note ?? "")).ToList())).ToList())
+            {
+                Id = r.GetInt64(9),
+                Reviewer = Text(r, 10),
+                Round = r.IsDBNull(11) ? null : r.GetInt32(11),
+                Model = Text(r, 12),
+                Status = Text(r, 13) is { } status ? Enum.Parse<ReviewStatus>(status) : null,
+            });
         }
         return list;
     }
@@ -486,9 +500,9 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             {
                 await using var cmd = Cmd(conn,
                     """
-                    INSERT INTO tasks (run_id, number, plan, title, description, criteria, areas, state, created_at)
+                    INSERT INTO tasks (run_id, number, plan, title, description, criteria, areas, state, created_at, fix_round)
                     VALUES ($run, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE run_id = $run),
-                            $plan, $title, $description, $criteria, $areas, $state, $now)
+                            $plan, $title, $description, $criteria, $areas, $state, $now, $fixRound)
                     RETURNING number
                     """);
                 cmd.Transaction = tx;
@@ -500,6 +514,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 cmd.Parameters.AddWithValue("$areas", JsonSerializer.Serialize(draft.Areas, FindingJson));
                 cmd.Parameters.AddWithValue("$state", TaskState.Pending.ToString());
                 cmd.Parameters.AddWithValue("$now", now);
+                cmd.Parameters.AddWithValue("$fixRound", (object?)draft.FixRound ?? DBNull.Value);
                 try { numbers.Add(Convert.ToInt32(await cmd.ExecuteScalarAsync())); }
                 catch (SqliteException e) when (e.SqliteErrorCode == 19)
                 {
@@ -558,6 +573,60 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 throw new KeyNotFoundException($"Task {number} of run {runId} not found.");
             return (await GetTaskAsync(conn, runId, number))!;
         });
+    }
+
+    public async Task<PlanTask> SetTaskExplanationAsync(long runId, int number, string explanation)
+    {
+        return await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn, "UPDATE tasks SET explanation = $text WHERE run_id = $run AND number = $number");
+            cmd.Parameters.AddWithValue("$text", explanation);
+            cmd.Parameters.AddWithValue("$run", runId);
+            cmd.Parameters.AddWithValue("$number", number);
+            if (await cmd.ExecuteNonQueryAsync() == 0)
+                throw new KeyNotFoundException($"Task {number} of run {runId} not found.");
+            return (await GetTaskAsync(conn, runId, number))!;
+        });
+    }
+
+    public async Task AddReviewDecisionAsync(long runId, ReviewDecision decision)
+    {
+        await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn,
+                """
+                INSERT INTO review_decisions (run_id, round, action, selected, dismissed, note, created_at)
+                VALUES ($run, $round, $action, $selected, $dismissed, $note, $now)
+                """);
+            cmd.Parameters.AddWithValue("$run", runId);
+            cmd.Parameters.AddWithValue("$round", decision.Round);
+            cmd.Parameters.AddWithValue("$action", decision.Action.ToString());
+            cmd.Parameters.AddWithValue("$selected", JsonSerializer.Serialize(decision.Selected));
+            cmd.Parameters.AddWithValue("$dismissed", JsonSerializer.Serialize(decision.Dismissed));
+            cmd.Parameters.AddWithValue("$note", (object?)decision.Note ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$now", Now());
+            try { await cmd.ExecuteNonQueryAsync(); }
+            catch (SqliteException e) when (e.SqliteErrorCode == 19)
+            {
+                throw new KeyNotFoundException($"Run {runId} not found.", e);
+            }
+            return 0;
+        });
+    }
+
+    public async Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn,
+            "SELECT round, action, selected, dismissed, note, created_at FROM review_decisions WHERE run_id = $run ORDER BY id");
+        cmd.Parameters.AddWithValue("$run", runId);
+        var list = new List<ReviewDecision>();
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+            list.Add(new ReviewDecision(r.GetInt32(0), Enum.Parse<ReviewAction>(r.GetString(1)),
+                JsonSerializer.Deserialize<string[]>(r.GetString(2))!, JsonSerializer.Deserialize<string[]>(r.GetString(3))!,
+                Text(r, 4), ParseTime(r.GetString(5))));
+        return list;
     }
 
     public async Task AddReplanAsync(long runId, Replan replan)
@@ -804,7 +873,9 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         JsonSerializer.Deserialize<string[]>(r.GetString(5), FindingJson)!,
         Enum.Parse<TaskState>(r.GetString(6)),
         Text(r, 7),
-        r.IsDBNull(8) ? null : JsonSerializer.Deserialize<string[]>(r.GetString(8), FindingJson));
+        r.IsDBNull(8) ? null : JsonSerializer.Deserialize<string[]>(r.GetString(8), FindingJson),
+        r.IsDBNull(9) ? null : r.GetInt32(9),
+        Text(r, 10));
 
     private static Run ReadRun(SqliteDataReader r) => new(
         r.GetInt64(0), r.GetString(1), r.GetString(2),

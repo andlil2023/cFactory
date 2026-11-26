@@ -59,6 +59,8 @@ public static class PullRequestDescription
             sb.Append('\n');
         }
 
+        AppendReviewers(sb, detail.Evidence);
+
         sb.Append("## Verify results\n\n");
         var verify = detail.Evidence?.Verify ?? [];
         if (verify.Count == 0) sb.Append("No verify results.\n");
@@ -77,6 +79,34 @@ public static class PullRequestDescription
 
         if (omitted is not null) sb.Append('\n').Append(omitted);
         return sb.ToString().TrimEnd('\n');
+    }
+
+    /// <summary>The Reviewers table: the final round of every reviewer, and a line when the run was accepted with open items.</summary>
+    private static void AppendReviewers(StringBuilder sb, EvidenceDto? evidence)
+    {
+        if (evidence is null || evidence.Reviewers.Count == 0) return;
+
+        sb.Append("## Reviewers\n\n");
+        sb.Append("| Reviewer | Model | Rounds | Result | Blocking | Advisory |\n|---|---|---|---|---|---|\n");
+        var seen = new List<string>();
+        foreach (var r in evidence.Reviewers)
+            if (!seen.Contains(r.Name, StringComparer.OrdinalIgnoreCase)) seen.Add(r.Name);
+        foreach (var name in seen)
+        {
+            var rounds = evidence.Reviewers.Where(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)).ToList();
+            var last = rounds.OrderBy(r => r.Round).Last();
+            var blocking = last.Findings.Count(f => f.Severity == "must") + last.UnmetCriteria.Count + (last.Status == "error" ? 1 : 0);
+            var advisory = last.Findings.Count(f => f.Severity != "must");
+            sb.Append($"| {Cell(name)} | {Cell(last.Model ?? "-")} | {rounds.Count} | {Cell(last.Status)} | {blocking} | {advisory} |\n");
+        }
+        sb.Append('\n');
+
+        if (evidence.Decisions.LastOrDefault(d => d.Action == "accept") is { } accepted)
+        {
+            sb.Append($"Accepted with {accepted.Dismissed.Count} open findings");
+            if (!string.IsNullOrWhiteSpace(accepted.Note)) sb.Append(": ").Append(Short(accepted.Note, 200));
+            sb.Append("\n\n");
+        }
     }
 
     private static string Short(string s, int? max)

@@ -219,7 +219,10 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
     public Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null) => inner.AddFeedbackAsync(runId, step, feedback, task);
     public Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null, int? task = null) => inner.ListFeedbackAsync(runId, step, task);
     public Task<IReadOnlyList<StoredFeedback>> ListStoredFeedbackAsync(long runId) => inner.ListStoredFeedbackAsync(runId);
-    public Task AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
+    public Task<long> AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
+    public Task AddReviewDecisionAsync(long runId, ReviewDecision decision) => inner.AddReviewDecisionAsync(runId, decision);
+    public Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId) => inner.ListReviewDecisionsAsync(runId);
+    public Task<PlanTask> SetTaskExplanationAsync(long runId, int number, string explanation) => inner.SetTaskExplanationAsync(runId, number, explanation);
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
     public Task ReplaceVerifyResultsAsync(long runId, IReadOnlyList<VerifyResult> results) => inner.ReplaceVerifyResultsAsync(runId, results);
     public Task<IReadOnlyList<VerifyResult>> ListVerifyResultsAsync(long runId) => inner.ListVerifyResultsAsync(runId);

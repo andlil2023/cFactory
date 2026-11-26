@@ -110,6 +110,28 @@ internal static class Schema
         ALTER TABLE runs ADD COLUMN resume_at TEXT NULL;
         """;
 
+    /// <summary>User_version 8 to 9: review panel (reviewer, round, model, status), fix tasks and review decisions.</summary>
+    public const string UpgradeToV9 = """
+        ALTER TABLE reviews ADD COLUMN reviewer TEXT NULL;
+        ALTER TABLE reviews ADD COLUMN round INTEGER NULL;
+        ALTER TABLE reviews ADD COLUMN model TEXT NULL;
+        ALTER TABLE reviews ADD COLUMN status TEXT NULL;
+        ALTER TABLE tasks ADD COLUMN fix_round INTEGER NULL;
+        ALTER TABLE tasks ADD COLUMN explanation TEXT NULL;
+
+        CREATE TABLE review_decisions (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id     INTEGER NOT NULL REFERENCES runs(id),
+            round      INTEGER NOT NULL,
+            action     TEXT NOT NULL,
+            selected   TEXT NOT NULL,
+            dismissed  TEXT NOT NULL,
+            note       TEXT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX ix_review_decisions_run ON review_decisions(run_id);
+        """;
+
     /// <summary>User_version 5 to 6: the verify results of a run's last accepted attempt.</summary>
     public const string UpgradeToV6 = """
         CREATE TABLE verify_results (

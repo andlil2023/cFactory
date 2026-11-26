@@ -100,6 +100,161 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         return proceeded;
     }
 
+    /// <summary>A blocking item of a failed review round: its reference, its reviewer and what it says.</summary>
+    private sealed record BlockingItem(string Ref, ReviewItemKind Kind, string Reviewer, ReviewFinding? Finding,
+        CriterionResult? Criterion);
+
+    /// <summary>
+    /// The blocking items of the latest review of every reviewer in <paramref name="round"/>: an errored reviewer, a Must
+    /// finding, and an unmet criterion the developer did not dismiss in the previous send back.
+    /// </summary>
+    private static List<BlockingItem> BlockingItems(IReadOnlyList<Review> reviews, IReadOnlyList<ReviewDecision> decisions, int round)
+    {
+        var dismissed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (round > 1)
+            foreach (var reference in decisions.LastOrDefault(d => d.Action == ReviewAction.SendBack)?.Dismissed ?? [])
+                if (ReviewItemRef.Parse(reference) is { Kind: ReviewItemKind.Criterion } parsed) dismissed.Add(parsed.CriterionId!);
+
+        var items = new List<BlockingItem>();
+        var latest = reviews
+            .Where(r => r.Round == round && r.Reviewer is not null)
+            .GroupBy(r => r.Reviewer!, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.MaxBy(r => r.Id)!)
+            .OrderBy(r => r.Id);
+        foreach (var review in latest)
+        {
+            var reviewer = review.Reviewer!;
+            if (review.Status == ReviewStatus.Error)
+            {
+                items.Add(new BlockingItem(new ReviewItemRef(review.Id, ReviewItemKind.Error, null, null).ToString(),
+                    ReviewItemKind.Error, reviewer, null, null));
+                continue;
+            }
+            if (review.Status != ReviewStatus.Fail) continue;
+            for (var i = 0; i < review.Findings.Count; i++)
+                if (review.Findings[i].Severity == RuleSeverity.Must)
+                    items.Add(new BlockingItem(new ReviewItemRef(review.Id, ReviewItemKind.Finding, i, null).ToString(),
+                        ReviewItemKind.Finding, reviewer, review.Findings[i], null));
+            foreach (var criterion in review.Criteria.Where(c => !c.Met && !dismissed.Contains(c.Id)))
+                items.Add(new BlockingItem(new ReviewItemRef(review.Id, ReviewItemKind.Criterion, null, criterion.Id).ToString(),
+                    ReviewItemKind.Criterion, reviewer, null, criterion));
+        }
+        return items;
+    }
+
+    private static string Describe(BlockingItem item)
+    {
+        if (item.Criterion is { } criterion)
+            return $"- [{item.Reviewer}] criterion {criterion.Id} is not met: {criterion.Reason}";
+        var finding = item.Finding!;
+        var place = finding.File is null ? "" : finding.Line is { } line ? $" {finding.File}:{line}" : $" {finding.File}";
+        var fix = string.IsNullOrWhiteSpace(finding.Fix) ? "" : $" Fix: {finding.Fix}";
+        return $"- [{item.Reviewer}]{place} {finding.Problem}{fix}";
+    }
+
+    /// <summary>
+    /// Sends review findings back from a ReviewFailed run: stores the decision, adds one Pending fix task (none when only
+    /// errored reviewers were selected) and queues the run. Null when the run does not exist; throws ProceedRefusedException
+    /// when it cannot be sent back. With <paramref name="all"/> every blocking item of the round is selected.
+    /// </summary>
+    public async Task<Run?> FixAsync(long runId, IReadOnlyList<string> refs, bool all, string? note)
+    {
+        if (all && refs.Count > 0) throw new ArgumentException("Give either all or a list of items, not both.", nameof(refs));
+        Run queued;
+        await _gate.WaitAsync();
+        try
+        {
+            var run = await store.GetRunAsync(runId);
+            if (run is null) return null;
+            if (run.State != RunState.ReviewFailed)
+                throw new ProceedRefusedException($"Run #{runId} is {run.State}. Only a run whose review failed can be sent back.");
+            if (run.Repo is null || !config.TryGetRepo(run.Repo, out _, out _))
+                throw new ProceedRefusedException($"Repository '{run.Repo}' is no longer configured.");
+
+            var decisions = await store.ListReviewDecisionsAsync(runId);
+            var round = ReviewPanelStep.CurrentRound(decisions);
+            var items = BlockingItems(await store.ListReviewsAsync(runId), decisions, round);
+
+            List<BlockingItem> selected;
+            if (all) selected = items;
+            else
+            {
+                if (refs.Count == 0) throw new ProceedRefusedException("Select at least one item to send back, or accept the run.");
+                selected = [];
+                foreach (var reference in refs)
+                {
+                    var parsed = ReviewItemRef.Parse(reference);
+                    var item = parsed is null ? null : items.FirstOrDefault(i => string.Equals(i.Ref, parsed.ToString(), StringComparison.OrdinalIgnoreCase));
+                    if (item is null)
+                        throw new ProceedRefusedException($"Reference '{reference}' is not a blocking item of round {round}.");
+                    if (!selected.Contains(item)) selected.Add(item);
+                }
+            }
+            if (selected.Count == 0) throw new ProceedRefusedException("Select at least one item to send back, or accept the run.");
+            if (round >= config.EffectiveMaxReviewRounds)
+                throw new ProceedRefusedException(
+                    $"Round {round} is the last review round (maxReviewRounds {config.EffectiveMaxReviewRounds}). Accept or stop the run.");
+
+            await store.AddReviewDecisionAsync(runId, new ReviewDecision(round, ReviewAction.SendBack,
+                [.. selected.Select(i => i.Ref)], [.. items.Except(selected).Select(i => i.Ref)], note));
+
+            var toFix = selected.Where(i => i.Kind != ReviewItemKind.Error).ToList();
+            if (toFix.Count > 0)
+            {
+                var tasks = await store.ListTasksAsync(runId);
+                var plan = tasks.Count == 0 ? 1 : tasks.Max(t => t.Plan);
+                var specification = await store.GetSpecificationAsync(runId);
+                IReadOnlyList<string> criteria = [.. specification?.Criteria.Select(c => c.Id) ?? []];
+                var description = $"The review of round {round} found these blocking items:\n" +
+                    string.Join("\n", toFix.Select(Describe)) +
+                    (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
+                await store.AddTasksAsync(runId, plan,
+                    [new TaskDraft($"Fix review findings (round {round})", description, criteria, [], FixRound: round)]);
+            }
+
+            queued = await store.SetRunStateAsync(runId, RunState.Queued);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        await NotifyAsync(n => n.RunChangedAsync(queued));
+        _wake.Writer.TryWrite(true);
+        return queued;
+    }
+
+    /// <summary>
+    /// Accepts a ReviewFailed run with its open items: the decision is stored and the run Succeeded. Null when the run does
+    /// not exist; throws ProceedRefusedException when its review did not fail.
+    /// </summary>
+    public async Task<Run?> AcceptAsync(long runId, string? note)
+    {
+        Run accepted;
+        await _gate.WaitAsync();
+        try
+        {
+            var run = await store.GetRunAsync(runId);
+            if (run is null) return null;
+            if (run.State != RunState.ReviewFailed)
+                throw new ProceedRefusedException($"Run #{runId} is {run.State}. Only a run whose review failed can be accepted.");
+
+            var decisions = await store.ListReviewDecisionsAsync(runId);
+            var round = ReviewPanelStep.CurrentRound(decisions);
+            var items = BlockingItems(await store.ListReviewsAsync(runId), decisions, round);
+            await store.AddReviewDecisionAsync(runId,
+                new ReviewDecision(round, ReviewAction.Accept, [], [.. items.Select(i => i.Ref)], note));
+            accepted = await store.SetRunStateAsync(runId, RunState.Succeeded);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        await NotifyAsync(n => n.RunChangedAsync(accepted));
+        return accepted;
+    }
+
     public async Task<bool> StopAsync(long runId)
     {
         await _gate.WaitAsync();
@@ -130,6 +285,10 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     await TryStopRunningTasksAsync(runId);
                     var pausedStopped = await store.SetRunStateAsync(runId, RunState.Stopped);
                     await NotifyAsync(n => n.RunChangedAsync(pausedStopped));
+                    return true;
+                case RunState.ReviewFailed:
+                    var reviewStopped = await store.SetRunStateAsync(runId, RunState.Stopped);
+                    await NotifyAsync(n => n.RunChangedAsync(reviewStopped));
                     return true;
                 default:
                     return false;

@@ -7,6 +7,18 @@ namespace CFactory.Storage.Tests;
 
 public sealed class SchemaUpgradeTests : IDisposable
 {
+    // Undoes the version-9 upgrade.
+    internal const string DropV9 = """
+        DROP TABLE review_decisions;
+        ALTER TABLE reviews DROP COLUMN reviewer;
+        ALTER TABLE reviews DROP COLUMN round;
+        ALTER TABLE reviews DROP COLUMN model;
+        ALTER TABLE reviews DROP COLUMN status;
+        ALTER TABLE tasks DROP COLUMN fix_round;
+        ALTER TABLE tasks DROP COLUMN explanation;
+
+        """;
+
     // The slice-1 DDL, verbatim.
     private const string Slice1Ddl = """
         CREATE TABLE IF NOT EXISTS runs (
@@ -174,7 +186,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         await OpenAsync();
         var store = await OpenAsync();
 
-        Assert.Equal(8, await UserVersionAsync());
+        Assert.Equal(9, await UserVersionAsync());
         Assert.Single(await store.ListRunsAsync());
     }
 
@@ -198,7 +210,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(8, await UserVersionAsync());
+        Assert.Equal(9, await UserVersionAsync());
         Assert.Equal("Old run", (await store.GetRunAsync(1))!.Title);
         var feedback = Assert.Single(await store.ListFeedbackAsync(1));
         Assert.Equal("implement", feedback.Step);
@@ -214,7 +226,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         await CreateSlice1DatabaseAsync();
         var store = await OpenAsync();
 
-        Assert.Equal(8, await UserVersionAsync());
+        Assert.Equal(9, await UserVersionAsync());
         Assert.Empty(await store.ListReviewsAsync(1));
         await store.AddReviewAsync(1, new Review(1, 1, false, "no", ["r"],
             [new ReviewFinding(RuleSeverity.Must, "r", null, null, "p", null)]));
@@ -241,7 +253,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(8, await UserVersionAsync());
+        Assert.Equal(9, await UserVersionAsync());
         var run = (await store.GetRunAsync(1))!;
         Assert.Equal("Old run", run.Title);
         Assert.Null(run.ProceedsFrom);
@@ -295,7 +307,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(8, await UserVersionAsync());
+        Assert.Equal(9, await UserVersionAsync());
         Assert.Equal("Old run", (await store.GetRunAsync(1))!.Title);
         var execution = Assert.Single(await store.ListExecutionsAsync(1));
         Assert.Equal("summarise", execution.Stage);
@@ -350,7 +362,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         await Task.WhenAll(Task.Run(a.InitializeAsync), Task.Run(b.InitializeAsync));
 
-        Assert.Equal(8, await UserVersionAsync());
+        Assert.Equal(9, await UserVersionAsync());
         Assert.Equal("Old run", (await a.GetRunAsync(1))!.Title);
         Assert.Single(await b.ListRunsAsync());
     }
@@ -376,7 +388,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         {
             await conn.OpenAsync();
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "ALTER TABLE runs DROP COLUMN pr_id; ALTER TABLE runs DROP COLUMN pr_url; ALTER TABLE runs DROP COLUMN resume_at; PRAGMA user_version = 6;";
+            cmd.CommandText = DropV9 + "ALTER TABLE runs DROP COLUMN pr_id; ALTER TABLE runs DROP COLUMN pr_url; ALTER TABLE runs DROP COLUMN resume_at; PRAGMA user_version = 6;";
             await cmd.ExecuteNonQueryAsync();
         }
         Assert.Equal(6, await UserVersionAsync());
@@ -385,7 +397,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         _stores.Add(store);
         await store.InitializeAsync();
 
-        Assert.Equal(8, await UserVersionAsync());
+        Assert.Equal(9, await UserVersionAsync());
         var run = Assert.Single(await store.ListRunsAsync());
         Assert.Equal("Six", run.Title);
         Assert.Null(run.PullRequestId);
@@ -402,7 +414,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         {
             await conn.OpenAsync();
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "ALTER TABLE runs DROP COLUMN resume_at; PRAGMA user_version = 7;";
+            cmd.CommandText = DropV9 + "ALTER TABLE runs DROP COLUMN resume_at; PRAGMA user_version = 7;";
             await cmd.ExecuteNonQueryAsync();
         }
         Assert.Equal(7,await UserVersionAsync());
@@ -411,7 +423,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         _stores.Add(store);
         await store.InitializeAsync();
 
-        Assert.Equal(8, await UserVersionAsync());
+        Assert.Equal(9, await UserVersionAsync());
         var run = Assert.Single(await store.ListRunsAsync());
         Assert.Equal("Seven", run.Title);
         Assert.Null(run.ResumeAt);
@@ -424,9 +436,9 @@ public sealed class SchemaUpgradeTests : IDisposable
     }
 
     [Fact]
-    public async Task A_fresh_database_is_at_version_8()
+    public async Task A_fresh_database_is_at_version_9()
     {
         await OpenAsync();
-        Assert.Equal(8, await UserVersionAsync());
+        Assert.Equal(9, await UserVersionAsync());
     }
 }

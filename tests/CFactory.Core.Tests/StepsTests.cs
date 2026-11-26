@@ -269,7 +269,7 @@ public class StepsTests
         Assert.Empty(summarise.Checks);
 
         var repo = selector.For(NewRun(repo: "r"));
-        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "tasks", "final-review"], repo.Select(s => s.Name));
+        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "tasks", "review-panel"], repo.Select(s => s.Name));
         Assert.IsType<LoadRulesStep>(repo[0]);
         Assert.IsAssignableFrom<IFactoryStep>(repo[1]);
         // Investigate is on by default: a read-only agent whose result the step judges.
@@ -294,13 +294,92 @@ public class StepsTests
         var off = new FactoryConfig { Repos = new() { ["r"] = new RepoConfig { Path = @"C:\repos\r", Investigate = false } } };
         var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), off, @"C:\wt",
             new FakeCommandRunner(), NoRules);
-        Assert.Equal(["load-rules", "prepare-workspace", "tasks", "final-review"],
+        Assert.Equal(["load-rules", "prepare-workspace", "tasks", "review-panel"],
             selector.For(NewRun(repo: "r")).Select(s => s.Name));
 
         var on = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), Config(), @"C:\wt",
             new FakeCommandRunner(), NoRules);
-        Assert.Equal(["load-rules", "prepare-workspace", "tasks", "final-review"],
+        Assert.Equal(["load-rules", "prepare-workspace", "tasks", "review-panel"],
             on.For(NewRun(repo: "r") with { ProceedsFrom = 3 }).Select(s => s.Name));
+    }
+
+    private sealed class ModelStep : IJudgedAgentStep
+    {
+        public string Name => "model-step";
+        public string Role => "review";
+        public ToolProfile Tools => ToolProfile.WorktreeRead;
+        public string? Model => "opus";
+        public string Unreadable => "unreadable";
+        public string BuildPrompt(RunContext context) => "prompt";
+
+        public Task<StepResult?> JudgeAsync(RunContext context, long executionId, string? finalText,
+            Func<string, string, Task> write, CancellationToken ct) => Task.FromResult<StepResult?>(StepResult.Ok);
+    }
+
+    [Fact]
+    public async Task Judged_step_uses_its_own_model_over_role_model()
+    {
+        var store = new InMemoryRunStore();
+        var run = store.SeedRun("t", "body", RunState.Running);
+        var agent = new FakeAgentRunner();
+        agent.Script(new AgentResult(true, null, 1, 1, "{}"));
+        var config = new FactoryConfig { Models = new() { ["review"] = "sonnet" } };
+        var runner = new StepRunner(store, agent, new FakeWorkspaceProvider(), config, _ => Task.CompletedTask);
+
+        var end = await runner.RunJudgedStepAsync(new ModelStep(), Context(run), CancellationToken.None);
+
+        Assert.Null(end);
+        Assert.Equal("opus", Assert.Single(agent.Requests).Model);
+        Assert.Equal("opus", Assert.Single(await store.ListExecutionsAsync(run.Id)).Model);
+    }
+
+    private static async Task<(InMemoryRunStore Store, Run Run, StepEnd? End)> RunReviewerAsync(string name, string finalText,
+        IReadOnlySet<string>? dismissed = null)
+    {
+        var store = new InMemoryRunStore();
+        var run = store.SeedRun("t", "body", RunState.Running);
+        var agent = new FakeAgentRunner();
+        agent.Script(new AgentResult(true, null, 1, 1, finalText));
+        var runner = new StepRunner(store, agent, new FakeWorkspaceProvider(), new FactoryConfig(), _ => Task.CompletedTask);
+        var step = new ReviewerStep(store, new ReviewerConfig { Name = name }, "opus", 1, "prompt", [],
+            dismissed ?? new HashSet<string>());
+        var context = Context(run);
+        context.Specification = SpecFor();
+        var end = await runner.RunJudgedStepAsync(step, context, CancellationToken.None);
+        return (store, run, end);
+    }
+
+    [Fact]
+    public async Task ReviewerStep_stores_fail_on_must_finding_and_returns_ok()
+    {
+        var (store, run, end) = await RunReviewerAsync("code-quality",
+            """{"approved":true,"summary":"s","findings":[{"severity":"must","problem":"bad","file":"a.cs","line":3,"fix":"fix it"}]}""");
+
+        Assert.Null(end);
+        var review = Assert.Single(await store.ListReviewsAsync(run.Id));
+        Assert.Equal("code-quality", review.Reviewer);
+        Assert.Equal(1, review.Round);
+        Assert.Equal("opus", review.Model);
+        Assert.Equal(ReviewStatus.Fail, review.Status);
+        Assert.False(review.Approved);
+        Assert.Null(review.Task);
+        var execution = Assert.Single(await store.ListExecutionsAsync(run.Id));
+        Assert.Equal("review:code-quality#1", execution.Stage);
+    }
+
+    [Fact]
+    public async Task ReviewerStep_acceptance_ignores_dismissed_unmet_criterion()
+    {
+        const string text = """{"summary":"s","criteria":[{"id":"AC1","met":false,"reason":"no"}],"findings":[]}""";
+
+        var (store, run, _) = await RunReviewerAsync("acceptance", text);
+        Assert.Equal(ReviewStatus.Fail, Assert.Single(await store.ListReviewsAsync(run.Id)).Status);
+
+        (store, run, var end) = await RunReviewerAsync("acceptance", text, new HashSet<string> { "ac1" });
+        Assert.Null(end);
+        var review = Assert.Single(await store.ListReviewsAsync(run.Id));
+        Assert.Equal(ReviewStatus.Pass, review.Status);
+        Assert.False(Assert.Single(review.Criteria).Met);
     }
 
     [Fact]
@@ -313,7 +392,7 @@ public class StepsTests
         var steps = selector.For(NewRun(repo: "r"));
         var implement = Assert.Single(steps.OfType<TaskLoopStep>()).Implement;
         Assert.IsType<NoChangesCheck>(Assert.Single(implement.Checks));
-        Assert.DoesNotContain(steps, s => s is FinalReviewStep);
+        Assert.DoesNotContain(steps, s => s is ReviewPanelStep);
     }
 
     [Fact]

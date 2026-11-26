@@ -15,6 +15,19 @@ public class FinalReviewVerdictTests
     private static FinalReviewVerdict? Parse(string text) => FinalReviewVerdict.Parse(text, Ids, []);
 
     [Fact]
+    public void ApprovedIgnoring_skips_dismissed_criteria_case_insensitive()
+    {
+        var verdict = Parse("""
+            {"criteria": [{"id":"AC1","met":true,"reason":""},{"id":"AC2","met":false,"reason":"no"}],
+             "findings": []}
+            """);
+        Assert.NotNull(verdict);
+        Assert.False(verdict.Approved);
+        Assert.True(verdict.ApprovedIgnoring(new HashSet<string> { "ac2" }));
+        Assert.False(verdict.ApprovedIgnoring(new HashSet<string> { "AC1" }));
+    }
+
+    [Fact]
     public void A_valid_verdict_is_read_and_approved()
     {
         var verdict = Parse("Some text.\n" + Good);

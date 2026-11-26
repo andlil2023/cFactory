@@ -310,6 +310,43 @@ Known limits:
 - The review runs in the worktree after the verify commands, so build outputs are there. The reviewer may read them.
 - A repository with many coding rules gives the implement agent a long prompt, because it gets every coding rule that applies to the repository, whatever the paths.
 
+## Review panel
+
+When all tasks are done, the final verification is a review panel: several reviewers, each with its own focus and model, judge the whole change in parallel. A repository with `"review": false` has no panel.
+Without a `reviewers` list in `config.json` the panel is the single reviewer `acceptance`, which checks the criteria of the specification.
+
+```json
+"reviewers": [
+  { "name": "acceptance",    "model": "sonnet", "enabled": true },
+  { "name": "code-quality",  "model": "sonnet", "enabled": true },
+  { "name": "test-coverage", "model": "sonnet", "enabled": true },
+  { "name": "edge-cases",    "model": "opus",   "enabled": true },
+  { "name": "ui",            "model": "sonnet", "enabled": false, "promptFile": "ui.md" }
+],
+"maxReviewRounds": 3
+```
+
+- `name` is unique (ignoring case) and matches `[a-z0-9-]+`. `model` is optional and falls back to `models.review`. `enabled` defaults to `true`. `mode` defaults to `manual`, the only accepted value.
+- The built-in reviewers are `acceptance`, `code-quality`, `test-coverage`, `edge-cases` and `ui`. Each has a default focus prompt. A custom reviewer needs a `promptFile`.
+- A repository can pick reviewers with `"reviewers": ["acceptance", "code-quality"]`. A disabled reviewer stays off.
+- Reviewers have the tools Read, Grep and Glob only. The factory decides the result, not the reviewer: a reviewer fails when it reports a `must` finding. `acceptance` also fails when a criterion that was not dismissed is not met. A reviewer whose verdict is unreadable twice, or whose agent errors, is shown as `error`.
+- The reviewers folder is `reviewersPath` in `config.json` when set (an absolute path), else `reviewers` in the state directory, next to `rules`. A file there is the focus text of the reviewer with that file name in `promptFile`, and overrides the built-in text.
+- Each reviewer runs as its own execution, named `review:<name>#<round>`.
+
+### Review failed
+
+When any reviewer fails or errors, the run ends in the state **review failed**. The branch, the commits and the worktree are kept. A run in review failed does not count against `maxActiveRuns`, does not block queued runs, and survives a restart. Stop works on it.
+
+Then you decide:
+
+- `cfactory fix <run> [--all] [--finding <ref>]... [--note "..."]` sends findings back. Give `--all` for every blocking item, or one `--finding` per item (`12:0` for a finding, `12:criterion:AC2` for an unmet criterion, `12:error` to rerun a reviewer that errored). The factory adds one fix task, queues the run, and runs the next round: only the reviewers with items sent back, and `acceptance` when a fix task ran. A reviewer whose items were all dismissed passes by decision. After `maxReviewRounds` rounds (default 3) you can only accept or stop.
+- `cfactory accept <run> [--note "..."]` accepts the run with its open findings. The run becomes Succeeded, and the findings and note are kept in the evidence.
+- The same actions are in the API (`POST /api/runs/{id}/fix` and `/accept`) and on the run page.
+
+A fix task that changes no file is not a failure: the implementer's explanation is stored and shown, and the panel runs.
+
+The run page has a Review panel block after Evidence: a badge per reviewer for the latest round, earlier rounds collapsed, and for a run in review failed a checkbox per blocking item, a note field and the buttons Send back selected, Send back all blocking and Accept anyway. `cfactory status` shows `review failed` and a line per reviewer. The pull request description has a Reviewers table.
+
 ## Investigation
 
 Before any code is written, a repository run is investigated. A read-only agent, the investigator, reads the PBI and the repository and restates every acceptance criterion so that it can be checked.

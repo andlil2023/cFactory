@@ -37,6 +37,13 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
         try
         {
             files = await workspaces.ChangedFilesAsync(workspace, ct);
+            if (context.FixRound is not null && context.TaskNumber is { } fixTask && files.Count == 0)
+            {
+                // The fix task changed nothing: no commit; the task is Done and the panel judges the branch again.
+                await store.SetTaskDoneAsync(run.Id, fixTask, run.CommitSha ?? "", []);
+                await write("system", "Fix task changed nothing; no commit");
+                return StepResult.Ok;
+            }
             sha = await workspaces.CommitAllAsync(workspace, BuildMessage(run, context.Scope), ct);
         }
         catch (WorkspaceException ex)

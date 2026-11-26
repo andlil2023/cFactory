@@ -4,7 +4,7 @@ namespace CFactory.Core;
 /// Rejects an attempt that left the worktree unchanged. The rejection is final: an agent that found nothing to change
 /// and is told to try again tends to invent a change.
 /// </summary>
-public sealed class NoChangesCheck(IWorkspaceProvider workspaces) : IAttemptCheck
+public sealed class NoChangesCheck(IWorkspaceProvider workspaces, IRunStore store) : IAttemptCheck
 {
     public const string Summary = "The agent finished without changing any file.";
 
@@ -16,9 +16,14 @@ public sealed class NoChangesCheck(IWorkspaceProvider workspaces) : IAttemptChec
         var workspace = context.Workspace
             ?? throw new InvalidOperationException("The run has no workspace to check.");
         var changed = await workspaces.ChangedFilesAsync(workspace, ct);
-        return changed.Count > 0
-            ? null
-            : AttemptFeedback.Create(attempt.Number, "implement", "no-changes", Summary, Details(attempt.Output), []);
+        if (changed.Count > 0) return null;
+        // A fix task may find the findings wrong: the agent's explanation is kept and the panel judges again.
+        if (context.FixRound is not null && context.TaskNumber is { } task)
+        {
+            await store.SetTaskExplanationAsync(context.Run.Id, task, Details(attempt.Output));
+            return null;
+        }
+        return AttemptFeedback.Create(attempt.Number, "implement", "no-changes", Summary, Details(attempt.Output), []);
     }
 
     /// <summary>What the agent said and which tools failed: the attempt's text and error lines, as "kind: text".</summary>

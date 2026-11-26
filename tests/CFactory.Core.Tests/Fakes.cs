@@ -167,14 +167,39 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock) return Task.FromResult<IReadOnlyList<StoredFeedback>>([.. _feedback.Where(f => f.RunId == runId).Select(f => f.Feedback)]);
     }
 
-    public Task AddReviewAsync(long runId, Review review)
+    private long _nextReviewId = 1;
+    private readonly List<(long RunId, ReviewDecision Decision)> _decisions = [];
+
+    public Task<long> AddReviewAsync(long runId, Review review)
     {
         lock (_lock)
         {
             if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
-            _reviews.Add((runId, review with { At = DateTimeOffset.UtcNow }));
+            var id = _nextReviewId++;
+            _reviews.Add((runId, review with { At = DateTimeOffset.UtcNow, Id = id }));
+            return Task.FromResult(id);
+        }
+    }
+
+    public Task AddReviewDecisionAsync(long runId, ReviewDecision decision)
+    {
+        lock (_lock)
+        {
+            if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
+            _decisions.Add((runId, decision with { At = DateTimeOffset.UtcNow }));
             return Task.CompletedTask;
         }
+    }
+
+    public Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId)
+    {
+        lock (_lock)
+            return Task.FromResult<IReadOnlyList<ReviewDecision>>([.. _decisions.Where(d => d.RunId == runId).Select(d => d.Decision)]);
+    }
+
+    public Task<PlanTask> SetTaskExplanationAsync(long runId, int number, string explanation)
+    {
+        lock (_lock) return Task.FromResult(UpdateTask(runId, number, t => t with { Explanation = explanation }));
     }
 
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId)
@@ -237,7 +262,8 @@ public sealed class InMemoryRunStore : IRunStore
     {
         if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
         var next = _tasks.Where(t => t.RunId == runId).Select(t => t.Task.Number).DefaultIfEmpty(0).Max() + 1;
-        var added = drafts.Select((d, i) => new PlanTask(next + i, plan, d.Title, d.Description, [.. d.Criteria], [.. d.Areas]))
+        var added = drafts.Select((d, i) => new PlanTask(next + i, plan, d.Title, d.Description, [.. d.Criteria], [.. d.Areas],
+                FixRound: d.FixRound))
             .ToList();
         _tasks.AddRange(added.Select(t => (runId, t)));
         return added;
@@ -808,7 +834,10 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
 
     public Task<IReadOnlyList<StoredFeedback>> ListStoredFeedbackAsync(long runId) => inner.ListStoredFeedbackAsync(runId);
 
-    public Task AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
+    public Task<long> AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
+    public Task AddReviewDecisionAsync(long runId, ReviewDecision decision) => inner.AddReviewDecisionAsync(runId, decision);
+    public Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId) => inner.ListReviewDecisionsAsync(runId);
+    public Task<PlanTask> SetTaskExplanationAsync(long runId, int number, string explanation) => inner.SetTaskExplanationAsync(runId, number, explanation);
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
     public Task ReplaceVerifyResultsAsync(long runId, IReadOnlyList<VerifyResult> results) => inner.ReplaceVerifyResultsAsync(runId, results);
     public Task<IReadOnlyList<VerifyResult>> ListVerifyResultsAsync(long runId) => inner.ListVerifyResultsAsync(runId);

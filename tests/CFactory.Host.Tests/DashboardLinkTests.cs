@@ -368,6 +368,36 @@ public class DashboardLinkTests
         Assert.Equal("Run #999 not found.", missing.Message);
     }
 
+    [Fact]
+    public async Task FixRun_and_AcceptRun_reach_the_factory_with_the_run_id_and_accept_note()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var missing = await rig.Hub.Store.FixRunAsync(999, new FixRequest(["1:0"], "note", false));
+        Assert.False(missing.Success);
+        Assert.Equal("Run #999 not found.", missing.Message);
+        var missingAccept = await rig.Hub.Store.AcceptRunAsync(999, new AcceptRequest("note"));
+        Assert.Equal("Run #999 not found.", missingAccept.Message);
+
+        var run = await rig.Factory.Store.AddRunAsync("text", "Failed one", PbiSnapshot.Create("body"));
+        await rig.Factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await rig.Factory.Store.SetRunStateAsync(run.Id, RunState.Failed, "boom");
+        var refusedFix = await rig.Hub.Store.FixRunAsync(run.Id, new FixRequest([], null, true));
+        Assert.False(refusedFix.Success);
+        Assert.Equal($"Run #{run.Id} is Failed. Only a run whose review failed can be sent back.", refusedFix.Message);
+        var refusedAccept = await rig.Hub.Store.AcceptRunAsync(run.Id, new AcceptRequest(null));
+        Assert.Equal($"Run #{run.Id} is Failed. Only a run whose review failed can be accepted.", refusedAccept.Message);
+
+        var reviewFailed = await rig.Factory.Store.AddRunAsync("text", "Review failed", PbiSnapshot.Create("body"));
+        await rig.Factory.Store.SetRunStateAsync(reviewFailed.Id, RunState.Running);
+        await rig.Factory.Store.SetRunStateAsync(reviewFailed.Id, RunState.ReviewFailed, "review panel round 1: acceptance failed");
+        var accepted = await rig.Hub.Store.AcceptRunAsync(reviewFailed.Id, new AcceptRequest("fine"));
+        Assert.True(accepted.Success);
+        Assert.Equal(RunState.Succeeded, (await rig.Factory.Store.GetRunAsync(reviewFailed.Id))!.State);
+        var decision = Assert.Single(await rig.Factory.Store.ListReviewDecisionsAsync(reviewFailed.Id));
+        Assert.Equal(ReviewAction.Accept, decision.Action);
+        Assert.Equal("fine", decision.Note);
+    }
+
     private static async Task<Run> SeedPausedAsync(TestFactory factory)
     {
         var run = await factory.Store.AddRunAsync("text", "Paused one", PbiSnapshot.Create("body"));

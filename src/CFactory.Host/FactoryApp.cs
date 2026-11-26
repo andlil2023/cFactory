@@ -35,7 +35,7 @@ public static class FactoryApp
         var notifier = new CompositeNotifier(notifierList);
         builder.Services.AddSingleton(config);
         builder.Services.AddSingleton(store);
-        builder.Services.AddSingleton(new DtoMapper());
+        builder.Services.AddSingleton(new DtoMapper { Config = config });
         builder.Services.AddSingleton<IRunNotifier>(notifier);
         builder.Services.AddSingleton(workspaces);
         builder.Services.AddSingleton(new PullRequestService(store, commands, config));
@@ -43,7 +43,7 @@ public static class FactoryApp
         {
             var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.Scheduler");
             var pipelines = new PipelineSelector(store, workspaces, config, config.ResolveWorktreeRoot(stateDirectory),
-                commands, config.ResolveRules(stateDirectory));
+                commands, config.ResolveRules(stateDirectory), config.ResolveReviewersPath(stateDirectory));
             return new RunScheduler(store, runner, pipelines, workspaces, config, notifier, workRoot,
                 (context, ex) => logger.LogError(ex, "{Context}", context),
                 log: message => logger.LogWarning("{Message}", message));
@@ -53,7 +53,11 @@ public static class FactoryApp
 
         var app = builder.Build();
         var actions = app.Services.GetRequiredService<RunActions>();
-        foreach (var link in notifierList.OfType<DashboardLink>()) link.Actions = actions;
+        foreach (var link in notifierList.OfType<DashboardLink>())
+        {
+            link.Actions = actions;
+            link.Config = config;
+        }
         // Browsers can reach loopback: refuse cross-site requests (Origin) and DNS rebinding (foreign Host).
         var allowedHosts = new[] { $"127.0.0.1:{config.ApiPort}", $"localhost:{config.ApiPort}" };
         app.Use(async (context, next) =>
@@ -135,6 +139,14 @@ public static class FactoryApp
 
         api.MapPost("/runs/{id:long}/resume", async (long id, RunActions actions, DtoMapper mapper, IRunStore store) =>
             await ToResultAsync(await actions.ResumeAsync(id), StatusCodes.Status500InternalServerError,
+                async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
+
+        api.MapPost("/runs/{id:long}/fix", async (long id, FixRequest? request, RunActions actions, DtoMapper mapper, IRunStore store) =>
+            await ToResultAsync(await actions.FixAsync(id, request ?? new FixRequest([])), StatusCodes.Status500InternalServerError,
+                async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
+
+        api.MapPost("/runs/{id:long}/accept", async (long id, AcceptRequest? request, RunActions actions, DtoMapper mapper, IRunStore store) =>
+            await ToResultAsync(await actions.AcceptAsync(id, request?.Note), StatusCodes.Status500InternalServerError,
                 async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
 
         api.MapPost("/runs/{id:long}/clean", async (long id, RunActions actions, IRunStore store, DtoMapper mapper) =>

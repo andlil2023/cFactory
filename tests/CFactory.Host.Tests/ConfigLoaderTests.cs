@@ -199,6 +199,38 @@ public sealed class ConfigLoaderTests : IDisposable
     public void A_relative_rulesPath_is_refused() =>
         Assert.Contains("rulesPath must be an absolute path.", Reason("""{ "rulesPath": "rules" }"""));
 
+    [Fact]
+    public void Reviewer_mode_other_than_manual_is_refused() =>
+        Assert.Contains("reviewers.code-quality.mode must be \"manual\".",
+            Reason("""{ "reviewers": [ { "name": "code-quality", "mode": "auto" } ] }"""));
+
+    [Fact]
+    public void Duplicate_reviewer_names_ignoring_case_are_refused() =>
+        Assert.Contains("reviewers contains \"Code-Quality\" twice.",
+            Reason("""{ "reviewers": [ { "name": "code-quality" }, { "name": "Code-Quality" } ] }"""));
+
+    [Fact]
+    public void A_bad_reviewer_name_is_refused() =>
+        Assert.Contains("reviewers.Code Quality.name must match [a-z0-9-]+.",
+            Reason("""{ "reviewers": [ { "name": "Code Quality", "promptFile": "x.md" } ] }"""));
+
+    [Fact]
+    public void A_custom_reviewer_without_promptFile_is_refused() =>
+        Assert.Contains("reviewers.security.promptFile is required for a custom reviewer.",
+            Reason("""{ "reviewers": [ { "name": "security" } ] }"""));
+
+    [Fact]
+    public void A_repo_naming_an_unknown_reviewer_is_refused() =>
+        Assert.Contains("repos.app.reviewers names unknown reviewer \"nope\".",
+            Reason("""
+                { "reviewers": [ { "name": "acceptance" } ],
+                  "repos": { "app": { "path": "C:\\repos\\app", "baseBranch": "main", "reviewers": ["nope"] } } }
+                """));
+
+    [Fact]
+    public void A_relative_reviewersPath_is_refused() =>
+        Assert.Contains("reviewersPath must be an absolute path.", Reason("""{ "reviewersPath": "reviewers" }"""));
+
     [Theory]
     [InlineData(@"C:\cf\rules", @"C:\cf\rules", true)]
     [InlineData(@"C:\cf\wt\rules", @"C:\cf\wt", true)]

@@ -15,7 +15,19 @@ public class RunTransitionsTests
         (RunState.Running, RunState.Paused),
         (RunState.Paused, RunState.Running),
         (RunState.Paused, RunState.Stopped),
+        (RunState.Running, RunState.ReviewFailed),
+        (RunState.ReviewFailed, RunState.Queued),
+        (RunState.ReviewFailed, RunState.Succeeded),
+        (RunState.ReviewFailed, RunState.Stopped),
     ];
+
+    [Theory]
+    [InlineData(RunState.Running)]
+    [InlineData(RunState.Failed)]
+    public void ReviewFailed_cannot_go_to_running_or_failed(RunState to)
+    {
+        Assert.False(RunTransitions.CanTransition(RunState.ReviewFailed, to));
+    }
 
     public static TheoryData<RunState, RunState, bool> Cases()
     {

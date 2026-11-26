@@ -50,6 +50,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             scope = ScopeFor(tasks, running, replan);
             context.TaskNumber = task.Number;
             context.Scope = scope;
+            context.FixRound = running.FixRound;
 
             implemented = await steps.RunAgentStepAsync(step.Implement, context, ct);
             // The accepted attempt's verify results replace those of earlier tasks.
@@ -68,6 +69,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         {
             context.TaskNumber = null;
             context.Scope = null;
+            context.FixRound = null;
         }
 
         if (implemented is null && committed is null)
@@ -82,7 +84,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         await TryShowRunAsync(context);
         if (implemented is { Rejection: { } rejection })
         {
-            if ((await store.ListReplansAsync(runId)).Count < config.EffectiveMaxReplans)
+            // A fix task is never re-planned: the developer's send back is the plan.
+            if (running.FixRound is null && (await store.ListReplansAsync(runId)).Count < config.EffectiveMaxReplans)
             {
                 try
                 {

@@ -29,7 +29,7 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         var run = await store.GetRunAsync(id);
         if (run is null) return NotFound(id);
         var refused = new RunActionOutcome(RunActionKind.Refused, $"Run #{id} has already finished.");
-        if (run.State is not (RunState.Queued or RunState.Running or RunState.Paused)) return refused;
+        if (run.State is not (RunState.Queued or RunState.Running or RunState.Paused or RunState.ReviewFailed)) return refused;
         return await scheduler.StopAsync(id) ? new(RunActionKind.Ok, $"Stopping run #{id}.") : refused;
     }
 
@@ -39,6 +39,32 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         {
             var run = await scheduler.ResumeAsync(id);
             return run is null ? NotFound(id) : new(RunActionKind.Ok, $"Resuming run #{id}.", run);
+        }
+        catch (ProceedRefusedException ex)
+        {
+            return new(RunActionKind.Refused, ex.Message);
+        }
+    }
+
+    public async Task<RunActionOutcome> FixAsync(long id, FixRequest request)
+    {
+        try
+        {
+            var run = await scheduler.FixAsync(id, request.Findings ?? [], request.All, request.Note);
+            return run is null ? NotFound(id) : new(RunActionKind.Ok, $"Sent run #{id} back for a fix round.", run);
+        }
+        catch (ProceedRefusedException ex)
+        {
+            return new(RunActionKind.Refused, ex.Message);
+        }
+    }
+
+    public async Task<RunActionOutcome> AcceptAsync(long id, string? note)
+    {
+        try
+        {
+            var run = await scheduler.AcceptAsync(id, note);
+            return run is null ? NotFound(id) : new(RunActionKind.Ok, $"Accepted run #{id}.", run);
         }
         catch (ProceedRefusedException ex)
         {

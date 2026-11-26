@@ -30,7 +30,12 @@ public sealed record FinalReviewVerdict(string Summary, IReadOnlyList<CriterionR
 
     public int MustCount => Findings.Count(f => f.Severity == RuleSeverity.Must);
 
-    public bool Approved => UnmetCount == 0 && MustCount == 0;
+    public bool Approved => ApprovedIgnoring(new HashSet<string>());
+
+    /// <summary>Approved, where unmet criteria whose id is in <paramref name="dismissedCriteria"/> (ignoring case) do not count.</summary>
+    public bool ApprovedIgnoring(IReadOnlySet<string> dismissedCriteria) =>
+        MustCount == 0 &&
+        Criteria.All(c => c.Met || dismissedCriteria.Any(d => string.Equals(d, c.Id, StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>
     /// Null when the text is unreadable: no JSON object at the end, a malformed criterion or finding, an unknown or

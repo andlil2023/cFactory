@@ -43,7 +43,12 @@ public interface IRunStore
     Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null, int? task = null);
     /// <summary>Oldest first, every step and task, with the task each belongs to.</summary>
     Task<IReadOnlyList<StoredFeedback>> ListStoredFeedbackAsync(long runId);
-    Task AddReviewAsync(long runId, Review review);
+    /// <summary>Returns the id of the stored review.</summary>
+    Task<long> AddReviewAsync(long runId, Review review);
+    Task AddReviewDecisionAsync(long runId, ReviewDecision decision);
+    /// <summary>Oldest first.</summary>
+    Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId);
+    Task<PlanTask> SetTaskExplanationAsync(long runId, int number, string explanation);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<Review>> ListReviewsAsync(long runId);
     /// <summary>Replaces all verify results of the run with the given ones.</summary>

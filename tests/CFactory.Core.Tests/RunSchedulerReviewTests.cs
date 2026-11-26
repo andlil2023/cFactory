@@ -27,7 +27,7 @@ public partial class RunSchedulerTests
         var stored = (await h.Store.GetRunAsync(run.Id))!;
         Assert.Equal(h.Workspaces.CommitSha, stored.CommitSha);
         var executions = await h.Store.ListExecutionsAsync(run.Id);
-        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "review", "commit", "final-review"],
+        Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "review", "commit", "review:acceptance#1"],
             executions.Select(e => e.Stage));
 
         var review = executions[4];

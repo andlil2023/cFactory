@@ -3,6 +3,8 @@ using System.Net.Sockets;
 using System.Text;
 using CFactory.Contracts;
 using CFactory.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 
 namespace CFactory.Host.Tests;
 
@@ -857,6 +859,98 @@ public class CliTests
         Assert.Equal(1, refused.Exit);
         Assert.Contains("Only a paused run can be resumed", refused.Err);
         Assert.Equal("", refused.Out);
+    }
+
+    private static async Task<(WebApplication App, int Port, List<(string Path, string Body)> Requests)> StartStubAsync()
+    {
+        var port = TestPorts.Free();
+        var requests = new List<(string Path, string Body)>();
+        var app = WebApplication.CreateBuilder().Build();
+        app.Urls.Add($"http://127.0.0.1:{port}");
+        var dto = new RunDto(1, "text", "Job", "Queued", null, "sha", DateTimeOffset.UnixEpoch, null, null, null, 0, 0);
+        var json = System.Text.Json.JsonSerializer.Serialize(dto, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        app.Run(async context =>
+        {
+            using var reader = new StreamReader(context.Request.Body);
+            var body = await reader.ReadToEndAsync();
+            lock (requests) requests.Add((context.Request.Path.Value ?? "", body));
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync(json);
+        });
+        await app.StartAsync();
+        return (app, port, requests);
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions Web = new(System.Text.Json.JsonSerializerDefaults.Web);
+
+    [Fact]
+    public async Task Fix_posts_the_findings_note_and_all_flag()
+    {
+        var (app, port, requests) = await StartStubAsync();
+        await using var _ = app;
+        var result = await RunAsync(DirectoryForPort(port),
+            ["fix", "7", "--finding", "12:0", "--finding", "12:criterion:AC2", "--note", "please fix"]);
+
+        Assert.Equal(0, result.Exit);
+        var request = Assert.Single(requests);
+        Assert.Equal("/api/runs/7/fix", request.Path);
+        var body = System.Text.Json.JsonSerializer.Deserialize<FixRequest>(request.Body, Web)!;
+        Assert.Equal(["12:0", "12:criterion:AC2"], body.Findings);
+        Assert.False(body.All);
+        Assert.Equal("please fix", body.Note);
+    }
+
+    [Fact]
+    public async Task Fix_all_posts_the_all_flag()
+    {
+        var (app, port, requests) = await StartStubAsync();
+        await using var _ = app;
+        var result = await RunAsync(DirectoryForPort(port), ["fix", "7", "--all"]);
+
+        Assert.Equal(0, result.Exit);
+        var request = Assert.Single(requests);
+        var body = System.Text.Json.JsonSerializer.Deserialize<FixRequest>(request.Body, Web)!;
+        Assert.True(body.All);
+        Assert.Empty(body.Findings);
+    }
+
+    [Fact]
+    public async Task Accept_posts_the_note()
+    {
+        var (app, port, requests) = await StartStubAsync();
+        await using var _ = app;
+        var result = await RunAsync(DirectoryForPort(port), ["accept", "7", "--note", "good enough"]);
+
+        Assert.Equal(0, result.Exit);
+        var request = Assert.Single(requests);
+        Assert.Equal("/api/runs/7/accept", request.Path);
+        Assert.Equal("good enough", System.Text.Json.JsonSerializer.Deserialize<AcceptRequest>(request.Body, Web)!.Note);
+    }
+
+    [Fact]
+    public async Task Fix_without_a_selection_prints_a_message_and_exits_1()
+    {
+        var result = await RunAsync(NewDirectory(), ["fix", "7"]);
+        Assert.Equal((1, "Give --all or at least one --finding."), (result.Exit, result.Err.TrimEnd()));
+    }
+
+    [Fact]
+    public async Task Fix_and_accept_report_not_found_and_refusal()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("body"));
+
+        var unknown = await RunAsync(factory.Directory, ["fix", "99", "--all"]);
+        Assert.Equal((1, "Run #99 not found."), (unknown.Exit, unknown.Err.TrimEnd()));
+        var unknownAccept = await RunAsync(factory.Directory, ["accept", "99"]);
+        Assert.Equal((1, "Run #99 not found."), (unknownAccept.Exit, unknownAccept.Err.TrimEnd()));
+
+        var refusedFix = await RunAsync(factory.Directory, ["fix", run.Id.ToString(), "--all"]);
+        Assert.Equal(1, refusedFix.Exit);
+        Assert.Contains("Only a run whose review failed can be sent back.", refusedFix.Err);
+        var refusedAccept = await RunAsync(factory.Directory, ["accept", run.Id.ToString()]);
+        Assert.Equal(1, refusedAccept.Exit);
+        Assert.Contains("Only a run whose review failed can be accepted.", refusedAccept.Err);
     }
 
     [Fact]

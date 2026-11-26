@@ -13,6 +13,10 @@ public static class RunTransitions
         (RunState.Running, RunState.Paused) => true,
         (RunState.Paused, RunState.Running) => true,
         (RunState.Paused, RunState.Stopped) => true,
+        (RunState.Running, RunState.ReviewFailed) => true,
+        (RunState.ReviewFailed, RunState.Queued) => true,
+        (RunState.ReviewFailed, RunState.Succeeded) => true,
+        (RunState.ReviewFailed, RunState.Stopped) => true,
         _ => false,
     };
 }

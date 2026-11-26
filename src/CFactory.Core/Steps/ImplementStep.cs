@@ -36,6 +36,12 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         if (context.Scope is { } scope)
             prompt += nl + nl + TaskSection(scope, nl);
 
+        if (context.FixRound is { } round)
+            prompt += nl + nl +
+                $"This task fixes the findings of review round {round}. The task block lists them, with the developer's note. " +
+                "Fix each finding. If a finding is wrong, change nothing for it and explain why in your summary. " +
+                "If every finding is wrong, change nothing and say so.";
+
         if (previousAttempts.Count == 0) return prompt;
 
         return prompt + nl + nl +

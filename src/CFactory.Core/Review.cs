@@ -12,4 +12,18 @@ public sealed record Review(int Attempt, long ExecutionId, bool Approved, string
     IReadOnlyList<CriterionResult>? Criteria = null)
 {
     public IReadOnlyList<CriterionResult> Criteria { get; init; } = Criteria ?? [];
+    /// <summary>Set by the store.</summary>
+    public long Id { get; init; }
+    /// <summary>The panel reviewer; null for a task review and for older reviews.</summary>
+    public string? Reviewer { get; init; }
+    public int? Round { get; init; }
+    public string? Model { get; init; }
+    public ReviewStatus? Status { get; init; }
 }
+
+public enum ReviewStatus { Pass, Fail, Error }
+
+public enum ReviewAction { SendBack, Accept }
+
+public sealed record ReviewDecision(int Round, ReviewAction Action, IReadOnlyList<string> Selected,
+    IReadOnlyList<string> Dismissed, string? Note, DateTimeOffset At = default);

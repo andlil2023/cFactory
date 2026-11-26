@@ -18,7 +18,7 @@
                     {
                         <tr class="@(task.State is "Failed" or "Replaced" ? "task-muted" : null)">
                             <td>@task.Number</td>
-                            <td>@task.Title</td>
+                            <td>@task.Title@if (!string.IsNullOrWhiteSpace(task.Explanation)) { <div class="task-explanation">Implementer: @task.Explanation</div> }</td>
                             <td>@(task.Criteria.Count > 0 ? string.Join(' ', task.Criteria) : RunFormat.None)</td>
                             <td>@task.State</td>
                             <td class="num">@task.Attempts</td>
