@@ -101,6 +101,7 @@ public static class Commands
         root.Subcommands.Add(BuildSubmit(context));
         root.Subcommands.Add(BuildStatus(context));
         root.Subcommands.Add(BuildStop(context));
+        root.Subcommands.Add(BuildResume(context));
         root.Subcommands.Add(BuildClean(context));
         root.Subcommands.Add(BuildProceed(context));
         root.Subcommands.Add(BuildPr(context));
@@ -147,10 +148,41 @@ public static class Commands
     private static Command BuildStop(CliContext context)
     {
         var runId = new Argument<long>("run-id") { Description = "Id of the run to stop." };
-        var command = new Command("stop", "Stop a queued or running run.");
+        var command = new Command("stop", "Stop a queued, running or paused run.");
         command.Arguments.Add(runId);
         command.SetAction((parse, ct) => StopAsync(context, parse.GetValue(runId), ct));
         return command;
+    }
+
+    private static Command BuildResume(CliContext context)
+    {
+        var runId = new Argument<long>("run-id") { Description = "Id of the paused run to resume." };
+        var command = new Command("resume", "Resume a run that is paused by a usage limit at once.");
+        command.Arguments.Add(runId);
+        command.SetAction((parse, ct) => ResumeAsync(context, parse.GetValue(runId), ct));
+        return command;
+    }
+
+    private static async Task<int> ResumeAsync(CliContext context, long runId, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, null);
+        try
+        {
+            var run = await client.ResumeRunAsync(runId, ct);
+            if (run is null)
+            {
+                context.Err.WriteLine($"Run #{runId} not found.");
+                return ExitCodes.Error;
+            }
+            context.Out.WriteLine($"Resuming run #{runId}.");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
     }
 
     private static Command BuildClean(CliContext context)

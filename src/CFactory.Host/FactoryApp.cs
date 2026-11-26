@@ -123,8 +123,23 @@ public static class FactoryApp
         {
             var run = await store.GetRunAsync(id);
             if (run is null) return Results.NotFound();
-            if (run.State is not (RunState.Queued or RunState.Running)) return Results.Conflict();
+            if (run.State is not (RunState.Queued or RunState.Running or RunState.Paused)) return Results.Conflict();
             return await scheduler.StopAsync(id) ? Results.Ok() : Results.Conflict();
+        });
+
+        api.MapPost("/runs/{id:long}/resume", async (long id, RunScheduler scheduler, DtoMapper mapper, IRunStore store) =>
+        {
+            try
+            {
+                var run = await scheduler.ResumeAsync(id);
+                return run is null
+                    ? Results.NotFound()
+                    : Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)));
+            }
+            catch (ProceedRefusedException ex)
+            {
+                return Results.Conflict(new { error = ex.Message });
+            }
         });
 
         api.MapPost("/runs/{id:long}/clean", async (long id, IRunStore store, IWorkspaceProvider provider,
