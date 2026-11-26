@@ -258,6 +258,20 @@ public sealed class InMemoryRunStore : IRunStore
         }
     }
 
+    public Task<IReadOnlyList<PlanTask>> ReplaceTasksAsync(long runId, int plan, IReadOnlyList<int> replaceNumbers,
+        IReadOnlyList<TaskDraft> drafts)
+    {
+        lock (_lock)
+        {
+            if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
+            for (var i = 0; i < _tasks.Count; i++)
+                if (_tasks[i].RunId == runId
+                    && (_tasks[i].Task.State == TaskState.Pending || replaceNumbers.Contains(_tasks[i].Task.Number)))
+                    _tasks[i] = (runId, _tasks[i].Task with { State = TaskState.Replaced });
+            return Task.FromResult(AddTasks(runId, plan, drafts));
+        }
+    }
+
     private IReadOnlyList<PlanTask> AddTasks(long runId, int plan, IReadOnlyList<TaskDraft> drafts)
     {
         if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
@@ -848,6 +862,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<Specification?> GetSpecificationAsync(long runId) => inner.GetSpecificationAsync(runId);
     public Task<IReadOnlyList<PlanTask>> AddTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) => inner.AddTasksAsync(runId, plan, drafts);
     public Task<IReadOnlyList<PlanTask>> ReplacePendingTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) => inner.ReplacePendingTasksAsync(runId, plan, drafts);
+    public Task<IReadOnlyList<PlanTask>> ReplaceTasksAsync(long runId, int plan, IReadOnlyList<int> replaceNumbers, IReadOnlyList<TaskDraft> drafts) => inner.ReplaceTasksAsync(runId, plan, replaceNumbers, drafts);
     public Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId) => inner.ListTasksAsync(runId);
     public Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state)
     {

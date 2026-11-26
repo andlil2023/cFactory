@@ -475,8 +475,12 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
     public Task<IReadOnlyList<PlanTask>> ReplacePendingTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) =>
         WriteTasksAsync(runId, plan, drafts, replacePending: true);
 
+    public Task<IReadOnlyList<PlanTask>> ReplaceTasksAsync(long runId, int plan, IReadOnlyList<int> replaceNumbers,
+        IReadOnlyList<TaskDraft> drafts) =>
+        WriteTasksAsync(runId, plan, drafts, replacePending: true, replaceNumbers);
+
     private async Task<IReadOnlyList<PlanTask>> WriteTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts,
-        bool replacePending)
+        bool replacePending, IReadOnlyList<int>? replaceNumbers = null)
     {
         return await WriteAsync(async conn =>
         {
@@ -493,6 +497,18 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 replace.Parameters.AddWithValue("$now", now);
                 replace.Parameters.AddWithValue("$run", runId);
                 await replace.ExecuteNonQueryAsync();
+
+                foreach (var number in replaceNumbers ?? [])
+                {
+                    await using var one = Cmd(conn,
+                        "UPDATE tasks SET state = $replaced, finished_at = $now WHERE run_id = $run AND number = $number");
+                    one.Transaction = tx;
+                    one.Parameters.AddWithValue("$replaced", TaskState.Replaced.ToString());
+                    one.Parameters.AddWithValue("$now", now);
+                    one.Parameters.AddWithValue("$run", runId);
+                    one.Parameters.AddWithValue("$number", number);
+                    await one.ExecuteNonQueryAsync();
+                }
             }
 
             var numbers = new List<int>();

@@ -62,6 +62,12 @@ public interface IRunStore
     Task<IReadOnlyList<PlanTask>> AddTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts);
     /// <summary>In one transaction: every Pending task of the run becomes Replaced, then the drafts are added as AddTasksAsync does.</summary>
     Task<IReadOnlyList<PlanTask>> ReplacePendingTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts);
+
+    /// <summary>
+    /// In one transaction: marks the given tasks and every Pending task Replaced, then adds the drafts as Pending tasks.
+    /// </summary>
+    Task<IReadOnlyList<PlanTask>> ReplaceTasksAsync(long runId, int plan, IReadOnlyList<int> replaceNumbers,
+        IReadOnlyList<TaskDraft> drafts);
     /// <summary>Number order.</summary>
     Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId);
     Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state);
