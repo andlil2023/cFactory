@@ -1,6 +1,6 @@
 namespace CFactory.Core;
 
-public enum RunState { Queued, Running, Succeeded, Failed, Stopped, NeedsClarification, Paused }
+public enum RunState { Queued, Running, Succeeded, Failed, Stopped, NeedsClarification, Paused, ReviewFailed }
 
 /// <summary>Limited: the agent was stopped by a usage limit.</summary>
 public enum ExecutionState { Running, Succeeded, Failed, Stopped, Limited }

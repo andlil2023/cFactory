@@ -4,12 +4,13 @@ namespace CFactory.Core;
 public enum TaskState { Pending, Running, Done, Failed, Replaced, Stopped }
 
 /// <summary>A task as a plan proposes it, before the store gives it a number.</summary>
-public sealed record TaskDraft(string Title, string Description, IReadOnlyList<string> Criteria, IReadOnlyList<string> Areas);
+public sealed record TaskDraft(string Title, string Description, IReadOnlyList<string> Criteria, IReadOnlyList<string> Areas,
+    int? FixRound = null);
 
 /// <summary>Number: 1, 2, 3, ... per run, never reused. Plan: 1 for the investigator's plan, 2 for the first re-plan, and so on.</summary>
 public sealed record PlanTask(int Number, int Plan, string Title, string Description, IReadOnlyList<string> Criteria,
     IReadOnlyList<string> Areas, TaskState State = TaskState.Pending, string? CommitSha = null,
-    IReadOnlyList<string>? ChangedFiles = null);
+    IReadOnlyList<string>? ChangedFiles = null, int? FixRound = null, string? Explanation = null);
 
 /// <summary>Plan: the plan it produced, or would have produced. Met: ids of the criteria already met. At is set by the store.</summary>
 public sealed record Replan(int Plan, int FailedTask, long ExecutionId, bool Solvable, string Reason,
