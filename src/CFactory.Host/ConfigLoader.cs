@@ -56,6 +56,38 @@ public static class ConfigLoader
             if (string.IsNullOrWhiteSpace(repo.BaseBranch)) return $"repos.{name}.baseBranch must not be empty.";
             if (ValidateVerify(name, repo.Verify) is { } problem) return problem;
         }
+        return ValidateReviewers(config);
+    }
+
+    private static readonly Regex ReviewerName = new(@"^[a-z0-9-]+\z", RegexOptions.CultureInvariant);
+
+    private static string? ValidateReviewers(FactoryConfig config)
+    {
+        if (!string.IsNullOrEmpty(config.ReviewersPath) && !Path.IsPathFullyQualified(config.ReviewersPath))
+            return "reviewersPath must be an absolute path.";
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (config.Reviewers is null)
+            known.Add(Reviewers.Acceptance);
+        else
+        {
+            foreach (var reviewer in config.Reviewers)
+            {
+                if (reviewer is null) return "reviewers must not contain null.";
+                var name = reviewer.Name ?? "";
+                if (!known.Add(name)) return $"reviewers contains \"{name}\" twice.";
+                if (!ReviewerName.IsMatch(name)) return $"reviewers.{name}.name must match [a-z0-9-]+.";
+                if (reviewer.Mode != "manual") return $"reviewers.{name}.mode must be \"manual\".";
+                if (!Reviewers.IsBuiltIn(name) && string.IsNullOrWhiteSpace(reviewer.PromptFile))
+                    return $"reviewers.{name}.promptFile is required for a custom reviewer.";
+            }
+        }
+        foreach (var (repoName, repo) in config.Repos)
+        {
+            if (repo.Reviewers is null) continue;
+            foreach (var wanted in repo.Reviewers)
+                if (wanted is null || !known.Contains(wanted))
+                    return $"repos.{repoName}.reviewers names unknown reviewer \"{wanted}\".";
+        }
         return null;
     }
 

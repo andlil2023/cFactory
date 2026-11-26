@@ -16,6 +16,65 @@ public class FactoryConfigTests
         Assert.Equal("haiku", config.ModelFor("summarise"));
     }
 
+    private static FactoryConfig WithReviewers(params string[] names) => new()
+    {
+        Reviewers = names.Select(n => new ReviewerConfig { Name = n }).ToList(),
+    };
+
+    [Fact]
+    public void No_reviewers_list_gives_only_acceptance()
+    {
+        var r = Assert.Single(new FactoryConfig().ReviewersFor(new RepoConfig()));
+        Assert.Equal("acceptance", r.Name);
+        Assert.Null(r.Model);
+        Assert.True(r.Enabled);
+    }
+
+    [Fact]
+    public void Repo_reviewers_list_selects_by_name_ignoring_case()
+    {
+        var config = WithReviewers("acceptance", "code-quality", "edge-cases");
+        var r = Assert.Single(config.ReviewersFor(new RepoConfig { Reviewers = ["Edge-Cases"] }));
+        Assert.Equal("edge-cases", r.Name);
+    }
+
+    [Fact]
+    public void Disabled_reviewer_stays_off_even_when_named_by_repo()
+    {
+        var config = new FactoryConfig
+        {
+            Reviewers = [new ReviewerConfig { Name = "acceptance" }, new ReviewerConfig { Name = "ui", Enabled = false }],
+        };
+        Assert.Equal("acceptance", Assert.Single(config.ReviewersFor(new RepoConfig { Reviewers = ["acceptance", "ui"] })).Name);
+        Assert.Equal("acceptance", Assert.Single(config.ReviewersFor(new RepoConfig())).Name);
+    }
+
+    [Fact]
+    public void Review_off_gives_no_reviewers() =>
+        Assert.Empty(new FactoryConfig().ReviewersFor(new RepoConfig { Review = false }));
+
+    [Fact]
+    public void ModelFor_reviewer_falls_back_to_review_role()
+    {
+        var config = new FactoryConfig { Models = new() { ["review"] = "opus" } };
+        Assert.Equal("opus", config.ModelFor(new ReviewerConfig { Name = "acceptance" }));
+        Assert.Equal("haiku", config.ModelFor(new ReviewerConfig { Name = "ui", Model = "haiku" }));
+    }
+
+    [Fact]
+    public void ResolveReviewersPath_defaults_next_to_state()
+    {
+        Assert.Equal(Path.Combine("state", "reviewers"), new FactoryConfig().ResolveReviewersPath("state"));
+        Assert.Equal(@"C:\r", new FactoryConfig { ReviewersPath = @"C:\r" }.ResolveReviewersPath("state"));
+    }
+
+    [Fact]
+    public void MaxReviewRounds_defaults_to_3_and_is_at_least_1()
+    {
+        Assert.Equal(3, new FactoryConfig().EffectiveMaxReviewRounds);
+        Assert.Equal(1, new FactoryConfig { MaxReviewRounds = 0 }.EffectiveMaxReviewRounds);
+    }
+
     private static VerifyCommand LoadVerify(string commandJson)
     {
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");

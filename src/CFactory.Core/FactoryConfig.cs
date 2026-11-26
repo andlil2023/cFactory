@@ -13,6 +13,8 @@ public sealed record RepoConfig
     public bool Review { get; init; } = true;
     /// <summary>Whether a read-only investigator restates the PBI as a specification before the implement step.</summary>
     public bool Investigate { get; init; } = true;
+    /// <summary>Names of the reviewers this repo runs; null runs every enabled reviewer.</summary>
+    public List<string>? Reviewers { get; init; }
 }
 
 /// <summary>A build or test command the factory runs to judge an attempt. No shell: Command is started directly.</summary>
@@ -55,6 +57,12 @@ public sealed record FactoryConfig
     [JsonIgnore] public int EffectiveUsageLimitWaitMinutes => Math.Max(1, UsageLimitWaitMinutes);
     public string? WorktreeRoot { get; init; }
     public string? RulesPath { get; init; }
+    /// <summary>The review panel's reviewers; null gives only "acceptance".</summary>
+    public List<ReviewerConfig>? Reviewers { get; init; }
+    public int MaxReviewRounds { get; init; } = 3;
+    /// <summary>MaxReviewRounds, at least 1.</summary>
+    [JsonIgnore] public int EffectiveMaxReviewRounds => Math.Max(1, MaxReviewRounds);
+    public string? ReviewersPath { get; init; }
 
     public const string HomeVariable = "CFACTORY_HOME";
 
@@ -95,6 +103,24 @@ public sealed record FactoryConfig
             _ => throw new InvalidOperationException($"No model configured for role '{role}'."),
         };
     }
+
+    /// <summary>ReviewersPath when non-empty, else &lt;stateDirectory&gt;\reviewers.</summary>
+    public string ResolveReviewersPath(string stateDirectory) =>
+        string.IsNullOrEmpty(ReviewersPath) ? Path.Combine(stateDirectory, "reviewers") : ReviewersPath;
+
+    /// <summary>The reviewers the repo runs, in config order; none when the repo has review off.</summary>
+    public IReadOnlyList<ReviewerConfig> ReviewersFor(RepoConfig repo)
+    {
+        if (!repo.Review) return [];
+        IEnumerable<ReviewerConfig> all = Reviewers ?? [new ReviewerConfig { Name = CFactory.Core.Reviewers.Acceptance }];
+        all = all.Where(r => r.Enabled);
+        if (repo.Reviewers is { } names)
+            all = all.Where(r => names.Any(n => string.Equals(n, r.Name, StringComparison.OrdinalIgnoreCase)));
+        return all.ToList();
+    }
+
+    public string ModelFor(ReviewerConfig reviewer) =>
+        string.IsNullOrWhiteSpace(reviewer.Model) ? ModelFor("review") : reviewer.Model;
 
     /// <summary>Finds a configured repository by name, ignoring case; canonicalName is the name as configured.</summary>
     public bool TryGetRepo(string name, out string canonicalName, out RepoConfig repo)
