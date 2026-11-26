@@ -15,6 +15,11 @@ public sealed record RunDto(long Id, string Source, string Title, string State, 
 /// <summary>Result of a dashboard action. PullRequestUrl is set only by a successful OpenPullRequest.</summary>
 public sealed record RunActionResultDto(bool Success, string Message, string? PullRequestUrl = null);
 
+/// <summary>Send review items back. Findings are item references ("12:0", "12:criterion:AC2", "12:error"); All selects every blocking item.</summary>
+public sealed record FixRequest(IReadOnlyList<string> Findings, string? Note = null, bool All = false);
+
+public sealed record AcceptRequest(string? Note = null);
+
 public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role, string Model, string State,
     DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int InputTokens, int OutputTokens, string? Error, int Attempt = 1,
     int? Task = null);

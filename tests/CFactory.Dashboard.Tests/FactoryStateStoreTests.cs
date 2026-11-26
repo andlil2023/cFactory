@@ -211,6 +211,7 @@ public class FactoryStateStoreTests
         {
             await store.StopRunAsync(1), await store.ResumeRunAsync(1), await store.ProceedRunAsync(1),
             await store.CleanRunAsync(1), await store.OpenPullRequestAsync(1),
+            await store.FixRunAsync(1, new FixRequest(["1:0"], "n", false)), await store.AcceptRunAsync(1, new AcceptRequest("n")),
         };
 
         Assert.All(results, r =>

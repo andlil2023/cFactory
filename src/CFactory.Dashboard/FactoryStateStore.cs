@@ -140,7 +140,12 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     public Task<RunActionResultDto> CleanRunAsync(long runId) => InvokeActionAsync(HubContract.CleanRun, runId);
     public Task<RunActionResultDto> OpenPullRequestAsync(long runId) => InvokeActionAsync(HubContract.OpenPullRequest, runId);
 
-    private async Task<RunActionResultDto> InvokeActionAsync(string method, long runId)
+    public Task<RunActionResultDto> FixRunAsync(long runId, FixRequest request) => InvokeActionAsync(HubContract.FixRun, runId, request);
+    public Task<RunActionResultDto> AcceptRunAsync(long runId, AcceptRequest request) => InvokeActionAsync(HubContract.AcceptRun, runId, request);
+
+    private Task<RunActionResultDto> InvokeActionAsync(string method, long runId) => InvokeActionAsync(method, runId, null);
+
+    private async Task<RunActionResultDto> InvokeActionAsync(string method, long runId, object? argument)
     {
         string? connectionId;
         lock (_lock) connectionId = _connectionId;
@@ -150,8 +155,10 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
         try
         {
             using var timeout = new CancellationTokenSource(ActionTimeout);
-            var result = await hub.Clients.Client(connectionId)
-                .InvokeAsync<RunActionResultDto?>(method, runId, timeout.Token);
+            var client = hub.Clients.Client(connectionId);
+            var result = argument is null
+                ? await client.InvokeAsync<RunActionResultDto?>(method, runId, timeout.Token)
+                : await client.InvokeAsync<RunActionResultDto?>(method, runId, argument, timeout.Token);
             return result ?? new RunActionResultDto(false, "The factory sent no answer.");
         }
         catch (OperationCanceledException)

@@ -1121,6 +1121,8 @@ public class RunDetailPageTests : BunitContext
 
         public Task<RunActionResultDto> StopRunAsync(long runId) => Do("stop", runId);
         public Task<RunActionResultDto> ResumeRunAsync(long runId) => Do("resume", runId);
+        public Task<RunActionResultDto> FixRunAsync(long runId, FixRequest request) => Do("fix", runId);
+        public Task<RunActionResultDto> AcceptRunAsync(long runId, AcceptRequest request) => Do("accept", runId);
         public Task<RunActionResultDto> ProceedRunAsync(long runId) => Do("proceed", runId);
         public Task<RunActionResultDto> CleanRunAsync(long runId) => Do("clean", runId);
         public Task<RunActionResultDto> OpenPullRequestAsync(long runId) => Do("pull-request", runId);

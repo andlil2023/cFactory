@@ -664,6 +664,33 @@ public class ApiTests
     }
 
     [Fact]
+    public async Task Fix_and_accept_on_a_run_that_is_not_ReviewFailed_give_409_with_the_refusal_message()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var run = await factory.Store.AddRunAsync("text", "title", PbiSnapshot.Create("text"));
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Failed, "boom");
+
+        var fix = await factory.Http.PostAsJsonAsync($"/api/runs/{run.Id}/fix", new FixRequest([], null, true));
+        Assert.Equal(HttpStatusCode.Conflict, fix.StatusCode);
+        Assert.Contains($"Run #{run.Id} is Failed. Only a run whose review failed can be sent back.", await fix.Content.ReadAsStringAsync());
+
+        var accept = await factory.Http.PostAsJsonAsync($"/api/runs/{run.Id}/accept", new AcceptRequest("ok"));
+        Assert.Equal(HttpStatusCode.Conflict, accept.StatusCode);
+        Assert.Contains($"Run #{run.Id} is Failed. Only a run whose review failed can be accepted.", await accept.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Fix_and_accept_on_an_unknown_run_give_404()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var fix = await factory.Http.PostAsJsonAsync("/api/runs/999/fix", new FixRequest([], null, true));
+        Assert.Equal(HttpStatusCode.NotFound, fix.StatusCode);
+        var accept = await factory.Http.PostAsJsonAsync("/api/runs/999/accept", new AcceptRequest());
+        Assert.Equal(HttpStatusCode.NotFound, accept.StatusCode);
+    }
+
+    [Fact]
     public async Task Shutdown_returns_202_stops_running_agents_and_exits()
     {
         var runner = new FakeAgentRunner { Hold = true };

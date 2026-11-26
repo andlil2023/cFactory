@@ -137,6 +137,14 @@ public static class FactoryApp
             await ToResultAsync(await actions.ResumeAsync(id), StatusCodes.Status500InternalServerError,
                 async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
 
+        api.MapPost("/runs/{id:long}/fix", async (long id, FixRequest? request, RunActions actions, DtoMapper mapper, IRunStore store) =>
+            await ToResultAsync(await actions.FixAsync(id, request ?? new FixRequest([])), StatusCodes.Status500InternalServerError,
+                async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
+
+        api.MapPost("/runs/{id:long}/accept", async (long id, AcceptRequest? request, RunActions actions, DtoMapper mapper, IRunStore store) =>
+            await ToResultAsync(await actions.AcceptAsync(id, request?.Note), StatusCodes.Status500InternalServerError,
+                async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
+
         api.MapPost("/runs/{id:long}/clean", async (long id, RunActions actions, IRunStore store, DtoMapper mapper) =>
             await ToResultAsync(await actions.CleanAsync(id), StatusCodes.Status500InternalServerError,
                 async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
