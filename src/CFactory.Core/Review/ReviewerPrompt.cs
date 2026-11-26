@@ -1,0 +1,59 @@
+using System.Globalization;
+
+namespace CFactory.Core;
+
+/// <summary>The prompt of one panel reviewer: its focus, then the frame, then the previous round, then the contract.</summary>
+public static class ReviewerPrompt
+{
+    private const string Contract =
+        "Finish with your verdict: one JSON object in this form: " +
+        "{\"summary\": \"...\", \"findings\": [{\"severity\": \"must\", \"rule\": null, \"file\": \"src/A.cs\", " +
+        "\"line\": 1, \"problem\": \"...\", \"fix\": \"...\"}]}. severity is \"must\" for a problem that has to be " +
+        "fixed, \"should\" for advice. rule is the id of the rule the finding breaks, or null. line may be null. " +
+        "End your answer with that JSON object and write nothing after it.";
+
+    public static string Build(string focus, string frame, ReviewDecision? previous, IReadOnlyList<Review> previousRound,
+        bool acceptance = false)
+    {
+        var nl = Environment.NewLine;
+        var parts = new List<string> { "## Your focus" + nl + nl + focus.Trim(), frame };
+        if (previous is not null)
+        {
+            var section = new List<string> { "## Previous round" };
+            var sent = previous.Selected.Select(r => Resolve(r, previousRound)).ToList();
+            var dismissed = previous.Dismissed.Select(r => Resolve(r, previousRound)).ToList();
+            if (sent.Count > 0)
+            {
+                section.Add("Sent back to the implementer:");
+                section.AddRange(sent.Select(t => "- " + t));
+            }
+            if (dismissed.Count > 0)
+            {
+                section.Add("Dismissed by the developer (do not raise again unless the fix made them worse):");
+                section.AddRange(dismissed.Select(t => "- " + t));
+            }
+            parts.Add(string.Join(nl, section));
+        }
+        if (!acceptance) parts.Add(Contract);
+        return string.Join(nl + nl, parts);
+    }
+
+    // A reference is "<reviewId>:<index>" or "<reviewId>:criterion:<id>"; anything unresolved is shown as given.
+    private static string Resolve(string reference, IReadOnlyList<Review> round)
+    {
+        var bits = reference.Split(':', 3);
+        if (bits.Length < 2 || !long.TryParse(bits[0], NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+            return reference;
+        var review = round.FirstOrDefault(r => r.Id == id);
+        if (review is null) return reference;
+        if (bits.Length == 3 && bits[1] == "criterion")
+        {
+            var c = review.Criteria.FirstOrDefault(x => string.Equals(x.Id, bits[2], StringComparison.OrdinalIgnoreCase));
+            return c is null ? reference : $"{c.Id}: {c.Reason}";
+        }
+        if (bits.Length == 2 && int.TryParse(bits[1], NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
+            index < review.Findings.Count)
+            return review.Findings[index].Problem;
+        return reference;
+    }
+}
