@@ -19,6 +19,7 @@ public sealed record RunActionResultDto(bool Success, string Message, string? Pu
 public sealed record FixRequest(IReadOnlyList<string> Findings, string? Note = null, bool All = false);
 
 public sealed record AcceptRequest(string? Note = null);
+public sealed record RetryRequest(string? Note = null);
 
 public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role, string Model, string State,
     DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int InputTokens, int OutputTokens, string? Error, int Attempt = 1,

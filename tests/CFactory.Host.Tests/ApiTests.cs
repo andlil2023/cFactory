@@ -691,6 +691,46 @@ public class ApiTests
     }
 
     [Fact]
+    public async Task Retry_queues_a_failed_repository_run_with_and_without_a_note()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner { Hold = true }, repos: Repos);
+        var first = await SeedFailedRepoRunAsync(factory);
+        var withNote = await factory.Http.PostAsJsonAsync($"/api/runs/{first.Id}/retry", new RetryRequest("try again"));
+        Assert.Equal(HttpStatusCode.OK, withNote.StatusCode);
+        Assert.Equal(first.Id, (await withNote.Content.ReadFromJsonAsync<RunDto>())!.Id);
+        Assert.NotEqual(RunState.Failed, (await factory.Store.GetRunAsync(first.Id))!.State);
+        var executions = await factory.Store.ListExecutionsAsync(first.Id);
+        var retry = Assert.Single(executions, e => e.Stage == "retry" && e.Role == "factory");
+        var lines = await factory.Store.ListOutputAsync(retry.Id);
+        Assert.Contains(lines, l => l.Text == "retry: from the start. Note: try again");
+
+        var second = await SeedFailedRepoRunAsync(factory);
+        var without = await factory.Http.PostAsync($"/api/runs/{second.Id}/retry", null);
+        Assert.Equal(HttpStatusCode.OK, without.StatusCode);
+        Assert.NotEqual(RunState.Failed, (await factory.Store.GetRunAsync(second.Id))!.State);
+    }
+
+    [Fact]
+    public async Task Retry_gives_404_for_an_unknown_run_and_409_for_a_run_that_cannot_be_retried()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var unknown = await factory.Http.PostAsJsonAsync("/api/runs/999/retry", new RetryRequest());
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+
+        var done = await SeedSucceededRepoRunAsync(factory);
+        var refused = await factory.Http.PostAsJsonAsync($"/api/runs/{done.Id}/retry", new RetryRequest());
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Contains($"Run #{done.Id} is Succeeded. Only a failed or stopped run can be retried.", await refused.Content.ReadAsStringAsync());
+    }
+
+    internal static async Task<Run> SeedFailedRepoRunAsync(TestFactory factory)
+    {
+        var run = await factory.Store.AddRunAsync("text", "Failed", PbiSnapshot.Create("body"), "cfactory", @"C:\repos\cfactory");
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        return await factory.Store.SetRunStateAsync(run.Id, RunState.Failed, "boom");
+    }
+
+    [Fact]
     public async Task Shutdown_returns_202_stops_running_agents_and_exits()
     {
         var runner = new FakeAgentRunner { Hold = true };

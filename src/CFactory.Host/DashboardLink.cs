@@ -138,6 +138,7 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         connection.On<long, RunActionResultDto>(HubContract.ResumeRun, id => ActAsync(a => a.ResumeAsync(id)));
         connection.On<long, FixRequest, RunActionResultDto>(HubContract.FixRun, (id, request) => ActAsync(a => a.FixAsync(id, request)));
         connection.On<long, AcceptRequest, RunActionResultDto>(HubContract.AcceptRun, (id, request) => ActAsync(a => a.AcceptAsync(id, request?.Note)));
+        connection.On<long, RetryRequest, RunActionResultDto>(HubContract.RetryRun, (id, request) => ActAsync(a => a.RetryAsync(id, request?.Note)));
         connection.On<long, RunActionResultDto>(HubContract.ProceedRun, id => ActAsync(a => a.ProceedAsync(id)));
         connection.On<long, RunActionResultDto>(HubContract.CleanRun, id => ActAsync(a => a.CleanAsync(id)));
         connection.On<long, RunActionResultDto>(HubContract.OpenPullRequest, id => ActAsync(a => a.OpenPullRequestAsync(id)));

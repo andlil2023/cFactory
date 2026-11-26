@@ -58,6 +58,7 @@ cfactory status                # queued, active and recent runs
 cfactory stop <run-id>         # stop a queued, running or paused run
 cfactory resume <run-id>       # resume a run paused by a usage limit at once, see "Usage limit"
 cfactory clean <run-id>        # remove the worktree of a finished repository run
+cfactory retry <run-id> [--note "<text>"]   # queue a failed or stopped repository run again, see "Retry"
 cfactory proceed <run-id>      # implement a run that needs clarification anyway, see "Investigation"
 cfactory proposal <run-id> --out <file>   # write the restated criteria of a PBI run to a file, see "Investigation"
 cfactory rules [--repo <name>] # list the rules and check them, see "Rules"
@@ -505,11 +506,28 @@ Then the Executions table has a Task column, and the headings in Attempts and Re
 - Evidence report: for a run with a specification, the final review's criterion results may each carry an `evidence` list (`file`, optional `line`, short `note`): for a `test` criterion the tests that prove it, for a `review` criterion the code that meets it. The factory also stores the result of each verify command (name, passed or failed, exit code, duration) of the last passing attempt of the last task; earlier attempts and tasks are not kept. Both survive a restart.
   The API JSON of a run has an `evidence` object (null without a specification) with `criteria` (one row per specification criterion in order: `id`, `text`, `check`, `status`, `reason`, `evidence`) and `verify` (`name`, `passed`, `exitCode`, `durationMs`). `status` is `met` or `not met` from the final review, `manual` for a manual criterion, and `not judged` when there is no readable final review.
   The run page shows this as an "Evidence" block after the Specification: one row per criterion (not met rows are highlighted) and one line per verify command. A run without a specification shows no block.
-- A failed run is not resumed. To try again, submit the PBI again.
 - A re-plan cannot change a finished task. If one was wrong, the re-plan can only add a task that corrects it.
 - The new implementer of a re-planned task starts from the last commit. It gets its task and the re-planner's reason, not the feedback of the failed attempts.
 - A plan with more than `maxTasks` tasks twice fails the run with `investigation produced no result`; the run log names the reason for each rejection (`investigation: task plan not valid: plan has 9 tasks, more than maxTasks 8`).
 - How well the investigator splits, and how often a re-plan helps, is not yet known from real runs.
+
+## Retry
+
+A failed or stopped run can be tried again without submitting the PBI again.
+
+- Which runs: Failed or Stopped repository runs whose worktree was not cleaned. Any other run, a run without a repository, or a run whose worktree was cleaned is refused with a message.
+- Kept: the branch, the worktree, the commits, the Done tasks, and the earlier feedback and reviews.
+- Discarded: uncommitted changes. The worktree is reset to the last commit.
+- The failed (or running, or stopped) task is replaced by a fresh copy with its full attempts, and the re-plan budget is restored. The old task stays in the list as Replaced and is shown muted.
+- A run that failed before it had tasks is run again from the start. A run whose tasks were all Done runs the final verification only.
+- The run keeps its id and is queued again. The run log gets `retry: <n> task(s) to run again`, `retry: from the start` or `retry: final verification only`, with `. Note: <note>` when a note was given. The run page shows the `retry` execution like other factory executions.
+- A run that failed before it had a branch or worktree can still be retried with the command or the endpoint; the button is shown only when the run still has a worktree.
+
+How to retry:
+
+- Command: `cfactory retry <run-id> [--note "<text>"]`. It prints `Retrying run #<id>.`, or the refusal message.
+- Endpoint: `POST /api/runs/{id}/retry` with an optional JSON body `{"note": "<text>"}`. It returns 200 with the queued run, 404 for an unknown run and 409 with `{"error": "<message>"}` on a refusal.
+- Button: Retry on the run page, with an optional note field, see "Run page action buttons".
 
 ## Pull request
 
@@ -569,7 +587,7 @@ Run this after installing to confirm everything works:
 
 ## Run page action buttons
 
-The run page on the dashboard has buttons for the actions that otherwise need the CLI. Each button does exactly what the matching command and API endpoint does (`cfactory stop`, `resume`, `proceed`, `clean`, `pr`), with the same refusals and messages: the dashboard sends the action through the factory's connection to the dashboard, and the factory runs the same code as the API. The CLI commands still work as before.
+The run page on the dashboard has buttons for the actions that otherwise need the CLI. Each button does exactly what the matching command and API endpoint does (`cfactory stop`, `resume`, `proceed`, `clean`, `retry`, `pr`), with the same refusals and messages: the dashboard sends the action through the factory's connection to the dashboard, and the factory runs the same code as the API. The CLI commands still work as before.
 
 A button is shown only when its action is allowed for the run's current state. A button that is not allowed is not shown. When the run changes, the buttons update without a page reload.
 
@@ -579,6 +597,7 @@ A button is shown only when its action is allowed for the run's current state. A
 | Resume | the run is Paused | no, runs at once |
 | Proceed | the run needs clarification | no, runs at once |
 | Clean | a repository run is finished (Succeeded, Failed, Stopped or needs clarification) and still has a worktree | yes: the worktree is removed, the branch is kept |
+| Retry | a repository run is Failed or Stopped and still has a worktree; it has an optional note field | no, runs at once |
 | Open pull request | a repository run is Succeeded and has no pull request yet | yes: the branch is pushed to `origin` and a draft pull request is opened in Azure DevOps |
 
 Stop, Clean and Open pull request show the confirmation in the page, with Confirm and Cancel. Nothing is sent until you press Confirm.

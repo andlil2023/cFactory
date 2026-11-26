@@ -13,6 +13,10 @@
                     </button>
                 }
             </div>
+            @if (ShowRetry)
+            {
+                <input type="text" class="retry-note" aria-label="Note" placeholder="Note (optional)" @bind="_note" @bind:event="oninput" />
+            }
             @if (!Connected)
             {
                 <p class="action-note">Factory not connected</p>
@@ -61,6 +65,18 @@
         "Open a pull request? The branch is pushed to origin and a draft pull request is opened in Azure DevOps.",
         Actions.OpenPullRequestAsync);
 
+    private string? _note;
+
+    private bool ShowRetry => Run.Repo is not null && Run.HasWorktree && Run.State is "Failed" or "Stopped";
+
+    private ActionDef Retry => new("retry", "Retry", "Retrying…", null, async id =>
+    {
+        var note = string.IsNullOrWhiteSpace(_note) ? null : _note.Trim();
+        var result = await Actions.RetryRunAsync(id, new RetryRequest(note));
+        if (result.Success) _note = null;
+        return result;
+    });
+
     private List<ActionDef> Visible
     {
         get
@@ -72,6 +88,7 @@
             if (state == "Paused") list.Add(Resume);
             if (state == "NeedsClarification") list.Add(Proceed);
             if (repo && FinishedStates.Contains(state) && Run.HasWorktree) list.Add(Clean);
+            if (ShowRetry) list.Add(Retry);
             if (repo && state == "Succeeded" && Run.PullRequestId is null) list.Add(Pr);
             return list;
         }

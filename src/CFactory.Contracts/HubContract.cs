@@ -20,6 +20,7 @@ public static class HubContract
     public const string ResumeRun = "ResumeRun";
     public const string FixRun = "FixRun";
     public const string AcceptRun = "AcceptRun";
+    public const string RetryRun = "RetryRun";
     public const string ProceedRun = "ProceedRun";
     public const string CleanRun = "CleanRun";
     public const string OpenPullRequest = "OpenPullRequest";

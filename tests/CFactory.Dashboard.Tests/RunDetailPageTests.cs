@@ -974,9 +974,11 @@ public class RunDetailPageTests : BunitContext
     [InlineData("Succeeded", true, true, null, "clean,pull-request")]
     [InlineData("Succeeded", true, true, 5L, "clean")]
     [InlineData("Succeeded", false, true, null, "")]
-    [InlineData("Failed", true, true, null, "clean")]
+    [InlineData("Failed", true, true, null, "clean,retry")]
     [InlineData("Failed", true, false, null, "")]
-    [InlineData("Stopped", true, true, null, "clean")]
+    [InlineData("Failed", false, true, null, "")]
+    [InlineData("Stopped", true, true, null, "clean,retry")]
+    [InlineData("Stopped", true, false, null, "")]
     public void Buttons_are_shown_only_when_allowed(string state, bool repo, bool worktree, long? pr, string expected)
     {
         var cut = RenderActions(ActRun(state, repo, worktree, pr));
@@ -994,6 +996,105 @@ public class RunDetailPageTests : BunitContext
         _store.Apply(ActRun("Succeeded", worktree: true));
 
         cut.WaitForAssertion(() => Assert.Equal(["clean", "pull-request"], Buttons(cut).OrderBy(x => x)));
+    }
+
+    [Fact]
+    public void Retry_button_and_note_field_appear_and_disappear_on_RunChanged()
+    {
+        var cut = RenderActions(ActRun("Running", worktree: true));
+        Assert.Empty(cut.FindAll(".retry-note"));
+
+        _store.Apply(ActRun("Failed", worktree: true));
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("retry", Buttons(cut));
+            Assert.Single(cut.FindAll(".retry-note"));
+        });
+
+        _store.Apply(ActRun("Queued", worktree: true));
+        cut.WaitForAssertion(() =>
+        {
+            Assert.DoesNotContain("retry", Buttons(cut));
+            Assert.Empty(cut.FindAll(".retry-note"));
+        });
+    }
+
+    [Fact]
+    public void Retry_runs_at_once_with_the_trimmed_note_and_shows_the_result()
+    {
+        var cut = RenderActions(ActRun("Failed", worktree: true));
+        var gate = new TaskCompletionSource<RunActionResultDto>();
+        _actions.Pending = gate.Task;
+        cut.Find(".retry-note").Input("  try again  ");
+
+        cut.Find(".action-retry").Click();
+
+        Assert.Empty(cut.FindAll(".action-confirm"));
+        Assert.Equal(["retry:7"], _actions.Calls);
+        Assert.Equal("try again", _actions.Retries[0].Note);
+        var button = cut.Find(".action-retry");
+        Assert.True(button.HasAttribute("disabled"));
+        Assert.Contains("Retrying", button.TextContent);
+
+        gate.SetResult(new RunActionResultDto(true, "Retrying run #7."));
+        cut.WaitForAssertion(() => Assert.Contains("Retrying run #7.", cut.Find(".action-result").TextContent));
+    }
+
+    [Fact]
+    public void Retry_passes_no_note_when_the_field_is_blank_and_shows_a_refusal()
+    {
+        var cut = RenderActions(ActRun("Stopped", worktree: true));
+        _actions.Result = new RunActionResultDto(false, "Run #7 cannot be retried.");
+        cut.Find(".retry-note").Input("   ");
+
+        cut.Find(".action-retry").Click();
+
+        Assert.Null(_actions.Retries[0].Note);
+        Assert.Contains("action-error", cut.Find(".action-result").ClassList);
+    }
+
+    [Fact]
+    public void Retry_is_disabled_when_the_factory_is_not_connected()
+    {
+        var run = ActRun("Failed", worktree: true);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _store.SetDisconnected("c1");
+
+        var cut = RenderDetail(7);
+
+        Assert.True(cut.Find(".action-retry").HasAttribute("disabled"));
+        Assert.Contains("Factory not connected", cut.Find(".action-note").TextContent);
+        cut.Find(".action-retry").Click();
+        Assert.Empty(_actions.Calls);
+    }
+
+    [Fact]
+    public void Clean_still_asks_for_confirmation_next_to_Retry()
+    {
+        var cut = RenderActions(ActRun("Failed", worktree: true));
+
+        cut.Find(".action-clean").Click();
+
+        Assert.NotEmpty(cut.FindAll(".action-confirm"));
+        Assert.Empty(_actions.Calls);
+        Assert.Contains("retry", Buttons(cut));
+    }
+
+    [Fact]
+    public void A_retry_execution_and_its_system_line_are_shown()
+    {
+        var run = ActRun("Running", worktree: true);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "s", Out(0, "retry: 2 task(s) to run again. Note: go", "system")) with
+        {
+            Executions = [new ExecutionDto(1, 7, "retry", "factory", "", "Succeeded", T0, T0, 0, 0, null, 1)]
+        };
+
+        var cut = RenderDetail(7);
+        Expand(cut);
+
+        Assert.Contains(cut.FindAll("table.exec-table tbody tr"), r => r.TextContent.Contains("retry"));
+        Assert.Contains("retry: 2 task(s) to run again. Note: go", cut.Find(".line-system").TextContent);
     }
 
     [Fact]
@@ -1123,6 +1224,8 @@ public class RunDetailPageTests : BunitContext
         public Task<RunActionResultDto> ResumeRunAsync(long runId) => Do("resume", runId);
         public Task<RunActionResultDto> FixRunAsync(long runId, FixRequest request) => Do("fix", runId);
         public Task<RunActionResultDto> AcceptRunAsync(long runId, AcceptRequest request) => Do("accept", runId);
+        public List<RetryRequest> Retries { get; } = [];
+        public Task<RunActionResultDto> RetryRunAsync(long runId, RetryRequest request) { Retries.Add(request); return Do("retry", runId); }
         public Task<RunActionResultDto> ProceedRunAsync(long runId) => Do("proceed", runId);
         public Task<RunActionResultDto> CleanRunAsync(long runId) => Do("clean", runId);
         public Task<RunActionResultDto> OpenPullRequestAsync(long runId) => Do("pull-request", runId);

@@ -36,6 +36,17 @@ public class ExecutionsBlockTests : BunitContext
     }
 
     [Fact]
+    public void A_retry_factory_execution_is_listed_like_other_factory_executions()
+    {
+        var cut = RenderBlock(Execution(5, "retry", "factory", ""));
+
+        var rows = Rows(cut);
+        Assert.Single(rows);
+        Assert.Equal("retry", rows[0][0]);
+        Assert.Equal("factory", rows[0][2]);
+    }
+
+    [Fact]
     public void A_running_execution_counts_up_with_the_page_clock()
     {
         var running = Execution(1, "implement", "implement", "opus", "Running") with { FinishedAt = null };

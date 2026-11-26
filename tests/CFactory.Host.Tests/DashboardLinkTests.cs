@@ -35,6 +35,10 @@ public sealed class HubHost : IAsyncDisposable
         _app.Services.GetRequiredService<IHubContext<FactoryHub>>().Clients.Client(Store.ConnectionId!)
             .InvokeAsync<RunActionResultDto>(method, runId, CancellationToken.None);
 
+    public Task<RunActionResultDto> InvokeActionAsync(string method, long runId, object argument) =>
+        _app.Services.GetRequiredService<IHubContext<FactoryHub>>().Clients.Client(Store.ConnectionId!)
+            .InvokeAsync<RunActionResultDto>(method, runId, argument, CancellationToken.None);
+
     public static async Task<HubHost> StartAsync(int? port = null)
     {
         var actualPort = port ?? TestPorts.Free();
@@ -396,6 +400,29 @@ public class DashboardLinkTests
         var decision = Assert.Single(await rig.Factory.Store.ListReviewDecisionsAsync(reviewFailed.Id));
         Assert.Equal(ReviewAction.Accept, decision.Action);
         Assert.Equal("fine", decision.Note);
+    }
+
+    [Fact]
+    public async Task RetryRun_reaches_the_factory_and_maps_the_outcomes()
+    {
+        await using var rig = await ActionRig.StartAsync();
+
+        var missing = await rig.Hub.InvokeActionAsync(HubContract.RetryRun, 999, new RetryRequest("n"));
+        Assert.False(missing.Success);
+        Assert.Equal("Run #999 not found.", missing.Message);
+
+        var done = await ApiTests.SeedSucceededRepoRunAsync(rig.Factory);
+        var refused = await rig.Hub.InvokeActionAsync(HubContract.RetryRun, done.Id, new RetryRequest(null));
+        Assert.False(refused.Success);
+        Assert.Contains("Only a failed or stopped run can be retried.", refused.Message);
+
+        var failed = await rig.Factory.Store.AddRunAsync("text", "Failed", PbiSnapshot.Create("body"), "cfactory", @"C:\repos\cfactory");
+        await rig.Factory.Store.SetRunStateAsync(failed.Id, RunState.Running);
+        await rig.Factory.Store.SetRunStateAsync(failed.Id, RunState.Failed, "boom");
+        var ok = await rig.Hub.InvokeActionAsync(HubContract.RetryRun, failed.Id, new RetryRequest("again"));
+        Assert.True(ok.Success);
+        Assert.Equal($"Retrying run #{failed.Id}.", ok.Message);
+        Assert.NotEqual(RunState.Failed, (await rig.Factory.Store.GetRunAsync(failed.Id))!.State);
     }
 
     private static async Task<Run> SeedPausedAsync(TestFactory factory)

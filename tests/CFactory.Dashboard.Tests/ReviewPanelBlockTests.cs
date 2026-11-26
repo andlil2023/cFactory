@@ -114,6 +114,7 @@ public class ReviewPanelBlockTests : BunitContext
         public Task<RunActionResultDto> AcceptRunAsync(long runId, AcceptRequest request) { Accepts.Add((runId, request)); return Ok; }
         public Task<RunActionResultDto> StopRunAsync(long runId) => Ok;
         public Task<RunActionResultDto> ResumeRunAsync(long runId) => Ok;
+        public Task<RunActionResultDto> RetryRunAsync(long runId, RetryRequest request) => Ok;
         public Task<RunActionResultDto> ProceedRunAsync(long runId) => Ok;
         public Task<RunActionResultDto> CleanRunAsync(long runId) => Ok;
         public Task<RunActionResultDto> OpenPullRequestAsync(long runId) => Ok;
