@@ -203,6 +203,25 @@ public class FactoryStateStoreTests
     }
 
     [Fact]
+    public async Task Actions_return_an_unsuccessful_result_when_disconnected()
+    {
+        var store = new FactoryStateStore();
+
+        var results = new[]
+        {
+            await store.StopRunAsync(1), await store.ResumeRunAsync(1), await store.ProceedRunAsync(1),
+            await store.CleanRunAsync(1), await store.OpenPullRequestAsync(1),
+        };
+
+        Assert.All(results, r =>
+        {
+            Assert.False(r.Success);
+            Assert.Equal("Factory not connected.", r.Message);
+            Assert.Null(r.PullRequestUrl);
+        });
+    }
+
+    [Fact]
     public void A_throwing_Changed_subscriber_does_not_starve_the_others_or_escape()
     {
         var store = new FactoryStateStore();

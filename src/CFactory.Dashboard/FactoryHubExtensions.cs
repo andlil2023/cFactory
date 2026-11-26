@@ -25,6 +25,7 @@ public static class FactoryHubExtensions
             });
         services.AddSingleton<FactoryStateStore>();
         services.AddSingleton<IRunDetailSource>(sp => sp.GetRequiredService<FactoryStateStore>());
+        services.AddSingleton<IRunActionSource>(sp => sp.GetRequiredService<FactoryStateStore>());
         return services;
     }
 

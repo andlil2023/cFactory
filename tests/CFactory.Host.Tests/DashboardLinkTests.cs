@@ -352,6 +352,22 @@ public class DashboardLinkTests
         Assert.Null(result.PullRequestUrl);
     }
 
+    [Fact]
+    public async Task The_stores_action_call_reaches_the_factory()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var paused = await SeedPausedAsync(rig.Factory);
+
+        var result = await rig.Hub.Store.StopRunAsync(paused.Id);
+        var missing = await rig.Hub.Store.ResumeRunAsync(999);
+
+        Assert.True(result.Success);
+        Assert.Equal($"Stopping run #{paused.Id}.", result.Message);
+        Assert.Equal(RunState.Stopped, (await rig.Factory.Store.GetRunAsync(paused.Id))!.State);
+        Assert.False(missing.Success);
+        Assert.Equal("Run #999 not found.", missing.Message);
+    }
+
     private static async Task<Run> SeedPausedAsync(TestFactory factory)
     {
         var run = await factory.Store.AddRunAsync("text", "Paused one", PbiSnapshot.Create("body"));

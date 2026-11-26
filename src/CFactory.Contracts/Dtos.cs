@@ -9,7 +9,8 @@ public sealed record RunDto(long Id, string Source, string Title, string State, 
     string? Model, int InputTokens, int OutputTokens,
     string? Repo = null, string? Branch = null, string? CommitSha = null, long? ProceedsFrom = null,
     int ExecutionCount = 0, int FinishedExecutionCount = 0, int TaskCount = 0, int TasksDone = 0,
-    long? PullRequestId = null, string? PullRequestUrl = null, DateTimeOffset? ResumeAt = null);
+    long? PullRequestId = null, string? PullRequestUrl = null, DateTimeOffset? ResumeAt = null,
+    bool HasWorktree = false);
 
 /// <summary>Result of a dashboard action. PullRequestUrl is set only by a successful OpenPullRequest.</summary>
 public sealed record RunActionResultDto(bool Success, string Message, string? PullRequestUrl = null);
