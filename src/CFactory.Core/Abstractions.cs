@@ -99,6 +99,11 @@ public interface IRunStore
     Task<IReadOnlyList<Replan>> ListReplansAsync(long runId);
     /// <summary>Paused runs and their tasks are left alone. Running to Failed, and the Running tasks of those runs to Stopped; returns count.</summary>
     Task<int> FailInterruptedRunsAsync(string reason);
+    Task<PrOutcome?> GetPrOutcomeAsync(long runId);
+    /// <summary>Inserts the outcome of the run or replaces the one it has.</summary>
+    Task UpsertPrOutcomeAsync(PrOutcome outcome);
+    /// <summary>Ordered by run id.</summary>
+    Task<IReadOnlyList<PrOutcome>> ListPrOutcomesAsync();
 }
 
 public interface IRunNotifier

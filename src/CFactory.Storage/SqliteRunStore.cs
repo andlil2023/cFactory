@@ -76,6 +76,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 10) await ExecAsync(conn, Schema.UpgradeToV10 + "\nPRAGMA user_version = 10;");
             if (current < 11) await ExecAsync(conn, Schema.UpgradeToV11 + "\nPRAGMA user_version = 11;");
             if (current < 12) await ExecAsync(conn, Schema.UpgradeToV12 + "\nPRAGMA user_version = 12;");
+            if (current < 13) await ExecAsync(conn, Schema.UpgradeToV13 + "\nPRAGMA user_version = 13;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -676,6 +677,60 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         while (await r.ReadAsync())
             list.Add(new RunUnblock(Text(r, 0), ParseTime(r.GetString(1))));
         return list;
+    }
+
+    private const string PrOutcomeColumns =
+        "run_id, status, created_at, closed_at, merged_as_is, human_commits, human_lines_added, human_lines_removed, revert_pr_id, final, synced_at";
+
+    private static PrOutcome ReadPrOutcome(SqliteDataReader r) => new(
+        r.GetInt64(0), r.GetString(1), ParseTime(r.GetString(2)),
+        r.IsDBNull(3) ? null : ParseTime(r.GetString(3)),
+        r.IsDBNull(4) ? null : r.GetInt64(4) != 0,
+        r.IsDBNull(5) ? null : r.GetInt32(5),
+        r.IsDBNull(6) ? null : r.GetInt32(6),
+        r.IsDBNull(7) ? null : r.GetInt32(7),
+        r.IsDBNull(8) ? null : r.GetInt64(8),
+        r.GetInt64(9) != 0,
+        ParseTime(r.GetString(10)));
+
+    public async Task<PrOutcome?> GetPrOutcomeAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, $"SELECT {PrOutcomeColumns} FROM pr_outcomes WHERE run_id = $run");
+        cmd.Parameters.AddWithValue("$run", runId);
+        await using var r = await cmd.ExecuteReaderAsync();
+        return await r.ReadAsync() ? ReadPrOutcome(r) : null;
+    }
+
+    public async Task<IReadOnlyList<PrOutcome>> ListPrOutcomesAsync()
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, $"SELECT {PrOutcomeColumns} FROM pr_outcomes ORDER BY run_id");
+        var list = new List<PrOutcome>();
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync()) list.Add(ReadPrOutcome(r));
+        return list;
+    }
+
+    public async Task UpsertPrOutcomeAsync(PrOutcome o)
+    {
+        await WriteAsync<int>(async conn =>
+        {
+            await using var cmd = Cmd(conn, $"INSERT OR REPLACE INTO pr_outcomes ({PrOutcomeColumns}) VALUES ($run, $status, $created, $closed, $asis, $commits, $added, $removed, $revert, $final, $synced)");
+            cmd.Parameters.AddWithValue("$run", o.RunId);
+            cmd.Parameters.AddWithValue("$status", o.Status);
+            cmd.Parameters.AddWithValue("$created", o.CreatedAt.ToString("O", CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue("$closed", o.ClosedAt is { } c ? c.ToString("O", CultureInfo.InvariantCulture) : DBNull.Value);
+            cmd.Parameters.AddWithValue("$asis", o.MergedAsIs is { } m ? (m ? 1 : 0) : DBNull.Value);
+            cmd.Parameters.AddWithValue("$commits", (object?)o.HumanCommits ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$added", (object?)o.HumanLinesAdded ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$removed", (object?)o.HumanLinesRemoved ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$revert", (object?)o.RevertPrId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$final", o.Final ? 1 : 0);
+            cmd.Parameters.AddWithValue("$synced", o.SyncedAt.ToString("O", CultureInfo.InvariantCulture));
+            await cmd.ExecuteNonQueryAsync();
+            return 0;
+        });
     }
 
     public async Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId)

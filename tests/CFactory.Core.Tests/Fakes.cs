@@ -462,6 +462,24 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock) return Task.FromResult<IReadOnlyList<Replan>>([.. _replans.Where(r => r.RunId == runId).Select(r => r.Replan)]);
     }
 
+    private readonly Dictionary<long, PrOutcome> _prOutcomes = [];
+
+    public Task<PrOutcome?> GetPrOutcomeAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult(_prOutcomes.GetValueOrDefault(runId));
+    }
+
+    public Task UpsertPrOutcomeAsync(PrOutcome outcome)
+    {
+        lock (_lock) _prOutcomes[outcome.RunId] = outcome;
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<PrOutcome>> ListPrOutcomesAsync()
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<PrOutcome>>([.. _prOutcomes.Values.OrderBy(o => o.RunId)]);
+    }
+
     public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
         ExecutionUsage? usage = null)
     {
@@ -1060,4 +1078,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     }
 
     public Task<int> FailInterruptedRunsAsync(string reason) => inner.FailInterruptedRunsAsync(reason);
+    public Task<PrOutcome?> GetPrOutcomeAsync(long runId) => inner.GetPrOutcomeAsync(runId);
+    public Task UpsertPrOutcomeAsync(PrOutcome outcome) => inner.UpsertPrOutcomeAsync(outcome);
+    public Task<IReadOnlyList<PrOutcome>> ListPrOutcomesAsync() => inner.ListPrOutcomesAsync();
 }
