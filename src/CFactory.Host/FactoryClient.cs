@@ -171,6 +171,7 @@ public sealed class FactoryClient : IDisposable
         if (query.Model is not null) parts.Add("model=" + Uri.EscapeDataString(query.Model));
         if (query.Since is { } since) parts.Add("since=" + since.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
         if (query.Until is { } until) parts.Add("until=" + until.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+        if (query.IncludeBench) parts.Add("includeBench=true");
         var url = "/api/metrics" + (parts.Count == 0 ? "" : "?" + string.Join("&", parts));
         using var response = await SendAsync(() => _http.GetAsync(url, ct), ct);
         if (!response.IsSuccessStatusCode)

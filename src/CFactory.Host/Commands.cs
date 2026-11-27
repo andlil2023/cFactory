@@ -161,13 +161,15 @@ public static class Commands
         command.Options.Add(model);
         command.Options.Add(since);
         command.Options.Add(until);
+        var includeBench = new Option<bool>("--include-bench") { Description = "Include benchmark runs." };
+        command.Options.Add(includeBench);
         command.SetAction((parse, ct) => MetricsAsync(context, parse.GetValue(repo), parse.GetValue(model),
-            parse.GetValue(since), parse.GetValue(until), ct));
+            parse.GetValue(since), parse.GetValue(until), parse.GetValue(includeBench), ct));
         return command;
     }
 
     private static async Task<int> MetricsAsync(CliContext context, string? repo, string? model, string? since, string? until,
-        CancellationToken ct)
+        bool includeBench, CancellationToken ct)
     {
         DateOnly? ParseDate(string? text, string name, out bool bad)
         {
@@ -187,7 +189,7 @@ public static class Commands
         using var client = context.CreateClient(config.ApiPort, null);
         try
         {
-            var metrics = await client.GetMetricsAsync(new MetricsQuery(repo, model, sinceDate, untilDate), ct);
+            var metrics = await client.GetMetricsAsync(new MetricsQuery(repo, model, sinceDate, untilDate, includeBench), ct);
             MetricsFormatter.Write(context.Out, metrics);
             return ExitCodes.Ok;
         }

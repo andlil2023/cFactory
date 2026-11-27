@@ -139,12 +139,13 @@ public static class FactoryApp
             return scorecard is null ? Results.NotFound() : Results.Ok(scorecard);
         });
 
-        api.MapGet("/metrics", async (string? repo, string? model, string? since, string? until, IRunStore store) =>
+        api.MapGet("/metrics", async (string? repo, string? model, string? since, string? until, bool? includeBench, IRunStore store) =>
         {
             if (!TryParseDate(since, out var sinceDate) || !TryParseDate(until, out var untilDate))
                 return Results.BadRequest(new { error = "since and until must be dates: yyyy-mm-dd." });
             var query = new MetricsQuery(string.IsNullOrWhiteSpace(repo) ? null : repo,
-                string.IsNullOrWhiteSpace(model) ? null : model, sinceDate, untilDate);
+                string.IsNullOrWhiteSpace(model) ? null : model, sinceDate, untilDate,
+                includeBench == true);
             return Results.Ok(await MetricsMapper.GetMetricsAsync(store, query));
         });
 
