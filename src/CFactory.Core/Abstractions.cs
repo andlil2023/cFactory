@@ -7,7 +7,10 @@ public sealed record AgentRequest(string Role, string Model, string Prompt, stri
 public sealed record AgentOutput(string Kind, string Text);
 /// <summary>FinalText: the result line's "result" string when the run succeeded, else null.</summary>
 public sealed record AgentResult(bool Success, string? Error, int InputTokens, int OutputTokens, string? FinalText = null,
-    bool UsageLimited = false, DateTimeOffset? LimitResetsAt = null);
+    bool UsageLimited = false, DateTimeOffset? LimitResetsAt = null, ExecutionUsage? Usage = null);
+
+/// <summary>The usage of a result event beyond the token sums; null means unknown, never 0.</summary>
+public sealed record ExecutionUsage(int? CacheCreationTokens, int? CacheReadTokens, decimal? CostUsd, int? Turns, long? ApiDurationMs);
 
 public interface IAgentRunner
 {
@@ -26,8 +29,14 @@ public interface IRunStore
     Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null);
     /// <summary>Running to Paused with the resume time; SetRunStateAsync to any other state clears it.</summary>
     Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt);
+    /// <summary>The pauses of a run, oldest first. An open pause has no ResumedAt.</summary>
+    Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId);
+    Task AddInterventionAsync(long runId, string kind, string? note = null);
+    /// <summary>The interventions of a run, oldest first.</summary>
+    Task<IReadOnlyList<Intervention>> ListInterventionsAsync(long runId);
     Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null);
-    Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error);
+    Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
+        ExecutionUsage? usage = null);
     /// <summary>Assigns the next Seq.</summary>
     Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text);
     Task<IReadOnlyList<AgentExecution>> ListExecutionsAsync(long runId);
@@ -71,7 +80,8 @@ public interface IRunStore
     /// <summary>Number order.</summary>
     Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId);
     Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state);
-    Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles);
+    Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles,
+        int? linesAdded = null, int? linesRemoved = null);
     Task AddReplanAsync(long runId, Replan replan);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<Replan>> ListReplansAsync(long runId);

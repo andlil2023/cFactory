@@ -126,6 +126,21 @@ public static class FactoryApp
             return detail is null ? Results.NotFound() : Results.Ok(detail);
         });
 
+        api.MapGet("/runs/{id:long}/scorecard", async (long id, IRunStore store) =>
+        {
+            var scorecard = await MetricsMapper.GetScorecardAsync(store, id);
+            return scorecard is null ? Results.NotFound() : Results.Ok(scorecard);
+        });
+
+        api.MapGet("/metrics", async (string? repo, string? model, string? since, string? until, IRunStore store) =>
+        {
+            if (!TryParseDate(since, out var sinceDate) || !TryParseDate(until, out var untilDate))
+                return Results.BadRequest(new { error = "since and until must be dates: yyyy-mm-dd." });
+            var query = new MetricsQuery(string.IsNullOrWhiteSpace(repo) ? null : repo,
+                string.IsNullOrWhiteSpace(model) ? null : model, sinceDate, untilDate);
+            return Results.Ok(await MetricsMapper.GetMetricsAsync(store, query));
+        });
+
         api.MapPost("/runs/{id:long}/stop", async (long id, RunActions actions) =>
         {
             var outcome = await actions.StopAsync(id);
@@ -183,6 +198,16 @@ public static class FactoryApp
             });
             return Results.Accepted();
         });
+    }
+
+    private static bool TryParseDate(string? text, out DateOnly? date)
+    {
+        date = null;
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        if (!DateOnly.TryParseExact(text, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var parsed)) return false;
+        date = parsed;
+        return true;
     }
 
     private static async Task<IResult> ToResultAsync(RunActionOutcome outcome, int failedStatus, Func<Run, Task<IResult>> ok) =>

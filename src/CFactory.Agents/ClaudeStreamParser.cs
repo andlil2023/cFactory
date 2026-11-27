@@ -5,7 +5,9 @@ namespace CFactory.Agents;
 
 public abstract record ClaudeEvent;
 public sealed record ClaudeOutput(AgentOutput Output) : ClaudeEvent;
-public sealed record ClaudeResult(bool IsError, string? ErrorText, int InputTokens, int OutputTokens, string? ResultText = null) : ClaudeEvent;
+public sealed record ClaudeResult(bool IsError, string? ErrorText, int InputTokens, int OutputTokens, string? ResultText = null,
+    int? CacheCreationTokens = null, int? CacheReadTokens = null, decimal? CostUsd = null, int? Turns = null,
+    long? ApiDurationMs = null) : ClaudeEvent;
 
 /// <summary>A rate_limit_event line: its status and resetsAt (Unix seconds, null when missing).</summary>
 public sealed record ClaudeRateLimit(string Status, long? ResetsAt) : ClaudeEvent;
@@ -152,13 +154,22 @@ public static class ClaudeStreamParser
         }
 
         int input = 0, output = 0;
+        int? cacheCreation = null, cacheRead = null;
         if (root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
         {
             input = GetInt(usage, "input_tokens") + GetInt(usage, "cache_creation_input_tokens") + GetInt(usage, "cache_read_input_tokens");
             output = GetInt(usage, "output_tokens");
+            cacheCreation = GetNullableInt(usage, "cache_creation_input_tokens");
+            cacheRead = GetNullableInt(usage, "cache_read_input_tokens");
         }
-        return new ClaudeResult(isError, errorText, input, output, resultText);
+        decimal? cost = root.TryGetProperty("total_cost_usd", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetDecimal(out var d) ? d : null;
+        long? apiMs = root.TryGetProperty("duration_api_ms", out var a) && a.ValueKind == JsonValueKind.Number && a.TryGetInt64(out var ms) ? ms : null;
+        return new ClaudeResult(isError, errorText, input, output, resultText, cacheCreation, cacheRead, cost,
+            GetNullableInt(root, "num_turns"), apiMs);
     }
+
+    private static int? GetNullableInt(JsonElement element, string property) =>
+        element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var n) ? n : null;
 
     private static string? GetString(JsonElement element, string property) =>
         element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

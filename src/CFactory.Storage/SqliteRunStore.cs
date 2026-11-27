@@ -9,13 +9,14 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
-        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at";
+        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded";
 
     private const string ExecutionColumns =
-        "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task";
+        "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task, "
+        + "cache_creation_tokens, cache_read_tokens, cost_usd, turns, api_duration_ms";
 
     private const string TaskColumns =
-        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation";
+        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation, lines_added, lines_removed";
 
     private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
 
@@ -72,6 +73,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 7) await ExecAsync(conn, Schema.UpgradeToV7 + "\nPRAGMA user_version = 7;");
             if (current < 8) await ExecAsync(conn, Schema.UpgradeToV8 + "\nPRAGMA user_version = 8;");
             if (current < 9) await ExecAsync(conn, Schema.UpgradeToV9 + "\nPRAGMA user_version = 9;");
+            if (current < 10) await ExecAsync(conn, Schema.UpgradeToV10 + "\nPRAGMA user_version = 10;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -88,8 +90,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         {
             await using var cmd = Cmd(conn,
                 """
-                INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, repo, repo_path, proceeds_from)
-                VALUES ($source, $title, $text, $sha, $state, $now, $repo, $repoPath, $proceedsFrom)
+                INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, repo, repo_path, proceeds_from, metrics_recorded)
+                VALUES ($source, $title, $text, $sha, $state, $now, $repo, $repoPath, $proceedsFrom, 1)
                 RETURNING id
                 """);
             cmd.Parameters.AddWithValue("$source", source);
@@ -131,6 +133,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 throw new InvalidOperationException($"Illegal run transition {current.State} -> {state} for run {id}.");
 
             var now = Now();
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
             await using var cmd = Cmd(conn,
                 """
                 UPDATE runs SET
@@ -145,9 +148,65 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             cmd.Parameters.AddWithValue("$reason", (object?)failureReason ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$now", now);
             cmd.Parameters.AddWithValue("$id", id);
+            cmd.Transaction = tx;
             await cmd.ExecuteNonQueryAsync();
+            if (current.State == RunState.Paused && state != RunState.Paused)
+                await ClosePausesAsync(conn, tx, id, now);
+            await tx.CommitAsync();
             return (await GetRunAsync(conn, id))!;
         });
+    }
+
+    private static async Task ClosePausesAsync(SqliteConnection conn, SqliteTransaction tx, long id, string now)
+    {
+        await using var close = Cmd(conn,
+            "UPDATE run_pauses SET resumed_at = $now WHERE run_id = $id AND resumed_at IS NULL");
+        close.Transaction = tx;
+        close.Parameters.AddWithValue("$now", now);
+        close.Parameters.AddWithValue("$id", id);
+        await close.ExecuteNonQueryAsync();
+    }
+
+    public async Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn,
+            "SELECT run_id, paused_at, resumed_at, reason FROM run_pauses WHERE run_id = $id ORDER BY rowid");
+        cmd.Parameters.AddWithValue("$id", runId);
+        var list = new List<RunPause>();
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+            list.Add(new RunPause(r.GetInt64(0), ParseTime(r.GetString(1)),
+                r.IsDBNull(2) ? null : ParseTime(r.GetString(2)), r.GetString(3)));
+        return list;
+    }
+
+    public async Task AddInterventionAsync(long runId, string kind, string? note = null)
+    {
+        await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn, "INSERT INTO interventions (run_id, kind, at, note) VALUES ($r, $k, $at, $n)");
+            cmd.Parameters.AddWithValue("$r", runId);
+            cmd.Parameters.AddWithValue("$k", kind);
+            cmd.Parameters.AddWithValue("$at", Now());
+            cmd.Parameters.AddWithValue("$n", (object?)note ?? DBNull.Value);
+            await cmd.ExecuteNonQueryAsync();
+            return 0;
+        });
+    }
+
+    public async Task<IReadOnlyList<Intervention>> ListInterventionsAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn,
+            "SELECT id, run_id, kind, at, note FROM interventions WHERE run_id = $id ORDER BY id");
+        cmd.Parameters.AddWithValue("$id", runId);
+        var list = new List<Intervention>();
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+            list.Add(new Intervention(r.GetInt64(0), r.GetInt64(1), r.GetString(2), ParseTime(r.GetString(3)),
+                r.IsDBNull(4) ? null : r.GetString(4)));
+        return list;
     }
 
     public async Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt)
@@ -157,11 +216,20 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             var current = await GetRunAsync(conn, id) ?? throw new KeyNotFoundException($"Run {id} not found.");
             if (!RunTransitions.CanTransition(current.State, RunState.Paused))
                 throw new InvalidOperationException($"Illegal run transition {current.State} -> Paused for run {id}.");
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
             await using var cmd = Cmd(conn,
                 "UPDATE runs SET state = 'Paused', failure_reason = NULL, resume_at = $at WHERE id = $id");
+            cmd.Transaction = tx;
             cmd.Parameters.AddWithValue("$at", resumeAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
             cmd.Parameters.AddWithValue("$id", id);
             await cmd.ExecuteNonQueryAsync();
+            await using var open = Cmd(conn,
+                "INSERT INTO run_pauses (run_id, paused_at, resumed_at, reason) VALUES ($id, $now, NULL, 'usage limit')");
+            open.Transaction = tx;
+            open.Parameters.AddWithValue("$id", id);
+            open.Parameters.AddWithValue("$now", Now());
+            await open.ExecuteNonQueryAsync();
+            await tx.CommitAsync();
             return (await GetRunAsync(conn, id))!;
         });
     }
@@ -570,15 +638,19 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         });
     }
 
-    public async Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles)
+    public async Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles,
+        int? linesAdded = null, int? linesRemoved = null)
     {
         return await WriteAsync(async conn =>
         {
             await using var cmd = Cmd(conn,
                 """
-                UPDATE tasks SET state = $state, commit_sha = $commit, changed_files = $files, finished_at = $now
+                UPDATE tasks SET state = $state, commit_sha = $commit, changed_files = $files, finished_at = $now,
+                    lines_added = $added, lines_removed = $removed
                 WHERE run_id = $run AND number = $number
                 """);
+            cmd.Parameters.AddWithValue("$added", (object?)linesAdded ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$removed", (object?)linesRemoved ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$state", TaskState.Done.ToString());
             cmd.Parameters.AddWithValue("$commit", commitSha);
             cmd.Parameters.AddWithValue("$files", JsonSerializer.Serialize(changedFiles, FindingJson));
@@ -689,16 +761,24 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
     }
 
     public async Task<AgentExecution> FinishExecutionAsync(
-        long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
+        long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
+        ExecutionUsage? usage = null)
     {
         return await WriteAsync(async conn =>
         {
             await using var cmd = Cmd(conn,
                 """
                 UPDATE executions SET state = $state, finished_at = $now,
-                    input_tokens = $in, output_tokens = $out, error = $error
+                    input_tokens = $in, output_tokens = $out, error = $error,
+                    cache_creation_tokens = $cc, cache_read_tokens = $cr, cost_usd = $cost, turns = $turns,
+                    api_duration_ms = $api
                 WHERE id = $id
                 """);
+            cmd.Parameters.AddWithValue("$cc", (object?)usage?.CacheCreationTokens ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$cr", (object?)usage?.CacheReadTokens ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$cost", usage?.CostUsd is { } cost ? (object)(double)cost : DBNull.Value);
+            cmd.Parameters.AddWithValue("$turns", (object?)usage?.Turns ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$api", (object?)usage?.ApiDurationMs ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$state", state.ToString());
             cmd.Parameters.AddWithValue("$now", Now());
             cmd.Parameters.AddWithValue("$in", inputTokens);
@@ -891,7 +971,9 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         Text(r, 7),
         r.IsDBNull(8) ? null : JsonSerializer.Deserialize<string[]>(r.GetString(8), FindingJson),
         r.IsDBNull(9) ? null : r.GetInt32(9),
-        Text(r, 10));
+        Text(r, 10),
+        r.IsDBNull(11) ? null : r.GetInt32(11),
+        r.IsDBNull(12) ? null : r.GetInt32(12));
 
     private static Run ReadRun(SqliteDataReader r) => new(
         r.GetInt64(0), r.GetString(1), r.GetString(2),
@@ -905,7 +987,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         r.IsDBNull(15) ? null : JsonSerializer.Deserialize<string[]>(r.GetString(15)),
         r.IsDBNull(16) ? null : r.GetInt64(16),
         r.IsDBNull(17) ? null : r.GetInt64(17), Text(r, 18),
-        r.IsDBNull(19) ? null : ParseTime(r.GetString(19)));
+        r.IsDBNull(19) ? null : ParseTime(r.GetString(19)),
+        r.GetInt64(20) != 0);
 
     private static string? Text(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 
@@ -917,7 +1000,12 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         r.GetInt32(8), r.GetInt32(9),
         r.IsDBNull(10) ? null : r.GetString(10),
         r.GetInt32(11),
-        r.IsDBNull(12) ? null : r.GetInt32(12));
+        r.IsDBNull(12) ? null : r.GetInt32(12),
+        r.IsDBNull(13) ? null : r.GetInt32(13),
+        r.IsDBNull(14) ? null : r.GetInt32(14),
+        r.IsDBNull(15) ? null : (decimal)r.GetDouble(15),
+        r.IsDBNull(16) ? null : r.GetInt32(16),
+        r.IsDBNull(17) ? null : r.GetInt64(17));
 
     private string Now() => time.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
 

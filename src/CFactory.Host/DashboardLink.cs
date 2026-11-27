@@ -134,6 +134,8 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         connection.ServerTimeout = HubContract.ClientTimeoutInterval;
 
         connection.On<long, RunDetailDto?>(HubContract.GetRunDetail, runId => _mapper.BuildDetailAsync(store, runId));
+        connection.On<long, ScorecardDto?>(HubContract.GetScorecard, runId => MetricsMapper.GetScorecardAsync(store, runId));
+        connection.On<MetricsQuery, MetricsDto>(HubContract.GetMetrics, query => MetricsMapper.GetMetricsAsync(store, query ?? new MetricsQuery()));
         connection.On<long, RunActionResultDto>(HubContract.StopRun, id => ActAsync(a => a.StopAsync(id)));
         connection.On<long, RunActionResultDto>(HubContract.ResumeRun, id => ActAsync(a => a.ResumeAsync(id)));
         connection.On<long, FixRequest, RunActionResultDto>(HubContract.FixRun, (id, request) => ActAsync(a => a.FixAsync(id, request)));

@@ -100,6 +100,7 @@ public static class Commands
         root.Subcommands.Add(BuildStart(context));
         root.Subcommands.Add(BuildSubmit(context));
         root.Subcommands.Add(BuildStatus(context));
+        root.Subcommands.Add(BuildMetrics(context));
         root.Subcommands.Add(BuildStop(context));
         root.Subcommands.Add(BuildResume(context));
         root.Subcommands.Add(BuildFix(context));
@@ -146,6 +147,54 @@ public static class Commands
         var command = new Command("status", "Show queued, active and recently finished runs.");
         command.SetAction((_, ct) => StatusAsync(context, ct));
         return command;
+    }
+
+    private static Command BuildMetrics(CliContext context)
+    {
+        var repo = new Option<string?>("--repo") { Description = "Only runs of this repository." };
+        var model = new Option<string?>("--model") { Description = "Only runs whose implement model is this." };
+        var since = new Option<string?>("--since") { Description = "First day (yyyy-mm-dd, UTC, inclusive) of finished_at." };
+        var until = new Option<string?>("--until") { Description = "Last day (yyyy-mm-dd, UTC, inclusive) of finished_at." };
+        var command = new Command("metrics", "Show factory metrics of finished repository runs, in total and per ISO week.");
+        command.Options.Add(repo);
+        command.Options.Add(model);
+        command.Options.Add(since);
+        command.Options.Add(until);
+        command.SetAction((parse, ct) => MetricsAsync(context, parse.GetValue(repo), parse.GetValue(model),
+            parse.GetValue(since), parse.GetValue(until), ct));
+        return command;
+    }
+
+    private static async Task<int> MetricsAsync(CliContext context, string? repo, string? model, string? since, string? until,
+        CancellationToken ct)
+    {
+        DateOnly? ParseDate(string? text, string name, out bool bad)
+        {
+            bad = false;
+            if (text is null) return null;
+            if (DateOnly.TryParseExact(text, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out var date)) return date;
+            context.Err.WriteLine($"--{name} must be a date: yyyy-mm-dd.");
+            bad = true;
+            return null;
+        }
+        var sinceDate = ParseDate(since, "since", out var badSince);
+        var untilDate = ParseDate(until, "until", out var badUntil);
+        if (badSince || badUntil) return ExitCodes.Error;
+
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, null);
+        try
+        {
+            var metrics = await client.GetMetricsAsync(new MetricsQuery(repo, model, sinceDate, untilDate), ct);
+            MetricsFormatter.Write(context.Out, metrics);
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
     }
 
     private static Command BuildStop(CliContext context)

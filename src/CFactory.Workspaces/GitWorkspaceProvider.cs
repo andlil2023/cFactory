@@ -171,6 +171,25 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         return (await RunInWorktreeAsync(workspace, ["rev-parse", "HEAD"], ct)).Trim();
     }
 
+    public async Task<(int Added, int Removed)?> CountLinesAsync(Workspace workspace, string commitSha, CancellationToken ct)
+    {
+        using var _ = await LockRepoAsync(workspace.RepoPath, ct);
+
+        Verify(workspace, ct);
+        var output = await RunInWorktreeAsync(workspace,
+            ["show", "--numstat", "--format=", "--no-renames", "--no-ext-diff", "--no-textconv", commitSha, "--"], ct);
+        int added = 0, removed = 0;
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = line.Split('\t');
+            if (parts.Length < 3) continue;
+            // Binary files show "-" and count 0.
+            if (int.TryParse(parts[0], out var a)) added += a;
+            if (int.TryParse(parts[1], out var d)) removed += d;
+        }
+        return (added, removed);
+    }
+
     public Task<string> DiffAsync(Workspace workspace, CancellationToken ct) => DiffAgainstAsync(workspace, "HEAD", ct);
 
     public Task<string> DiffFromBaseAsync(Workspace workspace, CancellationToken ct)

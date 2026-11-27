@@ -3,6 +3,7 @@
 @inject FactoryStateStore Store
 @inject IRunDetailSource Source
 @inject IJSRuntime JS
+@inject IServiceProvider Services
 
 <PageTitle>@(_run is null ? $"Run #{Id}" : $"#{_run.Id} {_run.Title}") - cFactory</PageTitle>
 
@@ -93,6 +94,11 @@
             @if (_detail.Executions is { Count: > 0 } executions)
             {
                 <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" />
+            }
+
+            @if (_scorecard is { } scorecard && _run.Repo is not null)
+            {
+                <ScorecardBlock Scorecard="scorecard" />
             }
 
             @if (_detail.Specification is { } specification)
@@ -225,6 +231,7 @@
 
     private RunDto? _run;
     private RunDetailDto? _detail;
+    private ScorecardDto? _scorecard;
     private const int MaxLines = 2000;
     private static readonly TimeSpan RenderInterval = TimeSpan.FromMilliseconds(100);
 
@@ -258,6 +265,7 @@
         if (_currentId == Id) return;
         _currentId = Id;
         _detail = null;
+        _scorecard = null;
         _output.Clear();
         _seen.Clear();
         _hiddenUpTo.Clear();
@@ -328,6 +336,8 @@
                         : x.Seq.CompareTo(y.Seq));
                     Trim();
                     _loadedGeneration = generation;
+                    _scorecard = await LoadScorecardAsync(id);
+                    if (_disposed) return;
                 }
                 // The factory connected again while this load was in flight: its answer may predate that.
                 if (Store.FactoryConnected && Store.ConnectionGeneration != generation) _reload = true;
@@ -338,6 +348,15 @@
         {
             _loading = false;
         }
+    }
+
+    // The scorecard is optional: a missing source or an unavailable factory just hides the block.
+    private async Task<ScorecardDto?> LoadScorecardAsync(long id)
+    {
+        var source = Services.GetService(typeof(IMetricsSource)) as IMetricsSource;
+        if (source is null) return null;
+        try { return await source.GetScorecardAsync(id); }
+        catch (Exception) { return null; }
     }
 
     private bool AddOutput(OutputEventDto line)

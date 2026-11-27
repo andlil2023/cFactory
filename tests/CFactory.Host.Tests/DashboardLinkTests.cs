@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http.Json;
 using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Core.Tests;
@@ -38,6 +39,11 @@ public sealed class HubHost : IAsyncDisposable
     public Task<RunActionResultDto> InvokeActionAsync(string method, long runId, object argument) =>
         _app.Services.GetRequiredService<IHubContext<FactoryHub>>().Clients.Client(Store.ConnectionId!)
             .InvokeAsync<RunActionResultDto>(method, runId, argument, CancellationToken.None);
+
+    /// <summary>Invokes a dashboard -> factory query on the connected factory, as the dashboard's state store does.</summary>
+    public Task<T> InvokeQueryAsync<T>(string method, object argument) =>
+        _app.Services.GetRequiredService<IHubContext<FactoryHub>>().Clients.Client(Store.ConnectionId!)
+            .InvokeAsync<T>(method, argument, CancellationToken.None);
 
     public static async Task<HubHost> StartAsync(int? port = null)
     {
@@ -425,6 +431,24 @@ public class DashboardLinkTests
         Assert.NotEqual(RunState.Failed, (await rig.Factory.Store.GetRunAsync(failed.Id))!.State);
     }
 
+    [Fact]
+    public async Task GetMetrics_and_GetScorecard_over_the_link_equal_the_API()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var done = await ApiTests.SeedSucceededRepoRunAsync(rig.Factory);
+        await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
+
+        var query = new MetricsQuery(null, null, new DateOnly(2000, 1, 1), new DateOnly(2100, 1, 1));
+        var viaLink = await rig.Hub.InvokeQueryAsync<MetricsDto>(HubContract.GetMetrics, query);
+        var viaApi = await rig.Factory.Http.GetFromJsonAsync<MetricsDto>("/api/metrics?since=2000-01-01&until=2100-01-01");
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(viaApi), System.Text.Json.JsonSerializer.Serialize(viaLink));
+        Assert.True(viaLink.Total.Runs >= 2);
+
+        var cardLink = await rig.Hub.InvokeQueryAsync<ScorecardDto>(HubContract.GetScorecard, done.Id);
+        var cardApi = await rig.Factory.Http.GetFromJsonAsync<ScorecardDto>($"/api/runs/{done.Id}/scorecard");
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(cardApi), System.Text.Json.JsonSerializer.Serialize(cardLink));
+    }
+
     private static async Task<Run> SeedPausedAsync(TestFactory factory)
     {
         var run = await factory.Store.AddRunAsync("text", "Paused one", PbiSnapshot.Create("body"));
@@ -488,6 +512,59 @@ public class DashboardLinkTests
         Assert.False(refused.Success);
         Assert.Equal($"Run #{finished.Id} is Succeeded. Only a run that needs clarification can be proceeded.", refused.Message);
         Assert.Equal((HttpStatusCode.Conflict, refused.Message), await rig.PostAsync(finished.Id, "proceed"));
+    }
+
+    [Fact]
+    public async Task Each_hub_action_records_exactly_one_intervention_and_proceed_records_both_runs()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var factory = rig.Factory;
+
+        var toStop = await SeedPausedAsync(factory);
+        Assert.True((await rig.InvokeAsync(HubContract.StopRun, toStop.Id)).Success);
+        Assert.Equal(["stop"], await ApiTests.InterventionKindsAsync(factory, toStop.Id));
+
+        var toResume = await SeedPausedAsync(factory);
+        Assert.True((await rig.InvokeAsync(HubContract.ResumeRun, toResume.Id)).Success);
+        Assert.Equal(["resume"], await ApiTests.InterventionKindsAsync(factory, toResume.Id));
+
+        var failed = await ApiTests.SeedFailedRepoRunAsync(factory);
+        Assert.True((await rig.Hub.InvokeActionAsync(HubContract.RetryRun, failed.Id, new RetryRequest("again"))).Success);
+        Assert.Equal(["retry"], await ApiTests.InterventionKindsAsync(factory, failed.Id));
+
+        var toAccept = await ApiTests.SeedReviewFailedTextRunAsync(factory);
+        Assert.True((await rig.Hub.Store.AcceptRunAsync(toAccept.Id, new AcceptRequest("fine"))).Success);
+        Assert.Equal(["accept"], await ApiTests.InterventionKindsAsync(factory, toAccept.Id));
+
+        var toFix = await ApiTests.SeedReviewFailedForFixAsync(factory);
+        Assert.True((await rig.Hub.Store.FixRunAsync(toFix.Id, new FixRequest([], null, true))).Success);
+        Assert.Equal(["fix"], await ApiTests.InterventionKindsAsync(factory, toFix.Id));
+
+        var original = await ApiTests.SeedNeedsClarificationAsync(factory);
+        Assert.True((await rig.InvokeAsync(HubContract.ProceedRun, original.Id)).Success);
+        var newRun = Assert.Single(await factory.Store.ListRunsAsync(), r => r.ProceedsFrom == original.Id);
+        Assert.Equal(["proceed"], await ApiTests.InterventionKindsAsync(factory, newRun.Id));
+        Assert.Equal(["proceed"], await ApiTests.InterventionKindsAsync(factory, original.Id));
+    }
+
+    [Fact]
+    public async Task Refused_not_found_clean_and_pull_request_hub_actions_record_no_intervention()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var done = await ApiTests.SeedSucceededRepoRunAsync(rig.Factory);
+
+        Assert.False((await rig.InvokeAsync(HubContract.StopRun, done.Id)).Success);
+        Assert.False((await rig.InvokeAsync(HubContract.ResumeRun, done.Id)).Success);
+        Assert.False((await rig.InvokeAsync(HubContract.ProceedRun, done.Id)).Success);
+        Assert.False((await rig.Hub.InvokeActionAsync(HubContract.RetryRun, done.Id, new RetryRequest(null))).Success);
+        Assert.False((await rig.Hub.Store.FixRunAsync(done.Id, new FixRequest([], null, true))).Success);
+        Assert.False((await rig.Hub.Store.AcceptRunAsync(done.Id, new AcceptRequest(null))).Success);
+        Assert.False((await rig.InvokeAsync(HubContract.StopRun, 999)).Success);
+        await rig.InvokeAsync(HubContract.OpenPullRequest, done.Id);
+        Assert.True((await rig.InvokeAsync(HubContract.CleanRun, done.Id)).Success);
+
+        Assert.Empty(await rig.Factory.Store.ListInterventionsAsync(done.Id));
+        Assert.Empty(await rig.Factory.Store.ListInterventionsAsync(999));
     }
 
     [Fact]

@@ -49,6 +49,30 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Interventions_round_trip_per_run_oldest_first_with_time_and_note()
+    {
+        var store = await OpenAsync();
+        var a = await store.AddRunAsync("text", "A", PbiSnapshot.Create("b"));
+        var b = await store.AddRunAsync("text", "B", PbiSnapshot.Create("b"));
+        var t1 = _time.GetUtcNow();
+        await store.AddInterventionAsync(a.Id, "retry", "try again");
+        _time.Advance(TimeSpan.FromMinutes(5));
+        var t2 = _time.GetUtcNow();
+        await store.AddInterventionAsync(b.Id, "stop");
+        _time.Advance(TimeSpan.FromMinutes(5));
+        var t3 = _time.GetUtcNow();
+        await store.AddInterventionAsync(a.Id, "accept");
+
+        var listed = await store.ListInterventionsAsync(a.Id);
+
+        Assert.Equal([("retry", t1, (string?)"try again"), ("accept", t3, null)], listed.Select(i => (i.Kind, i.At, i.Note)));
+        Assert.All(listed, i => Assert.Equal(a.Id, i.RunId));
+        var other = Assert.Single(await store.ListInterventionsAsync(b.Id));
+        Assert.Equal(("stop", t2, (string?)null), (other.Kind, other.At, other.Note));
+        Assert.Empty(await store.ListInterventionsAsync(999));
+    }
+
+    [Fact]
     public async Task Reviews_round_trip_oldest_first()
     {
         var store = await OpenAsync();
@@ -370,6 +394,49 @@ public sealed class SqliteRunStoreTests : IDisposable
         var stopped = await store.SetRunStateAsync(run.Id, RunState.Stopped);
         Assert.Null(stopped.ResumeAt);
         Assert.NotNull(stopped.FinishedAt);
+    }
+
+    [Fact]
+    public async Task Pauses_are_recorded_and_closed_when_the_run_leaves_Paused()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "t", PbiSnapshot.Create("a"));
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+        var t0 = _time.GetUtcNow();
+        Assert.Empty(await store.ListPausesAsync(run.Id));
+
+        await store.PauseRunAsync(run.Id, t0.AddHours(1));
+        _time.Advance(TimeSpan.FromHours(1));
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await store.PauseRunAsync(run.Id, t0.AddHours(5));
+        _time.Advance(TimeSpan.FromHours(2));
+        await store.SetRunStateAsync(run.Id, RunState.Stopped);
+
+        var pauses = await store.ListPausesAsync(run.Id);
+        Assert.Equal(2, pauses.Count);
+        Assert.All(pauses, p => Assert.Equal("usage limit", p.Reason));
+        Assert.Equal(t0, pauses[0].PausedAt);
+        Assert.Equal(t0.AddHours(1), pauses[0].ResumedAt);
+        Assert.Equal(t0.AddHours(1).AddMinutes(10), pauses[1].PausedAt);
+        Assert.Equal(t0.AddHours(3).AddMinutes(10), pauses[1].ResumedAt);
+    }
+
+    [Fact]
+    public async Task Open_pause_stays_open_across_FailInterruptedRuns_until_the_run_leaves_Paused()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "t", PbiSnapshot.Create("a"));
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+        var t0 = _time.GetUtcNow();
+        await store.PauseRunAsync(run.Id, t0.AddHours(1));
+
+        await store.FailInterruptedRunsAsync("factory restarted");
+        Assert.Null(Assert.Single(await store.ListPausesAsync(run.Id)).ResumedAt);
+
+        _time.Advance(TimeSpan.FromMinutes(30));
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+        Assert.Equal(t0.AddMinutes(30), Assert.Single(await store.ListPausesAsync(run.Id)).ResumedAt);
     }
 
     [Fact]
@@ -712,6 +779,23 @@ public sealed class SqliteRunStoreTests : IDisposable
             Assert.Equal("abc123", task.CommitSha);
             Assert.Equal(["b.cs", "a.cs", "dir/ö c.cs"], task.ChangedFiles!);
         }
+    }
+
+    [Fact]
+    public async Task SetTaskDoneAsync_stores_the_lines_and_reads_unknown_as_null()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA, DraftA]);
+
+        await store.SetTaskDoneAsync(run, 1, "abc", ["a.cs"], 12, 0);
+        await store.SetTaskDoneAsync(run, 2, "def", ["b.cs"]);
+
+        var tasks = await store.ListTasksAsync(run);
+        Assert.Equal(12, tasks[0].LinesAdded);
+        Assert.Equal(0, tasks[0].LinesRemoved);
+        Assert.Null(tasks[1].LinesAdded);
+        Assert.Null(tasks[1].LinesRemoved);
     }
 
     [Fact]

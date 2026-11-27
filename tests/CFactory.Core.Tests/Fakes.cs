@@ -87,6 +87,10 @@ public sealed class InMemoryRunStore : IRunStore
                 ResumeAt = null,
             };
             _runs[index] = updated;
+            if (run.State == RunState.Paused && state != RunState.Paused)
+                for (var i = 0; i < _pauses.Count; i++)
+                    if (_pauses[i].RunId == id && _pauses[i].ResumedAt is null)
+                        _pauses[i] = _pauses[i] with { ResumedAt = now };
             return Task.FromResult(updated);
         }
     }
@@ -100,8 +104,31 @@ public sealed class InMemoryRunStore : IRunStore
             var run = _runs[index];
             if (!RunTransitions.CanTransition(run.State, RunState.Paused))
                 throw new InvalidOperationException($"Illegal transition {run.State} -> Paused.");
+            _pauses.Add(new RunPause(id, DateTimeOffset.UtcNow, null, "usage limit"));
             return Task.FromResult(_runs[index] = run with { State = RunState.Paused, FailureReason = null, ResumeAt = resumeAt });
         }
+    }
+
+    private readonly List<RunPause> _pauses = [];
+    private readonly List<Intervention> _interventions = [];
+
+    public Task AddInterventionAsync(long runId, string kind, string? note = null)
+    {
+        lock (_lock)
+        {
+            _interventions.Add(new Intervention(_interventions.Count + 1, runId, kind, DateTimeOffset.UtcNow, note));
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<IReadOnlyList<Intervention>> ListInterventionsAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<Intervention>>([.. _interventions.Where(i => i.RunId == runId)]);
+    }
+
+    public Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<RunPause>>([.. _pauses.Where(p => p.RunId == runId)]);
     }
 
     public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1,
@@ -294,11 +321,13 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock) return Task.FromResult(UpdateTask(runId, number, t => t with { State = state }));
     }
 
-    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles)
+    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles,
+        int? linesAdded = null, int? linesRemoved = null)
     {
         lock (_lock)
             return Task.FromResult(UpdateTask(runId, number,
-                t => t with { State = TaskState.Done, CommitSha = commitSha, ChangedFiles = [.. changedFiles] }));
+                t => t with { State = TaskState.Done, CommitSha = commitSha, ChangedFiles = [.. changedFiles],
+                    LinesAdded = linesAdded, LinesRemoved = linesRemoved }));
     }
 
     private PlanTask UpdateTask(long runId, int number, Func<PlanTask, PlanTask> change)
@@ -325,7 +354,8 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock) return Task.FromResult<IReadOnlyList<Replan>>([.. _replans.Where(r => r.RunId == runId).Select(r => r.Replan)]);
     }
 
-    public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
+    public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
+        ExecutionUsage? usage = null)
     {
         lock (_lock)
         {
@@ -333,6 +363,11 @@ public sealed class InMemoryRunStore : IRunStore
             if (index < 0) throw new InvalidOperationException($"Execution {executionId} not found.");
             var updated = _executions[index] with
             {
+                CacheCreationTokens = usage?.CacheCreationTokens,
+                CacheReadTokens = usage?.CacheReadTokens,
+                CostUsd = usage?.CostUsd,
+                Turns = usage?.Turns,
+                ApiDurationMs = usage?.ApiDurationMs,
                 State = state,
                 FinishedAt = DateTimeOffset.UtcNow,
                 InputTokens = inputTokens,
@@ -555,6 +590,15 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         await EnterAsync("commit", ct);
         lock (_lock) CommitMessages.Add(message);
         return CommitSha;
+    }
+
+    /// <summary>Returned by CountLinesAsync; null means unknown.</summary>
+    public (int Added, int Removed)? Lines { get; set; }
+
+    public async Task<(int Added, int Removed)?> CountLinesAsync(Workspace workspace, string commitSha, CancellationToken ct)
+    {
+        await EnterAsync("count-lines", ct);
+        return Lines;
     }
 
     public async Task<string> DiffAsync(Workspace workspace, CancellationToken ct)
@@ -803,18 +847,22 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     }
 
     public Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt) => inner.PauseRunAsync(id, resumeAt);
+    public Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId) => inner.ListPausesAsync(runId);
+    public Task AddInterventionAsync(long runId, string kind, string? note = null) => inner.AddInterventionAsync(runId, kind, note);
+    public Task<IReadOnlyList<Intervention>> ListInterventionsAsync(long runId) => inner.ListInterventionsAsync(runId);
 
     public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null) => inner.AddExecutionAsync(runId, stage, role, model, attempt, task);
     private readonly HashSet<long> _finishFailed = [];
     /// <summary>While set, the first FinishExecutionAsync call for each execution throws; later calls for it pass.</summary>
     public bool FailFirstFinishOfEachExecution { get; set; }
 
-    public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
+    public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
+        ExecutionUsage? usage = null)
     {
         if (FailFirstFinishOfEachExecution)
             lock (_finishFailed)
                 if (_finishFailed.Add(executionId)) throw new InvalidOperationException("cannot finish execution");
-        return inner.FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
+        return inner.FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error, usage);
     }
     public Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text)
     {
@@ -869,7 +917,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
         if (state == TaskState.Running) _taskRunning = true;
         return inner.SetTaskStateAsync(runId, number, state);
     }
-    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetTaskDoneAsync(runId, number, commitSha, changedFiles);
+    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles, int? linesAdded = null, int? linesRemoved = null) => inner.SetTaskDoneAsync(runId, number, commitSha, changedFiles, linesAdded, linesRemoved);
     public Task AddReplanAsync(long runId, Replan replan) => inner.AddReplanAsync(runId, replan);
     /// <summary>When set, ListReplansAsync runs this first with the run's id; what it throws, the call throws.</summary>
     public Func<long, Task>? BeforeListReplans { get; set; }

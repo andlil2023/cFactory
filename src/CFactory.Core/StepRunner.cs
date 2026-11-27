@@ -300,6 +300,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     {
         var execution = await StartExecutionAsync(runId, stage, role, model, attempt, task);
         var (inputTokens, outputTokens) = (0, 0);
+        ExecutionUsage? usage = null;
         string? error;
 
         // Every failure after the execution row exists finishes it: it is never left Running.
@@ -316,6 +317,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 output.Add(line);
             }, ct);
             (inputTokens, outputTokens) = (result.InputTokens, result.OutputTokens);
+            usage = result.Usage;
 
             // Stop landed while the runner was finishing (or it reported failure after being killed).
             ct.ThrowIfCancellationRequested();
@@ -327,7 +329,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             if (result.Success)
             {
                 var (value, state, judged) = await judge(execution, result, output);
-                await FinishExecutionAsync(execution.Id, state, inputTokens, outputTokens, judged);
+                await FinishExecutionAsync(execution.Id, state, inputTokens, outputTokens, judged, usage);
                 return value;
             }
             error = result.Error;
@@ -348,13 +350,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         catch (UsageLimitException ex)
         {
             // This agent, or the agent of a check it ran, hit the limit: the execution is Limited, not failed.
-            await FinishOrRetryAsync(execution.Id, ExecutionState.Limited, inputTokens, outputTokens, ex.Message);
+            await FinishOrRetryAsync(execution.Id, ExecutionState.Limited, inputTokens, outputTokens, ex.Message, usage);
             throw;
         }
         catch (StepFailedException ex)
         {
             // Another execution (the agent a check ran) failed the run: the execution it judged fails with it.
-            await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, ex.Message);
+            await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, ex.Message, usage);
             throw;
         }
         catch (Exception ex)
@@ -362,7 +364,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             error = ex.Message;
         }
 
-        await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, error);
+        await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, error, usage);
         throw new StepFailedException(stage, error ?? "");
     }
 
@@ -370,15 +372,16 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     /// Finishes a row on a path that leaves <see cref="RunExecutionAsync{T}"/>: a failed write is tried once more, so a
     /// passing store hiccup never leaves the row Running. A second failure is thrown.
     /// </summary>
-    private async Task FinishOrRetryAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
+    private async Task FinishOrRetryAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
+        ExecutionUsage? usage = null)
     {
         try
         {
-            await FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
+            await FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error, usage);
         }
         catch (Exception)
         {
-            await FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
+            await FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error, usage);
         }
     }
 
@@ -429,9 +432,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         await notify(n => n.OutputAppendedAsync(runId, stored));
     }
 
-    private async Task FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
+    private async Task FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
+        ExecutionUsage? usage = null)
     {
-        var finished = await store.FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
+        var finished = await store.FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error, usage);
         await notify(n => n.ExecutionChangedAsync(finished));
     }
 }

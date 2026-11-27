@@ -1,0 +1,40 @@
+namespace CFactory.Contracts;
+
+/// <summary>Filter of the factory metrics. Since and Until are inclusive UTC dates of finished_at.</summary>
+public sealed record MetricsQuery(string? Repo = null, string? Model = null, DateOnly? Since = null, DateOnly? Until = null);
+
+/// <summary>A figure. Value is null when unknown (shown as "-"). Time figures are in seconds, cost in notional USD.</summary>
+public sealed record FigureDto(double? Value, int BasedOn, int LeftOut);
+
+public sealed record CauseCountDto(string Cause, int Count);
+
+public sealed record MetricsFiguresDto(
+    int Runs, int Succeeded, int Failed, int Stopped, int NeedsClarification,
+    FigureDto SuccessRate, FigureDto FirstPassYield, FigureDto AttemptsPerCommittedTask,
+    FigureDto InterventionsPerRun, FigureDto RunsWithoutIntervention,
+    FigureDto CostPerSucceededRun, FigureDto TokensPerSucceededRun, FigureDto CostPer100ChangedLines,
+    FigureDto ActiveTimeMedianSeconds, FigureDto ActiveTimeP90Seconds,
+    IReadOnlyList<CauseCountDto> TopRejectionCauses);
+
+public sealed record WeekMetricsDto(int IsoYear, int IsoWeek, string Label, MetricsFiguresDto Figures);
+
+public sealed record MetricsDto(MetricsQuery Query, MetricsFiguresDto Total, IReadOnlyList<WeekMetricsDto> Weeks);
+
+/// <summary>Tokens and notional cost of one role; null is unknown.</summary>
+public sealed record RoleUsageDto(string Role, int? Input, int? CacheRead, int? CacheCreation, int? Output, decimal? Cost);
+
+public sealed record ReviewerFinalDto(string Reviewer, string? Status);
+
+public sealed record SpecificationFiguresDto(int Criteria, int BlockingGaps, int AssumptionNotes);
+
+/// <summary>Outcome is "open", "succeeded", "failed", "stopped" or "needs-clarification". Null numbers are unknown.</summary>
+public sealed record ScorecardDto(
+    long RunId, string Outcome, int CommittedTasks, int PlannedTasks, int Replans,
+    double? FirstPassYield, double? AttemptsPerCommittedTask,
+    IReadOnlyDictionary<string, int> Rejections,
+    int ReviewRounds, IReadOnlyList<ReviewerFinalDto> Reviewers,
+    IReadOnlyDictionary<string, int> Interventions, bool InterventionsPartial,
+    SpecificationFiguresDto? Specification,
+    int ChangedFiles, int? LinesAdded, int? LinesRemoved,
+    IReadOnlyList<RoleUsageDto> UsageByRole, RoleUsageDto TotalUsage,
+    double? WallClockSeconds, double? PausedSeconds, double? ActiveSeconds, double VerifySeconds);

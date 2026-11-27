@@ -1,0 +1,46 @@
+namespace CFactory.Core.Metrics;
+
+/// <summary>The stored data of one run that the scorecard is computed from.</summary>
+public sealed record RunMetricsData(
+    Run Run,
+    IReadOnlyList<AgentExecution> Executions,
+    IReadOnlyList<PlanTask> Tasks,
+    IReadOnlyList<Replan> Replans,
+    IReadOnlyList<StoredFeedback> Feedback,
+    IReadOnlyList<Review> Reviews,
+    IReadOnlyList<VerifyResult> VerifyResults,
+    Specification? Specification,
+    IReadOnlyList<RunPause> Pauses,
+    IReadOnlyList<Intervention> Interventions)
+{
+    /// <summary>The model of the latest implement execution; null when the run has none.</summary>
+    public string? ImplementModel =>
+        Executions.Where(e => e.Role == "implement").OrderByDescending(e => e.Id).Select(e => e.Model).FirstOrDefault();
+
+    public static async Task<RunMetricsData?> LoadAsync(IRunStore store, long runId)
+    {
+        var run = await store.GetRunAsync(runId);
+        return run is null ? null : await LoadAsync(store, run);
+    }
+
+    public static async Task<RunMetricsData> LoadAsync(IRunStore store, Run run) => new(
+        run,
+        await store.ListExecutionsAsync(run.Id),
+        await store.ListTasksAsync(run.Id),
+        await store.ListReplansAsync(run.Id),
+        await store.ListStoredFeedbackAsync(run.Id),
+        await store.ListReviewsAsync(run.Id),
+        await store.ListVerifyResultsAsync(run.Id),
+        await store.GetSpecificationAsync(run.Id),
+        await store.ListPausesAsync(run.Id),
+        await store.ListInterventionsAsync(run.Id));
+
+    /// <summary>The data of every finished repository run, oldest first.</summary>
+    public static async Task<IReadOnlyList<RunMetricsData>> LoadFinishedRepositoryRunsAsync(IRunStore store)
+    {
+        var result = new List<RunMetricsData>();
+        foreach (var run in await store.ListRunsAsync())
+            if (FactoryMetrics.IsFinishedRepositoryRun(run)) result.Add(await LoadAsync(store, run));
+        return result;
+    }
+}

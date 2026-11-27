@@ -132,6 +132,48 @@ internal static class Schema
         CREATE INDEX ix_review_decisions_run ON review_decisions(run_id);
         """;
 
+    /// <summary>
+    /// User_version 9 to 10: run metrics. Usage columns on executions (NULL = unknown), lines per task, pauses and
+    /// interventions. Runs that exist before the upgrade get metrics_recorded = 0 and the interventions derivable from
+    /// review_decisions and proceeds_from.
+    /// </summary>
+    public const string UpgradeToV10 = """
+        ALTER TABLE executions ADD COLUMN cache_creation_tokens INTEGER NULL;
+        ALTER TABLE executions ADD COLUMN cache_read_tokens INTEGER NULL;
+        ALTER TABLE executions ADD COLUMN cost_usd REAL NULL;
+        ALTER TABLE executions ADD COLUMN turns INTEGER NULL;
+        ALTER TABLE executions ADD COLUMN api_duration_ms INTEGER NULL;
+        ALTER TABLE tasks ADD COLUMN lines_added INTEGER NULL;
+        ALTER TABLE tasks ADD COLUMN lines_removed INTEGER NULL;
+        ALTER TABLE runs ADD COLUMN metrics_recorded INTEGER NOT NULL DEFAULT 0;
+
+        CREATE TABLE run_pauses (
+            run_id     INTEGER NOT NULL REFERENCES runs(id),
+            paused_at  TEXT NOT NULL,
+            resumed_at TEXT NULL,
+            reason     TEXT NOT NULL
+        );
+        CREATE INDEX ix_run_pauses_run ON run_pauses(run_id);
+
+        CREATE TABLE interventions (
+            id     INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            kind   TEXT NOT NULL,
+            at     TEXT NOT NULL,
+            note   TEXT NULL
+        );
+        CREATE INDEX ix_interventions_run ON interventions(run_id);
+
+        INSERT INTO interventions (run_id, kind, at, note)
+            SELECT run_id, 'fix', created_at, NULL FROM review_decisions WHERE action = 'SendBack' ORDER BY id;
+        INSERT INTO interventions (run_id, kind, at, note)
+            SELECT run_id, 'accept', created_at, NULL FROM review_decisions WHERE action = 'Accept' ORDER BY id;
+        INSERT INTO interventions (run_id, kind, at, note)
+            SELECT id, 'proceed', created_at, NULL FROM runs WHERE proceeds_from IS NOT NULL;
+        INSERT INTO interventions (run_id, kind, at, note)
+            SELECT proceeds_from, 'proceed', created_at, NULL FROM runs WHERE proceeds_from IS NOT NULL;
+        """;
+
     /// <summary>User_version 5 to 6: the verify results of a run's last accepted attempt.</summary>
     public const string UpgradeToV6 = """
         CREATE TABLE verify_results (

@@ -1,0 +1,128 @@
+@page "/metrics"
+@inject IMetricsSource Source
+
+<PageTitle>Metrics - cFactory</PageTitle>
+
+<div class="metrics-view">
+    <h1>Metrics</h1>
+    <form class="metrics-filters" @onsubmit="ApplyAsync" @onsubmit:preventDefault>
+        <label>Repository <input class="filter-repo" @bind="_repo" /></label>
+        <label>Implement model <input class="filter-model" @bind="_model" /></label>
+        <label>Since <input class="filter-since" type="date" @bind="_since" /></label>
+        <label>Until <input class="filter-until" type="date" @bind="_until" /></label>
+        <button type="submit" class="filter-apply">Apply</button>
+    </form>
+
+    @if (_loading)
+    {
+        <p class="note">Loading...</p>
+    }
+    else if (_metrics is null)
+    {
+        <p class="note">Metrics unavailable while the factory is not connected.</p>
+    }
+    else
+    {
+        <section class="metrics-totals" data-section="metrics-totals">
+            <h2>Totals</h2>
+            <div class="table-scroll">
+                <table class="metrics-table totals-table">
+                    <thead><tr><th>Metric</th><th class="num">Value</th><th>Basis</th></tr></thead>
+                    <tbody>
+                        <tr><td>Runs</td><td class="num">@_metrics.Total.Runs</td><td>@Outcomes(_metrics.Total)</td></tr>
+                        @foreach (var (name, f) in Rows(_metrics.Total))
+                        {
+                            <tr><td>@name</td><td class="num">@f.Text</td><td>@MetricsFormat.Basis(f.Figure)</td></tr>
+                        }
+                        <tr><td>Top rejection causes</td><td colspan="2">@Causes(_metrics.Total)</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="metrics-weeks" data-section="metrics-weeks">
+            <h2>Per ISO week</h2>
+            <div class="table-scroll">
+                <table class="metrics-table weeks-table">
+                    <thead>
+                        <tr>
+                            <th>Week</th><th class="num">Runs</th><th>Outcomes</th><th class="num">Success rate</th>
+                            <th class="num">First-pass yield</th><th class="num">Attempts / task</th>
+                            <th class="num">Notional cost / succeeded run</th><th class="num">Active time (median)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var week in _metrics.Weeks)
+                        {
+                            var f = week.Figures;
+                            <tr>
+                                <td>@week.Label</td>
+                                <td class="num">@f.Runs</td>
+                                <td>@Outcomes(f)</td>
+                                <td class="num">@MetricsFormat.Ratio(f.SuccessRate.Value)@Left(f.SuccessRate)@Bar(f.SuccessRate.Value)</td>
+                                <td class="num">@MetricsFormat.Ratio(f.FirstPassYield.Value)@Left(f.FirstPassYield)</td>
+                                <td class="num">@MetricsFormat.Decimal(f.AttemptsPerCommittedTask.Value)@Left(f.AttemptsPerCommittedTask)</td>
+                                <td class="num">@MetricsFormat.Money(f.CostPerSucceededRun.Value)@Left(f.CostPerSucceededRun)</td>
+                                <td class="num">@MetricsFormat.Seconds(f.ActiveTimeMedianSeconds.Value)@Left(f.ActiveTimeMedianSeconds)</td>
+                            </tr>
+                        }
+                        @if (_metrics.Weeks.Count == 0)
+                        {
+                            <tr><td colspan="8" class="empty">No finished runs match.</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+</div>
+
+@code {
+    private string? _repo;
+    private string? _model;
+    private DateTime? _since;
+    private DateTime? _until;
+    private MetricsDto? _metrics;
+    private bool _loading = true;
+
+    protected override Task OnInitializedAsync() => ApplyAsync();
+
+    private async Task ApplyAsync()
+    {
+        _loading = true;
+        var query = new MetricsQuery(
+            string.IsNullOrWhiteSpace(_repo) ? null : _repo.Trim(),
+            string.IsNullOrWhiteSpace(_model) ? null : _model.Trim(),
+            _since is { } s ? DateOnly.FromDateTime(s) : null,
+            _until is { } u ? DateOnly.FromDateTime(u) : null);
+        _metrics = await Source.GetMetricsAsync(query);
+        _loading = false;
+    }
+
+    private static string Outcomes(MetricsFiguresDto f) =>
+        $"{f.Succeeded} succeeded, {f.Failed} failed, {f.Stopped} stopped, {f.NeedsClarification} needs clarification";
+
+    private static string Causes(MetricsFiguresDto f) =>
+        f.TopRejectionCauses.Count == 0 ? "none" : string.Join(", ", f.TopRejectionCauses.Select(c => $"{c.Cause} {c.Count}"));
+
+    private static string Left(FigureDto f) => f.LeftOut > 0 ? $" ({f.LeftOut} unknown)" : "";
+
+    private static MarkupString Bar(double? value) =>
+        value is { } v
+            ? new MarkupString($"<span class=\"bar\" style=\"display:inline-block;height:0.6em;width:{(int)Math.Round(Math.Clamp(v, 0, 1) * 60)}px;background:#4a8;margin-left:4px\"></span>")
+            : new MarkupString("");
+
+    private static IEnumerable<(string Name, (string Text, FigureDto Figure))> Rows(MetricsFiguresDto f)
+    {
+        yield return ("Success rate", (MetricsFormat.Ratio(f.SuccessRate.Value), f.SuccessRate));
+        yield return ("First-pass yield", (MetricsFormat.Ratio(f.FirstPassYield.Value), f.FirstPassYield));
+        yield return ("Attempts per committed task", (MetricsFormat.Decimal(f.AttemptsPerCommittedTask.Value), f.AttemptsPerCommittedTask));
+        yield return ("Interventions per run", (MetricsFormat.Decimal(f.InterventionsPerRun.Value), f.InterventionsPerRun));
+        yield return ("Runs without intervention", (MetricsFormat.Ratio(f.RunsWithoutIntervention.Value), f.RunsWithoutIntervention));
+        yield return ("Notional cost per succeeded run", (MetricsFormat.Money(f.CostPerSucceededRun.Value), f.CostPerSucceededRun));
+        yield return ("Tokens per succeeded run", (MetricsFormat.Number(f.TokensPerSucceededRun.Value is { } t ? (long)t : null), f.TokensPerSucceededRun));
+        yield return ("Notional cost per 100 changed lines", (MetricsFormat.Money(f.CostPer100ChangedLines.Value), f.CostPer100ChangedLines));
+        yield return ("Active time median", (MetricsFormat.Seconds(f.ActiveTimeMedianSeconds.Value), f.ActiveTimeMedianSeconds));
+        yield return ("Active time 90th percentile", (MetricsFormat.Seconds(f.ActiveTimeP90Seconds.Value), f.ActiveTimeP90Seconds));
+    }
+}
