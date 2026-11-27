@@ -163,6 +163,21 @@ public sealed class FactoryClient : IDisposable
         return await response.Content.ReadFromJsonAsync<ProposalDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
     }
 
+    /// <summary>The factory metrics for a filter. Throws FactoryApiException when the factory refuses the filter.</summary>
+    public async Task<MetricsDto> GetMetricsAsync(MetricsQuery query, CancellationToken ct = default)
+    {
+        var parts = new List<string>();
+        if (query.Repo is not null) parts.Add("repo=" + Uri.EscapeDataString(query.Repo));
+        if (query.Model is not null) parts.Add("model=" + Uri.EscapeDataString(query.Model));
+        if (query.Since is { } since) parts.Add("since=" + since.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+        if (query.Until is { } until) parts.Add("until=" + until.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+        var url = "/api/metrics" + (parts.Count == 0 ? "" : "?" + string.Join("&", parts));
+        using var response = await SendAsync(() => _http.GetAsync(url, ct), ct);
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));
+        return await response.Content.ReadFromJsonAsync<MetricsDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
+    }
+
     public async Task ShutdownAsync(CancellationToken ct = default)
     {
         using var response = await SendAsync(() => _http.PostAsync("/api/shutdown", null, ct), ct);
