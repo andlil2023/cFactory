@@ -10,23 +10,61 @@ namespace CFactory.Core;
 /// </summary>
 public sealed class PullRequestGate
 {
-    private readonly SemaphoreSlim _semaphore = new(1, 1);
+    // First come, first served: a holder that releases and asks again goes behind those already waiting.
+    private readonly object _lock = new();
+    private readonly LinkedList<TaskCompletionSource> _waiters = new();
+    private bool _held;
 
-    public bool IsBusy => _semaphore.CurrentCount == 0;
+    public bool IsBusy { get { lock (_lock) return _held; } }
 
     public async Task<IDisposable> EnterAsync(CancellationToken ct = default)
     {
-        await _semaphore.WaitAsync(ct);
-        return new Releaser(_semaphore);
+        LinkedListNode<TaskCompletionSource> node;
+        lock (_lock)
+        {
+            if (!_held)
+            {
+                _held = true;
+                return new Releaser(this);
+            }
+            node = _waiters.AddLast(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        }
+        using var registration = ct.Register(() =>
+        {
+            lock (_lock)
+            {
+                if (node.List is not null) _waiters.Remove(node);
+            }
+            node.Value.TrySetCanceled(ct);
+        });
+        await node.Value.Task;
+        return new Releaser(this);
     }
 
-    private sealed class Releaser(SemaphoreSlim semaphore) : IDisposable
+    private void Release()
+    {
+        lock (_lock)
+        {
+            if (_waiters.First is { } next)
+            {
+                _waiters.RemoveFirst();
+                // Ownership passes to the waiter; _held stays true.
+                if (next.Value.TrySetResult()) return;
+                // The waiter was cancelled meanwhile; try the next one.
+                Release();
+                return;
+            }
+            _held = false;
+        }
+    }
+
+    private sealed class Releaser(PullRequestGate gate) : IDisposable
     {
         private int _released;
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _released, 1) == 0) semaphore.Release();
+            if (Interlocked.Exchange(ref _released, 1) == 0) gate.Release();
         }
     }
 }
@@ -56,13 +94,13 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     /// <summary>Syncs every run with a pull request whose outcome is not final, one at a time.</summary>
     public async Task<PrSyncResult> SyncAllAsync(CancellationToken ct = default)
     {
-        using var held = gate is null ? null : await gate.EnterAsync(ct);
         var synced = new List<PrOutcome>();
         var failures = new List<PrSyncFailure>();
-        var runs = (await store.ListRunsAsync()).Where(r => r.PullRequestId is not null).OrderBy(r => r.Id);
+        var runs = (await store.ListRunsAsync()).Where(r => r.PullRequestId is not null).OrderBy(r => r.Id).ToList();
         foreach (var run in runs)
         {
             ct.ThrowIfCancellationRequested();
+            using var held = gate is null ? null : await gate.EnterAsync(ct);
             var existing = await store.GetPrOutcomeAsync(run.Id);
             if (existing is { Final: true }) continue;
             await SyncOneAsync(run, existing, synced, failures, ct);

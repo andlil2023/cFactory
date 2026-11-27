@@ -18,6 +18,26 @@ public sealed class ConfigLoaderTests : IDisposable
         LoadInvalid(json).Message[$"Config file is invalid: {ConfigLoader.ConfigPath(_directory)}: ".Length..];
 
     [Fact]
+    public void PrSyncMinutes_defaults_to_60_when_missing()
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), "{ }");
+        Assert.Equal(60, ConfigLoader.Load(_directory).PrSyncMinutes);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(15)]
+    public void PrSyncMinutes_is_read(int minutes)
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), $$"""{ "prSyncMinutes": {{minutes}} }""");
+        Assert.Equal(minutes, ConfigLoader.Load(_directory).PrSyncMinutes);
+    }
+
+    [Fact]
+    public void A_negative_PrSyncMinutes_is_refused() =>
+        Assert.Equal("prSyncMinutes must be at least 0.", Reason("""{ "prSyncMinutes": -1 }"""));
+
+    [Fact]
     public void Repos_null_is_refused() =>
         Assert.Equal("repos must not be null.", Reason("""{ "repos": null }"""));
 

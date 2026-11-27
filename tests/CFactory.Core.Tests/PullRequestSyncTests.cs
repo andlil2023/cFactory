@@ -277,6 +277,79 @@ public class PullRequestSyncTests
         Assert.NotEmpty(recorder.Az);
     }
 
+    /// <summary>Holds each az show call until its own release; answers everything else at once.</summary>
+    private sealed class PerCommandGatedRunner : ICommandRunner
+    {
+        private readonly Dictionary<string, TaskCompletionSource> _entered = [];
+        private readonly Dictionary<string, TaskCompletionSource> _release = [];
+
+        public PerCommandGatedRunner(params string[] held)
+        {
+            foreach (var h in held)
+            {
+                _entered[h] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _release[h] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
+
+        public Task Entered(string line) => _entered[line].Task;
+        public bool HasEntered(string line) => _entered[line].Task.IsCompleted;
+        public void Release(string line) => _release[line].TrySetResult();
+
+        public async Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct)
+        {
+            var line = request.FileName + " " + string.Join(' ', request.Args);
+            if (_entered.TryGetValue(line, out var entered))
+            {
+                entered.TrySetResult();
+                await _release[line].Task;
+            }
+            if (line.StartsWith("az repos pr show", StringComparison.Ordinal)) await onLine(Show("active", null, Sha));
+            else if (line.StartsWith("az repos pr create", StringComparison.Ordinal))
+                await onLine("""{"pullRequestId": 42, "repository": {"webUrl": "https://dev.azure.com/o/p/_git/r"}}""");
+            return new CommandResult(0, false, TimeSpan.Zero);
+        }
+    }
+
+    [Fact]
+    public async Task Sync_holds_the_gate_for_one_pull_request_at_a_time_so_OpenAsync_waits_for_at_most_one()
+    {
+        var store = new InMemoryRunStore();
+        await AddRunAsync(store, 7);
+        await AddRunAsync(store, 8);
+        var openRun = await store.AddRunAsync("pbi:9", "Add logout", PbiSnapshot.Create("b"), "repo", "C:/r");
+        await store.SetRunWorkspaceAsync(openRun.Id, $"cfactory/run-{openRun.Id}", "C:/w");
+        await store.SetRunStateAsync(openRun.Id, RunState.Running);
+        await store.SetRunStateAsync(openRun.Id, RunState.Succeeded);
+
+        const string show7 = "az repos pr show --id 7 --output json";
+        const string show8 = "az repos pr show --id 8 --output json";
+        var runner = new PerCommandGatedRunner(show7, show8);
+        var gate = new PullRequestGate();
+        var sync = new PullRequestSyncService(store, runner, Config(), new FakeTimeProvider(Now), null, gate);
+        var opener = new PullRequestService(store, runner, Config(), gate);
+        var timeout = TimeSpan.FromSeconds(10);
+
+        var syncTask = sync.SyncAllAsync();
+        await runner.Entered(show7).WaitAsync(timeout);
+        var openTask = opener.OpenAsync(openRun.Id, Describe);
+        await Task.Delay(100);
+        Assert.False(openTask.IsCompleted);
+
+        runner.Release(show7);
+        await Task.WhenAny(runner.Entered(show8), openTask).WaitAsync(timeout);
+        var opened = await openTask.WaitAsync(timeout);
+
+        Assert.Equal(42, opened!.PullRequestId);
+        Assert.False(syncTask.IsCompleted);
+
+        runner.Release(show8);
+        var result = await syncTask.WaitAsync(timeout);
+        Assert.Equal(2, result.Synced.Count);
+    }
+
+    private static Task<string> Describe() => Task.FromResult("DESC");
+
     private sealed class ThrowingRunner(Func<CommandResult> result) : ICommandRunner
     {
         public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct) =>
