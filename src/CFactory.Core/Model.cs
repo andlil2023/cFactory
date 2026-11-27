@@ -6,6 +6,9 @@ public enum RunState { Queued, Running, Succeeded, Failed, Stopped, NeedsClarifi
 public enum ExecutionState { Running, Succeeded, Failed, Stopped, Limited }
 
 /// <summary>Source is "pbi:&lt;id&gt;" or "text".</summary>
+/// <summary>A person acting on a run. Kind: proceed, retry, fix, accept, stop or resume.</summary>
+public sealed record Intervention(long Id, long RunId, string Kind, DateTimeOffset At, string? Note);
+
 public sealed record RunPause(long RunId, DateTimeOffset PausedAt, DateTimeOffset? ResumedAt, string Reason);
 
 public sealed record Run(long Id, string Source, string Title, PbiSnapshot Snapshot, RunState State,

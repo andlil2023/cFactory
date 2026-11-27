@@ -31,6 +31,9 @@ public interface IRunStore
     Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt);
     /// <summary>The pauses of a run, oldest first. An open pause has no ResumedAt.</summary>
     Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId);
+    Task AddInterventionAsync(long runId, string kind, string? note = null);
+    /// <summary>The interventions of a run, oldest first.</summary>
+    Task<IReadOnlyList<Intervention>> ListInterventionsAsync(long runId);
     Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null);
     Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
         ExecutionUsage? usage = null);

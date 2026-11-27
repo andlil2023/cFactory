@@ -730,6 +730,126 @@ public class ApiTests
         return await factory.Store.SetRunStateAsync(run.Id, RunState.Failed, "boom");
     }
 
+    internal static async Task<IReadOnlyList<string>> InterventionKindsAsync(TestFactory factory, long id) =>
+        [.. (await factory.Store.ListInterventionsAsync(id)).Select(i => i.Kind)];
+
+    internal static async Task<Run> SeedPausedTextRunAsync(TestFactory factory)
+    {
+        var run = await factory.Store.AddRunAsync("text", "Paused", PbiSnapshot.Create("body"));
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await factory.Store.PauseRunAsync(run.Id, DateTimeOffset.UtcNow.AddHours(1));
+        return run;
+    }
+
+    internal static async Task<Run> SeedReviewFailedTextRunAsync(TestFactory factory)
+    {
+        var run = await factory.Store.AddRunAsync("text", "Review failed", PbiSnapshot.Create("body"));
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.ReviewFailed, "review panel round 1: acceptance failed");
+        return run;
+    }
+
+    /// <summary>A repository run in ReviewFailed with one blocking finding, so that a fix can be sent back.</summary>
+    internal static async Task<Run> SeedReviewFailedForFixAsync(TestFactory factory)
+    {
+        var run = await factory.Store.AddRunAsync("text", "Review failed", PbiSnapshot.Create("body"), "cfactory", Repos["cfactory"].Path);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        var execution = await factory.Store.AddExecutionAsync(run.Id, "review", "review", "sonnet", 1, null);
+        await factory.Store.AddReviewAsync(run.Id, new Review(1, execution.Id, false, "bad", [],
+            [new ReviewFinding(RuleSeverity.Must, "a", "x.cs", 3, "p", "f")])
+        { Reviewer = "correctness", Round = 1, Status = ReviewStatus.Fail });
+        await factory.Store.SetRunStateAsync(run.Id, RunState.ReviewFailed, "review panel round 1: acceptance failed");
+        return run;
+    }
+
+    [Fact]
+    public async Task Each_action_through_the_api_records_exactly_one_intervention_and_proceed_records_both_runs()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner { Hold = true }, repos: Repos);
+
+        var running = await SubmitAsync(factory);
+        var stop = await factory.Http.PostAsync($"/api/runs/{running.Id}/stop", null);
+        Assert.Equal(HttpStatusCode.OK, stop.StatusCode);
+        Assert.Equal(["stop"], await InterventionKindsAsync(factory, running.Id));
+
+        var paused = await SeedPausedTextRunAsync(factory);
+        Assert.Equal(HttpStatusCode.OK, (await factory.Http.PostAsync($"/api/runs/{paused.Id}/resume", null)).StatusCode);
+        Assert.Equal(["resume"], await InterventionKindsAsync(factory, paused.Id));
+
+        var failed = await SeedFailedRepoRunAsync(factory);
+        Assert.Equal(HttpStatusCode.OK, (await factory.Http.PostAsJsonAsync($"/api/runs/{failed.Id}/retry", new RetryRequest("again"))).StatusCode);
+        Assert.Equal(["retry"], await InterventionKindsAsync(factory, failed.Id));
+
+        var toAccept = await SeedReviewFailedTextRunAsync(factory);
+        Assert.Equal(HttpStatusCode.OK, (await factory.Http.PostAsJsonAsync($"/api/runs/{toAccept.Id}/accept", new AcceptRequest("ok"))).StatusCode);
+        Assert.Equal(["accept"], await InterventionKindsAsync(factory, toAccept.Id));
+
+        var toFix = await SeedReviewFailedForFixAsync(factory);
+        Assert.Equal(HttpStatusCode.OK, (await factory.Http.PostAsJsonAsync($"/api/runs/{toFix.Id}/fix", new FixRequest([], null, true))).StatusCode);
+        Assert.Equal(["fix"], await InterventionKindsAsync(factory, toFix.Id));
+
+        var original = await SeedNeedsClarificationAsync(factory);
+        var proceeded = await factory.Http.PostAsync($"/api/runs/{original.Id}/proceed", null);
+        Assert.Equal(HttpStatusCode.Created, proceeded.StatusCode);
+        var created = (await proceeded.Content.ReadFromJsonAsync<RunDto>())!;
+        Assert.Equal(["proceed"], await InterventionKindsAsync(factory, created.Id));
+        Assert.Equal(["proceed"], await InterventionKindsAsync(factory, original.Id));
+    }
+
+    [Fact]
+    public async Task Refused_and_not_found_actions_through_the_api_record_no_intervention()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var done = await SeedSucceededRepoRunAsync(factory);
+
+        Assert.Equal(HttpStatusCode.Conflict, (await factory.Http.PostAsJsonAsync($"/api/runs/{done.Id}/retry", new RetryRequest())).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await factory.Http.PostAsync($"/api/runs/{done.Id}/stop", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await factory.Http.PostAsync($"/api/runs/{done.Id}/resume", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await factory.Http.PostAsync($"/api/runs/{done.Id}/proceed", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await factory.Http.PostAsJsonAsync($"/api/runs/{done.Id}/fix", new FixRequest([], null, true))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await factory.Http.PostAsJsonAsync($"/api/runs/{done.Id}/accept", new AcceptRequest())).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await factory.Http.PostAsync("/api/runs/999/stop", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await factory.Http.PostAsync("/api/runs/999/resume", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await factory.Http.PostAsync("/api/runs/999/proceed", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await factory.Http.PostAsJsonAsync("/api/runs/999/retry", new RetryRequest())).StatusCode);
+
+        Assert.Empty(await factory.Store.ListInterventionsAsync(done.Id));
+        Assert.Empty(await factory.Store.ListInterventionsAsync(999));
+    }
+
+    [Fact]
+    public async Task Clean_and_pull_request_through_the_api_record_no_intervention()
+    {
+        var commands = new FakeCommandRunner();
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, commands: new ScriptedAz(commands, AzJson));
+        var run = await SeedSucceededRepoRunAsync(factory);
+
+        Assert.Equal(HttpStatusCode.OK, (await PostPrAsync(factory, run.Id)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await factory.Http.PostAsync($"/api/runs/{run.Id}/clean", null)).StatusCode);
+
+        Assert.Empty(await factory.Store.ListInterventionsAsync(run.Id));
+    }
+
+    [Fact]
+    public async Task Shutdown_records_no_intervention_for_the_runs_it_stops()
+    {
+        var runner = new FakeAgentRunner { Hold = true };
+        await using var factory = await TestFactory.StartAsync(runner);
+        var created = await SubmitAsync(factory);
+        await runner.Started;
+
+        var stopped = new TaskCompletionSource();
+        factory.App.Lifetime.ApplicationStopping.Register(() => stopped.TrySetResult());
+        Assert.Equal(HttpStatusCode.Accepted, (await factory.Http.PostAsync("/api/shutdown", null)).StatusCode);
+        await stopped.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await factory.App.StopAsync();
+
+        await using var store = new CFactory.Storage.SqliteRunStore(Path.Combine(factory.Directory, "factory.db"), TimeProvider.System);
+        await store.InitializeAsync();
+        Assert.Equal(RunState.Stopped, (await store.GetRunAsync(created.Id))!.State);
+        Assert.Empty(await store.ListInterventionsAsync(created.Id));
+    }
+
     [Fact]
     public async Task Shutdown_returns_202_stops_running_agents_and_exits()
     {

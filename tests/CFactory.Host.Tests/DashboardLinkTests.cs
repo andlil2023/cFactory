@@ -491,6 +491,59 @@ public class DashboardLinkTests
     }
 
     [Fact]
+    public async Task Each_hub_action_records_exactly_one_intervention_and_proceed_records_both_runs()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var factory = rig.Factory;
+
+        var toStop = await SeedPausedAsync(factory);
+        Assert.True((await rig.InvokeAsync(HubContract.StopRun, toStop.Id)).Success);
+        Assert.Equal(["stop"], await ApiTests.InterventionKindsAsync(factory, toStop.Id));
+
+        var toResume = await SeedPausedAsync(factory);
+        Assert.True((await rig.InvokeAsync(HubContract.ResumeRun, toResume.Id)).Success);
+        Assert.Equal(["resume"], await ApiTests.InterventionKindsAsync(factory, toResume.Id));
+
+        var failed = await ApiTests.SeedFailedRepoRunAsync(factory);
+        Assert.True((await rig.Hub.InvokeActionAsync(HubContract.RetryRun, failed.Id, new RetryRequest("again"))).Success);
+        Assert.Equal(["retry"], await ApiTests.InterventionKindsAsync(factory, failed.Id));
+
+        var toAccept = await ApiTests.SeedReviewFailedTextRunAsync(factory);
+        Assert.True((await rig.Hub.Store.AcceptRunAsync(toAccept.Id, new AcceptRequest("fine"))).Success);
+        Assert.Equal(["accept"], await ApiTests.InterventionKindsAsync(factory, toAccept.Id));
+
+        var toFix = await ApiTests.SeedReviewFailedForFixAsync(factory);
+        Assert.True((await rig.Hub.Store.FixRunAsync(toFix.Id, new FixRequest([], null, true))).Success);
+        Assert.Equal(["fix"], await ApiTests.InterventionKindsAsync(factory, toFix.Id));
+
+        var original = await ApiTests.SeedNeedsClarificationAsync(factory);
+        Assert.True((await rig.InvokeAsync(HubContract.ProceedRun, original.Id)).Success);
+        var newRun = Assert.Single(await factory.Store.ListRunsAsync(), r => r.ProceedsFrom == original.Id);
+        Assert.Equal(["proceed"], await ApiTests.InterventionKindsAsync(factory, newRun.Id));
+        Assert.Equal(["proceed"], await ApiTests.InterventionKindsAsync(factory, original.Id));
+    }
+
+    [Fact]
+    public async Task Refused_not_found_clean_and_pull_request_hub_actions_record_no_intervention()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var done = await ApiTests.SeedSucceededRepoRunAsync(rig.Factory);
+
+        Assert.False((await rig.InvokeAsync(HubContract.StopRun, done.Id)).Success);
+        Assert.False((await rig.InvokeAsync(HubContract.ResumeRun, done.Id)).Success);
+        Assert.False((await rig.InvokeAsync(HubContract.ProceedRun, done.Id)).Success);
+        Assert.False((await rig.Hub.InvokeActionAsync(HubContract.RetryRun, done.Id, new RetryRequest(null))).Success);
+        Assert.False((await rig.Hub.Store.FixRunAsync(done.Id, new FixRequest([], null, true))).Success);
+        Assert.False((await rig.Hub.Store.AcceptRunAsync(done.Id, new AcceptRequest(null))).Success);
+        Assert.False((await rig.InvokeAsync(HubContract.StopRun, 999)).Success);
+        await rig.InvokeAsync(HubContract.OpenPullRequest, done.Id);
+        Assert.True((await rig.InvokeAsync(HubContract.CleanRun, done.Id)).Success);
+
+        Assert.Empty(await rig.Factory.Store.ListInterventionsAsync(done.Id));
+        Assert.Empty(await rig.Factory.Store.ListInterventionsAsync(999));
+    }
+
+    [Fact]
     public async Task CleanRun_removes_the_worktree_and_then_refuses_like_the_api()
     {
         await using var rig = await ActionRig.StartAsync();

@@ -942,6 +942,51 @@ public class CliTests
     }
 
     [Fact]
+    public async Task Each_cli_action_records_exactly_one_intervention_and_proceed_records_both_runs()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner { Hold = true }, repos: Repos);
+
+        var toStop = await ApiTests.SeedPausedTextRunAsync(factory);
+        Assert.Equal(0, (await RunAsync(factory.Directory, ["stop", toStop.Id.ToString()])).Exit);
+        Assert.Equal(["stop"], await ApiTests.InterventionKindsAsync(factory, toStop.Id));
+
+        var toResume = await ApiTests.SeedPausedTextRunAsync(factory);
+        Assert.Equal(0, (await RunAsync(factory.Directory, ["resume", toResume.Id.ToString()])).Exit);
+        Assert.Equal(["resume"], await ApiTests.InterventionKindsAsync(factory, toResume.Id));
+
+        var failed = await ApiTests.SeedFailedRepoRunAsync(factory);
+        Assert.Equal(0, (await RunAsync(factory.Directory, ["retry", failed.Id.ToString(), "--note", "again"])).Exit);
+        Assert.Equal(["retry"], await ApiTests.InterventionKindsAsync(factory, failed.Id));
+
+        var toAccept = await ApiTests.SeedReviewFailedTextRunAsync(factory);
+        Assert.Equal(0, (await RunAsync(factory.Directory, ["accept", toAccept.Id.ToString()])).Exit);
+        Assert.Equal(["accept"], await ApiTests.InterventionKindsAsync(factory, toAccept.Id));
+
+        var toFix = await ApiTests.SeedReviewFailedForFixAsync(factory);
+        Assert.Equal(0, (await RunAsync(factory.Directory, ["fix", toFix.Id.ToString(), "--all"])).Exit);
+        Assert.Equal(["fix"], await ApiTests.InterventionKindsAsync(factory, toFix.Id));
+
+        var original = await ApiTests.SeedNeedsClarificationAsync(factory);
+        Assert.Equal(0, (await RunAsync(factory.Directory, ["proceed", original.Id.ToString()])).Exit);
+        var newRun = Assert.Single(await factory.Store.ListRunsAsync(), r => r.ProceedsFrom == original.Id);
+        Assert.Equal(["proceed"], await ApiTests.InterventionKindsAsync(factory, newRun.Id));
+        Assert.Equal(["proceed"], await ApiTests.InterventionKindsAsync(factory, original.Id));
+    }
+
+    [Fact]
+    public async Task A_refused_cli_retry_records_no_intervention()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("body"));
+
+        Assert.Equal(1, (await RunAsync(factory.Directory, ["retry", run.Id.ToString()])).Exit);
+        Assert.Equal(1, (await RunAsync(factory.Directory, ["stop", "99"])).Exit);
+
+        Assert.Empty(await factory.Store.ListInterventionsAsync(run.Id));
+        Assert.Empty(await factory.Store.ListInterventionsAsync(99));
+    }
+
+    [Fact]
     public async Task Retry_reports_not_found_and_refusal()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());

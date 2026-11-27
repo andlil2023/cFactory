@@ -330,4 +330,20 @@ public partial class RunSchedulerTests
         h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(id, RunState.Succeeded);
     }
+
+    [Fact]
+    public async Task The_automatic_resume_at_the_reset_time_records_no_intervention()
+    {
+        var time = new FakeTimeProvider(LimitNow);
+        await using var h = new Harness(maxAttempts: 1, time: time);
+        Answer(h, Investigation("First", "Second"),
+            (_, index, _) => Task.FromResult(index == 1 ? Limited() : Ok));
+
+        var run = await h.SubmitRepoRunAsync();
+        await WaitForPausesAsync(h, run.Id, 1);
+        time.Advance(TimeSpan.FromMinutes(30));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        Assert.Empty(await h.Store.ListInterventionsAsync(run.Id));
+    }
 }

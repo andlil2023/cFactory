@@ -30,7 +30,15 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         if (run is null) return NotFound(id);
         var refused = new RunActionOutcome(RunActionKind.Refused, $"Run #{id} has already finished.");
         if (run.State is not (RunState.Queued or RunState.Running or RunState.Paused or RunState.ReviewFailed)) return refused;
-        return await scheduler.StopAsync(id) ? new(RunActionKind.Ok, $"Stopping run #{id}.") : refused;
+        if (!await scheduler.StopAsync(id)) return refused;
+        await store.AddInterventionAsync(id, "stop");
+        return new(RunActionKind.Ok, $"Stopping run #{id}.");
+    }
+
+    private async Task<RunActionOutcome> RecordAsync(RunActionOutcome outcome, long id, string kind)
+    {
+        if (outcome.Success) await store.AddInterventionAsync(id, kind);
+        return outcome;
     }
 
     public async Task<RunActionOutcome> ResumeAsync(long id)
@@ -38,7 +46,7 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         try
         {
             var run = await scheduler.ResumeAsync(id);
-            return run is null ? NotFound(id) : new(RunActionKind.Ok, $"Resuming run #{id}.", run);
+            return run is null ? NotFound(id) : await RecordAsync(new(RunActionKind.Ok, $"Resuming run #{id}.", run), id, "resume");
         }
         catch (ProceedRefusedException ex)
         {
@@ -51,7 +59,7 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         try
         {
             var run = await scheduler.FixAsync(id, request.Findings ?? [], request.All, request.Note);
-            return run is null ? NotFound(id) : new(RunActionKind.Ok, $"Sent run #{id} back for a fix round.", run);
+            return run is null ? NotFound(id) : await RecordAsync(new(RunActionKind.Ok, $"Sent run #{id} back for a fix round.", run), id, "fix");
         }
         catch (ProceedRefusedException ex)
         {
@@ -64,7 +72,7 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         try
         {
             var run = await scheduler.AcceptAsync(id, note);
-            return run is null ? NotFound(id) : new(RunActionKind.Ok, $"Accepted run #{id}.", run);
+            return run is null ? NotFound(id) : await RecordAsync(new(RunActionKind.Ok, $"Accepted run #{id}.", run), id, "accept");
         }
         catch (ProceedRefusedException ex)
         {
@@ -77,7 +85,7 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         try
         {
             var run = await scheduler.RetryAsync(id, note);
-            return run is null ? NotFound(id) : new(RunActionKind.Ok, $"Retrying run #{id}.", run);
+            return run is null ? NotFound(id) : await RecordAsync(new(RunActionKind.Ok, $"Retrying run #{id}.", run), id, "retry");
         }
         catch (ProceedRefusedException ex)
         {
@@ -90,7 +98,10 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         try
         {
             var run = await scheduler.ProceedAsync(id);
-            return run is null ? NotFound(id) : new(RunActionKind.Ok, $"Queued run #{run.Id}: {run.Title}", run);
+            if (run is null) return NotFound(id);
+            await store.AddInterventionAsync(run.Id, "proceed");
+            await store.AddInterventionAsync(id, "proceed");
+            return new(RunActionKind.Ok, $"Queued run #{run.Id}: {run.Title}", run);
         }
         catch (ProceedRefusedException ex)
         {

@@ -49,6 +49,30 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Interventions_round_trip_per_run_oldest_first_with_time_and_note()
+    {
+        var store = await OpenAsync();
+        var a = await store.AddRunAsync("text", "A", PbiSnapshot.Create("b"));
+        var b = await store.AddRunAsync("text", "B", PbiSnapshot.Create("b"));
+        var t1 = _time.GetUtcNow();
+        await store.AddInterventionAsync(a.Id, "retry", "try again");
+        _time.Advance(TimeSpan.FromMinutes(5));
+        var t2 = _time.GetUtcNow();
+        await store.AddInterventionAsync(b.Id, "stop");
+        _time.Advance(TimeSpan.FromMinutes(5));
+        var t3 = _time.GetUtcNow();
+        await store.AddInterventionAsync(a.Id, "accept");
+
+        var listed = await store.ListInterventionsAsync(a.Id);
+
+        Assert.Equal([("retry", t1, (string?)"try again"), ("accept", t3, null)], listed.Select(i => (i.Kind, i.At, i.Note)));
+        Assert.All(listed, i => Assert.Equal(a.Id, i.RunId));
+        var other = Assert.Single(await store.ListInterventionsAsync(b.Id));
+        Assert.Equal(("stop", t2, (string?)null), (other.Kind, other.At, other.Note));
+        Assert.Empty(await store.ListInterventionsAsync(999));
+    }
+
+    [Fact]
     public async Task Reviews_round_trip_oldest_first()
     {
         var store = await OpenAsync();

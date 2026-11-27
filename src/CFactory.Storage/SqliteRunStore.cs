@@ -181,6 +181,34 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         return list;
     }
 
+    public async Task AddInterventionAsync(long runId, string kind, string? note = null)
+    {
+        await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn, "INSERT INTO interventions (run_id, kind, at, note) VALUES ($r, $k, $at, $n)");
+            cmd.Parameters.AddWithValue("$r", runId);
+            cmd.Parameters.AddWithValue("$k", kind);
+            cmd.Parameters.AddWithValue("$at", Now());
+            cmd.Parameters.AddWithValue("$n", (object?)note ?? DBNull.Value);
+            await cmd.ExecuteNonQueryAsync();
+            return 0;
+        });
+    }
+
+    public async Task<IReadOnlyList<Intervention>> ListInterventionsAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn,
+            "SELECT id, run_id, kind, at, note FROM interventions WHERE run_id = $id ORDER BY id");
+        cmd.Parameters.AddWithValue("$id", runId);
+        var list = new List<Intervention>();
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+            list.Add(new Intervention(r.GetInt64(0), r.GetInt64(1), r.GetString(2), ParseTime(r.GetString(3)),
+                r.IsDBNull(4) ? null : r.GetString(4)));
+        return list;
+    }
+
     public async Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt)
     {
         return await WriteAsync(async conn =>

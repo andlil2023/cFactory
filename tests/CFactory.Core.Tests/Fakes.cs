@@ -110,6 +110,21 @@ public sealed class InMemoryRunStore : IRunStore
     }
 
     private readonly List<RunPause> _pauses = [];
+    private readonly List<Intervention> _interventions = [];
+
+    public Task AddInterventionAsync(long runId, string kind, string? note = null)
+    {
+        lock (_lock)
+        {
+            _interventions.Add(new Intervention(_interventions.Count + 1, runId, kind, DateTimeOffset.UtcNow, note));
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<IReadOnlyList<Intervention>> ListInterventionsAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<Intervention>>([.. _interventions.Where(i => i.RunId == runId)]);
+    }
 
     public Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId)
     {
@@ -833,6 +848,8 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
 
     public Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt) => inner.PauseRunAsync(id, resumeAt);
     public Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId) => inner.ListPausesAsync(runId);
+    public Task AddInterventionAsync(long runId, string kind, string? note = null) => inner.AddInterventionAsync(runId, kind, note);
+    public Task<IReadOnlyList<Intervention>> ListInterventionsAsync(long runId) => inner.ListInterventionsAsync(runId);
 
     public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null) => inner.AddExecutionAsync(runId, stage, role, model, attempt, task);
     private readonly HashSet<long> _finishFailed = [];
