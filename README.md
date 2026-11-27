@@ -104,6 +104,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `usageLimitWaitMinutes` | `30` | How long a run stays paused after a usage limit when `claude` gives no reset time, at least 1. See "Usage limit" |
 | `worktreeRoot` | `null` | Where worktrees are created, below |
 | `rulesPath` | `null` | The rules folder. `null` means `rules` in the state folder. Must be an absolute path |
+| `benchPath` | `null` | The benchmark cases folder. `null` means `bench` in the state folder. Must be an absolute path. See "Benchmark" |
 
 Both ports listen on loopback only. Restart the factory after changing the file.
 The dashboard container is created with the port it was first started with: after changing `dashboardPort`, run `podman rm -f cfactory-dashboard` so the next `cfactory start` recreates it.
@@ -602,6 +603,70 @@ Computed over finished repository runs that match the filter, in total and per I
 - Total verify time is the sum of the stored verify results, which are those of the run's last accepted attempt.
 - Lines changed come from `git diff --numstat` of the task's commit (binary files count 0). If counting fails they stay unknown.
 - Older runs (before the metrics upgrade) have unknown cache, cost, turns and lines. Their interventions are only derived from review decisions (`fix`, `accept`) and `proceeds_from`; stops, retries and resumes are not guessed, so they are left out of the intervention figures and counted as left out. Their paused time is 0 when no execution hit a usage limit, otherwise unknown.
+
+`cfactory metrics --include-bench` (API: `includeBench=true`) also counts benchmark runs. By default they are left out.
+
+## Benchmark
+
+A benchmark replays a fixed set of **cases** (real past PBIs, each with the commit it started from and a grader) `k` times, to measure whether a change to the factory (model, prompt, rule, reviewer) made it better. Results can be compared with an earlier benchmark.
+
+> **Warning:** grader commands run on this machine, in the run's worktree, like verify commands do. Only use cases and `commands.json` files you trust.
+
+### Cases
+
+The cases folder is `benchPath` in `config.json` when set (an absolute path), else `bench` in the state folder. Each sub-folder is one case; its name matches `[a-z0-9-]+`.
+
+```
+bench/
+  add-retry-note/
+    case.md
+    grade/
+      files/tests/CFactory.Core.Tests/RetryNoteGradeTests.cs
+      commands.json
+```
+
+`case.md` has a front matter like rule files (`repo`, `baseCommit` and `title`, all required), then the PBI text:
+
+```markdown
+---
+repo: cfactory
+baseCommit: fe1b92d
+title: Retry note
+---
+<PBI text, as it would be submitted>
+```
+
+- `repo` must be a configured repository and `baseCommit` must exist in its local clone.
+- `grade/files/**` are copied into the run's worktree **after** the run has ended Succeeded, at the same relative paths, overwriting existing files. They are never in the worktree while an agent runs.
+- `grade/commands.json` lists the grader commands in the same format as `verify` (name, command, args, timeoutMinutes, env). Without it, the repository's `verify` commands are the grader.
+
+### Commands
+
+- `cfactory bench check`: validates every case and prints `Malformed: <case>: <reason>` for each problem, with a non-zero exit code. It needs no running factory.
+- `cfactory bench run [--case <name>]... [--k <n>] [--label "<text>"]`: queues `k` runs (default 3, at least 1) per selected case (all by default) and prints the benchmark id and the number of runs queued.
+- `cfactory bench status [<bench-id>]`: lists benchmarks, or shows the items of one.
+- `cfactory bench report <bench-id> [--compare <bench-id>]`: prints the report.
+- `cfactory bench stop <bench-id>`: stops the queued and running runs of that benchmark.
+
+API: `POST /api/bench`, `GET /api/bench`, `GET /api/bench/{id}`, `GET /api/bench/{id}/compare/{other}`, `POST /api/bench/{id}/stop`.
+
+### How a benchmark run works
+
+A benchmark run is a normal repository run, except that its branch is cut from the case's `baseCommit`, its source is `bench:<case>#<iteration>`, `cfactory pr` refuses it, and Review failed stops it without a human decision. Runs count against `maxActiveRuns`, and grading happens on the run's slot.
+
+### Grading and results
+
+After a run ends Succeeded, the grader files are copied in, the grader commands run, each command's name, exit code, duration and the last 8 000 characters of output are stored, and the worktree is removed. The branch is kept.
+
+- `passed`: the run Succeeded and every grader command exited 0.
+- `failed`: anything else, including Review failed, NeedsClarification, Failed, Stopped, a non-zero exit and a timeout.
+- `error`: the grader could not run (a command could not be started, or the files could not be copied). It counts as not passed.
+
+### Report
+
+Per case: passed / k, **pass@k** (capability: at least one of k runs passed), **pass^k** (reliability: all k passed), and the mean first-pass yield, notional cost and active time. A case shows pass@k and pass^k only when all its items have a result. In total: the share of cases with pass@k, the share with pass^k, items with `error`, and the total notional cost.
+
+The report shows the configuration the benchmark started with (models, reviewers, `maxAttempts`, `maxTasks`, `maxReplans`, a SHA-256 over the rule files and reviewer prompt files, and the factory version). It does not change when the configuration changes later. With `--compare`, it also shows the configuration differences and, per case and in total, the change in pass@k, pass^k, cost and time. Cases in only one benchmark are listed, not compared.
 
 ## Upgrade
 
