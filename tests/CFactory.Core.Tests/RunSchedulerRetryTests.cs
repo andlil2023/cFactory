@@ -116,6 +116,33 @@ public partial class RunSchedulerTests
         Assert.Equal(["open", "reset"], h.Workspaces.Calls);
     }
 
+    [Theory]
+    [InlineData(RunState.Failed)]
+    [InlineData(RunState.Stopped)]
+    public async Task Retry_of_a_benchmark_run_opens_the_worktree_from_its_base_commit(RunState state)
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = h.Store.AddBenchRun("bench:case-a#1", "title", PbiSnapshot.Create("body"), "r", h.RepoPath, "fe1b92d", 7);
+        await h.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await h.Store.SetRunWorkspaceAsync(run.Id, $"cfactory/run-{run.Id}", RetryWorktree);
+        await h.Store.SetRunStateAsync(run.Id, state, state == RunState.Failed ? "x" : null);
+
+        await h.Scheduler.RetryAsync(run.Id, null);
+
+        Assert.Equal(["fe1b92d"], h.Workspaces.Bases);
+    }
+
+    [Fact]
+    public async Task Retry_of_a_plain_run_opens_the_worktree_from_the_base_branch()
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = await SeedEndedRunAsync(h, RunState.Failed, "x", TaskState.Done);
+
+        await h.Scheduler.RetryAsync(run.Id, null);
+
+        Assert.Equal(["main"], h.Workspaces.Bases);
+    }
+
     [Fact]
     public async Task Retry_with_a_worktree_that_cannot_be_opened_is_refused_and_keeps_the_state()
     {

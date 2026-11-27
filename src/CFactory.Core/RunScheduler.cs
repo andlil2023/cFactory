@@ -252,7 +252,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 var repoPath = string.IsNullOrEmpty(run.RepoPath) ? repo.Path : run.RepoPath;
                 try
                 {
-                    var workspace = await workspaces.OpenAsync(repoPath, repo.BaseBranch, run.WorktreePath,
+                    var workspace = await workspaces.OpenAsync(repoPath,
+                        string.IsNullOrEmpty(run.BaseCommit) ? repo.BaseBranch : run.BaseCommit, run.WorktreePath,
                         run.Branch ?? $"cfactory/run-{run.Id}", CancellationToken.None);
                     await workspaces.ResetAsync(workspace, CancellationToken.None);
                 }

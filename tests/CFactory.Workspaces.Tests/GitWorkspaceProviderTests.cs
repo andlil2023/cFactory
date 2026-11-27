@@ -55,6 +55,26 @@ public sealed class GitWorkspaceProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task Create_from_a_commit_behind_the_base_branch_starts_the_branch_there_and_reopen_keeps_it()
+    {
+        var old = repo.Git("rev-parse", "HEAD").Trim();
+        File.WriteAllText(Path.Combine(repo.Path, "later.txt"), "later\n");
+        repo.Git("add", "later.txt");
+        repo.Git("commit", "--quiet", "-m", "later");
+        Assert.NotEqual(old, repo.Git("rev-parse", "main").Trim());
+
+        var ws = await provider.CreateAsync(repo.Path, old, repo.WorktreePath("run-1"), Branch, CancellationToken.None);
+
+        Assert.Equal(old, ws.BaseCommit);
+        Assert.Equal(old, repo.Git("rev-parse", Branch).Trim());
+        Assert.Equal(old, TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim());
+        Assert.False(File.Exists(Path.Combine(ws.Path, "later.txt")));
+
+        var reopened = await provider.OpenAsync(repo.Path, old, ws.Path, Branch, CancellationToken.None);
+        Assert.Equal(old, reopened.BaseCommit);
+    }
+
+    [Fact]
     public async Task CommitExists_finds_commits_and_rejects_unknown_ones()
     {
         var head = repo.Git("rev-parse", "HEAD");

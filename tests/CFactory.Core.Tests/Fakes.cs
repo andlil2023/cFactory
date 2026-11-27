@@ -634,8 +634,12 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         lock (_lock) return Entered(method).Task.WaitAsync(Timeout);
     }
 
+    /// <summary>The base passed to CreateAsync and OpenAsync, in call order.</summary>
+    public List<string> Bases { get; } = [];
+
     public async Task<Workspace> CreateAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
     {
+        lock (_lock) Bases.Add(baseBranch);
         await EnterAsync("create", ct);
         return new Workspace(repoPath, worktreePath, branch, Path.Combine(repoPath, ".git", "worktrees", Path.GetFileName(worktreePath)),
             "gitdir: fake");
@@ -643,6 +647,7 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
 
     public async Task<Workspace> OpenAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
     {
+        lock (_lock) Bases.Add(baseBranch);
         await EnterAsync("open", ct);
         return new Workspace(repoPath, worktreePath, branch, Path.Combine(repoPath, ".git", "worktrees", Path.GetFileName(worktreePath)),
             "gitdir: fake");
