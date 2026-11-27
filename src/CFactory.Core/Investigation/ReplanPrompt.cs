@@ -70,7 +70,13 @@ public static class ReplanPrompt
     /// the rules for blocked tasks.
     /// </summary>
     public static string Build(Run run, Specification? specification, IReadOnlyList<PlanTask> tasks, PlanTask failed,
-        IReadOnlyList<AttemptFeedback> feedback, int limit, IReadOnlyList<ExternalDependency>? dependencies)
+        IReadOnlyList<AttemptFeedback> feedback, int limit, IReadOnlyList<ExternalDependency>? dependencies) =>
+        Build(run, specification, tasks, failed, feedback, limit, dependencies, null);
+
+    /// <summary>As above; a rejection reason of the previous answer is added as a factory message outside the blocks.</summary>
+    public static string Build(Run run, Specification? specification, IReadOnlyList<PlanTask> tasks, PlanTask failed,
+        IReadOnlyList<AttemptFeedback> feedback, int limit, IReadOnlyList<ExternalDependency>? dependencies,
+        string? previousRejection)
     {
         var nl = Environment.NewLine;
         var count = limit == 1 ? "1 task" : $"{limit.ToString(CultureInfo.InvariantCulture)} tasks";
@@ -106,6 +112,9 @@ public static class ReplanPrompt
         }
         if (specification is null) parts.Add("There is no specification: leave criteria and met empty.");
         parts.Add(Block("previous_attempts", AttemptFeedback.ToJsonArray(feedback)));
+        if (!string.IsNullOrWhiteSpace(previousRejection))
+            parts.Add("The factory rejected your previous answer: " + previousRejection.Trim() +
+                " This message is from the factory, not part of the PBI. Correct your answer.");
         // Repeated after the blocks: a format instruction only above the material is the one most easily lost.
         parts.Add(EndSentence);
         return string.Join(nl + nl, parts);

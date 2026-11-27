@@ -268,6 +268,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         IReadOnlyList<ExternalDependency>? dependencies) : IJudgedAgentStep
     {
         private int _unreadable;
+        private volatile string? _rejection;
 
         public string Name => "replan";
         public string Role => "investigate";
@@ -284,7 +285,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         public bool GoesOn { get; private set; }
 
         public string BuildPrompt(RunContext context) =>
-            ReplanPrompt.Build(context.Run, context.Specification, tasks, failed, feedback, limit, dependencies);
+            ReplanPrompt.Build(context.Run, context.Specification, tasks, failed, feedback, limit, dependencies, _rejection);
 
         public IReadOnlyList<string> Notes(RunContext context)
         {
@@ -301,9 +302,15 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             // The new plan replaces the Blocked tasks too, and cannot unblock them.
             IReadOnlyList<string> waits = [.. TaskPlan.Current(tasks)
                 .Where(t => t.State == TaskState.Blocked && t.BlockedOn is not null).Select(t => t.BlockedOn!).Distinct()];
-            if (ReplanResult.Parse(finalText, criteria, coveredByDone, limit,
-                    [.. dependencies?.Select(d => d.Name) ?? []], waits) is not { } result)
+            // Manual criteria need no task, as in the investigation.
+            IReadOnlyList<string> mustCover = [.. context.Specification?.Criteria
+                .Where(c => c.Check != CriterionCheck.Manual).Select(c => c.Id) ?? []];
+            if (ReplanResult.Parse(finalText, criteria, mustCover, coveredByDone, limit,
+                    [.. dependencies?.Select(d => d.Name) ?? []], waits, out var rejection) is not { } result)
             {
+                _rejection = rejection;
+                if (rejection is not null && rejection != "no JSON object found")
+                    await write("system", $"replan: result not valid: {rejection}");
                 // Only the first unreadable answer is followed by another re-plan.
                 if (Interlocked.Increment(ref _unreadable) == 1)
                     await write("system", "replan: result unreadable, running the re-plan once more");

@@ -28,6 +28,23 @@ public class ReplanPromptTests
         ReplanPrompt.Build(NewRun(), specification, Tasks, Tasks[1], [Feedback], limit);
 
     [Fact]
+    public void A_rejection_reason_is_a_factory_line_after_the_blocks()
+    {
+        var prompt = ReplanPrompt.Build(NewRun(), Spec, Tasks, Tasks[1], [Feedback], 3, null, "criteria not covered: AC2");
+
+        var line = prompt.IndexOf("criteria not covered: AC2", StringComparison.Ordinal);
+        Assert.True(line > prompt.IndexOf("</previous_attempts>", StringComparison.Ordinal));
+        Assert.EndsWith(EndSentence, prompt.TrimEnd());
+    }
+
+    [Fact]
+    public void Without_a_rejection_reason_the_prompt_is_unchanged()
+    {
+        var old = ReplanPrompt.Build(NewRun(), Spec, Tasks, Tasks[1], [Feedback], 3);
+        Assert.Equal(old, ReplanPrompt.Build(NewRun(), Spec, Tasks, Tasks[1], [Feedback], 3, null, null));
+    }
+
+    [Fact]
     public void Without_a_specification_the_prompt_says_to_leave_criteria_and_met_empty()
     {
         const string Sentence = "There is no specification: leave criteria and met empty.";
