@@ -373,6 +373,49 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Pauses_are_recorded_and_closed_when_the_run_leaves_Paused()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "t", PbiSnapshot.Create("a"));
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+        var t0 = _time.GetUtcNow();
+        Assert.Empty(await store.ListPausesAsync(run.Id));
+
+        await store.PauseRunAsync(run.Id, t0.AddHours(1));
+        _time.Advance(TimeSpan.FromHours(1));
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await store.PauseRunAsync(run.Id, t0.AddHours(5));
+        _time.Advance(TimeSpan.FromHours(2));
+        await store.SetRunStateAsync(run.Id, RunState.Stopped);
+
+        var pauses = await store.ListPausesAsync(run.Id);
+        Assert.Equal(2, pauses.Count);
+        Assert.All(pauses, p => Assert.Equal("usage limit", p.Reason));
+        Assert.Equal(t0, pauses[0].PausedAt);
+        Assert.Equal(t0.AddHours(1), pauses[0].ResumedAt);
+        Assert.Equal(t0.AddHours(1).AddMinutes(10), pauses[1].PausedAt);
+        Assert.Equal(t0.AddHours(3).AddMinutes(10), pauses[1].ResumedAt);
+    }
+
+    [Fact]
+    public async Task Open_pause_stays_open_across_FailInterruptedRuns_until_the_run_leaves_Paused()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "t", PbiSnapshot.Create("a"));
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+        var t0 = _time.GetUtcNow();
+        await store.PauseRunAsync(run.Id, t0.AddHours(1));
+
+        await store.FailInterruptedRunsAsync("factory restarted");
+        Assert.Null(Assert.Single(await store.ListPausesAsync(run.Id)).ResumedAt);
+
+        _time.Advance(TimeSpan.FromMinutes(30));
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+        Assert.Equal(t0.AddMinutes(30), Assert.Single(await store.ListPausesAsync(run.Id)).ResumedAt);
+    }
+
+    [Fact]
     public async Task FailInterruptedRuns_leaves_a_paused_run_and_its_tasks_alone()
     {
         var store = await OpenAsync();

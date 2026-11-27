@@ -6,6 +6,8 @@ public enum RunState { Queued, Running, Succeeded, Failed, Stopped, NeedsClarifi
 public enum ExecutionState { Running, Succeeded, Failed, Stopped, Limited }
 
 /// <summary>Source is "pbi:&lt;id&gt;" or "text".</summary>
+public sealed record RunPause(long RunId, DateTimeOffset PausedAt, DateTimeOffset? ResumedAt, string Reason);
+
 public sealed record Run(long Id, string Source, string Title, PbiSnapshot Snapshot, RunState State,
     string? FailureReason, DateTimeOffset CreatedAt, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt,
     string? Repo = null, string? RepoPath = null, string? Branch = null, string? WorktreePath = null,

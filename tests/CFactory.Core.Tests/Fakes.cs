@@ -87,6 +87,10 @@ public sealed class InMemoryRunStore : IRunStore
                 ResumeAt = null,
             };
             _runs[index] = updated;
+            if (run.State == RunState.Paused && state != RunState.Paused)
+                for (var i = 0; i < _pauses.Count; i++)
+                    if (_pauses[i].RunId == id && _pauses[i].ResumedAt is null)
+                        _pauses[i] = _pauses[i] with { ResumedAt = now };
             return Task.FromResult(updated);
         }
     }
@@ -100,8 +104,16 @@ public sealed class InMemoryRunStore : IRunStore
             var run = _runs[index];
             if (!RunTransitions.CanTransition(run.State, RunState.Paused))
                 throw new InvalidOperationException($"Illegal transition {run.State} -> Paused.");
+            _pauses.Add(new RunPause(id, DateTimeOffset.UtcNow, null, "usage limit"));
             return Task.FromResult(_runs[index] = run with { State = RunState.Paused, FailureReason = null, ResumeAt = resumeAt });
         }
+    }
+
+    private readonly List<RunPause> _pauses = [];
+
+    public Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<RunPause>>([.. _pauses.Where(p => p.RunId == runId)]);
     }
 
     public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1,
@@ -809,6 +821,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     }
 
     public Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt) => inner.PauseRunAsync(id, resumeAt);
+    public Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId) => inner.ListPausesAsync(runId);
 
     public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null) => inner.AddExecutionAsync(runId, stage, role, model, attempt, task);
     private readonly HashSet<long> _finishFailed = [];

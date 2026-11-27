@@ -133,6 +133,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 throw new InvalidOperationException($"Illegal run transition {current.State} -> {state} for run {id}.");
 
             var now = Now();
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
             await using var cmd = Cmd(conn,
                 """
                 UPDATE runs SET
@@ -147,9 +148,37 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             cmd.Parameters.AddWithValue("$reason", (object?)failureReason ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$now", now);
             cmd.Parameters.AddWithValue("$id", id);
+            cmd.Transaction = tx;
             await cmd.ExecuteNonQueryAsync();
+            if (current.State == RunState.Paused && state != RunState.Paused)
+                await ClosePausesAsync(conn, tx, id, now);
+            await tx.CommitAsync();
             return (await GetRunAsync(conn, id))!;
         });
+    }
+
+    private static async Task ClosePausesAsync(SqliteConnection conn, SqliteTransaction tx, long id, string now)
+    {
+        await using var close = Cmd(conn,
+            "UPDATE run_pauses SET resumed_at = $now WHERE run_id = $id AND resumed_at IS NULL");
+        close.Transaction = tx;
+        close.Parameters.AddWithValue("$now", now);
+        close.Parameters.AddWithValue("$id", id);
+        await close.ExecuteNonQueryAsync();
+    }
+
+    public async Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn,
+            "SELECT run_id, paused_at, resumed_at, reason FROM run_pauses WHERE run_id = $id ORDER BY rowid");
+        cmd.Parameters.AddWithValue("$id", runId);
+        var list = new List<RunPause>();
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+            list.Add(new RunPause(r.GetInt64(0), ParseTime(r.GetString(1)),
+                r.IsDBNull(2) ? null : ParseTime(r.GetString(2)), r.GetString(3)));
+        return list;
     }
 
     public async Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt)
@@ -159,11 +188,20 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             var current = await GetRunAsync(conn, id) ?? throw new KeyNotFoundException($"Run {id} not found.");
             if (!RunTransitions.CanTransition(current.State, RunState.Paused))
                 throw new InvalidOperationException($"Illegal run transition {current.State} -> Paused for run {id}.");
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
             await using var cmd = Cmd(conn,
                 "UPDATE runs SET state = 'Paused', failure_reason = NULL, resume_at = $at WHERE id = $id");
+            cmd.Transaction = tx;
             cmd.Parameters.AddWithValue("$at", resumeAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
             cmd.Parameters.AddWithValue("$id", id);
             await cmd.ExecuteNonQueryAsync();
+            await using var open = Cmd(conn,
+                "INSERT INTO run_pauses (run_id, paused_at, resumed_at, reason) VALUES ($id, $now, NULL, 'usage limit')");
+            open.Transaction = tx;
+            open.Parameters.AddWithValue("$id", id);
+            open.Parameters.AddWithValue("$now", Now());
+            await open.ExecuteNonQueryAsync();
+            await tx.CommitAsync();
             return (await GetRunAsync(conn, id))!;
         });
     }

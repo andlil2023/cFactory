@@ -29,6 +29,8 @@ public interface IRunStore
     Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null);
     /// <summary>Running to Paused with the resume time; SetRunStateAsync to any other state clears it.</summary>
     Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt);
+    /// <summary>The pauses of a run, oldest first. An open pause has no ResumedAt.</summary>
+    Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId);
     Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null);
     Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
         ExecutionUsage? usage = null);
