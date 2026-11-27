@@ -805,7 +805,16 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
 
     public Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt) => inner.PauseRunAsync(id, resumeAt);
 
-    public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null) => inner.AddExecutionAsync(runId, stage, role, model, attempt, task);
+    /// <summary>The stage of every execution added, by id; AppendOutputAsync throws for the stage in FailAppendForStage.</summary>
+    private readonly Dictionary<long, string> _stages = [];
+    public string? FailAppendForStage { get; set; }
+
+    public async Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null)
+    {
+        var execution = await inner.AddExecutionAsync(runId, stage, role, model, attempt, task);
+        lock (_stages) _stages[execution.Id] = stage;
+        return execution;
+    }
     private readonly HashSet<long> _finishFailed = [];
     /// <summary>While set, the first FinishExecutionAsync call for each execution throws; later calls for it pass.</summary>
     public bool FailFirstFinishOfEachExecution { get; set; }
@@ -820,6 +829,9 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text)
     {
         if (Interlocked.Decrement(ref _appendFailures) >= 0) throw new InvalidOperationException("cannot append output");
+        lock (_stages)
+            if (FailAppendForStage is { } stage && _stages.TryGetValue(executionId, out var s) && s == stage)
+                throw new InvalidOperationException("cannot append output");
         return inner.AppendOutputAsync(executionId, kind, text);
     }
 

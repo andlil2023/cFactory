@@ -125,6 +125,25 @@ public sealed class ReviewPanelStorageTests : IDisposable
     }
 
     [Fact]
+    public async Task FailInterruptedRunsAsync_leaves_Blocked_runs_and_their_tasks_alone()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+        await store.AddTasksAsync(run.Id, 1,
+            [new TaskDraft("Use API", "D", [], [], BlockedOn: "serverAPI", BlockedReason: "later")]);
+        var blocked = await store.SetRunStateAsync(run.Id, RunState.Blocked);
+        Assert.Null(blocked.FailureReason);
+        Assert.Null(blocked.FinishedAt);
+
+        var count = await store.FailInterruptedRunsAsync("restart");
+
+        Assert.Equal(0, count);
+        Assert.Equal(RunState.Blocked, (await store.GetRunAsync(run.Id))!.State);
+        Assert.Equal(TaskState.Blocked, Assert.Single(await store.ListTasksAsync(run.Id)).State);
+    }
+
+    [Fact]
     public async Task FailInterruptedRunsAsync_leaves_ReviewFailed_runs_alone()
     {
         var store = await OpenAsync();

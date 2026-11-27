@@ -72,7 +72,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 var tasks = await store.ListTasksAsync(runId);
                 if (tasks.Count > 0)
                     await store.AddTasksAsync(proceeded.Id, 1,
-                        [.. tasks.OrderBy(t => t.Number).Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas))]);
+                        [.. tasks.OrderBy(t => t.Number).Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas,
+                            BlockedOn: t.BlockedOn, BlockedReason: t.BlockedReason))]);
             }
             catch (Exception)
             {
@@ -278,12 +279,17 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             output = await store.AppendOutputAsync(execution.Id, "system", line);
             try
             {
-                if (open > 0)
+                if (latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
                 {
                     var why = run.State == RunState.Stopped ? "stopped by the developer" : run.FailureReason ?? "it failed";
                     var drafts = new List<TaskDraft>();
                     var replaceNumbers = new List<int>();
-                    foreach (var t in latest.Where(t => t.State is not (TaskState.Done or TaskState.Replaced)))
+                    // Blocked tasks are written again last, unchanged: a retry never unblocks, and they stay after the others.
+                    foreach (var t in latest.Where(t => t.State == TaskState.Blocked))
+                    {
+                        replaceNumbers.Add(t.Number);
+                    }
+                    foreach (var t in latest.Where(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
                     {
                         if (t.State == TaskState.Pending)
                         {
@@ -295,6 +301,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                             (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
                         drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound));
                     }
+                    drafts.AddRange(latest.Where(t => t.State == TaskState.Blocked)
+                        .Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason)));
                     await store.ReplaceTasksAsync(runId, latestPlan, replaceNumbers, drafts);
                 }
                 execution = await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
@@ -380,6 +388,10 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     await TryStopRunningTasksAsync(runId);
                     var pausedStopped = await store.SetRunStateAsync(runId, RunState.Stopped);
                     await NotifyAsync(n => n.RunChangedAsync(pausedStopped));
+                    return true;
+                case RunState.Blocked:
+                    var blockedStopped = await store.SetRunStateAsync(runId, RunState.Stopped);
+                    await NotifyAsync(n => n.RunChangedAsync(blockedStopped));
                     return true;
                 case RunState.ReviewFailed:
                     var reviewStopped = await store.SetRunStateAsync(runId, RunState.Stopped);
@@ -706,7 +718,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             {
                 // Stop wins over a failure or a needs clarification recorded while the stop was landing.
                 ct.ThrowIfCancellationRequested();
-                await SetStateAsync(run.Id, end.State, end.Reason);
+                // A blocked run has no failure reason: its dependencies come from its Blocked tasks.
+                await SetStateAsync(run.Id, end.State, end.State == RunState.Blocked && end.Reason.Length == 0 ? null : end.Reason);
                 return;
             }
 

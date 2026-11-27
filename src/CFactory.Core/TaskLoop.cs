@@ -28,9 +28,47 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             ct.ThrowIfCancellationRequested();
             var tasks = await store.ListTasksAsync(runId);
             // A Running task is the one a usage limit interrupted: it is repeated. (A stop or a restart makes it Stopped.)
-            if (TaskPlan.Current(tasks).FirstOrDefault(t => t.State is TaskState.Pending or TaskState.Running) is not { } next) return null;
+            var plan = TaskPlan.Current(tasks);
+            if (plan.FirstOrDefault(t => t.State is TaskState.Pending or TaskState.Running or TaskState.Blocked) is not { } next) return null;
+            // Blocked tasks come last in the plan: the run parks without starting the first of them.
+            if (next.State == TaskState.Blocked) return await ParkAsync(context, plan);
             if (await RunTaskAsync(step, context, next, ct) is { } end) return end;
         }
+    }
+
+    /// <summary>
+    /// Writes 'blocked: n task(s) wait for names' to a factory execution of its own and returns the end that parks the run.
+    /// A failure finishes the execution as Failed (a second failure is ignored) and is rethrown.
+    /// </summary>
+    private async Task<StepEnd> ParkAsync(RunContext context, IReadOnlyList<PlanTask> plan)
+    {
+        var runId = context.Run.Id;
+        var blocked = plan.Where(t => t.State == TaskState.Blocked).ToList();
+        var names = blocked.Where(t => t.BlockedOn is not null).Select(t => t.BlockedOn!).Distinct();
+        var line = $"blocked: {blocked.Count} task(s) wait for {string.Join(", ", names)}";
+
+        var execution = await store.AddExecutionAsync(runId, "blocked", "factory", "");
+        await notify(n => n.ExecutionChangedAsync(execution));
+        try
+        {
+            var output = await store.AppendOutputAsync(execution.Id, "system", line);
+            await notify(n => n.OutputAppendedAsync(runId, output));
+            var finished = await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
+            await notify(n => n.ExecutionChangedAsync(finished));
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                await store.FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
+            }
+            catch (Exception)
+            {
+                // The original exception is the one that matters.
+            }
+            throw;
+        }
+        return new StepEnd(RunState.Blocked, "");
     }
 
     /// <summary>Implements and commits one task: null when it is Done or re-planned, else how it ended the run.</summary>
