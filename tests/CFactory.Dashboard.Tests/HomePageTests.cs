@@ -40,6 +40,18 @@ public class HomePageTests : BunitContext
     }
 
     [Fact]
+    public void A_blocked_run_shows_the_badge_and_its_dependency_names()
+    {
+        IReadOnlyList<RunDto> runs = [Run(2, "Blocked", started: T0) with { BlockedOn = ["serverAPI", "other"] }];
+
+        var cut = Render<Components.RunTable>(p => p.Add(c => c.Runs, runs));
+
+        Assert.Equal("Blocked", cut.Find(".state").TextContent);
+        Assert.True(cut.Find(".state").ClassList.Contains("state-blocked"));
+        Assert.Equal("waits for serverAPI, other", cut.Find(".run-waits").TextContent.Trim());
+    }
+
+    [Fact]
     public void Other_runs_show_none()
     {
         IReadOnlyList<RunDto> runs = [

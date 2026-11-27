@@ -16,6 +16,7 @@ public interface IRunActionSource
     Task<RunActionResultDto> FixRunAsync(long runId, FixRequest request);
     Task<RunActionResultDto> AcceptRunAsync(long runId, AcceptRequest request);
     Task<RunActionResultDto> RetryRunAsync(long runId, RetryRequest request);
+    Task<RunActionResultDto> UnblockRunAsync(long runId, UnblockRequest request);
     Task<RunActionResultDto> ProceedRunAsync(long runId);
     Task<RunActionResultDto> CleanRunAsync(long runId);
     Task<RunActionResultDto> OpenPullRequestAsync(long runId);

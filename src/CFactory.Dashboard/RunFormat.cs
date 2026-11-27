@@ -44,6 +44,10 @@ public static class RunFormat
             ? $"Paused until {at.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}"
             : "";
 
+    /// <summary><c>waits for serverAPI, other</c> for a Blocked run with dependencies, otherwise empty.</summary>
+    public static string WaitsFor(RunDto run) =>
+        run.State == "Blocked" && run.BlockedOn.Count > 0 ? $"waits for {string.Join(", ", run.BlockedOn)}" : "";
+
     /// <summary>The text of an execution state: <c>Limited</c> reads <c>limited</c>.</summary>
     public static string ExecutionStateLabel(string state) => state == "Limited" ? "limited" : state;
 

@@ -1193,6 +1193,85 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public void A_blocked_run_shows_stop_and_unblock_but_not_clean_retry_or_pull_request()
+    {
+        var cut = RenderActions(ActRun("Blocked", true, true) with { BlockedOn = ["serverAPI"] });
+
+        Assert.Equal(["stop", "unblock"], Buttons(cut).OrderBy(x => x));
+        Assert.Single(cut.FindAll(".unblock-note-field"));
+        Assert.Contains("waits for serverAPI", cut.Find(".run-header .run-waits").TextContent);
+    }
+
+    [Fact]
+    public void Other_states_have_no_unblock_button_or_note_field()
+    {
+        var cut = RenderActions(ActRun("Stopped", true, true));
+
+        Assert.DoesNotContain("unblock", Buttons(cut));
+        Assert.Empty(cut.FindAll(".unblock-note-field"));
+    }
+
+    [Fact]
+    public void Unblock_runs_without_confirmation_sends_the_trimmed_note_and_clears_the_field()
+    {
+        var cut = RenderActions(ActRun("Blocked", true, true));
+        cut.Find(".unblock-note-field").Input("  package is out  ");
+
+        cut.Find(".action-unblock").Click();
+
+        cut.WaitForAssertion(() => Assert.Equal(["unblock:7"], _actions.Calls));
+        Assert.Empty(cut.FindAll(".action-confirm"));
+        Assert.Equal("package is out", Assert.Single(_actions.Unblocks).Note);
+        cut.WaitForAssertion(() => Assert.Equal("", cut.Find(".unblock-note-field").GetAttribute("value") ?? ""));
+    }
+
+    [Fact]
+    public void Unblock_with_a_blank_note_sends_null()
+    {
+        var cut = RenderActions(ActRun("Blocked", true, true));
+        cut.Find(".unblock-note-field").Input("   ");
+
+        cut.Find(".action-unblock").Click();
+
+        cut.WaitForAssertion(() => Assert.Null(Assert.Single(_actions.Unblocks).Note));
+    }
+
+    [Fact]
+    public void Unblocks_are_listed_with_their_notes()
+    {
+        var run = Run(7, "Queued");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { Unblocks = [new UnblockDto("it is out", T0), new UnblockDto(null, T0.AddHours(1))] };
+
+        var cut = RenderDetail(7);
+
+        var items = cut.FindAll("[data-section=unblocks] li");
+        Assert.Equal(2, items.Count);
+        Assert.Contains("it is out", items[0].TextContent);
+        Assert.Contains("no note", items[1].TextContent);
+    }
+
+    [Fact]
+    public void A_state_change_from_Blocked_to_Queued_reloads_the_detail()
+    {
+        var blocked = Run(7, "Blocked") with { BlockedOn = ["serverAPI"] };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [blocked]));
+        _source.Detail = Detail(blocked);
+        var cut = RenderDetail(7);
+        Assert.Contains("Blocked", cut.Find(".run-header .state").TextContent);
+
+        var queued = Run(7, "Queued");
+        _source.Detail = Detail(queued) with { Unblocks = [new UnblockDto("n", T0)] };
+        _store.Apply(queued);
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("Queued", cut.Find(".run-header .state").TextContent);
+            Assert.Single(cut.FindAll("[data-section=unblocks] li"));
+        });
+    }
+
+    [Fact]
     public void Buttons_are_disabled_with_a_reason_when_the_factory_is_not_connected()
     {
         var run = ActRun("Paused");
@@ -1226,6 +1305,8 @@ public class RunDetailPageTests : BunitContext
         public Task<RunActionResultDto> AcceptRunAsync(long runId, AcceptRequest request) => Do("accept", runId);
         public List<RetryRequest> Retries { get; } = [];
         public Task<RunActionResultDto> RetryRunAsync(long runId, RetryRequest request) { Retries.Add(request); return Do("retry", runId); }
+        public List<UnblockRequest> Unblocks { get; } = [];
+        public Task<RunActionResultDto> UnblockRunAsync(long runId, UnblockRequest request) { Unblocks.Add(request); return Do("unblock", runId); }
         public Task<RunActionResultDto> ProceedRunAsync(long runId) => Do("proceed", runId);
         public Task<RunActionResultDto> CleanRunAsync(long runId) => Do("clean", runId);
         public Task<RunActionResultDto> OpenPullRequestAsync(long runId) => Do("pull-request", runId);

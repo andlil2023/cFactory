@@ -24,7 +24,7 @@
                     <td>@RunFormat.Source(run.Source)</td>
                     <td class="title"><a href="/runs/@run.Id">@run.Title</a></td>
                     <td>@RunFormat.Model(run)</td>
-                    <td><StateBadge State="@run.State" />@if (RunFormat.Progress(run) is { Length: > 0 } progress) { <span class="run-progress"> @progress</span> }@if (RunFormat.PausedUntil(run) is { Length: > 0 } paused) { <span class="run-paused"> @paused</span> }</td>
+                    <td><StateBadge State="@run.State" />@if (RunFormat.Progress(run) is { Length: > 0 } progress) { <span class="run-progress"> @progress</span> }@if (RunFormat.PausedUntil(run) is { Length: > 0 } paused) { <span class="run-paused"> @paused</span> }@if (RunFormat.WaitsFor(run) is { Length: > 0 } waits) { <span class="run-waits"> @waits</span> }</td>
                     <td class="num">@RunFormat.Duration(run, Now)</td>
                     @if (ShowTokens)
                     {
