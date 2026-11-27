@@ -1,0 +1,25 @@
+  CFactory.Core.Tests -> C:\cf\run-38\tests\CFactory.Core.Tests\bin\Debug\net10.0\CFactory.Core.Tests.dll
+Test run for C:\cf\run-38\tests\CFactory.Core.Tests\bin\Debug\net10.0\CFactory.Core.Tests.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:   189, Skipped:     0, Total:   189, Duration: 2 s - CFactory.Dashboard.Tests.dll (net10.0)
+[xUnit.net 00:00:09.22]     CFactory.Core.Tests.RunSchedulerTests.A_plan_where_every_task_is_blocked_parks_right_after_investigation [FAIL]
+  Failed CFactory.Core.Tests.RunSchedulerTests.A_plan_where_every_task_is_blocked_parks_right_after_investigation [5 s]
+  Error Message:
+   System.TimeoutException : The operation has timed out.
+  Stack Trace:
+     at CFactory.Core.Tests.RunSchedulerTests.A_plan_where_every_task_is_blocked_parks_right_after_investigation() in C:\cf\run-38\tests\CFactory.Core.Tests\RunSchedulerBlockedTests.cs:line 87
+   at CFactory.Core.Tests.RunSchedulerTests.A_plan_where_every_task_is_blocked_parks_right_after_investigation() in C:\cf\run-38\tests\CFactory.Core.Tests\RunSchedulerBlockedTests.cs:line 91
+--- End of stack trace from previous location ---
+[xUnit.net 00:00:10.76]     CFactory.Core.Tests.RunSchedulerTests.A_run_parks_Blocked_when_its_next_task_is_blocked [FAIL]
+  Failed CFactory.Core.Tests.RunSchedulerTests.A_run_parks_Blocked_when_its_next_task_is_blocked [6 ms]
+  Error Message:
+   Assert.Equal() Failure: Strings differ
+           ↓ (pos 0)
+Expected: "1111111111111111111111111111111111111111"
+Actual:   "0123456789abcdef0123456789abcdef01234567"
+           ↑ (pos 0)
+  Stack Trace:
+     at CFactory.Core.Tests.RunSchedulerTests.A_run_parks_Blocked_when_its_next_task_is_blocked() in C:\cf\run-38\tests\CFactory.Core.Tests\RunSchedulerBlockedTests.cs:line 120
+
+Failed!  - Failed:     2, Passed:   410, Skipped:     0, Total:   412, Duration: 11 s - CFactory.Core.Tests.dll (net10.0)

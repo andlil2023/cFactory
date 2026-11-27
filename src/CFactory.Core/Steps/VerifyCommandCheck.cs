@@ -9,6 +9,7 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
 {
     public const int MaxLineLength = 2000;
     public const int MaxStoredLines = 5000;
+    private const int MaxDigestLines = 20000;
     private const string TruncatedMarker = "… [truncated]";
 
     public VerifyCommand Command { get; } = command;
@@ -20,6 +21,7 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
         await services.WriteAsync("system", $"verify {name}: {string.Join(" ", [Command.Command, .. Command.Args])}");
 
         var tail = new OutputTail(AttemptFeedback.MaxDetails);
+        var buffer = new Queue<string>();
         var lines = 0;
         var request = new CommandRequest(Command.Command, [.. Command.Args], context.WorkingDirectory,
             TimeSpan.FromMinutes(Command.TimeoutMinutes),
@@ -31,6 +33,8 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
             {
                 if (line.Length > MaxLineLength) line = line[..MaxLineLength] + TruncatedMarker;
                 tail.Add(line);
+                buffer.Enqueue(line);
+                if (buffer.Count > MaxDigestLines) buffer.Dequeue();
                 if (++lines <= MaxStoredLines) await services.WriteAsync("verify", line);
             }, ct);
         }
@@ -59,7 +63,8 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
 
         await services.WriteAsync("system", $"verify {name}: failed with exit code {result.ExitCode} after {duration}");
         return AttemptFeedback.Create(attempt.Number, name, "exit-code",
-            $"{name} failed with exit code {result.ExitCode}.", tail.ToString(), []);
+            $"{name} failed with exit code {result.ExitCode}.",
+            VerifyOutputDigest.Build([.. buffer], context.WorkingDirectory, AttemptFeedback.MaxDetails) ?? tail.ToString(), []);
     }
 
     private static string Format(TimeSpan duration) => $"{(int)duration.TotalMinutes}:{duration.Seconds:00}";

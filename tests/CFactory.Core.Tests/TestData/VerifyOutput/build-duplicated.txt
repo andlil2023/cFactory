@@ -1,0 +1,11 @@
+C:\cf\run-38\src\CFactory.Core\TaskPlan.cs(130,21): error CS0136: A local or parameter named 'written' cannot be declared in this scope because that name is used in an enclosing local scope to define a local or parameter [C:\cf\run-38\src\CFactory.Core\CFactory.Core.csproj]
+C:\cf\run-38\src\CFactory.Core\TaskPlan.cs(140,5): warning CS0168: The variable 'x' is declared but never used [C:\cf\run-38\src\CFactory.Core\CFactory.Core.csproj]
+MSBUILD : error MSB1003: Specify a project or solution file.
+
+Build FAILED.
+
+C:\cf\run-38\src\CFactory.Core\TaskPlan.cs(130,21): error CS0136: A local or parameter named 'written' cannot be declared in this scope because that name is used in an enclosing local scope to define a local or parameter [C:\cf\run-38\src\CFactory.Core\CFactory.Core.csproj]
+C:\cf\run-38\src\CFactory.Core\TaskPlan.cs(140,5): warning CS0168: The variable 'x' is declared but never used [C:\cf\run-38\src\CFactory.Core\CFactory.Core.csproj]
+MSBUILD : error MSB1003: Specify a project or solution file.
+    1 Warning(s)
+    2 Error(s)
