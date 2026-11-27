@@ -325,7 +325,8 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock) return Task.FromResult<IReadOnlyList<Replan>>([.. _replans.Where(r => r.RunId == runId).Select(r => r.Replan)]);
     }
 
-    public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
+    public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
+        ExecutionUsage? usage = null)
     {
         lock (_lock)
         {
@@ -333,6 +334,11 @@ public sealed class InMemoryRunStore : IRunStore
             if (index < 0) throw new InvalidOperationException($"Execution {executionId} not found.");
             var updated = _executions[index] with
             {
+                CacheCreationTokens = usage?.CacheCreationTokens,
+                CacheReadTokens = usage?.CacheReadTokens,
+                CostUsd = usage?.CostUsd,
+                Turns = usage?.Turns,
+                ApiDurationMs = usage?.ApiDurationMs,
                 State = state,
                 FinishedAt = DateTimeOffset.UtcNow,
                 InputTokens = inputTokens,
@@ -809,12 +815,13 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     /// <summary>While set, the first FinishExecutionAsync call for each execution throws; later calls for it pass.</summary>
     public bool FailFirstFinishOfEachExecution { get; set; }
 
-    public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
+    public Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
+        ExecutionUsage? usage = null)
     {
         if (FailFirstFinishOfEachExecution)
             lock (_finishFailed)
                 if (_finishFailed.Add(executionId)) throw new InvalidOperationException("cannot finish execution");
-        return inner.FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error);
+        return inner.FinishExecutionAsync(executionId, state, inputTokens, outputTokens, error, usage);
     }
     public Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text)
     {

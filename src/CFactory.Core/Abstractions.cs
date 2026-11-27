@@ -7,7 +7,10 @@ public sealed record AgentRequest(string Role, string Model, string Prompt, stri
 public sealed record AgentOutput(string Kind, string Text);
 /// <summary>FinalText: the result line's "result" string when the run succeeded, else null.</summary>
 public sealed record AgentResult(bool Success, string? Error, int InputTokens, int OutputTokens, string? FinalText = null,
-    bool UsageLimited = false, DateTimeOffset? LimitResetsAt = null);
+    bool UsageLimited = false, DateTimeOffset? LimitResetsAt = null, ExecutionUsage? Usage = null);
+
+/// <summary>The usage of a result event beyond the token sums; null means unknown, never 0.</summary>
+public sealed record ExecutionUsage(int? CacheCreationTokens, int? CacheReadTokens, decimal? CostUsd, int? Turns, long? ApiDurationMs);
 
 public interface IAgentRunner
 {
@@ -27,7 +30,8 @@ public interface IRunStore
     /// <summary>Running to Paused with the resume time; SetRunStateAsync to any other state clears it.</summary>
     Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt);
     Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null);
-    Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error);
+    Task<AgentExecution> FinishExecutionAsync(long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
+        ExecutionUsage? usage = null);
     /// <summary>Assigns the next Seq.</summary>
     Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text);
     Task<IReadOnlyList<AgentExecution>> ListExecutionsAsync(long runId);

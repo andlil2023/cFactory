@@ -9,10 +9,11 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
-        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at";
+        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded";
 
     private const string ExecutionColumns =
-        "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task";
+        "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task, "
+        + "cache_creation_tokens, cache_read_tokens, cost_usd, turns, api_duration_ms";
 
     private const string TaskColumns =
         "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation";
@@ -72,6 +73,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 7) await ExecAsync(conn, Schema.UpgradeToV7 + "\nPRAGMA user_version = 7;");
             if (current < 8) await ExecAsync(conn, Schema.UpgradeToV8 + "\nPRAGMA user_version = 8;");
             if (current < 9) await ExecAsync(conn, Schema.UpgradeToV9 + "\nPRAGMA user_version = 9;");
+            if (current < 10) await ExecAsync(conn, Schema.UpgradeToV10 + "\nPRAGMA user_version = 10;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -88,8 +90,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         {
             await using var cmd = Cmd(conn,
                 """
-                INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, repo, repo_path, proceeds_from)
-                VALUES ($source, $title, $text, $sha, $state, $now, $repo, $repoPath, $proceedsFrom)
+                INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, repo, repo_path, proceeds_from, metrics_recorded)
+                VALUES ($source, $title, $text, $sha, $state, $now, $repo, $repoPath, $proceedsFrom, 1)
                 RETURNING id
                 """);
             cmd.Parameters.AddWithValue("$source", source);
@@ -689,16 +691,24 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
     }
 
     public async Task<AgentExecution> FinishExecutionAsync(
-        long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error)
+        long executionId, ExecutionState state, int inputTokens, int outputTokens, string? error,
+        ExecutionUsage? usage = null)
     {
         return await WriteAsync(async conn =>
         {
             await using var cmd = Cmd(conn,
                 """
                 UPDATE executions SET state = $state, finished_at = $now,
-                    input_tokens = $in, output_tokens = $out, error = $error
+                    input_tokens = $in, output_tokens = $out, error = $error,
+                    cache_creation_tokens = $cc, cache_read_tokens = $cr, cost_usd = $cost, turns = $turns,
+                    api_duration_ms = $api
                 WHERE id = $id
                 """);
+            cmd.Parameters.AddWithValue("$cc", (object?)usage?.CacheCreationTokens ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$cr", (object?)usage?.CacheReadTokens ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$cost", usage?.CostUsd is { } cost ? (object)(double)cost : DBNull.Value);
+            cmd.Parameters.AddWithValue("$turns", (object?)usage?.Turns ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$api", (object?)usage?.ApiDurationMs ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$state", state.ToString());
             cmd.Parameters.AddWithValue("$now", Now());
             cmd.Parameters.AddWithValue("$in", inputTokens);
@@ -905,7 +915,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         r.IsDBNull(15) ? null : JsonSerializer.Deserialize<string[]>(r.GetString(15)),
         r.IsDBNull(16) ? null : r.GetInt64(16),
         r.IsDBNull(17) ? null : r.GetInt64(17), Text(r, 18),
-        r.IsDBNull(19) ? null : ParseTime(r.GetString(19)));
+        r.IsDBNull(19) ? null : ParseTime(r.GetString(19)),
+        r.GetInt64(20) != 0);
 
     private static string? Text(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 
@@ -917,7 +928,12 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         r.GetInt32(8), r.GetInt32(9),
         r.IsDBNull(10) ? null : r.GetString(10),
         r.GetInt32(11),
-        r.IsDBNull(12) ? null : r.GetInt32(12));
+        r.IsDBNull(12) ? null : r.GetInt32(12),
+        r.IsDBNull(13) ? null : r.GetInt32(13),
+        r.IsDBNull(14) ? null : r.GetInt32(14),
+        r.IsDBNull(15) ? null : (decimal)r.GetDouble(15),
+        r.IsDBNull(16) ? null : r.GetInt32(16),
+        r.IsDBNull(17) ? null : r.GetInt64(17));
 
     private string Now() => time.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
 

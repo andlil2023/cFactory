@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CFactory.Core;
 
 namespace CFactory.Agents.Tests;
 
@@ -29,6 +30,40 @@ public class ClaudeStreamParserTests
     [InlineData("""{"type":"rate_limit_event","rate_limit_info":{"status":""")]
     public void Malformed_rate_limit_event_yields_nothing(string line) =>
         Assert.Empty(ClaudeStreamParser.ParseLine(line));
+
+    private static ClaudeResult ParseResultLine(string line) => ClaudeStreamParser.ParseLine(line).OfType<ClaudeResult>().Single();
+
+    [Fact]
+    public void Result_carries_cache_split_cost_turns_and_api_duration_and_keeps_the_input_sum()
+    {
+        var r = ParseResultLine("""
+            {"type":"result","is_error":false,"result":"ok","total_cost_usd":0.0421,"num_turns":7,"duration_api_ms":12345,
+             "usage":{"input_tokens":10,"cache_creation_input_tokens":200,"cache_read_input_tokens":3000,"output_tokens":50}}
+            """.ReplaceLineEndings(" "));
+        Assert.Equal(3210, r.InputTokens);
+        Assert.Equal(50, r.OutputTokens);
+        Assert.Equal(200, r.CacheCreationTokens);
+        Assert.Equal(3000, r.CacheReadTokens);
+        Assert.Equal(0.0421m, r.CostUsd);
+        Assert.Equal(7, r.Turns);
+        Assert.Equal(12345L, r.ApiDurationMs);
+    }
+
+    [Fact]
+    public void Result_without_the_fields_has_unknown_values_not_zero()
+    {
+        var r = ParseResultLine("""{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":10,"output_tokens":5}}""");
+        Assert.Equal(10, r.InputTokens);
+        Assert.Null(r.CacheCreationTokens);
+        Assert.Null(r.CacheReadTokens);
+        Assert.Null(r.CostUsd);
+        Assert.Null(r.Turns);
+        Assert.Null(r.ApiDurationMs);
+
+        var bare = ParseResultLine("""{"type":"result","is_error":false}""");
+        Assert.Null(bare.CacheReadTokens);
+        Assert.Null(bare.CostUsd);
+    }
 
     private static ClaudeResult Err(string? text) => new(true, text, 0, 0);
 
@@ -81,6 +116,22 @@ public class ClaudeStreamParserTests
         var plain = ClaudeAgentRunner.ToAgentResult(Err("nope"), null);
         Assert.False(plain.UsageLimited);
         Assert.Null(plain.LimitResetsAt);
+    }
+
+    [Fact]
+    public void Runner_carries_usage_into_agent_result()
+    {
+        var full = new ClaudeResult(false, null, 10, 5, "done", 3, 4, 0.5m, 6, 700);
+        var usage = ClaudeAgentRunner.ToAgentResult(full, null).Usage;
+        Assert.Equal(new ExecutionUsage(3, 4, 0.5m, 6, 700), usage);
+
+        var none = ClaudeAgentRunner.ToAgentResult(new ClaudeResult(false, null, 10, 5, "done"), null).Usage;
+        Assert.NotNull(none);
+        Assert.Null(none!.CacheCreationTokens);
+        Assert.Null(none.CacheReadTokens);
+        Assert.Null(none.CostUsd);
+        Assert.Null(none.Turns);
+        Assert.Null(none.ApiDurationMs);
     }
 
     [Fact]

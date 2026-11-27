@@ -135,7 +135,8 @@ public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
     internal static AgentResult ToAgentResult(ClaudeResult result, ClaudeRateLimit? lastLimit)
     {
         var (limited, resetsAt) = ClaudeStreamParser.EvaluateLimit(result, lastLimit);
-        return new AgentResult(!result.IsError, result.ErrorText, result.InputTokens, result.OutputTokens, result.ResultText, limited, resetsAt);
+        return new AgentResult(!result.IsError, result.ErrorText, result.InputTokens, result.OutputTokens, result.ResultText, limited, resetsAt,
+            new ExecutionUsage(result.CacheCreationTokens, result.CacheReadTokens, result.CostUsd, result.Turns, result.ApiDurationMs));
     }
 
     private static async Task<PumpResult?> PumpStdoutAsync(Process process, Func<AgentOutput, Task> onOutput, CancellationToken ct)

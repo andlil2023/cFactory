@@ -333,6 +333,35 @@ public class StepsTests
         Assert.Equal("opus", Assert.Single(await store.ListExecutionsAsync(run.Id)).Model);
     }
 
+    [Theory]
+    [InlineData("success")]
+    [InlineData("failed")]
+    [InlineData("limited")]
+    public async Task Agent_usage_reaches_the_stored_execution(string kind)
+    {
+        var store = new InMemoryRunStore();
+        var run = store.SeedRun("t", "body", RunState.Running);
+        var agent = new FakeAgentRunner();
+        var usage = new ExecutionUsage(3, 4, 0.5m, 6, 700);
+        agent.Script(kind switch
+        {
+            "success" => new AgentResult(true, null, 1, 1, "{}", Usage: usage),
+            "failed" => new AgentResult(false, "boom", 1, 1, null, Usage: usage),
+            _ => new AgentResult(false, "usage limit", 1, 1, null, true, DateTimeOffset.UtcNow.AddHours(1), usage),
+        });
+        var runner = new StepRunner(store, agent, new FakeWorkspaceProvider(), new FactoryConfig(), _ => Task.CompletedTask);
+
+        try { await runner.RunJudgedStepAsync(new ModelStep(), Context(run), CancellationToken.None); }
+        catch (Exception) { /* a limited execution throws; the row is still finished */ }
+
+        var execution = Assert.Single(await store.ListExecutionsAsync(run.Id));
+        Assert.Equal(3, execution.CacheCreationTokens);
+        Assert.Equal(4, execution.CacheReadTokens);
+        Assert.Equal(0.5m, execution.CostUsd);
+        Assert.Equal(6, execution.Turns);
+        Assert.Equal(700, execution.ApiDurationMs);
+    }
+
     private static async Task<(InMemoryRunStore Store, Run Run, StepEnd? End)> RunReviewerAsync(string name, string finalText,
         IReadOnlySet<string>? dismissed = null)
     {
