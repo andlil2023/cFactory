@@ -53,7 +53,8 @@ public static class FactoryApp
         });
         if (store is IBenchStore benchStore)
             builder.Services.AddSingleton(sp => new BenchService(benchStore, config, workspaces, stateDirectory,
-                sp.GetRequiredService<RunScheduler>().Wake));
+                sp.GetRequiredService<RunScheduler>().Wake, runs: store,
+                stopRun: async id => (await sp.GetRequiredService<RunActions>().StopAsync(id)).Success));
         builder.Services.AddSingleton<RunActions>();
         builder.Services.AddHostedService<SchedulerService>();
 
@@ -209,7 +210,40 @@ public static class FactoryApp
             }
         });
 
-        api.MapPost("/shutdown", (HttpContext context, IHostApplicationLifetime lifetime) =>
+        api.MapGet("/bench", async (IServiceProvider services) =>
+        {
+            var service = services.GetService<BenchService>();
+            if (service is null) return NoBenchStore();
+            return Results.Ok((await service.ListAsync()).Select(s => BenchMapper.ToDto(s)).ToList());
+        });
+
+        api.MapGet("/bench/{id:long}", async (long id, IServiceProvider services) =>
+        {
+            var service = services.GetService<BenchService>();
+            if (service is null) return NoBenchStore();
+            var report = await service.GetReportAsync(id);
+            return report is null ? Results.NotFound(new { error = $"Benchmark #{id} not found." }) : Results.Ok(BenchMapper.ToDto(report));
+        });
+
+        api.MapGet("/bench/{id:long}/compare/{other:long}", async (long id, long other, IServiceProvider services) =>
+        {
+            var service = services.GetService<BenchService>();
+            if (service is null) return NoBenchStore();
+            var comparison = await service.CompareAsync(id, other);
+            return comparison is null
+                ? Results.NotFound(new { error = $"Benchmark #{id} or #{other} not found." })
+                : Results.Ok(BenchMapper.ToDto(comparison));
+        });
+
+        api.MapPost("/bench/{id:long}/stop", async (long id, IServiceProvider services) =>
+        {
+            var service = services.GetService<BenchService>();
+            if (service is null) return NoBenchStore();
+            var stopped = await service.StopAsync(id);
+            return stopped is null ? Results.NotFound(new { error = $"Benchmark #{id} not found." }) : Results.Ok(new BenchStopDto(stopped.Value));
+        });
+
+        api.MapPost("/shutdown",(HttpContext context, IHostApplicationLifetime lifetime) =>
         {
             // Stop only once the 202 has been sent.
             context.Response.OnCompleted(() =>
@@ -220,6 +254,9 @@ public static class FactoryApp
             return Results.Accepted();
         });
     }
+
+    private static IResult NoBenchStore() =>
+        Results.Json(new { error = "This store does not support benchmarks." }, statusCode: 500);
 
     private static bool TryParseDate(string? text, out DateOnly? date)
     {
