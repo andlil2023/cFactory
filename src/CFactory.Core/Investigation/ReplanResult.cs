@@ -23,51 +23,79 @@ public sealed record ReplanResult(bool Solvable, string Reason, IReadOnlyList<Ta
     /// </summary>
     public static ReplanResult? Parse(string? finalText, IReadOnlyList<string> criteriaIds,
         IReadOnlySet<string> coveredByDone, int limit, IReadOnlyList<string>? dependencies,
-        IReadOnlyList<string>? replacedBlockedOn)
+        IReadOnlyList<string>? replacedBlockedOn) =>
+        Parse(finalText, criteriaIds, criteriaIds, coveredByDone, limit, dependencies, replacedBlockedOn, out _);
+
+    /// <summary>
+    /// As above. criteriaIds are every known criterion; only mustCover must be covered (manual criteria need no task).
+    /// rejection says why the result is null; it is null when the result is readable.
+    /// </summary>
+    public static ReplanResult? Parse(string? finalText, IReadOnlyList<string> criteriaIds,
+        IReadOnlyList<string> mustCover, IReadOnlySet<string> coveredByDone, int limit,
+        IReadOnlyList<string>? dependencies, IReadOnlyList<string>? replacedBlockedOn, out string? rejection)
     {
+        rejection = null;
         using var document = FinalJson.LastObject(finalText);
-        if (document is null) return null;
+        if (document is null) { rejection = "no JSON object found"; return null; }
         var root = document.RootElement;
 
         if (!root.TryGetProperty("solvable", out var solvableItem)
-            || solvableItem.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+            || solvableItem.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            rejection = "solvable is missing or not a boolean";
+            return null;
+        }
         var reason = root.TryGetProperty("reason", out var reasonItem) && reasonItem.ValueKind == JsonValueKind.String
             ? reasonItem.GetString()
             : null;
-        if (string.IsNullOrWhiteSpace(reason)) return null;
-        if (ReadMet(root, criteriaIds) is not { } met) return null;
+        if (string.IsNullOrWhiteSpace(reason)) { rejection = "reason is missing or empty"; return null; }
+        var met = ReadMet(root, criteriaIds, out rejection);
+        if (met is null) return null;
 
         if (solvableItem.ValueKind == JsonValueKind.False) return new ReplanResult(false, reason, [], met);
 
         // Missing tasks are an empty list. Coverage is checked below, across the Done tasks, the new tasks and met.
         IReadOnlyList<TaskDraft>? tasks = [];
         if (root.TryGetProperty("tasks", out var taskItems) && taskItems.ValueKind != JsonValueKind.Null)
-            tasks = TaskPlan.Read(taskItems, criteriaIds, new HashSet<string>(), limit, id => id, dependencies, out _);
-        if (tasks is null) return null;
+        {
+            tasks = TaskPlan.Read(taskItems, criteriaIds, new HashSet<string>(), limit, id => id, dependencies, out var planReason);
+            if (tasks is null) { rejection = $"task plan not valid: {planReason}"; return null; }
+        }
         var kept = new HashSet<string>(tasks.Where(t => t.BlockedOn is not null).Select(t => t.BlockedOn!), StringComparer.OrdinalIgnoreCase);
-        if (replacedBlockedOn?.Any(d => !kept.Contains(d)) == true) return null;
+        if (replacedBlockedOn?.Where(d => !kept.Contains(d)).ToList() is { Count: > 0 } dropped)
+        {
+            rejection = $"blocked dependency dropped: {string.Join(", ", dropped)}";
+            return null;
+        }
 
         var covered = new HashSet<string>(coveredByDone.Select(c => c.Trim()), StringComparer.OrdinalIgnoreCase);
         covered.UnionWith(tasks.SelectMany(t => t.Criteria).Select(c => c.Trim()));
         covered.UnionWith(met.Select(c => c.Trim()));
-        return criteriaIds.All(id => covered.Contains(id.Trim())) ? new ReplanResult(true, reason, tasks, met) : null;
+        var missing = mustCover.Where(id => !covered.Contains(id.Trim())).ToList();
+        if (missing.Count > 0)
+        {
+            rejection = $"criteria not covered: {string.Join(", ", missing)}";
+            return null;
+        }
+        return new ReplanResult(true, reason, tasks, met);
     }
 
     /// <summary>
     /// The ids in "met", matched trimmed and case-insensitively and returned as written in criteriaIds; missing gives
     /// an empty list. Null when it is not a list of strings or names a criterion that does not exist.
     /// </summary>
-    private static List<string>? ReadMet(JsonElement root, IReadOnlyList<string> criteriaIds)
+    private static List<string>? ReadMet(JsonElement root, IReadOnlyList<string> criteriaIds, out string? rejection)
     {
+        rejection = null;
         var met = new List<string>();
         if (!root.TryGetProperty("met", out var items) || items.ValueKind == JsonValueKind.Null) return met;
-        if (items.ValueKind != JsonValueKind.Array) return null;
+        if (items.ValueKind != JsonValueKind.Array) { rejection = "met is not a list of strings"; return null; }
         foreach (var item in items.EnumerateArray())
         {
-            if (item.ValueKind != JsonValueKind.String) return null;
+            if (item.ValueKind != JsonValueKind.String) { rejection = "met is not a list of strings"; return null; }
             var id = item.GetString()!.Trim();
             var known = criteriaIds.FirstOrDefault(c => string.Equals(c.Trim(), id, StringComparison.OrdinalIgnoreCase));
-            if (known is null) return null;
+            if (known is null) { rejection = $"met names an unknown criterion: {id}"; return null; }
             if (!met.Contains(known)) met.Add(known);
         }
         return met;
