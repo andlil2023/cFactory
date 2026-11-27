@@ -15,6 +15,10 @@ public class BlockedRunTests
     /// <summary>A Blocked repository run with one Blocked task; its worktree folder exists.</summary>
     internal static async Task<Run> SeedBlockedRunAsync(TestFactory factory, bool worktreeExists = true)
     {
+        // The live scheduler starts no queued run while a run is Paused, and its startup pass has finished. A factory
+        // started with quietScheduler keeps such a Paused run for its whole life, so the seeded run is never picked up.
+        if (!factory.QuietScheduler)
+            throw new InvalidOperationException("Start the TestFactory with quietScheduler: true before seeding a blocked run.");
         var run = await factory.Store.AddRunAsync("text", "Blocked one", PbiSnapshot.Create("body"), "cfactory", Repos["cfactory"].Path);
         var worktree = Path.Combine(factory.Directory, $"wt-{run.Id}");
         if (worktreeExists) Directory.CreateDirectory(worktree);
@@ -31,7 +35,7 @@ public class BlockedRunTests
     [Fact]
     public async Task Detail_and_status_json_show_the_blocked_dependencies()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner { Hold = true }, repos: Repos);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner { Hold = true }, repos: Repos, quietScheduler: true);
         var run = await SeedBlockedRunAsync(factory);
 
         var detail = await DetailAsync(factory, run.Id);
@@ -46,7 +50,7 @@ public class BlockedRunTests
     [Fact]
     public async Task Unblock_with_and_without_a_note_is_listed_in_the_detail()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner { Hold = true }, repos: Repos);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner { Hold = true }, repos: Repos, quietScheduler: true);
         var first = await SeedBlockedRunAsync(factory);
         var withNote = await factory.Http.PostAsJsonAsync($"/api/runs/{first.Id}/unblock", new UnblockRequest("serverAPI 1.2.3 is out"));
         Assert.Equal(HttpStatusCode.OK, withNote.StatusCode);
@@ -69,7 +73,7 @@ public class BlockedRunTests
     [Fact]
     public async Task Unblock_gives_404_for_an_unknown_run_and_409_when_refused()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, quietScheduler: true);
         var unknown = await factory.Http.PostAsJsonAsync("/api/runs/999/unblock", new UnblockRequest());
         Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
 
@@ -87,7 +91,7 @@ public class BlockedRunTests
     [Fact]
     public async Task Stop_works_on_a_blocked_run_and_keeps_its_tasks_blocked()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, quietScheduler: true);
         var run = await SeedBlockedRunAsync(factory);
 
         var response = await factory.Http.PostAsync($"/api/runs/{run.Id}/stop", null);
@@ -100,7 +104,7 @@ public class BlockedRunTests
     [Fact]
     public async Task Clean_pull_request_and_retry_are_refused_for_a_blocked_run()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, quietScheduler: true);
         var run = await SeedBlockedRunAsync(factory);
 
         var clean = await factory.Http.PostAsync($"/api/runs/{run.Id}/clean", null);
@@ -122,7 +126,7 @@ public class BlockedRunTests
     [Fact]
     public async Task Client_posts_the_note_to_the_unblock_endpoint_and_maps_not_found()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner { Hold = true }, repos: Repos);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner { Hold = true }, repos: Repos, quietScheduler: true);
         var run = await SeedBlockedRunAsync(factory);
         using var client = new FactoryClient(factory.Config.ApiPort);
 

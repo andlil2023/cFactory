@@ -317,11 +317,11 @@ public class DashboardLinkTests
         public HubHost Hub { get; }
         public TestFactory Factory { get; }
 
-        public static async Task<ActionRig> StartAsync(ICommandRunner? commands = null)
+        public static async Task<ActionRig> StartAsync(ICommandRunner? commands = null, bool quietScheduler = false)
         {
             var hub = await HubHost.StartAsync();
             var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: ActionRepos, commands: commands,
-                notifiers: store => [new DashboardLink(hub.Url, store, FastRetry)]);
+                notifiers: store => [new DashboardLink(hub.Url, store, FastRetry)], quietScheduler: quietScheduler);
             await WaitForAsync(() => hub.Store.FactoryConnected, "factory connected");
             return new ActionRig(hub, factory);
         }
@@ -452,7 +452,7 @@ public class DashboardLinkTests
     [Fact]
     public async Task UnblockRun_reaches_the_factory_and_maps_the_outcomes()
     {
-        await using var rig = await ActionRig.StartAsync();
+        await using var rig = await ActionRig.StartAsync(quietScheduler: true);
 
         var missing = await rig.Hub.InvokeActionAsync(HubContract.UnblockRun, 999, new UnblockRequest("n"));
         Assert.False(missing.Success);
