@@ -16,7 +16,11 @@ public sealed class DtoMapper
         tasks is null ? 0 : TaskPlan.Current(tasks).Count,
         tasks?.Count(t => t.State == TaskState.Done) ?? 0,
         run.PullRequestId, run.PullRequestUrl, run.ResumeAt,
-        !string.IsNullOrEmpty(run.WorktreePath));
+        !string.IsNullOrEmpty(run.WorktreePath))
+    {
+        BlockedOn = tasks is null ? [] : [.. tasks.Where(t => t.State == TaskState.Blocked && !string.IsNullOrEmpty(t.BlockedOn))
+            .Select(t => t.BlockedOn!).Distinct(StringComparer.OrdinalIgnoreCase)],
+    };
 
     public ExecutionDto ToDto(AgentExecution e) => new(
         e.Id, e.RunId, e.Stage, e.Role, e.Model, e.State.ToString(), e.StartedAt, e.FinishedAt,
@@ -26,7 +30,7 @@ public sealed class DtoMapper
     public TaskDto ToDto(PlanTask t, IReadOnlyList<AgentExecution> executions) => new(
         t.Number, t.Plan, t.Title, t.Description, t.Criteria, t.Areas, t.State.ToString(),
         executions.Where(e => e.Stage == "implement" && e.Task == t.Number).Select(e => e.Attempt).DefaultIfEmpty(0).Max(),
-        t.CommitSha, t.ChangedFiles ?? [], t.FixRound, t.Explanation);
+        t.CommitSha, t.ChangedFiles ?? [], t.FixRound, t.Explanation, t.BlockedOn, t.BlockedReason);
 
     public ReplanDto ToDto(Replan r) => new(r.Plan, r.FailedTask, r.Solvable, r.Reason, r.Met, r.At);
 
@@ -64,7 +68,10 @@ public sealed class DtoMapper
             run.WorktreePath, run.ChangedFiles ?? [], feedback, reviews,
             specification is null ? null : ToDto(specification, Proposal.For(run, specification).Proposal is not null),
             [.. tasks.Select(t => ToDto(t, executions))], [.. replans.Select(r => ToDto(r))],
-            await BuildEvidenceAsync(store, runId, specification));
+            await BuildEvidenceAsync(store, runId, specification))
+        {
+            Unblocks = [.. (await store.ListUnblocksAsync(runId)).OrderBy(u => u.At).Select(u => new UnblockDto(u.Note, u.At))],
+        };
     }
 
     /// <summary>The configuration that gives the reviewer order and maxReviewRounds; without it the defaults apply.</summary>

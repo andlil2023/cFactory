@@ -956,6 +956,34 @@ public class CliTests
     }
 
     [Fact]
+    public async Task Unblock_posts_the_note()
+    {
+        var (app, port, requests) = await StartStubAsync();
+        await using var _ = app;
+        var result = await RunAsync(DirectoryForPort(port), ["unblock", "7", "--note", "it is published"]);
+
+        Assert.Equal(0, result.Exit);
+        Assert.Equal("Unblocking run #7.", result.Out.TrimEnd());
+        var request = Assert.Single(requests);
+        Assert.Equal("/api/runs/7/unblock", request.Path);
+        Assert.Equal("it is published", System.Text.Json.JsonSerializer.Deserialize<UnblockRequest>(request.Body, Web)!.Note);
+    }
+
+    [Fact]
+    public async Task Unblock_reports_not_found_and_refusal()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("body"));
+
+        var unknown = await RunAsync(factory.Directory, ["unblock", "99"]);
+        Assert.Equal((1, "Run #99 not found."), (unknown.Exit, unknown.Err.TrimEnd()));
+
+        var refused = await RunAsync(factory.Directory, ["unblock", run.Id.ToString()]);
+        Assert.Equal(1, refused.Exit);
+        Assert.Contains("Only a blocked run can be unblocked.", refused.Err);
+    }
+
+    [Fact]
     public async Task Fix_without_a_selection_prints_a_message_and_exits_1()
     {
         var result = await RunAsync(NewDirectory(), ["fix", "7"]);
