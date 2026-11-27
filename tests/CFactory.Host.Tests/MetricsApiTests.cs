@@ -12,10 +12,8 @@ public class MetricsApiTests
 
     private static async Task<Run> FinishedRunAsync(TestFactory factory, RunState final)
     {
-        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path);
-        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
-        await factory.Store.SetRunStateAsync(run.Id, final, final == RunState.Failed ? "boom" : null);
-        return run;
+        return await factory.SeedRunAsync(final, "text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path,
+            failureReason: final == RunState.Failed ? "boom" : null);
     }
 
     [Fact]
@@ -30,9 +28,7 @@ public class MetricsApiTests
     public async Task Scorecard_of_an_unfinished_run_has_outcome_open()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
-        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
-        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
-        await factory.Store.SetRunStateAsync(run.Id, RunState.ReviewFailed, "review failed");
+        var run = await factory.SeedRunAsync(RunState.ReviewFailed, "text", "T", PbiSnapshot.Create("b"), failureReason: "review failed");
 
         var card = await factory.Http.GetFromJsonAsync<ScorecardDto>($"/api/runs/{run.Id}/scorecard");
         Assert.Equal("open", card!.Outcome);
@@ -42,11 +38,9 @@ public class MetricsApiTests
     public async Task Scorecard_of_a_finished_run_has_its_outcome_and_unknown_cost()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
-        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path);
-        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        var run = await factory.SeedRunAsync(RunState.Succeeded, "text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path);
         var execution = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m");
         await factory.Store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 10, 5, null);
-        await factory.Store.SetRunStateAsync(run.Id, RunState.Succeeded);
 
         var card = await factory.Http.GetFromJsonAsync<ScorecardDto>($"/api/runs/{run.Id}/scorecard");
         Assert.Equal("succeeded", card!.Outcome);
@@ -99,7 +93,8 @@ public class MetricsApiTests
     [Fact]
     public async Task Include_bench_parameter_is_read_by_the_api_and_sent_by_the_cli()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        // CreateBenchAsync queues its runs, so the scheduler stays off.
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, startScheduler: false);
         await FinishedRunAsync(factory, RunState.Succeeded);
         await ((IBenchStore)factory.Store).CreateBenchAsync(null, 1, "{}",
             [new BenchRunSpec("alpha", 1, "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path, "abc1234")]);
