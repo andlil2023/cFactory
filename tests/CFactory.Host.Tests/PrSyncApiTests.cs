@@ -130,3 +130,120 @@ public class PrSyncSchedulerTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => blocked);
     }
 }
+
+public class PrSyncEndpointTests
+{
+    private const string Sha = "1111111111111111111111111111111111111111";
+
+    private static string Show(string status) =>
+        $$"""{"status":"{{status}}","creationDate":"2026-11-20T10:00:00Z","closedDate":null,"title":"T","lastMergeSourceCommit":{"commitId":"{{Sha}}"},"targetRefName":"refs/heads/main"}""";
+
+    private static async Task<Run> AddPrRunAsync(IRunStore store, long prId)
+    {
+        var run = await store.AddRunAsync("text", "T" + prId, PbiSnapshot.Create("b"), repoPath: @"C:\repo" + prId);
+        await store.SetRunPullRequestAsync(run.Id, prId, "http://pr/" + prId);
+        return run;
+    }
+
+    private static async Task<(int Exit, string Out, string Err)> CliAsync(string directory, params string[] args)
+    {
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var context = new CliContext(directory, stdout, stderr, new FakeDashboardLauncher(),
+            _ => new FakeAgentRunner(), _ => new FakeWorkspaceProvider(), TimeProvider.System)
+            { CreateCommandRunner = _ => new FakeCommandRunner() };
+        var exit = await Commands.RunAsync(args, context);
+        return (exit, stdout.ToString(), stderr.ToString());
+    }
+
+    [Fact]
+    public async Task Unknown_run_gives_404_and_run_without_pr_gives_409()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var plain = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+
+        var missing = await factory.Http.PostAsync("/api/runs/999/pr-sync", null);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Contains("Run #999 not found.", await missing.Content.ReadAsStringAsync());
+        var conflict = await factory.Http.PostAsync($"/api/runs/{plain.Id}/pr-sync", null);
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+    }
+
+    [Fact]
+    public async Task One_run_sync_stores_and_returns_the_outcome()
+    {
+        var commands = new FakeCommandRunner().On("az repos pr show --id 7 --output json", FakeCommand.Pass(Show("active")));
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), commands: commands);
+        var run = await AddPrRunAsync(factory.Store, 7);
+
+        var response = await factory.Http.PostAsync($"/api/runs/{run.Id}/pr-sync", null);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = (await response.Content.ReadFromJsonAsync<PrSyncResultDto>())!;
+
+        Assert.Equal("active", Assert.Single(result.Synced).Status);
+        Assert.Empty(result.Failures);
+        Assert.Equal("active", (await factory.Store.GetPrOutcomeAsync(run.Id))!.Status);
+    }
+
+    [Fact]
+    public async Task Sync_all_returns_synced_and_failures_and_stores_nothing_for_the_failed()
+    {
+        var commands = new FakeCommandRunner()
+            .On("az repos pr show --id 7 --output json", FakeCommand.Pass(Show("active")))
+            .On("az repos pr show --id 8 --output json", FakeCommand.Fail(1, "boom"));
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), commands: commands);
+        var good = await AddPrRunAsync(factory.Store, 7);
+        var bad = await AddPrRunAsync(factory.Store, 8);
+
+        var response = await factory.Http.PostAsync("/api/pr-sync", null);
+        var result = (await response.Content.ReadFromJsonAsync<PrSyncResultDto>())!;
+
+        Assert.Equal(good.Id, Assert.Single(result.Synced).RunId);
+        Assert.Equal(bad.Id, Assert.Single(result.Failures).RunId);
+        Assert.Null(await factory.Store.GetPrOutcomeAsync(bad.Id));
+    }
+
+    [Fact]
+    public async Task Cli_prints_the_summary_and_exits_0_when_all_sync()
+    {
+        var commands = new FakeCommandRunner().On("az repos pr show --id 7 --output json", FakeCommand.Pass(Show("active")));
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), commands: commands);
+        var run = await AddPrRunAsync(factory.Store, 7);
+
+        var all = await CliAsync(factory.Directory, "pr-sync");
+        Assert.Equal(0, all.Exit);
+        Assert.Contains($"Run #{run.Id}: pull request active", all.Out);
+        Assert.Contains("Synced 1 pull request(s), 0 failed.", all.Out);
+
+        var one = await CliAsync(factory.Directory, "pr-sync", run.Id.ToString());
+        Assert.Equal(0, one.Exit);
+    }
+
+    [Fact]
+    public async Task Cli_exits_1_and_prints_failures_to_stderr()
+    {
+        var commands = new FakeCommandRunner().On("az repos pr show --id 8 --output json", FakeCommand.Fail(1, "boom"));
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), commands: commands);
+        var bad = await AddPrRunAsync(factory.Store, 8);
+
+        var result = await CliAsync(factory.Directory, "pr-sync");
+
+        Assert.Equal(1, result.Exit);
+        Assert.Contains("Synced 0 pull request(s), 1 failed.", result.Out);
+        Assert.Contains($"Run #{bad.Id}:", result.Err);
+        Assert.Contains("boom", result.Err);
+    }
+
+    [Fact]
+    public async Task Cli_exits_1_for_an_unknown_run_and_a_run_without_pr()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        var plain = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+
+        var unknown = await CliAsync(factory.Directory, "pr-sync", "99");
+        Assert.Equal((1, "Run #99 not found."), (unknown.Exit, unknown.Err.TrimEnd()));
+        var none = await CliAsync(factory.Directory, "pr-sync", plain.Id.ToString());
+        Assert.Equal(1, none.Exit);
+        Assert.Contains("no pull request", none.Err);
+    }
+}

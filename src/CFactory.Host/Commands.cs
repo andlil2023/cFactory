@@ -110,6 +110,7 @@ public static class Commands
         root.Subcommands.Add(BuildClean(context));
         root.Subcommands.Add(BuildProceed(context));
         root.Subcommands.Add(BuildPr(context));
+        root.Subcommands.Add(BuildPrSync(context));
         root.Subcommands.Add(BuildProposal(context));
         root.Subcommands.Add(BuildShutdown(context));
         root.Subcommands.Add(BuildRules(context));
@@ -424,6 +425,54 @@ public static class Commands
             }
             context.Out.WriteLine($"Opened draft pull request #{run.PullRequestId} for run #{runId}: {run.PullRequestUrl}");
             return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+    }
+
+    private static Command BuildPrSync(CliContext context)
+    {
+        var runId = new Argument<long?>("run-id") { Description = "Id of one run to sync; every non-final pull request when left out.", Arity = ArgumentArity.ZeroOrOne };
+        var command = new Command("pr-sync", "Read the current outcome of factory pull requests from Azure DevOps (read only).");
+        command.Arguments.Add(runId);
+        command.SetAction((parse, ct) => PrSyncAsync(context, parse.GetValue(runId), ct));
+        return command;
+    }
+
+    private static async Task<int> PrSyncAsync(CliContext context, long? runId, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, PrTimeout);
+        try
+        {
+            var result = await client.SyncPullRequestsAsync(runId, ct);
+            if (result is null)
+            {
+                context.Err.WriteLine($"Run #{runId} not found.");
+                return ExitCodes.Error;
+            }
+            foreach (var o in result.Synced)
+            {
+                var detail = "";
+                if (o.Status == "completed")
+                {
+                    detail = o.MergedAsIs switch
+                    {
+                        true => ", merged as-is",
+                        false => $", {o.HumanCommits} human commit(s), +{o.HumanLinesAdded} -{o.HumanLinesRemoved} lines",
+                        _ => "",
+                    };
+                    if (o.RevertPrId is { } revert) detail += $", possible revert #{revert}";
+                }
+                context.Out.WriteLine($"Run #{o.RunId}: pull request {o.Status}{detail}{(o.Final ? " (final)" : "")}");
+            }
+            context.Out.WriteLine($"Synced {result.Synced.Count} pull request(s), {result.Failures.Count} failed.");
+            foreach (var f in result.Failures)
+                context.Err.WriteLine($"Run #{f.RunId}: {f.Message}");
+            return result.Failures.Count > 0 ? ExitCodes.Error : ExitCodes.Ok;
         }
         catch (FactoryApiException ex)
         {
