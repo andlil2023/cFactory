@@ -148,6 +148,22 @@ public sealed class ConfigLoaderTests : IDisposable
     }
 
     [Fact]
+    public void SelfVerify_is_on_unless_the_repository_turns_it_off()
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory),
+            """{ "repos": { "myrepo": { "path": "C:\\src\\myrepo" } } }""");
+        Assert.True(ConfigLoader.Load(_directory).Repos["myrepo"].SelfVerify);
+
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory),
+            """{ "repos": { "myrepo": { "path": "C:\\src\\myrepo", "selfVerify": true } } }""");
+        Assert.True(ConfigLoader.Load(_directory).Repos["myrepo"].SelfVerify);
+
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory),
+            """{ "repos": { "myrepo": { "path": "C:\\src\\myrepo", "selfVerify": false } } }""");
+        Assert.False(ConfigLoader.Load(_directory).Repos["myrepo"].SelfVerify);
+    }
+
+    [Fact]
     public void Verify_commands_load_and_round_trip()
     {
         File.WriteAllText(ConfigLoader.ConfigPath(_directory), """

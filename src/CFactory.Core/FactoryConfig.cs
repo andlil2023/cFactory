@@ -13,6 +13,8 @@ public sealed record RepoConfig
     public bool Review { get; init; } = true;
     /// <summary>Whether a read-only investigator restates the PBI as a specification before the implement step.</summary>
     public bool Investigate { get; init; } = true;
+    /// <summary>Whether the implement agent may run the verify commands itself.</summary>
+    public bool SelfVerify { get; init; } = true;
     /// <summary>Names of the reviewers this repo runs; null runs every enabled reviewer.</summary>
     public List<string>? Reviewers { get; init; }
 }

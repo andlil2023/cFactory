@@ -590,3 +590,63 @@ public class StepsTests
         Assert.Empty(new SummariseStep().Notes(Context(NewRun())));
     }
 }
+
+public class SelfVerifySelectionTests
+{
+    private static VerifyCommand Cmd(string name, string command, params string[] args) =>
+        new() { Name = name, Command = command, Args = [.. args] };
+
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("\"")]
+    [InlineData("'")]
+    [InlineData("`")]
+    [InlineData("$")]
+    [InlineData(";")]
+    [InlineData("&")]
+    [InlineData("|")]
+    [InlineData("<")]
+    [InlineData(">")]
+    [InlineData("(")]
+    [InlineData(")")]
+    public void An_unsafe_character_refuses_the_command(string c)
+    {
+        var inCommand = SelfVerifySelection.Select([Cmd("a", "do" + c + "tnet")], true);
+        Assert.Empty(inCommand.Offered);
+        Assert.Equal([new RefusedCommand("a", "unsafe characters")], inCommand.Refused);
+
+        var inArg = SelfVerifySelection.Select([Cmd("b", "dotnet", "build", "x" + c + "y")], true);
+        Assert.Empty(inArg.Offered);
+        Assert.Equal([new RefusedCommand("b", "unsafe characters")], inArg.Refused);
+    }
+
+    [Fact]
+    public void A_command_with_env_is_refused()
+    {
+        var env = new VerifyCommand { Name = "e", Command = "dotnet", Env = new() { ["A"] = "b" } };
+        var result = SelfVerifySelection.Select([env], true);
+        Assert.Empty(result.Offered);
+        Assert.Equal([new RefusedCommand("e", "has env")], result.Refused);
+    }
+
+    [Fact]
+    public void Safe_commands_are_offered_in_config_order_joined_by_spaces()
+    {
+        var result = SelfVerifySelection.Select(
+        [
+            Cmd("build", "dotnet", "build", "-nodeReuse:false", "-p:UseSharedCompilation=false"),
+            Cmd("bad", "a b"),
+            Cmd("test", "dotnet", "test"),
+        ], true);
+        Assert.Equal(["dotnet build -nodeReuse:false -p:UseSharedCompilation=false", "dotnet test"], result.Offered);
+        Assert.Equal([new RefusedCommand("bad", "unsafe characters")], result.Refused);
+    }
+
+    [Fact]
+    public void Nothing_is_offered_when_self_verify_is_off()
+    {
+        var result = SelfVerifySelection.Select([Cmd("test", "dotnet", "test")], false);
+        Assert.Empty(result.Offered);
+        Assert.Empty(result.Refused);
+    }
+}
