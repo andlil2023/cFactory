@@ -6,7 +6,7 @@ namespace CFactory.Dashboard;
 
 /// <summary>In-memory picture of the factory, fed by <see cref="FactoryHub"/>. Nothing here is durable.</summary>
 public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogger<FactoryStateStore>? logger = null)
-    : IRunDetailSource, IRunActionSource
+    : IRunDetailSource, IRunActionSource, IMetricsSource
 {
     private static readonly TimeSpan ActionTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan DetailTimeout = TimeSpan.FromSeconds(15);
@@ -131,6 +131,27 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
         {
             // The factory went away or did not answer: the page shows "not available".
             return null;
+        }
+    }
+
+    public Task<ScorecardDto?> GetScorecardAsync(long runId) => InvokeQueryAsync<ScorecardDto?>(HubContract.GetScorecard, runId);
+
+    public Task<MetricsDto?> GetMetricsAsync(MetricsQuery query) => InvokeQueryAsync<MetricsDto?>(HubContract.GetMetrics, query);
+
+    private async Task<T?> InvokeQueryAsync<T>(string method, object argument)
+    {
+        string? connectionId;
+        lock (_lock) connectionId = _connectionId;
+        if (connectionId is null || hub is null) return default;
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(DetailTimeout);
+            return await hub.Clients.Client(connectionId).InvokeAsync<T>(method, argument, timeout.Token);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or HubException or IOException)
+        {
+            return default;
         }
     }
 

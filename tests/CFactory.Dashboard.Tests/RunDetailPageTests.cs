@@ -1208,6 +1208,50 @@ public class RunDetailPageTests : BunitContext
         Assert.Empty(_actions.Calls);
     }
 
+    private sealed class FakeMetricsSource(ScorecardDto? scorecard) : IMetricsSource
+    {
+        public Task<ScorecardDto?> GetScorecardAsync(long runId) => Task.FromResult(scorecard);
+        public Task<MetricsDto?> GetMetricsAsync(MetricsQuery query) => Task.FromResult<MetricsDto?>(null);
+    }
+
+    private static ScorecardDto SomeScorecard() => new(
+        7, "succeeded", 2, 2, 0, 0.5, 1.5,
+        new Dictionary<string, int>(), 1, [], new Dictionary<string, int>(), false, null, 3, 10, 2,
+        [], new RoleUsageDto("total", 100, 10, 5, 50, null), 600, 0, 600, 12);
+
+    private static ExecutionDto SomeExecution() =>
+        new(1, 7, "implement", "implement", "haiku", "Succeeded", T0, T0.AddMinutes(1), 10, 5, null);
+
+    [Fact]
+    public void The_scorecard_block_follows_the_executions_block_for_a_repository_run()
+    {
+        Services.AddSingleton<IMetricsSource>(new FakeMetricsSource(SomeScorecard()));
+        var run = Run(7, "Succeeded") with { Repo = "repo-a" };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { Executions = [SomeExecution()] };
+
+        var cut = RenderDetail(7);
+
+        var markup = cut.Markup;
+        var exec = markup.IndexOf("data-section=\"executions\"", StringComparison.Ordinal);
+        var score = markup.IndexOf("data-section=\"scorecard\"", StringComparison.Ordinal);
+        Assert.True(exec >= 0, "executions block missing");
+        Assert.True(score > exec, "scorecard must follow executions");
+    }
+
+    [Fact]
+    public void The_scorecard_block_is_absent_for_a_run_without_a_repository()
+    {
+        Services.AddSingleton<IMetricsSource>(new FakeMetricsSource(SomeScorecard()));
+        var run = Run(7, "Succeeded");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { Executions = [SomeExecution()] };
+
+        var cut = RenderDetail(7);
+
+        Assert.DoesNotContain("data-section=\"scorecard\"", cut.Markup);
+    }
+
     private sealed class FakeActionSource : IRunActionSource
     {
         public List<string> Calls { get; } = [];

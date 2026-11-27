@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http.Json;
 using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Core.Tests;
@@ -38,6 +39,11 @@ public sealed class HubHost : IAsyncDisposable
     public Task<RunActionResultDto> InvokeActionAsync(string method, long runId, object argument) =>
         _app.Services.GetRequiredService<IHubContext<FactoryHub>>().Clients.Client(Store.ConnectionId!)
             .InvokeAsync<RunActionResultDto>(method, runId, argument, CancellationToken.None);
+
+    /// <summary>Invokes a dashboard -> factory query on the connected factory, as the dashboard's state store does.</summary>
+    public Task<T> InvokeQueryAsync<T>(string method, object argument) =>
+        _app.Services.GetRequiredService<IHubContext<FactoryHub>>().Clients.Client(Store.ConnectionId!)
+            .InvokeAsync<T>(method, argument, CancellationToken.None);
 
     public static async Task<HubHost> StartAsync(int? port = null)
     {
@@ -423,6 +429,24 @@ public class DashboardLinkTests
         Assert.True(ok.Success);
         Assert.Equal($"Retrying run #{failed.Id}.", ok.Message);
         Assert.NotEqual(RunState.Failed, (await rig.Factory.Store.GetRunAsync(failed.Id))!.State);
+    }
+
+    [Fact]
+    public async Task GetMetrics_and_GetScorecard_over_the_link_equal_the_API()
+    {
+        await using var rig = await ActionRig.StartAsync();
+        var done = await ApiTests.SeedSucceededRepoRunAsync(rig.Factory);
+        await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
+
+        var query = new MetricsQuery(null, null, new DateOnly(2000, 1, 1), new DateOnly(2100, 1, 1));
+        var viaLink = await rig.Hub.InvokeQueryAsync<MetricsDto>(HubContract.GetMetrics, query);
+        var viaApi = await rig.Factory.Http.GetFromJsonAsync<MetricsDto>("/api/metrics?since=2000-01-01&until=2100-01-01");
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(viaApi), System.Text.Json.JsonSerializer.Serialize(viaLink));
+        Assert.True(viaLink.Total.Runs >= 2);
+
+        var cardLink = await rig.Hub.InvokeQueryAsync<ScorecardDto>(HubContract.GetScorecard, done.Id);
+        var cardApi = await rig.Factory.Http.GetFromJsonAsync<ScorecardDto>($"/api/runs/{done.Id}/scorecard");
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(cardApi), System.Text.Json.JsonSerializer.Serialize(cardLink));
     }
 
     private static async Task<Run> SeedPausedAsync(TestFactory factory)

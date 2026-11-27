@@ -8,6 +8,13 @@ public interface IRunDetailSource
     Task<RunDetailDto?> GetRunDetailAsync(long runId);
 }
 
+/// <summary>Where the run page and the Metrics page get scorecards and metrics from; the store asks the connected factory. Null when unavailable.</summary>
+public interface IMetricsSource
+{
+    Task<ScorecardDto?> GetScorecardAsync(long runId);
+    Task<MetricsDto?> GetMetricsAsync(MetricsQuery query);
+}
+
 /// <summary>Where the run page sends its actions; the store invokes them on the connected factory. Never throws: failures come back as unsuccessful results.</summary>
 public interface IRunActionSource
 {

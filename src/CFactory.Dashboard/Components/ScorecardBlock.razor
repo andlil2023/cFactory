@@ -1,0 +1,58 @@
+<section class="scorecard" data-section="scorecard">
+    <h2>Scorecard</h2>
+    <div class="table-scroll">
+        <table class="scorecard-table">
+            <tbody>
+                <tr><th>Outcome</th><td class="sc-outcome">@Scorecard.Outcome</td></tr>
+                <tr><th>Tasks</th><td>@Scorecard.CommittedTasks / @Scorecard.PlannedTasks committed, @Scorecard.Replans re-plans</td></tr>
+                <tr><th>First-pass yield</th><td class="sc-fpy">@MetricsFormat.Ratio(Scorecard.FirstPassYield)</td></tr>
+                <tr><th>Attempts per committed task</th><td class="sc-attempts">@MetricsFormat.Decimal(Scorecard.AttemptsPerCommittedTask)</td></tr>
+                <tr><th>Rejections by cause</th><td class="sc-rejections">@Dict(Scorecard.Rejections)</td></tr>
+                <tr><th>Review panel</th><td>@Scorecard.ReviewRounds rounds@(Scorecard.Reviewers.Count > 0 ? ": " + string.Join(", ", Scorecard.Reviewers.Select(r => $"{r.Reviewer} {r.Status ?? MetricsFormat.Unknown}")) : "")</td></tr>
+                <tr><th>Interventions</th><td class="sc-interventions">@Dict(Scorecard.Interventions)@(Scorecard.InterventionsPartial ? " (partial: recorded before metrics)" : "")</td></tr>
+                <tr><th>Specification</th><td>@(Scorecard.Specification is { } s ? $"{s.Criteria} criteria, {s.BlockingGaps} blocking gaps, {s.AssumptionNotes} assumption notes" : MetricsFormat.Unknown)</td></tr>
+                <tr><th>Size</th><td class="sc-size">@Scorecard.ChangedFiles files, +@MetricsFormat.Number(Scorecard.LinesAdded) / -@MetricsFormat.Number(Scorecard.LinesRemoved) lines</td></tr>
+                <tr><th>Wall-clock</th><td class="sc-wall">@MetricsFormat.Seconds(Scorecard.WallClockSeconds)</td></tr>
+                <tr><th>Paused</th><td class="sc-paused">@MetricsFormat.Seconds(Scorecard.PausedSeconds)</td></tr>
+                <tr><th>Active time</th><td class="sc-active">@MetricsFormat.Seconds(Scorecard.ActiveSeconds)</td></tr>
+                <tr><th>Verify time</th><td>@MetricsFormat.Seconds(Scorecard.VerifySeconds)</td></tr>
+            </tbody>
+        </table>
+    </div>
+    <h3>Tokens and notional cost</h3>
+    <div class="table-scroll">
+        <table class="scorecard-usage">
+            <thead>
+                <tr><th>Role</th><th class="num">Input</th><th class="num">Cache read</th><th class="num">Cache creation</th><th class="num">Output</th><th class="num">Notional cost</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var u in Scorecard.UsageByRole)
+                {
+                    <tr>
+                        <td>@u.Role</td>
+                        <td class="num">@MetricsFormat.Number(u.Input)</td>
+                        <td class="num">@MetricsFormat.Number(u.CacheRead)</td>
+                        <td class="num">@MetricsFormat.Number(u.CacheCreation)</td>
+                        <td class="num">@MetricsFormat.Number(u.Output)</td>
+                        <td class="num">@MetricsFormat.Cost(u.Cost)</td>
+                    </tr>
+                }
+                <tr class="usage-total">
+                    <td>Total</td>
+                    <td class="num">@MetricsFormat.Number(Scorecard.TotalUsage.Input)</td>
+                    <td class="num">@MetricsFormat.Number(Scorecard.TotalUsage.CacheRead)</td>
+                    <td class="num">@MetricsFormat.Number(Scorecard.TotalUsage.CacheCreation)</td>
+                    <td class="num">@MetricsFormat.Number(Scorecard.TotalUsage.Output)</td>
+                    <td class="num sc-cost">@MetricsFormat.Cost(Scorecard.TotalUsage.Cost)</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public ScorecardDto Scorecard { get; set; } = null!;
+
+    private static string Dict(IReadOnlyDictionary<string, int> d) =>
+        d.Count == 0 ? "none" : string.Join(", ", d.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key} {p.Value}"));
+}
