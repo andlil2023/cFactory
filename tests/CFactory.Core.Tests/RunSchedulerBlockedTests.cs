@@ -242,6 +242,161 @@ public partial class RunSchedulerTests
         Assert.Equal(("serverAPI", "Not published yet"), (task.BlockedOn, task.BlockedReason));
     }
 
+    /// <summary>A Blocked run (Task 1 Done, Task 2 Blocked) whose worktree folder exists, unless <paramref name="worktree"/> is given.</summary>
+    private static async Task<Run> SeedUnblockableRunAsync(Harness h, string? worktree = "")
+    {
+        var run = await SeedBlockedRunAsync(h);
+        if (worktree == "")
+        {
+            worktree = Path.Combine(h.WorkRoot, "unblock-worktree");
+            Directory.CreateDirectory(worktree);
+        }
+        return await h.Store.SetRunWorkspaceAsync(run.Id, run.Branch!, worktree!);
+    }
+
+    [Fact]
+    public async Task Unblock_turns_blocked_tasks_Pending_adds_the_note_and_queues_the_run()
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = await SeedUnblockableRunAsync(h);
+
+        var queued = await h.Scheduler.UnblockAsync(run.Id, "Version 1.2 is out");
+
+        Assert.Equal(RunState.Queued, queued!.State);
+        Assert.Equal(RunState.Queued, (await h.Store.GetRunAsync(run.Id))!.State);
+        var tasks = await h.Store.ListTasksAsync(run.Id);
+        Assert.Equal([TaskState.Done, TaskState.Pending], tasks.Select(t => t.State));
+        Assert.Equal("Do it.", tasks[0].Description);
+        Assert.Equal("Use API.\n\nDeveloper's note on unblock: Version 1.2 is out", tasks[1].Description);
+        Assert.Equal(["Version 1.2 is out"], (await h.Store.ListUnblocksAsync(run.Id)).Select(u => u.Note));
+        Assert.Equal(RunState.Queued, h.Notifier.StatesOf(run.Id)[^1]);
+        Assert.Equal(run.Branch, (await h.Store.GetRunAsync(run.Id))!.Branch);
+        Assert.Empty(h.Workspaces.Removed);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("  ")]
+    public async Task Unblock_without_a_note_leaves_the_descriptions_and_stores_no_note(string? note)
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = await SeedUnblockableRunAsync(h);
+
+        await h.Scheduler.UnblockAsync(run.Id, note);
+
+        var tasks = await h.Store.ListTasksAsync(run.Id);
+        Assert.Equal([TaskState.Done, TaskState.Pending], tasks.Select(t => t.State));
+        Assert.Equal("Use API.", tasks[1].Description);
+        Assert.Equal([(string?)null], (await h.Store.ListUnblocksAsync(run.Id)).Select(u => u.Note));
+    }
+
+    [Fact]
+    public async Task Unblock_of_an_unknown_run_gives_null()
+    {
+        await using var h = new Harness(startLoop: false);
+        Assert.Null(await h.Scheduler.UnblockAsync(99, null));
+    }
+
+    [Fact]
+    public async Task Unblock_that_fails_to_queue_leaves_the_tasks_blocked_and_stores_no_unblock()
+    {
+        FlakyRunStore flaky = null!;
+        await using var h = new Harness(startLoop: false, wrapStore: inner => flaky = new FlakyRunStore(inner));
+        var run = await SeedUnblockableRunAsync(h);
+        flaky.FailSetStateTo = RunState.Queued;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Scheduler.UnblockAsync(run.Id, "note"));
+
+        Assert.Equal(RunState.Blocked, (await h.Store.GetRunAsync(run.Id))!.State);
+        Assert.Equal([TaskState.Done, TaskState.Blocked], await States(h, run.Id));
+        Assert.Empty(await h.Store.ListUnblocksAsync(run.Id));
+    }
+
+    private static async Task AssertUnblockRefusedAsync(Harness h, Run run, string message)
+    {
+        static List<(int, TaskState, string)> Shape(IReadOnlyList<PlanTask> tasks) =>
+            [.. tasks.Select(t => (t.Number, t.State, t.Description))];
+        var before = Shape(await h.Store.ListTasksAsync(run.Id));
+        var stateBefore = (await h.Store.GetRunAsync(run.Id))!.State;
+
+        var ex = await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.UnblockAsync(run.Id, "note"));
+
+        Assert.Equal(message, ex.Message);
+        Assert.Equal(stateBefore, (await h.Store.GetRunAsync(run.Id))!.State);
+        Assert.Equal(before, Shape(await h.Store.ListTasksAsync(run.Id)));
+        Assert.Empty(await h.Store.ListUnblocksAsync(run.Id));
+    }
+
+    [Fact]
+    public async Task Unblock_refuses_a_run_that_is_not_Blocked()
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = await SeedBlockedRunAsync(h, RunState.Stopped);
+        await AssertUnblockRefusedAsync(h, run, $"Run #{run.Id} is Stopped. Only a blocked run can be unblocked.");
+    }
+
+    [Fact]
+    public async Task Unblock_refuses_a_run_whose_repository_is_no_longer_configured()
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = await SeedUnblockableRunAsync(h);
+        h.Config.Repos.Clear();
+        await AssertUnblockRefusedAsync(h, run, "Repository 'r' is no longer configured.");
+    }
+
+    [Fact]
+    public async Task Unblock_refuses_a_run_without_a_worktree_path()
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = await SeedUnblockableRunAsync(h);
+        run = await h.Store.ClearRunWorktreeAsync(run.Id);
+        await AssertUnblockRefusedAsync(h, run, $"The worktree of run #{run.Id} is missing. It cannot be unblocked.");
+    }
+
+    [Fact]
+    public async Task Unblock_refuses_a_run_whose_worktree_folder_is_missing()
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = await SeedUnblockableRunAsync(h, Path.Combine(Path.GetTempPath(), "cfactory-missing-" + Guid.NewGuid().ToString("N")));
+        await AssertUnblockRefusedAsync(h, run, $"The worktree of run #{run.Id} is missing. It cannot be unblocked.");
+    }
+
+    [Fact]
+    public async Task After_unblock_the_run_does_the_task_and_the_review_comes_last()
+    {
+        await using var h = new Harness(review: true, reviewers: Panel(("code-quality", null)), dependencies: ServerApiDependency);
+        Answer(h, BlockingPlan(("First", "AC1", null), ("Second", "AC2", "serverAPI")), (call, index, _) =>
+        {
+            if (call.Request.Role != "review")
+            {
+                h.Workspaces.CommitSha = new string((char)('1' + index % 8), 40);
+                return Task.FromResult(Ok);
+            }
+            return Task.FromResult(IsFinalReview(call.Request) ? FinalApprove
+                : IsPanelReviewer(call.Request, "code-quality") ? PanelPass : Approve);
+        });
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Blocked);
+
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage.StartsWith("review:"));
+        Assert.Single(RequestsOf(h, "implement"));
+
+        // The fake workspace provider creates no folder; UnblockAsync needs the worktree on disk.
+        Directory.CreateDirectory((await h.Store.GetRunAsync(run.Id))!.WorktreePath!);
+        await h.Scheduler.UnblockAsync(run.Id, null);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Equal(2, RequestsOf(h, "implement").Count);
+        Assert.Single(executions, e => e.Stage == "review:code-quality#1");
+        var lastImplement = executions.ToList().FindLastIndex(e => e.Stage == "implement");
+        var firstPanel = executions.ToList().FindIndex(e => e.Stage.StartsWith("review:"));
+        Assert.True(lastImplement >= 0 && firstPanel > lastImplement);
+        Assert.All(executions.Where(e => e.Stage.StartsWith("review:")),
+            e => Assert.True(executions.ToList().IndexOf(e) > lastImplement));
+    }
+
     [Fact]
     public async Task A_failed_log_write_when_parking_fails_the_run_and_the_blocked_execution()
     {

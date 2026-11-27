@@ -284,6 +284,38 @@ public sealed class InMemoryRunStore : IRunStore
         return added;
     }
 
+    private readonly List<(long RunId, RunUnblock Unblock)> _unblocks = [];
+
+    public Task<Run> UnblockTasksAsync(long runId, string? note)
+    {
+        lock (_lock)
+        {
+            var index = _runs.FindIndex(r => r.Id == runId);
+            if (index < 0) throw new KeyNotFoundException($"Run {runId} not found.");
+            if (!RunTransitions.CanTransition(_runs[index].State, RunState.Queued))
+                throw new InvalidOperationException($"Illegal transition {_runs[index].State} -> {RunState.Queued}.");
+            var text = string.IsNullOrWhiteSpace(note) ? null : note;
+            for (var i = 0; i < _tasks.Count; i++)
+            {
+                if (_tasks[i].RunId != runId || _tasks[i].Task.State != TaskState.Blocked) continue;
+                var task = _tasks[i].Task;
+                _tasks[i] = (runId, task with
+                {
+                    State = TaskState.Pending,
+                    Description = text is null ? task.Description : $"{task.Description}\n\nDeveloper's note on unblock: {text}",
+                });
+            }
+            _unblocks.Add((runId, new RunUnblock(text, DateTimeOffset.UtcNow)));
+            _runs[index] = _runs[index] with { State = RunState.Queued, FailureReason = null, ResumeAt = null };
+            return Task.FromResult(_runs[index]);
+        }
+    }
+
+    public Task<IReadOnlyList<RunUnblock>> ListUnblocksAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<RunUnblock>>([.. _unblocks.Where(u => u.RunId == runId).Select(u => u.Unblock)]);
+    }
+
     public Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId)
     {
         lock (_lock)
@@ -877,6 +909,12 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<IReadOnlyList<PlanTask>> ReplacePendingTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) => inner.ReplacePendingTasksAsync(runId, plan, drafts);
     public Task<IReadOnlyList<PlanTask>> ReplaceTasksAsync(long runId, int plan, IReadOnlyList<int> replaceNumbers, IReadOnlyList<TaskDraft> drafts) => inner.ReplaceTasksAsync(runId, plan, replaceNumbers, drafts);
     public Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId) => inner.ListTasksAsync(runId);
+    public Task<Run> UnblockTasksAsync(long runId, string? note)
+    {
+        if (FailSetStateTo == RunState.Queued) throw new InvalidOperationException("cannot write state");
+        return inner.UnblockTasksAsync(runId, note);
+    }
+    public Task<IReadOnlyList<RunUnblock>> ListUnblocksAsync(long runId) => inner.ListUnblocksAsync(runId);
     public Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state)
     {
         if (state == TaskState.Running) _taskRunning = true;

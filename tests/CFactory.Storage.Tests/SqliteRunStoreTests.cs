@@ -670,6 +670,51 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task UnblockTasksAsync_makes_Blocked_tasks_Pending_adds_the_note_and_stores_the_unblock()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA, new TaskDraft("Wait", "Use it.", [], [], BlockedOn: "serverAPI", BlockedReason: "r")]);
+        await store.SetTaskDoneAsync(run, 1, "abc", []);
+
+        await store.SetRunStateAsync(run, RunState.Running);
+        await store.SetRunStateAsync(run, RunState.Blocked);
+        var queued = await store.UnblockTasksAsync(run, "Version 1.2 is out");
+        Assert.Equal(RunState.Queued, queued.State);
+        await store.SetRunStateAsync(run, RunState.Running);
+        await store.SetRunStateAsync(run, RunState.Blocked);
+        await store.UnblockTasksAsync(run, "  ");
+
+        var tasks = await store.ListTasksAsync(run);
+        Assert.Equal([TaskState.Done, TaskState.Pending], tasks.Select(t => t.State));
+        Assert.Equal(DraftA.Description, tasks[0].Description);
+        Assert.Equal("Use it.\n\nDeveloper's note on unblock: Version 1.2 is out", tasks[1].Description);
+        var unblocks = await store.ListUnblocksAsync(run);
+        Assert.Equal(["Version 1.2 is out", null], unblocks.Select(u => u.Note));
+        Assert.All(unblocks, u => Assert.NotEqual(default, u.At));
+    }
+
+    [Fact]
+    public async Task UnblockTasksAsync_of_a_run_that_is_not_Blocked_changes_nothing()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [new TaskDraft("Wait", "Use it.", [], [], BlockedOn: "serverAPI")]);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.UnblockTasksAsync(run, "n"));
+
+        Assert.Equal(TaskState.Blocked, Assert.Single(await store.ListTasksAsync(run)).State);
+        Assert.Empty(await store.ListUnblocksAsync(run));
+    }
+
+    [Fact]
+    public async Task UnblockTasksAsync_of_an_unknown_run_throws()
+    {
+        var store = await OpenAsync();
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => store.UnblockTasksAsync(99, null));
+    }
+
+    [Fact]
     public async Task FailInterruptedRunsAsync_leaves_Blocked_tasks_alone()
     {
         var store = await OpenAsync();

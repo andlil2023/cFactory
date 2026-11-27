@@ -550,6 +550,65 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         });
     }
 
+    public async Task<Run> UnblockTasksAsync(long runId, string? note)
+    {
+        var text = string.IsNullOrWhiteSpace(note) ? null : note;
+        return await WriteAsync(async conn =>
+        {
+            var current = await GetRunAsync(conn, runId) ?? throw new KeyNotFoundException($"Run {runId} not found.");
+            if (!RunTransitions.CanTransition(current.State, RunState.Queued))
+                throw new InvalidOperationException($"Illegal run transition {current.State} -> {RunState.Queued} for run {runId}.");
+
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+            await using var update = Cmd(conn,
+                """
+                UPDATE tasks SET state = $pending,
+                    description = CASE WHEN $note IS NULL THEN description
+                                       ELSE description || char(10) || char(10) || 'Developer''s note on unblock: ' || $note END
+                WHERE run_id = $run AND state = $blocked
+                """);
+            update.Transaction = tx;
+            update.Parameters.AddWithValue("$pending", TaskState.Pending.ToString());
+            update.Parameters.AddWithValue("$blocked", TaskState.Blocked.ToString());
+            update.Parameters.AddWithValue("$note", (object?)text ?? DBNull.Value);
+            update.Parameters.AddWithValue("$run", runId);
+            await update.ExecuteNonQueryAsync();
+
+            await using var insert = Cmd(conn,
+                "INSERT INTO run_unblocks (run_id, note, created_at) VALUES ($run, $note, $now)");
+            insert.Transaction = tx;
+            insert.Parameters.AddWithValue("$run", runId);
+            insert.Parameters.AddWithValue("$note", (object?)text ?? DBNull.Value);
+            insert.Parameters.AddWithValue("$now", Now());
+            try { await insert.ExecuteNonQueryAsync(); }
+            catch (SqliteException e) when (e.SqliteErrorCode == 19)
+            {
+                throw new KeyNotFoundException($"Run {runId} not found.", e);
+            }
+
+            await using var state = Cmd(conn, "UPDATE runs SET state = $state, failure_reason = NULL, resume_at = NULL WHERE id = $id");
+            state.Transaction = tx;
+            state.Parameters.AddWithValue("$state", RunState.Queued.ToString());
+            state.Parameters.AddWithValue("$id", runId);
+            await state.ExecuteNonQueryAsync();
+
+            await tx.CommitAsync();
+            return (await GetRunAsync(conn, runId))!;
+        });
+    }
+
+    public async Task<IReadOnlyList<RunUnblock>> ListUnblocksAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, "SELECT note, created_at FROM run_unblocks WHERE run_id = $run ORDER BY id");
+        cmd.Parameters.AddWithValue("$run", runId);
+        var list = new List<RunUnblock>();
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+            list.Add(new RunUnblock(Text(r, 0), ParseTime(r.GetString(1))));
+        return list;
+    }
+
     public async Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId)
     {
         await using var conn = await OpenAsync();

@@ -427,6 +427,38 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         }
     }
 
+    /// <summary>
+    /// Unblocks a Blocked run: its Blocked tasks become Pending (with the note added), the unblock is stored and the run is
+    /// queued again. The branch is not merged or rebased. Null when the run does not exist; throws ProceedRefusedException,
+    /// changing nothing, when the run is not Blocked, its repository is no longer configured or its worktree is missing.
+    /// </summary>
+    public async Task<Run?> UnblockAsync(long runId, string? note)
+    {
+        Run queued;
+        await _gate.WaitAsync();
+        try
+        {
+            var run = await store.GetRunAsync(runId);
+            if (run is null) return null;
+            if (run.State != RunState.Blocked || run.Repo is null)
+                throw new ProceedRefusedException($"Run #{runId} is {run.State}. Only a blocked run can be unblocked.");
+            if (!config.TryGetRepo(run.Repo, out _, out _))
+                throw new ProceedRefusedException($"Repository '{run.Repo}' is no longer configured.");
+            if (run.WorktreePath is null || !Directory.Exists(run.WorktreePath))
+                throw new ProceedRefusedException($"The worktree of run #{runId} is missing. It cannot be unblocked.");
+
+            queued = await store.UnblockTasksAsync(runId, note);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        await NotifyAsync(n => n.RunChangedAsync(queued));
+        _wake.Writer.TryWrite(true);
+        return queued;
+    }
+
     /// <summary>Paused to Running and the pipeline runs again. The gate is held.</summary>
     private async Task<Run> ResumeLockedAsync(long runId)
     {

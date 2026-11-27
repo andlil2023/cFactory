@@ -2,6 +2,9 @@ namespace CFactory.Core;
 
 public enum RunState { Queued, Running, Succeeded, Failed, Stopped, NeedsClarification, Paused, ReviewFailed, Blocked }
 
+/// <summary>One unblock of a Blocked run: the developer's note (null when none) and when it was given. At is set by the store.</summary>
+public sealed record RunUnblock(string? Note, DateTimeOffset At = default);
+
 /// <summary>Limited: the agent was stopped by a usage limit.</summary>
 public enum ExecutionState { Running, Succeeded, Failed, Stopped, Limited }
 
