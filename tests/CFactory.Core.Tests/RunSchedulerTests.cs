@@ -46,7 +46,7 @@ public partial class RunSchedulerTests
             int maxAttempts = 3, IReadOnlyList<VerifyCommand>? verify = null, bool review = false, string? rulesFolder = null,
             bool investigate = true, int? maxReplans = 0, int? maxTasks = null, string? reviewModel = null,
             TimeProvider? time = null, Action<string>? log = null, int? usageLimitWaitMinutes = null,
-            List<ReviewerConfig>? reviewers = null, int? maxReviewRounds = null)
+            List<ReviewerConfig>? reviewers = null, int? maxReviewRounds = null, IBenchGrader? grader = null)
         {
             seed?.Invoke(Store);
             var config = new FactoryConfig
@@ -77,7 +77,7 @@ public partial class RunSchedulerTests
             IPipelineSelector pipelines = steps is null
                 ? new PipelineSelector(store, Workspaces, Config, WorktreeRoot, Commands, rules)
                 : new FixedPipeline(steps);
-            Scheduler = new RunScheduler(store, Runner, pipelines, Workspaces, Config, Notifier, _workRoot, onError, retryDelay, time, log);
+            Scheduler = new RunScheduler(store, Runner, pipelines, Workspaces, Config, Notifier, _workRoot, onError, retryDelay, time, log, grader);
             _loop = startLoop ? Scheduler.RunLoopAsync(_cts.Token) : Task.CompletedTask;
         }
 

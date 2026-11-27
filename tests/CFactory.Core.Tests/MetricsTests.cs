@@ -33,6 +33,18 @@ public class MetricsTests
     private static Intervention Iv(Run run, string kind) => new(nextId++, run.Id, kind, T0, null);
 
     [Fact]
+    public void Benchmark_runs_are_left_out_unless_include_bench_is_set()
+    {
+        var plain = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var bench = MakeRun(RunState.Succeeded, T0.AddHours(2)) with { BenchId = 7 };
+        var runs = new[] { Data(plain), Data(bench) };
+
+        Assert.Equal(1, FactoryMetrics.Compute(runs).Total.Runs);
+        Assert.Equal(1, FactoryMetrics.Compute(runs, new MetricsFilter()).Total.Runs);
+        Assert.Equal(2, FactoryMetrics.Compute(runs, new MetricsFilter(IncludeBench: true)).Total.Runs);
+    }
+
+    [Fact]
     public void First_pass_yield_and_attempts_per_task()
     {
         var run = MakeRun(RunState.Succeeded, T0.AddHours(2));

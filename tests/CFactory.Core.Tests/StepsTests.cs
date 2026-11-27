@@ -499,6 +499,25 @@ public class StepsTests
         Assert.Equal("Repository 'gone' is no longer configured.", failed.Error);
     }
 
+    [Fact]
+    public async Task Prepare_cuts_and_reopens_a_benchmark_run_from_its_base_commit_and_a_plain_run_from_the_base_branch()
+    {
+        var store = new InMemoryRunStore();
+        var workspaces = new FakeWorkspaceProvider();
+        var plain = await store.AddRunAsync("pbi:42", "t", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
+        var bench = store.AddBenchRun("bench:a#1", "t", PbiSnapshot.Create("body"), "r", @"C:\repos\r", "fe1b92d", 3);
+        var step = new PrepareWorkspaceStep(store, workspaces, Config(), @"C:\wt");
+        var lines = new List<string>();
+        Task Write(string _, string text) { lines.Add(text); return Task.CompletedTask; }
+
+        await step.ExecuteAsync(new RunContext(plain, @"C:\work\p"), Write, CancellationToken.None);
+        await step.ExecuteAsync(new RunContext(bench, @"C:\work\b"), Write, CancellationToken.None);
+        await step.ExecuteAsync(new RunContext(bench with { WorktreePath = @"C:\wt\run-2" }, @"C:\work\b"), Write, CancellationToken.None);
+
+        Assert.Equal(["develop", "fe1b92d", "fe1b92d"], workspaces.Bases);
+        Assert.EndsWith("from fe1b92d", lines[1]);
+    }
+
     private const string RulesSentence = "Follow the rules below. A reviewer will check your change against them and against the PBI.";
 
     private static Rule General(string text = "Keep methods short.") =>

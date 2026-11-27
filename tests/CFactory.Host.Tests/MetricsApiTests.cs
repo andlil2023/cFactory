@@ -97,6 +97,37 @@ public class MetricsApiTests
     }
 
     [Fact]
+    public async Task Include_bench_parameter_is_read_by_the_api_and_sent_by_the_cli()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        await FinishedRunAsync(factory, RunState.Succeeded);
+        await ((IBenchStore)factory.Store).CreateBenchAsync(null, 1, "{}",
+            [new BenchRunSpec("alpha", 1, "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path, "abc1234")]);
+        var benchRun = (await factory.Store.ListRunsAsync()).Single(r => r.BenchId is not null);
+        await factory.Store.SetRunStateAsync(benchRun.Id, RunState.Running);
+        await factory.Store.SetRunStateAsync(benchRun.Id, RunState.Succeeded);
+
+        var off = await factory.Http.GetFromJsonAsync<MetricsDto>("/api/metrics");
+        Assert.False(off!.Query.IncludeBench);
+        Assert.Equal(1, off.Total.Runs);
+        var on = await factory.Http.GetFromJsonAsync<MetricsDto>("/api/metrics?includeBench=true");
+        Assert.True(on!.Query.IncludeBench);
+        Assert.Equal(2, on.Total.Runs);
+
+        string Run(params string[] args)
+        {
+            var stdout = new StringWriter();
+            var context = new CliContext(factory.Directory, stdout, new StringWriter(), new FakeDashboardLauncher(),
+                _ => new FakeAgentRunner(), _ => new FakeWorkspaceProvider(), TimeProvider.System)
+                { CreateCommandRunner = _ => new FakeCommandRunner() };
+            Assert.Equal(0, Commands.RunAsync(args, context).GetAwaiter().GetResult());
+            return stdout.ToString();
+        }
+        Assert.Contains("Runs: 1 ", Run("metrics"));
+        Assert.Contains("Runs: 2 ", Run("metrics", "--include-bench"));
+    }
+
+    [Fact]
     public async Task Metrics_with_a_bad_date_is_400()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());

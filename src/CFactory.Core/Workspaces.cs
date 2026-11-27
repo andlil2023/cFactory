@@ -20,6 +20,8 @@ public interface IWorkspaceProvider
     /// repository or a directory link.
     /// </summary>
     Task VerifyAsync(Workspace workspace, CancellationToken ct);
+    /// <summary>Whether <paramref name="commit"/> names a commit in the repository's local clone.</summary>
+    Task<bool> CommitExistsAsync(string repoPath, string commit, CancellationToken ct) => Task.FromResult(true);
     /// <summary>Verifies the worktree first (see <see cref="VerifyAsync"/>).</summary>
     Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace workspace, CancellationToken ct);
     /// <summary>Verifies the worktree first (see <see cref="VerifyAsync"/>); returns the commit id.</summary>

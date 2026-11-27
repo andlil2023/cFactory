@@ -112,6 +112,7 @@ public static class Commands
         root.Subcommands.Add(BuildProposal(context));
         root.Subcommands.Add(BuildShutdown(context));
         root.Subcommands.Add(BuildRules(context));
+        root.Subcommands.Add(BuildBench(context));
         return root;
     }
 
@@ -160,13 +161,15 @@ public static class Commands
         command.Options.Add(model);
         command.Options.Add(since);
         command.Options.Add(until);
+        var includeBench = new Option<bool>("--include-bench") { Description = "Include benchmark runs." };
+        command.Options.Add(includeBench);
         command.SetAction((parse, ct) => MetricsAsync(context, parse.GetValue(repo), parse.GetValue(model),
-            parse.GetValue(since), parse.GetValue(until), ct));
+            parse.GetValue(since), parse.GetValue(until), parse.GetValue(includeBench), ct));
         return command;
     }
 
     private static async Task<int> MetricsAsync(CliContext context, string? repo, string? model, string? since, string? until,
-        CancellationToken ct)
+        bool includeBench, CancellationToken ct)
     {
         DateOnly? ParseDate(string? text, string name, out bool bad)
         {
@@ -186,7 +189,7 @@ public static class Commands
         using var client = context.CreateClient(config.ApiPort, null);
         try
         {
-            var metrics = await client.GetMetricsAsync(new MetricsQuery(repo, model, sinceDate, untilDate), ct);
+            var metrics = await client.GetMetricsAsync(new MetricsQuery(repo, model, sinceDate, untilDate, includeBench), ct);
             MetricsFormatter.Write(context.Out, metrics);
             return ExitCodes.Ok;
         }
@@ -413,6 +416,157 @@ public static class Commands
         command.Options.Add(repo);
         command.SetAction((parse, _) => Task.FromResult(Rules(context, parse.GetValue(repo))));
         return command;
+    }
+
+    private static Command BuildBench(CliContext context)
+    {
+        var command = new Command("bench", "Benchmark the factory by replaying fixed cases.");
+        var check = new Command("check", "Validate the benchmark cases without running them. Needs no running factory.");
+        check.SetAction((_, ct) => BenchCheckAsync(context, ct));
+        command.Subcommands.Add(check);
+
+        var cases = new Option<string[]>("--case") { Description = "Name of a case to run. Repeatable; every case when omitted.", AllowMultipleArgumentsPerToken = false };
+        var k = new Option<int?>("--k") { Description = "Runs per case (default 3, at least 1)." };
+        var label = new Option<string?>("--label") { Description = "A label stored with the benchmark." };
+        var run = new Command("run", "Queue a benchmark: k runs of each selected case.");
+        run.Options.Add(cases);
+        run.Options.Add(k);
+        run.Options.Add(label);
+        run.SetAction((parse, ct) => BenchRunAsync(context, parse.GetValue(cases) ?? [], parse.GetValue(k), parse.GetValue(label), ct));
+        command.Subcommands.Add(run);
+
+        var statusId = new Argument<long?>("bench-id") { Description = "Benchmark to show; every benchmark when omitted.", Arity = ArgumentArity.ZeroOrOne };
+        var status = new Command("status", "Show the benchmarks, or the items of one benchmark.");
+        status.Arguments.Add(statusId);
+        status.SetAction((parse, ct) => BenchStatusAsync(context, parse.GetValue(statusId), ct));
+        command.Subcommands.Add(status);
+
+        var reportId = new Argument<long>("bench-id") { Description = "Benchmark to report on." };
+        var compare = new Option<long?>("--compare") { Description = "Another benchmark to compare with." };
+        var report = new Command("report", "Show the configuration and the pass@k and pass^k results of a benchmark.");
+        report.Arguments.Add(reportId);
+        report.Options.Add(compare);
+        report.SetAction((parse, ct) => BenchReportAsync(context, parse.GetValue(reportId), parse.GetValue(compare), ct));
+        command.Subcommands.Add(report);
+
+        var stopId = new Argument<long>("bench-id") { Description = "Benchmark whose queued and running runs to stop." };
+        var stop = new Command("stop", "Stop the queued and running runs of a benchmark.");
+        stop.Arguments.Add(stopId);
+        stop.SetAction((parse, ct) => BenchStopAsync(context, parse.GetValue(stopId), ct));
+        command.Subcommands.Add(stop);
+        return command;
+    }
+
+    private static async Task<int> BenchStatusAsync(CliContext context, long? id, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, null);
+        try
+        {
+            if (id is null)
+            {
+                BenchFormatter.WriteList(context.Out, await client.ListBenchesAsync(ct));
+                return ExitCodes.Ok;
+            }
+            if (await client.GetBenchAsync(id.Value, ct) is not { } bench) return BenchNotFound(context, id.Value);
+            BenchFormatter.WriteStatus(context.Out, bench);
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+    }
+
+    private static async Task<int> BenchReportAsync(CliContext context, long id, long? compare, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, TimeSpan.FromMinutes(1));
+        try
+        {
+            if (compare is null)
+            {
+                if (await client.GetBenchAsync(id, ct) is not { } bench) return BenchNotFound(context, id);
+                BenchFormatter.WriteReport(context.Out, bench);
+                return ExitCodes.Ok;
+            }
+            if (await client.CompareBenchAsync(id, compare.Value, ct) is not { } comparison)
+            {
+                context.Err.WriteLine($"Benchmark #{id} or #{compare.Value} not found.");
+                return ExitCodes.Error;
+            }
+            BenchFormatter.WriteCompare(context.Out, comparison);
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+    }
+
+    private static async Task<int> BenchStopAsync(CliContext context, long id, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, TimeSpan.FromMinutes(1));
+        try
+        {
+            if (await client.StopBenchAsync(id, ct) is not { } stopped) return BenchNotFound(context, id);
+            context.Out.WriteLine($"Benchmark #{id}: stopping {stopped.Stopped} run(s).");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+    }
+
+    private static int BenchNotFound(CliContext context, long id)
+    {
+        context.Err.WriteLine($"Benchmark #{id} not found.");
+        return ExitCodes.Error;
+    }
+
+    private static async Task<int> BenchRunAsync(CliContext context, string[] cases, int? k, string? label, CancellationToken ct)
+    {
+        if (k < 1)
+        {
+            context.Err.WriteLine("--k must be at least 1.");
+            return ExitCodes.Error;
+        }
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, TimeSpan.FromMinutes(2));
+        try
+        {
+            var started = await client.StartBenchAsync(new BenchStartRequest(cases, k, label), ct);
+            context.Out.WriteLine($"Benchmark #{started.BenchId} queued: {started.RunsQueued} runs.");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+    }
+
+    private static async Task<int> BenchCheckAsync(CliContext context, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        var folder = config.ResolveBenchPath(context.StateDirectory);
+        var root = config.ResolveWorktreeRoot(context.StateDirectory);
+        if (ConfigLoader.IsSameOrInsideFolder(folder, root) || ConfigLoader.IsSameOrInsideFolder(root, folder))
+        {
+            context.Err.WriteLine($"The benchmark folder '{folder}' and the worktree root '{root}' must not contain each other.");
+            return ExitCodes.Error;
+        }
+        var load = await BenchCases.LoadAsync(folder, config, context.CreateWorkspaces(config), ct);
+        foreach (var problem in load.Problems)
+            context.Err.WriteLine($"Malformed: {problem.Case}: {problem.Reason}");
+        if (load.Problems.Count == 0)
+            context.Out.WriteLine(load.Cases.Count == 0 ? $"No cases in {folder}." : $"{load.Cases.Count} case(s) valid.");
+        return load.Problems.Count > 0 ? ExitCodes.Error : ExitCodes.Ok;
     }
 
     private static Command BuildShutdown(CliContext context)

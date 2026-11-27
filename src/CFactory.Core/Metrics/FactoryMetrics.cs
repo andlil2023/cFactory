@@ -6,7 +6,8 @@ namespace CFactory.Core.Metrics;
 public sealed record Figure<T>(T? Value, int BasedOn, int LeftOut) where T : struct;
 
 /// <summary>Since and Until are inclusive UTC dates of finished_at.</summary>
-public sealed record MetricsFilter(string? Repo = null, string? Model = null, DateOnly? Since = null, DateOnly? Until = null);
+public sealed record MetricsFilter(string? Repo = null, string? Model = null, DateOnly? Since = null, DateOnly? Until = null,
+    bool IncludeBench = false);
 
 public sealed record CauseCount(string Cause, int Count);
 
@@ -45,6 +46,7 @@ public static class FactoryMetrics
     {
         var run = data.Run;
         if (!IsFinishedRepositoryRun(run) || run.FinishedAt is null) return false;
+        if (run.BenchId is not null && !filter.IncludeBench) return false;
         if (filter.Repo is not null && run.Repo != filter.Repo) return false;
         if (filter.Model is not null && data.ImplementModel != filter.Model) return false;
         var day = DateOnly.FromDateTime(run.FinishedAt.Value.UtcDateTime);

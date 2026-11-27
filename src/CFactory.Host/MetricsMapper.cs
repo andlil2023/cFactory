@@ -17,7 +17,7 @@ public static class MetricsMapper
     public static async Task<MetricsDto> GetMetricsAsync(IRunStore store, MetricsQuery query)
     {
         var runs = await RunMetricsData.LoadFinishedRepositoryRunsAsync(store);
-        var report = FactoryMetrics.Compute(runs, new MetricsFilter(query.Repo, query.Model, query.Since, query.Until));
+        var report = FactoryMetrics.Compute(runs, new MetricsFilter(query.Repo, query.Model, query.Since, query.Until, query.IncludeBench));
         return ToDto(query, report);
     }
 

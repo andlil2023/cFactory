@@ -174,6 +174,31 @@ internal static class Schema
             SELECT proceeds_from, 'proceed', created_at, NULL FROM runs WHERE proceeds_from IS NOT NULL;
         """;
 
+    /// <summary>User_version 10 to 11: benchmarks, their items, and the base commit and benchmark of a run.</summary>
+    public const string UpgradeToV11 = """
+        ALTER TABLE runs ADD COLUMN base_commit TEXT NULL;
+        ALTER TABLE runs ADD COLUMN bench_id INTEGER NULL;
+
+        CREATE TABLE bench_runs (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            label       TEXT NULL,
+            k           INTEGER NOT NULL,
+            config_json TEXT NOT NULL,
+            created_at  TEXT NOT NULL,
+            finished_at TEXT NULL
+        );
+
+        CREATE TABLE bench_items (
+            bench_id   INTEGER NOT NULL REFERENCES bench_runs(id),
+            case_name  TEXT NOT NULL,
+            iteration  INTEGER NOT NULL,
+            run_id     INTEGER NOT NULL REFERENCES runs(id),
+            result     TEXT NULL,
+            grade_json TEXT NULL,
+            PRIMARY KEY (bench_id, case_name, iteration)
+        );
+        """;
+
     /// <summary>User_version 5 to 6: the verify results of a run's last accepted attempt.</summary>
     public const string UpgradeToV6 = """
         CREATE TABLE verify_results (

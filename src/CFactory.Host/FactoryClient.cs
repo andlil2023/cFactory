@@ -171,11 +171,59 @@ public sealed class FactoryClient : IDisposable
         if (query.Model is not null) parts.Add("model=" + Uri.EscapeDataString(query.Model));
         if (query.Since is { } since) parts.Add("since=" + since.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
         if (query.Until is { } until) parts.Add("until=" + until.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+        if (query.IncludeBench) parts.Add("includeBench=true");
         var url = "/api/metrics" + (parts.Count == 0 ? "" : "?" + string.Join("&", parts));
         using var response = await SendAsync(() => _http.GetAsync(url, ct), ct);
         if (!response.IsSuccessStatusCode)
             throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));
         return await response.Content.ReadFromJsonAsync<MetricsDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
+    }
+
+    /// <summary>Queues a benchmark. Throws FactoryApiException with the reason when the factory refuses it.</summary>
+    public async Task<BenchStartedDto> StartBenchAsync(BenchStartRequest request, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(() => _http.PostAsJsonAsync("/api/bench", request, ct), ct);
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));
+        return await response.Content.ReadFromJsonAsync<BenchStartedDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
+    }
+
+    public async Task<IReadOnlyList<BenchSummaryDto>> ListBenchesAsync(CancellationToken ct = default)
+    {
+        using var response = await SendAsync(() => _http.GetAsync("/api/bench", ct), ct);
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));
+        return await response.Content.ReadFromJsonAsync<List<BenchSummaryDto>>(ct) ?? [];
+    }
+
+    /// <summary>The report of a benchmark; null when it does not exist.</summary>
+    public async Task<BenchReportDto?> GetBenchAsync(long id, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(() => _http.GetAsync($"/api/bench/{id}", ct), ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));
+        return await response.Content.ReadFromJsonAsync<BenchReportDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
+    }
+
+    /// <summary>A benchmark compared with another; null when either does not exist.</summary>
+    public async Task<BenchCompareDto?> CompareBenchAsync(long id, long other, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(() => _http.GetAsync($"/api/bench/{id}/compare/{other}", ct), ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));
+        return await response.Content.ReadFromJsonAsync<BenchCompareDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
+    }
+
+    /// <summary>Stops the queued and running runs of a benchmark; null when it does not exist.</summary>
+    public async Task<BenchStopDto?> StopBenchAsync(long id, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(() => _http.PostAsync($"/api/bench/{id}/stop", null, ct), ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));
+        return await response.Content.ReadFromJsonAsync<BenchStopDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
     }
 
     public async Task ShutdownAsync(CancellationToken ct = default)

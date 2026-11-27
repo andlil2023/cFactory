@@ -18,13 +18,14 @@ public sealed class PrepareWorkspaceStep(IRunStore store, IWorkspaceProvider wor
         var branch = $"cfactory/run-{run.Id}";
         var path = Path.Combine(worktreeRoot, $"run-{run.Id}");
         var repoPath = string.IsNullOrEmpty(run.RepoPath) ? repo.Path : run.RepoPath;
+        var baseRef = string.IsNullOrEmpty(run.BaseCommit) ? repo.BaseBranch : run.BaseCommit;
         Workspace workspace;
         try
         {
             // The run already has its worktree: it was paused by a usage limit and the factory restarted since.
             workspace = run.WorktreePath is not null
-                ? await workspaces.OpenAsync(repoPath, repo.BaseBranch, run.WorktreePath, run.Branch ?? branch, ct)
-                : await workspaces.CreateAsync(repoPath, repo.BaseBranch, path, branch, ct);
+                ? await workspaces.OpenAsync(repoPath, baseRef, run.WorktreePath, run.Branch ?? branch, ct)
+                : await workspaces.CreateAsync(repoPath, baseRef, path, branch, ct);
         }
         catch (WorkspaceException ex)
         {
@@ -34,7 +35,7 @@ public sealed class PrepareWorkspaceStep(IRunStore store, IWorkspaceProvider wor
         await store.SetRunWorkspaceAsync(run.Id, workspace.Branch, workspace.Path);
         context.Workspace = workspace;
         context.WorkingDirectory = workspace.Path;
-        await write("system", $"Worktree {workspace.Path} on branch {workspace.Branch} from {repo.BaseBranch}");
+        await write("system", $"Worktree {workspace.Path} on branch {workspace.Branch} from {baseRef}");
         return StepResult.Ok;
     }
 }

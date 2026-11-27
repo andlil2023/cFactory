@@ -2,6 +2,68 @@ using CFactory.Core;
 
 namespace CFactory.Core.Tests;
 
+public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
+{
+    private readonly object _lock = new();
+    private readonly List<BenchRun> _benches = [];
+    private readonly List<BenchItem> _items = [];
+
+    public Task<BenchRun> CreateBenchAsync(string? label, int k, string configJson, IReadOnlyList<BenchRunSpec> specs)
+    {
+        lock (_lock)
+        {
+            var bench = new BenchRun(_benches.Count + 1, label, k, configJson, DateTimeOffset.UtcNow, null);
+            _benches.Add(bench);
+            foreach (var s in specs)
+            {
+                var run = runs.AddBenchRun($"bench:{s.CaseName}#{s.Iteration}", s.Title, s.Snapshot, s.Repo, s.RepoPath,
+                    s.BaseCommit, bench.Id);
+                _items.Add(new BenchItem(bench.Id, s.CaseName, s.Iteration, run.Id, null, null));
+            }
+            return Task.FromResult(bench);
+        }
+    }
+
+    public Task<BenchRun?> GetBenchAsync(long id)
+    {
+        lock (_lock) return Task.FromResult(_benches.FirstOrDefault(b => b.Id == id));
+    }
+
+    public Task<IReadOnlyList<BenchRun>> ListBenchesAsync()
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<BenchRun>>([.. _benches]);
+    }
+
+    public Task<IReadOnlyList<BenchItem>> ListBenchItemsAsync(long benchId)
+    {
+        lock (_lock)
+            return Task.FromResult<IReadOnlyList<BenchItem>>(
+                [.. _items.Where(i => i.BenchId == benchId).OrderBy(i => i.CaseName, StringComparer.Ordinal).ThenBy(i => i.Iteration)]);
+    }
+
+    public Task SetBenchItemResultAsync(long benchId, string caseName, int iteration, string result, string? gradeJson)
+    {
+        lock (_lock)
+        {
+            var index = _items.FindIndex(i => i.BenchId == benchId && i.CaseName == caseName && i.Iteration == iteration);
+            if (index < 0) throw new KeyNotFoundException($"Benchmark {benchId} has no item {caseName}#{iteration}.");
+            _items[index] = _items[index] with { Result = result, GradeJson = gradeJson };
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task SetBenchFinishedAsync(long benchId)
+    {
+        lock (_lock)
+        {
+            var index = _benches.FindIndex(b => b.Id == benchId);
+            if (index >= 0 && _benches[index].FinishedAt is null)
+                _benches[index] = _benches[index] with { FinishedAt = DateTimeOffset.UtcNow };
+            return Task.CompletedTask;
+        }
+    }
+}
+
 public sealed class InMemoryRunStore : IRunStore
 {
     private readonly object _lock = new();
@@ -32,6 +94,19 @@ public sealed class InMemoryRunStore : IRunStore
     public Run SeedTamperedRun(string title, string text)
     {
         lock (_lock) return AddRun("text", title, new PbiSnapshot(text, "0000"), RunState.Queued);
+    }
+
+    /// <summary>Adds a Queued benchmark run with its base commit and benchmark id.</summary>
+    public Run AddBenchRun(string source, string title, PbiSnapshot snapshot, string repo, string repoPath,
+        string baseCommit, long benchId)
+    {
+        lock (_lock)
+        {
+            var run = AddRun(source, title, snapshot, RunState.Queued, repo, repoPath);
+            run = run with { BaseCommit = baseCommit, BenchId = benchId };
+            _runs[_runs.FindIndex(r => r.Id == run.Id)] = run;
+            return run;
+        }
     }
 
     public AgentExecution SeedExecution(long runId, string stage, string role, string model)
@@ -559,8 +634,12 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         lock (_lock) return Entered(method).Task.WaitAsync(Timeout);
     }
 
+    /// <summary>The base passed to CreateAsync and OpenAsync, in call order.</summary>
+    public List<string> Bases { get; } = [];
+
     public async Task<Workspace> CreateAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
     {
+        lock (_lock) Bases.Add(baseBranch);
         await EnterAsync("create", ct);
         return new Workspace(repoPath, worktreePath, branch, Path.Combine(repoPath, ".git", "worktrees", Path.GetFileName(worktreePath)),
             "gitdir: fake");
@@ -568,6 +647,7 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
 
     public async Task<Workspace> OpenAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
     {
+        lock (_lock) Bases.Add(baseBranch);
         await EnterAsync("open", ct);
         return new Workspace(repoPath, worktreePath, branch, Path.Combine(repoPath, ".git", "worktrees", Path.GetFileName(worktreePath)),
             "gitdir: fake");

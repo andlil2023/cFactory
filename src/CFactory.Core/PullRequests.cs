@@ -23,6 +23,8 @@ public sealed class PullRequestService(IRunStore store, ICommandRunner commands,
         var run = await store.GetRunAsync(id);
         if (run is null) return null;
 
+        if (run.BenchId is not null)
+            throw new PullRequestRefusedException($"Run #{id} is a benchmark run. A benchmark run never opens a pull request.");
         if (run.PullRequestUrl is not null)
             throw new PullRequestRefusedException($"Run #{id} already has a pull request: {run.PullRequestUrl}");
         if (run.State != RunState.Succeeded)

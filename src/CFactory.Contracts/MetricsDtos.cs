@@ -1,7 +1,8 @@
 namespace CFactory.Contracts;
 
 /// <summary>Filter of the factory metrics. Since and Until are inclusive UTC dates of finished_at.</summary>
-public sealed record MetricsQuery(string? Repo = null, string? Model = null, DateOnly? Since = null, DateOnly? Until = null);
+public sealed record MetricsQuery(string? Repo = null, string? Model = null, DateOnly? Since = null, DateOnly? Until = null,
+    bool IncludeBench = false);
 
 /// <summary>A figure. Value is null when unknown (shown as "-"). Time figures are in seconds, cost in notional USD.</summary>
 public sealed record FigureDto(double? Value, int BasedOn, int LeftOut);

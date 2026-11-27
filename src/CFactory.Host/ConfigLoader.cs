@@ -46,6 +46,8 @@ public static class ConfigLoader
             if (string.IsNullOrWhiteSpace(model)) return $"models.{role} must not be empty.";
         if (!string.IsNullOrEmpty(config.RulesPath) && !Path.IsPathFullyQualified(config.RulesPath))
             return "rulesPath must be an absolute path.";
+        if (!string.IsNullOrEmpty(config.BenchPath) && !Path.IsPathFullyQualified(config.BenchPath))
+            return "benchPath must be an absolute path.";
         if (config.Repos is null) return "repos must not be null.";
         foreach (var (name, repo) in config.Repos)
         {
@@ -100,6 +102,8 @@ public static class ConfigLoader
             ? $"The rules folder '{rules}' and the worktree root '{root}' must not contain each other."
             : null;
     }
+
+    public static bool IsSameOrInsideFolder(string path, string folder) => IsSameOrInside(path, folder);
 
     private static bool IsSameOrInside(string path, string folder)
     {
