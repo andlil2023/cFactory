@@ -115,6 +115,44 @@ public class VerifyCommandCheckTests
         Assert.Equal("waiting", feedback.Details);
     }
 
+    private const string BuildError =
+        @"C:\wt\run-1\src\A.cs(3,5): error CS1002: ; expected [C:\wt\run-1\src\A.csproj]";
+
+    [Fact]
+    public async Task A_non_zero_exit_with_build_errors_gives_the_digest()
+    {
+        var runner = new FakeCommandRunner().On("dotnet build", FakeCommand.Fail(1, "noise", BuildError, "Build FAILED.", BuildError));
+
+        var (feedback, _) = await CheckAsync(runner);
+
+        Assert.NotNull(feedback);
+        Assert.StartsWith("Build errors (1):", feedback.Details);
+        Assert.Contains("src/A.cs(3,5): error CS1002: ; expected", feedback.Details);
+        Assert.DoesNotContain("noise", feedback.Details);
+    }
+
+    [Fact]
+    public async Task A_timeout_with_build_errors_still_gives_the_tail()
+    {
+        var runner = new FakeCommandRunner().On("dotnet build", FakeCommand.Timeout(BuildError, "waiting"));
+
+        var (feedback, _) = await CheckAsync(runner);
+
+        Assert.NotNull(feedback);
+        Assert.Equal(BuildError + "\nwaiting", feedback.Details);
+    }
+
+    [Fact]
+    public async Task Output_that_is_not_recognised_gives_the_tail()
+    {
+        var runner = new FakeCommandRunner().On("dotnet build", FakeCommand.Fail(1, "one", "two", "warning only"));
+
+        var (feedback, _) = await CheckAsync(runner);
+
+        Assert.NotNull(feedback);
+        Assert.Equal("one\ntwo\nwarning only", feedback.Details);
+    }
+
     [Theory]
     [InlineData("pass", true, 0)]
     [InlineData("fail", false, 3)]

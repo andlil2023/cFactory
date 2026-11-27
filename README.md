@@ -217,7 +217,7 @@ The first check that fails ends the attempt. `maxAttempts` counts every rejected
 The factory commits only after every check passed. When the last attempt fails, the run fails with, for example, `Step 'implement' did not succeed after 3 attempts: build failed with exit code 1.`
 
 - The commands' output streams to the dashboard as `verify` lines. At most 5 000 lines per command are stored, and a line longer than 2 000 characters is cut.
-- The last 8 000 characters of a failed command's output go to the next attempt, so the agent sees the compiler or test errors.
+- A failed .NET build or test gives the next attempt the build errors and failing tests: each error once, failing tests with their messages and worktree stack frames, and the summary lines, limited to 8 000 characters with left-out items counted. Other commands, and timeouts, give the last 8 000 characters of the output.
 - A command that runs longer than `timeoutMinutes` is killed with all its child processes. That counts as a failed attempt.
 - A command that cannot be started (for example, the program is not installed) fails the run at once. It is not retried, because the agent cannot fix it.
 - `cfactory stop <id>` and Ctrl+C kill a running command and its child processes. The run ends `Stopped`.
