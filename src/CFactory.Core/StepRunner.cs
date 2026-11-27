@@ -243,7 +243,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
                         var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
                         return new AgentRequest(step.Role, model, step.BuildPrompt(context, previous),
-                            context.WorkingDirectory, step.Tools);
+                            context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes);
                     },
                     async (execution, _, output) =>
                     {

@@ -128,6 +128,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
 ```
 
 - `repos`: name, local clone path and base branch. Empty by default. Each repository can also set `verify` (below), `review` (`true` by default, see "Review") and `investigate` (`true` by default, see "Investigation").
+- `selfVerify` (per repository, `true` by default): whether the implement agent may run the repository's verify commands itself. It has no effect on a repository without verify commands. See "Self-verify" below.
 - `maxTasks`: the most tasks a plan may hold (default 8, at least 1). A plan with more tasks is not accepted, the log says why (`investigation: task plan not valid: ...`), and the investigation runs once more.
 - `maxReplans`: how many times one run may be re-planned after a failed task (default 1, at least 0). `0` turns re-planning off. See "Tasks".
 - `maxAttempts`: how many times the implement step may run for one task (default 3, at least 1). Attempts are counted again for every task. Another attempt follows when a verify command (below) failed or the review rejected the change. An attempt that changed no file is not repeated: the run fails with `Step 'implement' stopped after attempt <n>: The agent finished without changing any file.`, and the agent's explanation is in the Attempts block of the run page. Asking again would push the agent towards a change it had no reason to make.
@@ -148,13 +149,14 @@ Without `--repo` a run only summarises, as before. `cfactory status` shows `[<re
 
 A repository run has these steps: `load-rules`, `prepare-workspace`, `investigate`, and then `implement` and `commit` once for each task (see "Tasks").
 A run with one task has one `implement` and one `commit`, as before.
+
 The `investigate` step is left out when the repository has `"investigate": false`, and on a run started with `cfactory proceed` (see "Investigation").
 `load-rules` reads the rules folder first (see "Rules"), so a rule file that cannot be used fails the run before any worktree exists.
 
 - The worktree is `<worktreeRoot>\run-<id>` and the branch is `cfactory/run-<id>`.
 - The branch is cut from `baseBranch` as it is in your local clone. The factory does not fetch, and it pushes and opens a pull request only when you run `cfactory pr` (see "Pull request").
   Your own checkout is not touched.
-- The implement agent only has the tools Read, Grep, Glob, Edit and Write. It cannot run commands. It uses `sonnet` by default.
+- By default the implement agent may also run the offered verify commands with Bash (see "Self-verify"); with `selfVerify` off, or with no offered command, it has only the tools Read, Grep, Glob, Edit and Write. It uses `sonnet` by default.
   It is given the coding rules that apply to the repository (see "Rules").
 - The factory makes one commit per task on the branch, with your git identity. A run with one task has one commit. The run page on the dashboard shows the repository, attempts and changed files.
 - The result is built and tested only when the repository has `verify` commands (below). Without them it is **not built or tested**. A review agent still reads it (see "Review"), but read it yourself too.
@@ -163,6 +165,18 @@ The `investigate` step is left out when the repository has `"investigate": false
   So a repository that legitimately contains directory symlinks cannot be committed by the factory.
 - A `claude` error that is not a usage limit fails the run. It is not retried.
 - A usage limit pauses the run instead of failing it, see "Usage limit".
+
+### Self-verify
+
+With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may append arguments to them (for example `--filter <name>` on a test command). The prompt lists the commands and asks the agent to build and test before it finishes. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
+
+A verify command is offered when it has no `env` and neither its `command` nor any `args` entry contains a space, a quote (`"` or `'`) or one of `` ` $ ; & | < > ( ) ``. A command that is not offered is logged as `self-verify: <name> not offered: <reason>` (`has env` or `unsafe characters`) at the start of each implement execution. It is still run by the factory after the attempt.
+
+The factory runs every verify command after each attempt, offered or not, and judges the attempt by that run. Number of attempts and the review do not change.
+
+To turn it off, set `"selfVerify": false` on the repository in `config.json`; the agent then has file tools only.
+
+Trust note: the build and the tests run code from the worktree (MSBuild targets, test code). The factory already runs the same commands on the same code after every attempt, on the same machine and as the same user, so self-verify does not move the trust boundary. The configured arguments are fixed by the allow-list: the agent can add arguments but cannot drop them.
 
 ### Usage limit
 
@@ -227,7 +241,7 @@ The factory commits only after every check passed. When the last attempt fails, 
 - A build that creates directory links (junctions or symlinks) inside the worktree makes the commit fail as `workspace tampered`.
 
 **Safety.** Verify commands run on this machine, under your account, with your environment. They build and run code the agent has just written: its tests, its build scripts, its project files.
-So with `verify` configured, the agent can indirectly run code on this machine. The agent's own tools still cannot run commands, and the worktree tamper checks still apply.
+So with `verify` configured, the agent can indirectly run code on this machine. The agent's own tools can run only the offered verify commands (see "Self-verify"), and the worktree tamper checks still apply.
 If you want the stricter behaviour of the first increment, where nothing the agent writes is ever executed, leave `verify` empty.
 
 When you are done with a run, remove its worktree. The branch is kept:

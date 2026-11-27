@@ -37,7 +37,10 @@ public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
 
     /// <summary>The full argument list: the fixed stream flags, the model, then the request's tool profile flags.</summary>
     public static IReadOnlyList<string> BuildArguments(AgentRequest request) =>
-        ["-p", "--output-format", "stream-json", "--verbose", "--model", request.Model, .. ClaudeArgs.For(request.Tools)];
+        ["-p", "--output-format", "stream-json", "--verbose", "--model", request.Model,
+            .. request.Tools == ToolProfile.WorktreeEditVerify
+                ? ClaudeArgs.WorktreeEditVerify(request.AllowedCommands)
+                : ClaudeArgs.For(request.Tools)];
 
     public async Task<AgentResult> RunAsync(AgentRequest request, Func<AgentOutput, Task> onOutput, CancellationToken ct)
     {
@@ -126,6 +129,17 @@ public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
         // The working directory is the agent's worktree: a claude.cmd shim run by cmd.exe there must not pick up an
         // agent-written node.cmd or node.exe from it.
         psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
+        if (request.Tools == ToolProfile.WorktreeEditVerify && request.CommandTimeoutMinutes is { } minutes)
+        {
+            var ms = ((long)minutes * 60000).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            psi.Environment["BASH_DEFAULT_TIMEOUT_MS"] = ms;
+            psi.Environment["BASH_MAX_TIMEOUT_MS"] = ms;
+        }
+        else
+        {
+            psi.Environment.Remove("BASH_DEFAULT_TIMEOUT_MS");
+            psi.Environment.Remove("BASH_MAX_TIMEOUT_MS");
+        }
         return psi;
     }
 
