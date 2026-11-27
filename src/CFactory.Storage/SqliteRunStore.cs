@@ -5,11 +5,11 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAsyncDisposable
+public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
-        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded";
+        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded, base_commit, bench_id";
 
     private const string ExecutionColumns =
         "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task, "
@@ -74,6 +74,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 8) await ExecAsync(conn, Schema.UpgradeToV8 + "\nPRAGMA user_version = 8;");
             if (current < 9) await ExecAsync(conn, Schema.UpgradeToV9 + "\nPRAGMA user_version = 9;");
             if (current < 10) await ExecAsync(conn, Schema.UpgradeToV10 + "\nPRAGMA user_version = 10;");
+            if (current < 11) await ExecAsync(conn, Schema.UpgradeToV11 + "\nPRAGMA user_version = 11;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -881,6 +882,141 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         });
     }
 
+    public async Task<BenchRun> CreateBenchAsync(string? label, int k, string configJson, IReadOnlyList<BenchRunSpec> runs)
+    {
+        return await WriteAsync(async conn =>
+        {
+            var now = Now();
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+            long benchId;
+            await using (var cmd = Cmd(conn,
+                "INSERT INTO bench_runs (label, k, config_json, created_at) VALUES ($label, $k, $config, $now) RETURNING id"))
+            {
+                cmd.Transaction = tx;
+                cmd.Parameters.AddWithValue("$label", (object?)label ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$k", k);
+                cmd.Parameters.AddWithValue("$config", configJson);
+                cmd.Parameters.AddWithValue("$now", now);
+                benchId = (long)(await cmd.ExecuteScalarAsync())!;
+            }
+
+            foreach (var spec in runs)
+            {
+                long runId;
+                await using (var cmd = Cmd(conn,
+                    """
+                    INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, repo, repo_path,
+                                      metrics_recorded, base_commit, bench_id)
+                    VALUES ($source, $title, $text, $sha, 'Queued', $now, $repo, $repoPath, 1, $base, $bench)
+                    RETURNING id
+                    """))
+                {
+                    cmd.Transaction = tx;
+                    cmd.Parameters.AddWithValue("$source", $"bench:{spec.CaseName}#{spec.Iteration}");
+                    cmd.Parameters.AddWithValue("$title", spec.Title);
+                    cmd.Parameters.AddWithValue("$text", spec.Snapshot.Text);
+                    cmd.Parameters.AddWithValue("$sha", spec.Snapshot.Sha256);
+                    cmd.Parameters.AddWithValue("$now", now);
+                    cmd.Parameters.AddWithValue("$repo", spec.Repo);
+                    cmd.Parameters.AddWithValue("$repoPath", spec.RepoPath);
+                    cmd.Parameters.AddWithValue("$base", spec.BaseCommit);
+                    cmd.Parameters.AddWithValue("$bench", benchId);
+                    runId = (long)(await cmd.ExecuteScalarAsync())!;
+                }
+
+                await using var item = Cmd(conn,
+                    "INSERT INTO bench_items (bench_id, case_name, iteration, run_id) VALUES ($bench, $case, $iter, $run)");
+                item.Transaction = tx;
+                item.Parameters.AddWithValue("$bench", benchId);
+                item.Parameters.AddWithValue("$case", spec.CaseName);
+                item.Parameters.AddWithValue("$iter", spec.Iteration);
+                item.Parameters.AddWithValue("$run", runId);
+                await item.ExecuteNonQueryAsync();
+            }
+
+            await tx.CommitAsync();
+            return (await GetBenchAsync(conn, benchId))!;
+        });
+    }
+
+    public async Task<BenchRun?> GetBenchAsync(long id)
+    {
+        await using var conn = await OpenAsync();
+        return await GetBenchAsync(conn, id);
+    }
+
+    private static async Task<BenchRun?> GetBenchAsync(SqliteConnection conn, long id)
+    {
+        await using var cmd = Cmd(conn,
+            "SELECT id, label, k, config_json, created_at, finished_at FROM bench_runs WHERE id = $id");
+        cmd.Parameters.AddWithValue("$id", id);
+        await using var r = await cmd.ExecuteReaderAsync();
+        return await r.ReadAsync() ? ReadBench(r) : null;
+    }
+
+    public async Task<IReadOnlyList<BenchRun>> ListBenchesAsync()
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn,
+            "SELECT id, label, k, config_json, created_at, finished_at FROM bench_runs ORDER BY id");
+        var list = new List<BenchRun>();
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync()) list.Add(ReadBench(r));
+        return list;
+    }
+
+    private static BenchRun ReadBench(SqliteDataReader r) => new(
+        r.GetInt64(0), Text(r, 1), r.GetInt32(2), r.GetString(3), ParseTime(r.GetString(4)),
+        r.IsDBNull(5) ? null : ParseTime(r.GetString(5)));
+
+    public async Task<IReadOnlyList<BenchItem>> ListBenchItemsAsync(long benchId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn,
+            """
+            SELECT bench_id, case_name, iteration, run_id, result, grade_json FROM bench_items
+            WHERE bench_id = $bench ORDER BY case_name, iteration
+            """);
+        cmd.Parameters.AddWithValue("$bench", benchId);
+        var list = new List<BenchItem>();
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+            list.Add(new BenchItem(r.GetInt64(0), r.GetString(1), r.GetInt32(2), r.GetInt64(3), Text(r, 4), Text(r, 5)));
+        return list;
+    }
+
+    public async Task SetBenchItemResultAsync(long benchId, string caseName, int iteration, string result, string? gradeJson)
+    {
+        await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn,
+                """
+                UPDATE bench_items SET result = $result, grade_json = $grade
+                WHERE bench_id = $bench AND case_name = $case AND iteration = $iter
+                """);
+            cmd.Parameters.AddWithValue("$result", result);
+            cmd.Parameters.AddWithValue("$grade", (object?)gradeJson ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$bench", benchId);
+            cmd.Parameters.AddWithValue("$case", caseName);
+            cmd.Parameters.AddWithValue("$iter", iteration);
+            if (await cmd.ExecuteNonQueryAsync() == 0)
+                throw new KeyNotFoundException($"Benchmark {benchId} has no item {caseName}#{iteration}.");
+            return 0;
+        });
+    }
+
+    public async Task SetBenchFinishedAsync(long benchId)
+    {
+        await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn, "UPDATE bench_runs SET finished_at = $now WHERE id = $id AND finished_at IS NULL");
+            cmd.Parameters.AddWithValue("$now", Now());
+            cmd.Parameters.AddWithValue("$id", benchId);
+            await cmd.ExecuteNonQueryAsync();
+            return 0;
+        });
+    }
+
     public ValueTask DisposeAsync()
     {
         SqliteConnection.ClearAllPools();
@@ -988,7 +1124,9 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         r.IsDBNull(16) ? null : r.GetInt64(16),
         r.IsDBNull(17) ? null : r.GetInt64(17), Text(r, 18),
         r.IsDBNull(19) ? null : ParseTime(r.GetString(19)),
-        r.GetInt64(20) != 0);
+        r.GetInt64(20) != 0,
+        Text(r, 21),
+        r.IsDBNull(22) ? null : r.GetInt64(22));
 
     private static string? Text(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 

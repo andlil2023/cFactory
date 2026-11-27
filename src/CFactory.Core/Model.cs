@@ -16,7 +16,8 @@ public sealed record Run(long Id, string Source, string Title, PbiSnapshot Snaps
     string? Repo = null, string? RepoPath = null, string? Branch = null, string? WorktreePath = null,
     string? CommitSha = null, IReadOnlyList<string>? ChangedFiles = null, long? ProceedsFrom = null,
     long? PullRequestId = null, string? PullRequestUrl = null,
-    DateTimeOffset? ResumeAt = null, bool MetricsRecorded = true);
+    DateTimeOffset? ResumeAt = null, bool MetricsRecorded = true,
+    string? BaseCommit = null, long? BenchId = null);
 
 public sealed record AgentExecution(long Id, long RunId, string Stage, string Role, string Model,
     ExecutionState State, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt,
