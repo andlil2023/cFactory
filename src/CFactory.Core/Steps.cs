@@ -101,6 +101,12 @@ public interface IAgentStep : IStep
 
     /// <summary>System lines written after the header of each attempt's execution.</summary>
     IReadOnlyList<string> Notes(RunContext context);
+
+    /// <summary>Command lines the agent may run (ToolProfile.WorktreeEditVerify only).</summary>
+    IReadOnlyList<string> AllowedCommands => [];
+
+    /// <summary>The Bash timeout for the allowed commands.</summary>
+    int? CommandTimeoutMinutes => null;
 }
 
 /// <summary>

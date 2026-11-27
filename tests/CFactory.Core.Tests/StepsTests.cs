@@ -589,6 +589,61 @@ public class StepsTests
         Assert.Equal(["rules: none"], step.Notes(Context(NewRun(repo: "r"), RuleSet.Empty)));
         Assert.Empty(new SummariseStep().Notes(Context(NewRun())));
     }
+
+    private static readonly VerifyCommand OfferedBuild =
+        new() { Name = "build", Command = "dotnet", Args = ["build", "-p:A=b"], TimeoutMinutes = 20 };
+    private static readonly VerifyCommand EnvLint =
+        new() { Name = "lint", Command = "lint", Env = new() { ["X"] = "1" } };
+
+    [Fact]
+    public void An_offered_command_changes_the_prompt_profile_and_request_data()
+    {
+        VerifyCommand[] verify = [OfferedBuild, EnvLint];
+        var step = new ImplementStep([], verify, selfVerify: true);
+        var prompt = step.BuildPrompt(Context(NewRun()), []);
+        var nl = Environment.NewLine;
+
+        Assert.Equal(ToolProfile.WorktreeEditVerify, step.Tools);
+        Assert.Equal(["dotnet build -p:A=b"], step.AllowedCommands);
+        Assert.Equal(20, step.CommandTimeoutMinutes);
+        Assert.DoesNotContain("Do not run git or any other command.", prompt);
+        Assert.Contains("You may run only these commands, in this directory, with the Bash tool; you may append arguments " +
+            "to them (for example a test filter). Any other command is denied. Do not try git." + nl + "- dotnet build -p:A=b", prompt);
+        Assert.Equal(2, prompt.Split("- dotnet build -p:A=b").Length);
+        Assert.Contains("- build: dotnet build -p:A=b", prompt);
+        Assert.Contains("- lint: lint", prompt);
+        Assert.Contains("Run the build and the tests before you finish, and fix what fails. The factory runs the commands " +
+            "again after you finish and judges the attempt by that run.", prompt);
+    }
+
+    [Fact]
+    public void Without_an_offered_command_the_prompt_is_unchanged()
+    {
+        VerifyCommand[] verify = [OfferedBuild];
+        var plain = new ImplementStep([], verify).BuildPrompt(Context(NewRun()), []);
+
+        Assert.Equal(plain, new ImplementStep([], verify, selfVerify: false).BuildPrompt(Context(NewRun()), []));
+        Assert.Equal(new ImplementStep([], [EnvLint]).BuildPrompt(Context(NewRun()), []),
+            new ImplementStep([], [EnvLint], selfVerify: true).BuildPrompt(Context(NewRun()), []));
+        var none = new ImplementStep([], [EnvLint], selfVerify: true);
+        Assert.Equal(ToolProfile.WorktreeEdit, none.Tools);
+        Assert.Empty(none.AllowedCommands);
+        Assert.Null(none.CommandTimeoutMinutes);
+    }
+
+    [Fact]
+    public void Implement_notes_add_one_line_per_refused_command()
+    {
+        var bad = new VerifyCommand { Name = "bad", Command = "a b" };
+        var step = new ImplementStep([], [OfferedBuild, EnvLint, bad], selfVerify: true);
+
+        Assert.Equal(["rules: none", "self-verify: lint not offered: has env", "self-verify: bad not offered: unsafe characters"],
+            step.Notes(Context(NewRun(repo: "r"), RuleSet.Empty)));
+        Assert.Equal(["rules: none"],
+            new ImplementStep([], [OfferedBuild], selfVerify: true).Notes(Context(NewRun(repo: "r"), RuleSet.Empty)));
+        Assert.Equal(["rules: none"],
+            new ImplementStep([], [EnvLint], selfVerify: false).Notes(Context(NewRun(repo: "r"), RuleSet.Empty)));
+    }
 }
 
 public class SelfVerifySelectionTests
@@ -640,6 +695,20 @@ public class SelfVerifySelectionTests
         ], true);
         Assert.Equal(["dotnet build -nodeReuse:false -p:UseSharedCompilation=false", "dotnet test"], result.Offered);
         Assert.Equal([new RefusedCommand("bad", "unsafe characters")], result.Refused);
+    }
+
+    [Fact]
+    public void The_largest_timeout_of_the_offered_commands_is_returned()
+    {
+        var result = SelfVerifySelection.Select(
+        [
+            new() { Name = "a", Command = "x", TimeoutMinutes = 5 },
+            new() { Name = "env", Command = "y", TimeoutMinutes = 90, Env = new() { ["A"] = "b" } },
+            new() { Name = "b", Command = "z", TimeoutMinutes = 12 },
+        ], true);
+        Assert.Equal(12, result.MaxTimeoutMinutes);
+        Assert.Null(SelfVerifySelection.Select([], true).MaxTimeoutMinutes);
+        Assert.Null(SelfVerifySelection.Select([Cmd("a", "x")], false).MaxTimeoutMinutes);
     }
 
     [Fact]

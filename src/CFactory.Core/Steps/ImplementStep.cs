@@ -4,15 +4,21 @@ namespace CFactory.Core;
 /// The agent edits the worktree with file tools only. <paramref name="verify"/> are the commands the factory runs
 /// after each attempt; the prompt lists them so the agent knows what will be judged.
 /// </summary>
-public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnlyList<VerifyCommand>? verify = null) : IAgentStep
+public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnlyList<VerifyCommand>? verify = null,
+    bool selfVerify = false) : IAgentStep
 {
+    private readonly SelfVerifySelection selection = SelfVerifySelection.Select(verify ?? [], selfVerify);
+
     public string Name => "implement";
     public string Role => "implement";
-    public ToolProfile Tools => ToolProfile.WorktreeEdit;
+    public ToolProfile Tools => selection.Offered.Count > 0 ? ToolProfile.WorktreeEditVerify : ToolProfile.WorktreeEdit;
     public IReadOnlyList<IAttemptCheck> Checks { get; } = checks;
     public IReadOnlyList<VerifyCommand> Verify { get; } = verify ?? [];
+    public IReadOnlyList<string> AllowedCommands => selection.Offered;
+    public int? CommandTimeoutMinutes => selection.MaxTimeoutMinutes;
 
-    public IReadOnlyList<string> Notes(RunContext context) => [RulePrompt.Note(Rules(context))];
+    public IReadOnlyList<string> Notes(RunContext context) =>
+        [RulePrompt.Note(Rules(context)), .. selection.Refused.Select(r => $"self-verify: {r.Name} not offered: {r.Reason}")];
 
     public string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts)
     {
@@ -20,10 +26,10 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         var nl = Environment.NewLine;
         var prompt =
             "Implement the PBI below in the current directory. " +
-            "Change only files in this directory. Do not run git or any other command. " +
+            "Change only files in this directory. " + CommandSentence(nl) +
             "When you are done, finish with a short summary of what you changed." +
             nl + nl +
-            VerifySection(nl) +
+            VerifySection(nl) + RunVerifySection(nl) +
             RulesSection(Rules(context), nl) +
             "<pbi>" + nl +
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
@@ -91,6 +97,17 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         ? ""
         : "After you finish, the factory runs these commands in this directory; the attempt is accepted only if all succeed:" +
           nl + string.Join(nl, Verify.Select(v => $"- {v.Name}: {string.Join(" ", [v.Command, .. v.Args])}")) + nl + nl;
+
+    private string CommandSentence(string nl) => selection.Offered.Count == 0
+        ? "Do not run git or any other command. "
+        : "You may run only these commands, in this directory, with the Bash tool; you may append arguments to them " +
+          "(for example a test filter). Any other command is denied. Do not try git." +
+          nl + string.Join(nl, selection.Offered.Select(c => $"- {c}")) + nl + nl;
+
+    private string RunVerifySection(string nl) => selection.Offered.Count == 0
+        ? ""
+        : "Run the build and the tests before you finish, and fix what fails. " +
+          "The factory runs the commands again after you finish and judges the attempt by that run." + nl + nl;
 
     /// <summary>Empty without rules; else the sentence, a blank line, the rules block and a blank line.</summary>
     private static string RulesSection(IReadOnlyList<Rule> rules, string nl) => rules.Count == 0

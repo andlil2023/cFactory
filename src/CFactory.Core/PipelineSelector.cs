@@ -28,7 +28,7 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         // A proceed run implements a PBI that was already investigated.
         if (configured && repo.Investigate && run.ProceedsFrom is null)
             steps.Add(new InvestigateStep(store, workspaces, verify, config.EffectiveMaxTasks));
-        steps.Add(new TaskLoopStep(new ImplementStep(checks, verify), new CommitStep(store, workspaces)));
+        steps.Add(new TaskLoopStep(new ImplementStep(checks, verify, configured && repo.SelfVerify), new CommitStep(store, workspaces)));
         // The review panel decides at run time which reviewers run (acceptance needs a criterion).
         if (configured && repo.Review) steps.Add(new ReviewPanelStep(store, workspaces, config, repo, reviewersPath));
         return steps;

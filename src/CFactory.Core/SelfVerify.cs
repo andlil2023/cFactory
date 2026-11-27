@@ -4,7 +4,8 @@ namespace CFactory.Core;
 public sealed record RefusedCommand(string Name, string Reason);
 
 /// <summary>The verify commands the implement agent may run: command lines offered, and commands refused.</summary>
-public sealed record SelfVerifySelection(IReadOnlyList<string> Offered, IReadOnlyList<RefusedCommand> Refused)
+public sealed record SelfVerifySelection(IReadOnlyList<string> Offered, IReadOnlyList<RefusedCommand> Refused,
+    int? MaxTimeoutMinutes = null)
 {
     private const string UnsafeCharacters = " \"'`$;&|<>()";
 
@@ -14,6 +15,7 @@ public sealed record SelfVerifySelection(IReadOnlyList<string> Offered, IReadOnl
 
         var offered = new List<string>();
         var refused = new List<RefusedCommand>();
+        int? maxTimeout = null;
         foreach (var command in verify)
         {
             if (command.Env.Count > 0)
@@ -21,9 +23,12 @@ public sealed record SelfVerifySelection(IReadOnlyList<string> Offered, IReadOnl
             else if (IsUnsafe(command.Command) || command.Args.Any(IsUnsafe))
                 refused.Add(new RefusedCommand(command.Name, "unsafe characters"));
             else
+            {
                 offered.Add(string.Join(' ', command.Args.Prepend(command.Command)));
+                maxTimeout = Math.Max(maxTimeout ?? 0, command.TimeoutMinutes);
+            }
         }
-        return new SelfVerifySelection(offered, refused);
+        return new SelfVerifySelection(offered, refused, maxTimeout);
     }
 
     private static bool IsUnsafe(string text) => text.AsSpan().IndexOfAny(UnsafeCharacters) >= 0;
