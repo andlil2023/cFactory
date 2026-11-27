@@ -422,7 +422,39 @@ public static class Commands
         var check = new Command("check", "Validate the benchmark cases without running them. Needs no running factory.");
         check.SetAction((_, ct) => BenchCheckAsync(context, ct));
         command.Subcommands.Add(check);
+
+        var cases = new Option<string[]>("--case") { Description = "Name of a case to run. Repeatable; every case when omitted.", AllowMultipleArgumentsPerToken = false };
+        var k = new Option<int?>("--k") { Description = "Runs per case (default 3, at least 1)." };
+        var label = new Option<string?>("--label") { Description = "A label stored with the benchmark." };
+        var run = new Command("run", "Queue a benchmark: k runs of each selected case.");
+        run.Options.Add(cases);
+        run.Options.Add(k);
+        run.Options.Add(label);
+        run.SetAction((parse, ct) => BenchRunAsync(context, parse.GetValue(cases) ?? [], parse.GetValue(k), parse.GetValue(label), ct));
+        command.Subcommands.Add(run);
         return command;
+    }
+
+    private static async Task<int> BenchRunAsync(CliContext context, string[] cases, int? k, string? label, CancellationToken ct)
+    {
+        if (k < 1)
+        {
+            context.Err.WriteLine("--k must be at least 1.");
+            return ExitCodes.Error;
+        }
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, TimeSpan.FromMinutes(2));
+        try
+        {
+            var started = await client.StartBenchAsync(new BenchStartRequest(cases, k, label), ct);
+            context.Out.WriteLine($"Benchmark #{started.BenchId} queued: {started.RunsQueued} runs.");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
     }
 
     private static async Task<int> BenchCheckAsync(CliContext context, CancellationToken ct)

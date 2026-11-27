@@ -178,6 +178,15 @@ public sealed class FactoryClient : IDisposable
         return await response.Content.ReadFromJsonAsync<MetricsDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
     }
 
+    /// <summary>Queues a benchmark. Throws FactoryApiException with the reason when the factory refuses it.</summary>
+    public async Task<BenchStartedDto> StartBenchAsync(BenchStartRequest request, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(() => _http.PostAsJsonAsync("/api/bench", request, ct), ct);
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));
+        return await response.Content.ReadFromJsonAsync<BenchStartedDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
+    }
+
     public async Task ShutdownAsync(CancellationToken ct = default)
     {
         using var response = await SendAsync(() => _http.PostAsync("/api/shutdown", null, ct), ct);

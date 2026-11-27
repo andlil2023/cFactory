@@ -48,6 +48,9 @@ public static class FactoryApp
                 (context, ex) => logger.LogError(ex, "{Context}", context),
                 log: message => logger.LogWarning("{Message}", message));
         });
+        if (store is IBenchStore benchStore)
+            builder.Services.AddSingleton(sp => new BenchService(benchStore, config, workspaces, stateDirectory,
+                sp.GetRequiredService<RunScheduler>().Wake));
         builder.Services.AddSingleton<RunActions>();
         builder.Services.AddHostedService<SchedulerService>();
 
@@ -186,6 +189,21 @@ public static class FactoryApp
             if (run is null) return Results.NotFound();
             var (proposal, reason) = Proposal.For(run, await store.GetSpecificationAsync(id));
             return proposal is null ? Results.Conflict(new { error = reason }) : Results.Ok(mapper.ToDto(proposal));
+        });
+
+        api.MapPost("/bench", async (BenchStartRequest? request, IServiceProvider services, CancellationToken ct) =>
+        {
+            var service = services.GetService<BenchService>();
+            if (service is null) return Results.Json(new { error = "This store does not support benchmarks." }, statusCode: 500);
+            try
+            {
+                var started = await service.StartAsync(request?.Cases, request?.K, request?.Label, ct);
+                return Results.Created($"/api/bench/{started.Bench.Id}", new BenchStartedDto(started.Bench.Id, started.RunsQueued));
+            }
+            catch (BenchStartException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
         });
 
         api.MapPost("/shutdown", (HttpContext context, IHostApplicationLifetime lifetime) =>

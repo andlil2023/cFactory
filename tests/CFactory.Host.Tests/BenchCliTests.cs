@@ -55,6 +55,21 @@ public sealed class BenchCliTests : IDisposable
         File.WriteAllText(Path.Combine(dir, "grade", "commands.json"), commands);
     }
 
+    private void CopyCases(string destinationState)
+    {
+        foreach (var dir in Directory.GetDirectories(Path.Combine(state, "bench")))
+        {
+            var target = Path.Combine(destinationState, "bench", Path.GetFileName(dir));
+            Directory.CreateDirectory(target);
+            foreach (var file in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+            {
+                var to = Path.Combine(target, Path.GetRelativePath(dir, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                File.Copy(file, to, true);
+            }
+        }
+    }
+
     private string CaseMd(string repoName = "cfactory", string? baseCommit = null) =>
         $"---\nrepo: {repoName}\nbaseCommit: {baseCommit ?? commit}\ntitle: T\n---\nDo it.\n";
 
@@ -66,6 +81,52 @@ public sealed class BenchCliTests : IDisposable
             _ => new FakeAgentRunner(), _ => new CFactory.Workspaces.GitWorkspaceProvider(), TimeProvider.System);
         var exit = await Commands.RunAsync(["bench", "check"], context);
         return (exit, stdout.ToString(), stderr.ToString());
+    }
+
+    [Fact]
+    public async Task Run_queues_k_runs_per_case_and_prints_the_benchmark_id()
+    {
+        AddCase("alpha", CaseMd());
+        AddCase("beta", CaseMd());
+        var repos = new Dictionary<string, RepoConfig> { ["cfactory"] = new RepoConfig { Path = repo } };
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner { Hold = true }, repos: repos);
+        CopyCases(factory.Directory);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var context = new CliContext(factory.Directory, stdout, stderr, new FakeDashboardLauncher(),
+            _ => new FakeAgentRunner(), _ => new CFactory.Workspaces.GitWorkspaceProvider(), TimeProvider.System);
+
+        var exit = await Commands.RunAsync(["bench", "run", "--k", "2", "--label", "first"], context);
+
+        Assert.Equal(0, exit);
+        Assert.Equal("", stderr.ToString());
+        Assert.Contains("Benchmark #1 queued: 4 runs.", stdout.ToString());
+        var runs = await factory.Store.ListRunsAsync();
+        var benchRuns = runs.Where(r => r.BenchId == 1).OrderBy(r => r.Source, StringComparer.Ordinal).ToList();
+        Assert.Equal(4, benchRuns.Count);
+        Assert.Equal(["bench:alpha#1", "bench:alpha#2", "bench:beta#1", "bench:beta#2"], benchRuns.Select(r => r.Source));
+        Assert.All(benchRuns, r => Assert.Equal(commit, r.BaseCommit));
+        var items = await ((IBenchStore)factory.Store).ListBenchItemsAsync(1);
+        Assert.Equal(4, items.Count);
+        Assert.Equal(4, items.Select(i => i.RunId).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task Run_refuses_an_unknown_case_and_queues_nothing()
+    {
+        AddCase("alpha", CaseMd());
+        var repos = new Dictionary<string, RepoConfig> { ["cfactory"] = new RepoConfig { Path = repo } };
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner { Hold = true }, repos: repos);
+        CopyCases(factory.Directory);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var context = new CliContext(factory.Directory, stdout, stderr, new FakeDashboardLauncher(),
+            _ => new FakeAgentRunner(), _ => new CFactory.Workspaces.GitWorkspaceProvider(), TimeProvider.System);
+
+        Assert.Equal(1, await Commands.RunAsync(["bench", "run", "--case", "ghost"], context));
+        Assert.Contains("ghost", stderr.ToString());
+        Assert.Equal(1, await Commands.RunAsync(["bench", "run", "--k", "0"], context));
+        Assert.Empty(await factory.Store.ListRunsAsync());
     }
 
     [Fact]

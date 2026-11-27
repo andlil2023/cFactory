@@ -43,6 +43,9 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         return run;
     }
 
+    /// <summary>Tells the loop that there may be queued runs to start.</summary>
+    public void Wake() => _wake.Writer.TryWrite(true);
+
     /// <summary>Null when the run does not exist. Throws ProceedRefusedException when it cannot be proceeded.</summary>
     public async Task<Run?> ProceedAsync(long runId)
     {
