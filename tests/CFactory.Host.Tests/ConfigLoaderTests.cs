@@ -58,6 +58,46 @@ public sealed class ConfigLoaderTests : IDisposable
     private string VerifyReason(string verify) =>
         Reason($$"""{ "repos": { "cfactory": { "path": "C:\\repos\\cfactory", "baseBranch": "main", "verify": {{verify}} } } }""");
 
+    private string DependenciesJson(string dependencies) =>
+        $$"""{ "repos": { "cfactory": { "path": "C:\\repos\\cfactory", "baseBranch": "main", "externalDependencies": {{dependencies}} } } }""";
+
+    [Fact]
+    public void External_dependencies_are_read()
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), DependenciesJson(
+            """[ { "name": "serverAPI", "description": "New NuGet" }, { "name": "other" } ]"""));
+        var deps = ConfigLoader.Load(_directory).Repos["cfactory"].ExternalDependencies;
+        Assert.NotNull(deps);
+        Assert.Equal(2, deps.Count);
+        Assert.Equal("serverAPI", deps[0].Name);
+        Assert.Equal("New NuGet", deps[0].Description);
+        Assert.Equal("", deps[1].Description);
+    }
+
+    [Fact]
+    public void A_missing_external_dependencies_list_means_none()
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory),
+            """{ "repos": { "cfactory": { "path": "C:\\repos\\cfactory", "baseBranch": "main" } } }""");
+        Assert.Null(ConfigLoader.Load(_directory).Repos["cfactory"].ExternalDependencies);
+    }
+
+    [Theory]
+    [InlineData("\"\"")]
+    [InlineData("\"  \"")]
+    [InlineData("null")]
+    public void A_blank_external_dependency_name_is_refused(string name) =>
+        Assert.Equal("repos.cfactory.externalDependencies[1].name must not be empty.",
+            Reason(DependenciesJson($$"""[ { "name": "a" }, { "name": {{name}} } ]""")));
+
+    [Fact]
+    public void External_dependency_names_differing_only_in_case_are_refused()
+    {
+        var reason = Reason(DependenciesJson("""[ { "name": "serverAPI" }, { "name": "SERVERapi" } ]"""));
+        Assert.Contains("repos.cfactory.externalDependencies", reason);
+        Assert.Contains("'SERVERapi' more than once", reason);
+    }
+
     [Fact]
     public void Verify_null_is_refused() =>
         Assert.Equal("repos.cfactory.verify must not be null.", VerifyReason("null"));
