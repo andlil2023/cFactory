@@ -38,7 +38,18 @@ public static class FactoryApp
         builder.Services.AddSingleton(new DtoMapper { Config = config });
         builder.Services.AddSingleton<IRunNotifier>(notifier);
         builder.Services.AddSingleton(workspaces);
-        builder.Services.AddSingleton(new PullRequestService(store, commands, config));
+        var prGate = new PullRequestGate();
+        builder.Services.AddSingleton(prGate);
+        builder.Services.AddSingleton(new PullRequestService(store, commands, config, prGate));
+        builder.Services.AddSingleton(sp =>
+        {
+            var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.PrSync");
+            return new PullRequestSyncService(store, commands, config, TimeProvider.System,
+                message => logger.LogWarning("{Message}", message), prGate);
+        });
+        builder.Services.AddHostedService(sp => new PrSyncScheduler(store, sp.GetRequiredService<PullRequestSyncService>(),
+            prGate, config, TimeProvider.System,
+            message => sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.PrSync").LogWarning("{Message}", message)));
         builder.Services.AddSingleton(sp =>
         {
             var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.Scheduler");
