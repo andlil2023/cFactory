@@ -1,0 +1,434 @@
+using System.Diagnostics;
+using Microsoft.Extensions.Time.Testing;
+
+namespace CFactory.Core.Tests;
+
+public class PullRequestSyncTests
+{
+    private const string Sha = "1111111111111111111111111111111111111111";
+    private const string Later = "2222222222222222222222222222222222222222";
+    private static readonly DateTimeOffset Now = new(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);
+
+    private static FactoryConfig Config() => new()
+    {
+        Repos = new Dictionary<string, RepoConfig> { ["repo"] = new() { Path = "C:/r", BaseBranch = "develop" } },
+    };
+
+    private static string Show(string status, DateTimeOffset? closed, string commit, string title = "Add logout", string target = "refs/heads/develop") =>
+        "{\"status\": \"" + status + "\", \"title\": \"" + title + "\", \"isDraft\": false, "
+        + "\"creationDate\": \"" + Now.AddDays(-40).ToString("o") + "\", "
+        + "\"closedDate\": " + (closed is null ? "null" : "\"" + closed.Value.ToString("o") + "\"") + ", "
+        + "\"targetRefName\": \"" + target + "\", "
+        + "\"lastMergeSourceCommit\": {\"commitId\": \"" + commit + "\"}}";
+
+    private static string ListItem(long id, string title, DateTimeOffset closed) =>
+        "{\"pullRequestId\": " + id + ", \"status\": \"completed\", \"title\": \"" + title + "\", \"closedDate\": \"" + closed.ToString("o") + "\"}";
+
+    private static async Task<Run> AddRunAsync(InMemoryRunStore store, long? prId, string? sha = Sha, string repoPath = "C:/r")
+    {
+        var run = await store.AddRunAsync("pbi:7", "Add logout", PbiSnapshot.Create("b"), "repo", repoPath);
+        if (sha is not null) run = await store.SetRunCommitAsync(run.Id, sha, []);
+        if (prId is not null) run = await store.SetRunPullRequestAsync(run.Id, prId.Value, "https://x/pullrequest/" + prId);
+        return run;
+    }
+
+    /// <summary>Records every command line, enforces the read-only allow-list and answers through a script.</summary>
+    private sealed class Recorder(Func<string, (int Exit, string Output)> answer) : ICommandRunner
+    {
+        public List<string> Lines { get; } = [];
+
+        public IEnumerable<string> Az => Lines.Where(l => l.StartsWith("az ", StringComparison.Ordinal));
+        public IEnumerable<string> Git => Lines.Where(l => l.StartsWith("git ", StringComparison.Ordinal));
+
+        public async Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct)
+        {
+            var line = request.FileName + " " + string.Join(' ', request.Args);
+            Assert.True(Allowed(line), "Command is not allowed: " + line);
+            lock (Lines) Lines.Add(line);
+            var (exit, output) = answer(line);
+            foreach (var l in output.Split('\n')) if (l.Length > 0) await onLine(l);
+            return new CommandResult(exit, false, TimeSpan.Zero);
+        }
+
+        public static bool Allowed(string line) =>
+            line.StartsWith("az repos pr show --id ", StringComparison.Ordinal) && line.EndsWith(" --output json", StringComparison.Ordinal)
+            || line.StartsWith("az repos pr list --status completed --target-branch ", StringComparison.Ordinal)
+            || line.StartsWith("git fetch --no-tags origin ", StringComparison.Ordinal)
+            || line.StartsWith("git rev-list --count ", StringComparison.Ordinal)
+            || line.StartsWith("git diff --numstat ", StringComparison.Ordinal);
+    }
+
+    private static PullRequestSyncService Service(InMemoryRunStore store, ICommandRunner runner, TimeProvider time, List<string>? log = null) =>
+        new(store, runner, Config(), time, log is null ? null : log.Add);
+
+    private static bool IsList(string line) => line.StartsWith("az repos pr list", StringComparison.Ordinal);
+
+    [Fact]
+    public async Task Merged_as_is_stores_zero_human_figures_and_runs_no_git()
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, 5);
+        await AddRunAsync(store, null);
+        var closed = Now.AddDays(-1);
+        var recorder = new Recorder(line => IsList(line) ? (0, "[]") : (0, Show("completed", closed, Sha)));
+
+        var result = await Service(store, recorder, new FakeTimeProvider(Now)).SyncAllAsync();
+
+        Assert.Empty(result.Failures);
+        var o = await store.GetPrOutcomeAsync(run.Id);
+        Assert.NotNull(o);
+        Assert.Equal("completed", o.Status);
+        Assert.True(o.MergedAsIs);
+        Assert.Equal(0, o.HumanCommits);
+        Assert.Equal(0, o.HumanLinesAdded);
+        Assert.Equal(0, o.HumanLinesRemoved);
+        Assert.False(o.Final);
+        Assert.Equal(Now, o.SyncedAt);
+        Assert.Empty(recorder.Git);
+        Assert.Single(await store.ListPrOutcomesAsync());
+        Assert.Equal(2, recorder.Az.Count());
+        Assert.Contains("az repos pr show --id 5 --output json", recorder.Lines);
+        Assert.Contains("az repos pr list --status completed --target-branch develop --output json", recorder.Lines);
+    }
+
+    [Fact]
+    public async Task Finality_follows_status_and_age_and_final_outcomes_are_not_queried_again()
+    {
+        var store = new InMemoryRunStore();
+        var abandoned = await AddRunAsync(store, 1);
+        var active = await AddRunAsync(store, 2);
+        var recent = await AddRunAsync(store, 3);
+        var old = await AddRunAsync(store, 4);
+        var recorder = new Recorder(line =>
+        {
+            if (IsList(line)) return (0, "[]");
+            if (line.Contains("--id 1 ")) return (0, Show("abandoned", Now.AddDays(-3), Sha));
+            if (line.Contains("--id 2 ")) return (0, Show("active", null, Sha));
+            if (line.Contains("--id 3 ")) return (0, Show("completed", Now.AddDays(-29), Sha));
+            return (0, Show("completed", Now.AddDays(-31), Sha));
+        });
+        var service = Service(store, recorder, new FakeTimeProvider(Now));
+
+        await service.SyncAllAsync();
+
+        Assert.True((await store.GetPrOutcomeAsync(abandoned.Id))!.Final);
+        Assert.False((await store.GetPrOutcomeAsync(active.Id))!.Final);
+        Assert.False((await store.GetPrOutcomeAsync(recent.Id))!.Final);
+        Assert.True((await store.GetPrOutcomeAsync(old.Id))!.Final);
+
+        recorder.Lines.Clear();
+        await service.SyncAllAsync();
+
+        var shows = recorder.Az.Where(l => l.Contains("repos pr show")).ToList();
+        Assert.Equal(2, shows.Count);
+        Assert.DoesNotContain(shows, l => l.Contains("--id 1 ") || l.Contains("--id 4 "));
+    }
+
+    [Fact]
+    public async Task A_failed_az_or_git_call_stores_nothing_logs_one_line_and_is_retried()
+    {
+        var store = new InMemoryRunStore();
+        var azFails = await AddRunAsync(store, 1);
+        var gitFails = await AddRunAsync(store, 2);
+        var fine = await AddRunAsync(store, 3);
+        var previous = new PrOutcome(azFails.Id, "active", Now.AddDays(-5), null, null, null, null, null, null, false, Now.AddDays(-1));
+        await store.UpsertPrOutcomeAsync(previous);
+        var closed = Now.AddDays(-1);
+        var recorder = new Recorder(line =>
+        {
+            if (IsList(line)) return (0, "[]");
+            if (line.Contains("--id 1 ")) return (1, "TF400813: not authorized");
+            if (line.Contains("--id 2 ")) return (0, Show("completed", closed, Later));
+            if (line.StartsWith("git fetch", StringComparison.Ordinal)) return (128, "fatal: could not read");
+            return (0, Show("completed", closed, Sha));
+        });
+        var log = new List<string>();
+        var service = Service(store, recorder, new FakeTimeProvider(Now), log);
+
+        var result = await service.SyncAllAsync();
+
+        Assert.Equal(2, result.Failures.Count);
+        Assert.Equal([azFails.Id, gitFails.Id], result.Failures.Select(f => f.RunId).ToArray());
+        Assert.Equal(previous, await store.GetPrOutcomeAsync(azFails.Id));
+        Assert.Null(await store.GetPrOutcomeAsync(gitFails.Id));
+        Assert.NotNull(await store.GetPrOutcomeAsync(fine.Id));
+        Assert.Equal(2, log.Count);
+        Assert.All(log, l => Assert.DoesNotContain('\n', l));
+        Assert.Contains(log, l => l.Contains("az repos pr show --id 1") && l.Contains("not authorized"));
+        Assert.Contains(log, l => l.Contains("git fetch --no-tags origin " + Later) && l.Contains("could not read"));
+
+        recorder.Lines.Clear();
+        await service.SyncAllAsync();
+
+        Assert.Contains("az repos pr show --id 1 --output json", recorder.Lines);
+        Assert.Contains("az repos pr show --id 2 --output json", recorder.Lines);
+        // Run 3 is completed but still inside the 30-day window, so it is not final and is read again too.
+        Assert.Contains("az repos pr show --id 3 --output json", recorder.Lines);
+    }
+
+    [Fact]
+    public async Task Unreadable_show_output_is_a_failure()
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, 1);
+        var recorder = new Recorder(_ => (0, "not json"));
+
+        var result = await Service(store, recorder, new FakeTimeProvider(Now)).SyncAllAsync();
+
+        Assert.Single(result.Failures);
+        Assert.Null(await store.GetPrOutcomeAsync(run.Id));
+    }
+
+    [Fact]
+    public async Task Completed_pull_request_within_the_window_with_unreadable_list_output_is_a_failure()
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, 1);
+        var recorder = new Recorder(line => IsList(line) ? (0, "this is not json") : (0, Show("completed", Now.AddDays(-1), Sha)));
+        var log = new List<string>();
+
+        var result = await Service(store, recorder, new FakeTimeProvider(Now), log).SyncAllAsync();
+
+        Assert.Single(result.Failures);
+        Assert.Single(log);
+        Assert.Null(await store.GetPrOutcomeAsync(run.Id));
+    }
+
+    [Fact]
+    public async Task Possible_revert_needs_title_start_name_or_id_same_branch_and_a_later_close()
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, 7);
+        var closed = Now.AddDays(-5);
+        var list = "[" + string.Join(",",
+            ListItem(20, "Revert something else", closed.AddDays(1)),
+            ListItem(21, "Add logout again", closed.AddDays(1)),
+            ListItem(22, "Revert \\\"Add logout\\\"", closed.AddDays(-1)),
+            ListItem(23, "Revert \\\"Add logout\\\"", closed.AddDays(2))) + "]";
+        var recorder = new Recorder(line => IsList(line) ? (0, list) : (0, Show("completed", closed, Sha)));
+        var service = Service(store, recorder, new FakeTimeProvider(Now));
+
+        await service.SyncAllAsync();
+
+        Assert.Equal(23, (await store.GetPrOutcomeAsync(run.Id))!.RevertPrId);
+        Assert.Contains("az repos pr list --status completed --target-branch develop --output json", recorder.Lines);
+
+        var byId = "[" + ListItem(30, "Revert PR 7", closed.AddDays(1)) + "," + ListItem(31, "Revert PR 70", closed.AddDays(1)) + "]";
+        var store2 = new InMemoryRunStore();
+        var run2 = await AddRunAsync(store2, 7);
+        var r2 = new Recorder(line => IsList(line) ? (0, byId) : (0, Show("completed", closed, Sha, "Other title")));
+        await Service(store2, r2, new FakeTimeProvider(Now)).SyncAllAsync();
+        Assert.Equal(30, (await store2.GetPrOutcomeAsync(run2.Id))!.RevertPrId);
+
+        var store3 = new InMemoryRunStore();
+        var run3 = await AddRunAsync(store3, 7);
+        var r3 = new Recorder(line => IsList(line) ? (0, "[" + ListItem(40, "Revert x", closed.AddDays(1)) + "]") : (0, Show("completed", closed, Sha)));
+        await Service(store3, r3, new FakeTimeProvider(Now)).SyncAllAsync();
+        Assert.Null((await store3.GetPrOutcomeAsync(run3.Id))!.RevertPrId);
+    }
+
+    [Fact]
+    public async Task Sync_of_one_run_reports_unknown_runs_and_runs_without_a_pull_request()
+    {
+        var store = new InMemoryRunStore();
+        var none = await AddRunAsync(store, null);
+        var with = await AddRunAsync(store, 3);
+        var recorder = new Recorder(line => IsList(line) ? (0, "[]") : (0, Show("active", null, Sha)));
+        var service = Service(store, recorder, new FakeTimeProvider(Now));
+
+        Assert.Null(await service.SyncRunAsync(999));
+        await Assert.ThrowsAsync<PullRequestRefusedException>(() => service.SyncRunAsync(none.Id));
+        var result = await service.SyncRunAsync(with.Id);
+
+        Assert.Single(result!.Synced);
+        Assert.Equal("active", result.Synced[0].Status);
+    }
+
+    [Fact]
+    public async Task Gate_lets_one_holder_in_at_a_time()
+    {
+        var gate = new PullRequestGate();
+        var first = await gate.EnterAsync();
+        var second = gate.EnterAsync();
+        Assert.False(second.IsCompleted);
+        first.Dispose();
+        (await second).Dispose();
+        Assert.False(gate.IsBusy);
+    }
+
+    [Fact]
+    public async Task Sync_makes_no_az_call_while_the_gate_is_held()
+    {
+        var store = new InMemoryRunStore();
+        await AddRunAsync(store, 5);
+        var recorder = new Recorder(line => IsList(line) ? (0, "[]") : (0, Show("active", null, Sha)));
+        var gate = new PullRequestGate();
+        var service = new PullRequestSyncService(store, recorder, Config(), new FakeTimeProvider(Now), null, gate);
+
+        var held = await gate.EnterAsync();
+        var sync = service.SyncAllAsync();
+        await Task.Delay(100);
+        Assert.False(sync.IsCompleted);
+        Assert.Empty(recorder.Lines);
+
+        held.Dispose();
+        var result = await sync;
+        Assert.Single(result.Synced);
+        Assert.NotEmpty(recorder.Az);
+    }
+
+    private sealed class ThrowingRunner(Func<CommandResult> result) : ICommandRunner
+    {
+        public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct) =>
+            Task.FromResult(result());
+    }
+
+    private sealed class CannotStartRunner : ICommandRunner
+    {
+        public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct) =>
+            throw new CommandStartException("az not found");
+    }
+
+    [Fact]
+    public async Task An_az_that_cannot_be_started_is_one_failure_with_one_log_line_and_no_row()
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, 1);
+        var log = new List<string>();
+
+        var result = await Service(store, new CannotStartRunner(), new FakeTimeProvider(Now), log).SyncAllAsync();
+
+        Assert.Single(result.Failures);
+        Assert.Single(log);
+        Assert.Contains("could not be started", log[0]);
+        Assert.Null(await store.GetPrOutcomeAsync(run.Id));
+    }
+
+    [Fact]
+    public async Task An_az_that_times_out_is_one_failure_with_one_log_line_and_no_row()
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, 1);
+        var log = new List<string>();
+        var runner = new ThrowingRunner(() => new CommandResult(null, true, TimeSpan.Zero));
+
+        var result = await Service(store, runner, new FakeTimeProvider(Now), log).SyncAllAsync();
+
+        Assert.Single(result.Failures);
+        Assert.Single(log);
+        Assert.Contains("timed out", log[0]);
+        Assert.Null(await store.GetPrOutcomeAsync(run.Id));
+    }
+
+    // ---- real local git repositories ----
+
+    private sealed class GitRunner(string showJson, List<string> lines) : ICommandRunner
+    {
+        public async Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct)
+        {
+            var line = request.FileName + " " + string.Join(' ', request.Args);
+            Assert.True(Recorder.Allowed(line), "Command is not allowed: " + line);
+            lines.Add(line);
+            if (request.FileName == "az")
+            {
+                await onLine(IsList(line) ? "[]" : showJson);
+                return new CommandResult(0, false, TimeSpan.Zero);
+            }
+            var (exit, output) = Run(request.WorkingDirectory, request.Args.ToArray());
+            foreach (var l in output.Split('\n')) if (l.Length > 0) await onLine(l.TrimEnd('\r'));
+            return new CommandResult(exit, false, TimeSpan.Zero);
+        }
+    }
+
+    private static (int Exit, string Output) Run(string dir, params string[] args)
+    {
+        var psi = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = dir,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var a in new[] { "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false" }) psi.ArgumentList.Add(a);
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi)!;
+        var err = p.StandardError.ReadToEndAsync();
+        var output = p.StandardOutput.ReadToEnd();
+        p.WaitForExit();
+        return (p.ExitCode, output + err.Result);
+    }
+
+    private static string G(string dir, params string[] args)
+    {
+        var (exit, output) = Run(dir, args);
+        Assert.True(exit == 0, "git " + string.Join(' ', args) + " failed: " + output);
+        return output.Trim();
+    }
+
+    private static void DeleteDir(string dir)
+    {
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                File.SetAttributes(f, FileAttributes.Normal);
+            Directory.Delete(dir, true);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    [Fact]
+    public async Task Human_commits_and_lines_are_counted_and_the_clone_is_left_untouched()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "cf-prsync-" + Guid.NewGuid().ToString("N"));
+        var origin = Path.Combine(root, "origin");
+        var clone = Path.Combine(root, "clone");
+        Directory.CreateDirectory(origin);
+        try
+        {
+            G(origin, "init", "-b", "main");
+            File.WriteAllText(Path.Combine(origin, "a.txt"), "1\n2\n3\n");
+            G(origin, "add", "-A");
+            G(origin, "commit", "-m", "factory");
+            var factory = G(origin, "rev-parse", "HEAD");
+
+            G(root, "clone", origin, clone);
+
+            File.WriteAllText(Path.Combine(origin, "b.txt"), "1\n2\n3\n4\n5\n");
+            G(origin, "add", "-A");
+            G(origin, "commit", "-m", "human 1");
+            File.WriteAllText(Path.Combine(origin, "a.txt"), "1\n2\nx\ny\n");
+            File.WriteAllBytes(Path.Combine(origin, "c.bin"), [0, 1, 2, 0, 3, 0, 0, 4]);
+            G(origin, "add", "-A");
+            G(origin, "commit", "-m", "human 2");
+            var head = G(origin, "rev-parse", "HEAD");
+
+            // A dirty working tree must stay as it is.
+            File.WriteAllText(Path.Combine(clone, "scratch.txt"), "local\n");
+
+            string Snapshot() => string.Join("\n---\n", G(clone, "for-each-ref"), G(clone, "rev-parse", "HEAD"),
+                G(clone, "symbolic-ref", "HEAD"), G(clone, "status", "--porcelain"));
+            var before = Snapshot();
+
+            var store = new InMemoryRunStore();
+            var run = await AddRunAsync(store, 9, factory, clone);
+            var lines = new List<string>();
+            var runner = new GitRunner(Show("completed", Now.AddDays(-1), head), lines);
+
+            var result = await Service(store, runner, new FakeTimeProvider(Now)).SyncAllAsync();
+
+            Assert.Empty(result.Failures);
+            var o = (await store.GetPrOutcomeAsync(run.Id))!;
+            Assert.False(o.MergedAsIs);
+            Assert.Equal(2, o.HumanCommits);
+            Assert.Equal(7, o.HumanLinesAdded);
+            Assert.Equal(1, o.HumanLinesRemoved);
+            Assert.Equal(before, Snapshot());
+            Assert.Contains("git fetch --no-tags origin " + head, lines);
+        }
+        finally
+        {
+            DeleteDir(root);
+        }
+    }
+}

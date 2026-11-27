@@ -12,7 +12,7 @@ public sealed class PullRequestFailedException(string message) : Exception(messa
 /// Pushes the branch of a succeeded run to origin and opens a draft Azure DevOps pull request with the Azure CLI.
 /// Only called by an explicit request; never asks for or stores credentials.
 /// </summary>
-public sealed class PullRequestService(IRunStore store, ICommandRunner commands, FactoryConfig config)
+public sealed class PullRequestService(IRunStore store, ICommandRunner commands, FactoryConfig config, PullRequestGate? gate = null)
 {
     private static readonly TimeSpan GitTimeout = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan AzTimeout = TimeSpan.FromMinutes(3);
@@ -20,6 +20,7 @@ public sealed class PullRequestService(IRunStore store, ICommandRunner commands,
     /// <summary>Returns null when the run does not exist. <paramref name="describe"/> builds the description once all checks passed.</summary>
     public async Task<Run?> OpenAsync(long id, Func<Task<string>> describe, CancellationToken ct = default)
     {
+        using var held = gate is null ? null : await gate.EnterAsync(ct);
         var run = await store.GetRunAsync(id);
         if (run is null) return null;
 
