@@ -63,6 +63,8 @@ public sealed record FactoryConfig
     /// <summary>MaxReviewRounds, at least 1.</summary>
     [JsonIgnore] public int EffectiveMaxReviewRounds => Math.Max(1, MaxReviewRounds);
     public string? ReviewersPath { get; init; }
+    /// <summary>The benchmark cases folder (absolute); null gives &lt;state&gt;\bench.</summary>
+    public string? BenchPath { get; init; }
 
     public const string HomeVariable = "CFACTORY_HOME";
 
@@ -140,6 +142,10 @@ public sealed record FactoryConfig
     /// <summary>WorktreeRoot when non-empty, else &lt;stateDirectory&gt;\worktrees.</summary>
     public string ResolveWorktreeRoot(string stateDirectory) =>
         string.IsNullOrEmpty(WorktreeRoot) ? Path.Combine(stateDirectory, "worktrees") : WorktreeRoot;
+
+    /// <summary>BenchPath when non-empty, else &lt;stateDirectory&gt;\bench.</summary>
+    public string ResolveBenchPath(string stateDirectory) =>
+        string.IsNullOrEmpty(BenchPath) ? Path.Combine(stateDirectory, "bench") : BenchPath;
 
     /// <summary>RulesPath when non-empty (explicit), else &lt;stateDirectory&gt;\rules.</summary>
     public RulesLocation ResolveRules(string stateDirectory) =>

@@ -200,6 +200,17 @@ public sealed class ConfigLoaderTests : IDisposable
         Assert.Contains("rulesPath must be an absolute path.", Reason("""{ "rulesPath": "rules" }"""));
 
     [Fact]
+    public void A_relative_benchPath_is_refused() =>
+        Assert.Contains("benchPath must be an absolute path.", Reason("""{ "benchPath": "bench" }"""));
+
+    [Fact]
+    public void An_absolute_benchPath_loads()
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), """{ "benchPath": "C:\\cases" }""");
+        Assert.Equal(@"C:\cases", ConfigLoader.Load(_directory).BenchPath);
+    }
+
+    [Fact]
     public void Reviewer_mode_other_than_manual_is_refused() =>
         Assert.Contains("reviewers.code-quality.mode must be \"manual\".",
             Reason("""{ "reviewers": [ { "name": "code-quality", "mode": "auto" } ] }"""));

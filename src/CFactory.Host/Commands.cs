@@ -112,6 +112,7 @@ public static class Commands
         root.Subcommands.Add(BuildProposal(context));
         root.Subcommands.Add(BuildShutdown(context));
         root.Subcommands.Add(BuildRules(context));
+        root.Subcommands.Add(BuildBench(context));
         return root;
     }
 
@@ -413,6 +414,33 @@ public static class Commands
         command.Options.Add(repo);
         command.SetAction((parse, _) => Task.FromResult(Rules(context, parse.GetValue(repo))));
         return command;
+    }
+
+    private static Command BuildBench(CliContext context)
+    {
+        var command = new Command("bench", "Benchmark the factory by replaying fixed cases.");
+        var check = new Command("check", "Validate the benchmark cases without running them. Needs no running factory.");
+        check.SetAction((_, ct) => BenchCheckAsync(context, ct));
+        command.Subcommands.Add(check);
+        return command;
+    }
+
+    private static async Task<int> BenchCheckAsync(CliContext context, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        var folder = config.ResolveBenchPath(context.StateDirectory);
+        var root = config.ResolveWorktreeRoot(context.StateDirectory);
+        if (ConfigLoader.IsSameOrInsideFolder(folder, root) || ConfigLoader.IsSameOrInsideFolder(root, folder))
+        {
+            context.Err.WriteLine($"The benchmark folder '{folder}' and the worktree root '{root}' must not contain each other.");
+            return ExitCodes.Error;
+        }
+        var load = await BenchCases.LoadAsync(folder, config, context.CreateWorkspaces(config), ct);
+        foreach (var problem in load.Problems)
+            context.Err.WriteLine($"Malformed: {problem.Case}: {problem.Reason}");
+        if (load.Problems.Count == 0)
+            context.Out.WriteLine(load.Cases.Count == 0 ? $"No cases in {folder}." : $"{load.Cases.Count} case(s) valid.");
+        return load.Problems.Count > 0 ? ExitCodes.Error : ExitCodes.Ok;
     }
 
     private static Command BuildShutdown(CliContext context)

@@ -55,6 +55,16 @@ public sealed class GitWorkspaceProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task CommitExists_finds_commits_and_rejects_unknown_ones()
+    {
+        var head = repo.Git("rev-parse", "HEAD");
+        Assert.True(await provider.CommitExistsAsync(repo.Path, head, CancellationToken.None));
+        Assert.True(await provider.CommitExistsAsync(repo.Path, head[..7], CancellationToken.None));
+        Assert.False(await provider.CommitExistsAsync(repo.Path, "deadbeefdeadbeef", CancellationToken.None));
+        Assert.False(await provider.CommitExistsAsync(repo.Path, "--all", CancellationToken.None));
+    }
+
+    [Fact]
     public async Task CountLines_counts_text_changes_and_binary_files_as_zero()
     {
         var ws = await CreateRun1Async();

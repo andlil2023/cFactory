@@ -117,6 +117,17 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             baseCommit.ExitCode == 0 ? baseCommit.Stdout.Trim() : "");
     }
 
+    public async Task<bool> CommitExistsAsync(string repoPath, string commit, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(commit) || commit.StartsWith('-')) return false;
+        repoPath = Path.GetFullPath(repoPath);
+        using var _ = await LockRepoAsync(repoPath, ct);
+        var (repoGitDir, _) = await ProbeRepositoryAsync(repoPath, ct);
+        var result = await git.RunAsync(null, RepoOptions(repoPath, repoGitDir),
+            ["rev-parse", "--verify", "--quiet", "--end-of-options", commit + "^{commit}"], ct);
+        return result.ExitCode == 0;
+    }
+
     public async Task VerifyAsync(Workspace workspace, CancellationToken ct)
     {
         using var _ = await LockRepoAsync(workspace.RepoPath, ct);
