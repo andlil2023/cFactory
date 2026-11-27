@@ -16,7 +16,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         + "cache_creation_tokens, cache_read_tokens, cost_usd, turns, api_duration_ms";
 
     private const string TaskColumns =
-        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation";
+        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation, lines_added, lines_removed";
 
     private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
 
@@ -610,15 +610,19 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         });
     }
 
-    public async Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles)
+    public async Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles,
+        int? linesAdded = null, int? linesRemoved = null)
     {
         return await WriteAsync(async conn =>
         {
             await using var cmd = Cmd(conn,
                 """
-                UPDATE tasks SET state = $state, commit_sha = $commit, changed_files = $files, finished_at = $now
+                UPDATE tasks SET state = $state, commit_sha = $commit, changed_files = $files, finished_at = $now,
+                    lines_added = $added, lines_removed = $removed
                 WHERE run_id = $run AND number = $number
                 """);
+            cmd.Parameters.AddWithValue("$added", (object?)linesAdded ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$removed", (object?)linesRemoved ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$state", TaskState.Done.ToString());
             cmd.Parameters.AddWithValue("$commit", commitSha);
             cmd.Parameters.AddWithValue("$files", JsonSerializer.Serialize(changedFiles, FindingJson));
@@ -939,7 +943,9 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         Text(r, 7),
         r.IsDBNull(8) ? null : JsonSerializer.Deserialize<string[]>(r.GetString(8), FindingJson),
         r.IsDBNull(9) ? null : r.GetInt32(9),
-        Text(r, 10));
+        Text(r, 10),
+        r.IsDBNull(11) ? null : r.GetInt32(11),
+        r.IsDBNull(12) ? null : r.GetInt32(12));
 
     private static Run ReadRun(SqliteDataReader r) => new(
         r.GetInt64(0), r.GetString(1), r.GetString(2),

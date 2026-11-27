@@ -234,7 +234,7 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
     public Task<IReadOnlyList<PlanTask>> ReplaceTasksAsync(long runId, int plan, IReadOnlyList<int> replaceNumbers, IReadOnlyList<TaskDraft> drafts) => inner.ReplaceTasksAsync(runId, plan, replaceNumbers, drafts);
     public Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId) => inner.ListTasksAsync(runId);
     public Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state) => inner.SetTaskStateAsync(runId, number, state);
-    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetTaskDoneAsync(runId, number, commitSha, changedFiles);
+    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles, int? linesAdded = null, int? linesRemoved = null) => inner.SetTaskDoneAsync(runId, number, commitSha, changedFiles, linesAdded, linesRemoved);
     public Task AddReplanAsync(long runId, Replan replan) => inner.AddReplanAsync(runId, replan);
     public Task<IReadOnlyList<Replan>> ListReplansAsync(long runId) => inner.ListReplansAsync(runId);
     public Task<int> FailInterruptedRunsAsync(string reason) => inner.FailInterruptedRunsAsync(reason);

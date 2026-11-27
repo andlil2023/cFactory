@@ -25,6 +25,12 @@ public interface IWorkspaceProvider
     /// <summary>Verifies the worktree first (see <see cref="VerifyAsync"/>); returns the commit id.</summary>
     Task<string> CommitAllAsync(Workspace workspace, string message, CancellationToken ct);
     /// <summary>
+    /// Lines added and removed by <paramref name="commitSha"/> (git numstat; binary files count 0).
+    /// Null when the provider cannot count. Throws <see cref="WorkspaceException"/> when git fails.
+    /// </summary>
+    Task<(int Added, int Removed)?> CountLinesAsync(Workspace workspace, string commitSha, CancellationToken ct) =>
+        Task.FromResult<(int Added, int Removed)?>(null);
+    /// <summary>
     /// The worktree against the commit it was cut from, as a unified diff: tracked changes and untracked files.
     /// Empty when nothing changed. Verifies the worktree first (see <see cref="VerifyAsync"/>). Leaves the index and the files untouched.
     /// </summary>

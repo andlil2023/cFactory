@@ -758,6 +758,23 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task SetTaskDoneAsync_stores_the_lines_and_reads_unknown_as_null()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA, DraftA]);
+
+        await store.SetTaskDoneAsync(run, 1, "abc", ["a.cs"], 12, 0);
+        await store.SetTaskDoneAsync(run, 2, "def", ["b.cs"]);
+
+        var tasks = await store.ListTasksAsync(run);
+        Assert.Equal(12, tasks[0].LinesAdded);
+        Assert.Equal(0, tasks[0].LinesRemoved);
+        Assert.Null(tasks[1].LinesAdded);
+        Assert.Null(tasks[1].LinesRemoved);
+    }
+
+    [Fact]
     public async Task Replans_round_trip_oldest_first()
     {
         var store = await OpenAsync();

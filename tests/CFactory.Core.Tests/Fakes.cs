@@ -306,11 +306,13 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock) return Task.FromResult(UpdateTask(runId, number, t => t with { State = state }));
     }
 
-    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles)
+    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles,
+        int? linesAdded = null, int? linesRemoved = null)
     {
         lock (_lock)
             return Task.FromResult(UpdateTask(runId, number,
-                t => t with { State = TaskState.Done, CommitSha = commitSha, ChangedFiles = [.. changedFiles] }));
+                t => t with { State = TaskState.Done, CommitSha = commitSha, ChangedFiles = [.. changedFiles],
+                    LinesAdded = linesAdded, LinesRemoved = linesRemoved }));
     }
 
     private PlanTask UpdateTask(long runId, int number, Func<PlanTask, PlanTask> change)
@@ -573,6 +575,15 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         await EnterAsync("commit", ct);
         lock (_lock) CommitMessages.Add(message);
         return CommitSha;
+    }
+
+    /// <summary>Returned by CountLinesAsync; null means unknown.</summary>
+    public (int Added, int Removed)? Lines { get; set; }
+
+    public async Task<(int Added, int Removed)?> CountLinesAsync(Workspace workspace, string commitSha, CancellationToken ct)
+    {
+        await EnterAsync("count-lines", ct);
+        return Lines;
     }
 
     public async Task<string> DiffAsync(Workspace workspace, CancellationToken ct)
@@ -889,7 +900,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
         if (state == TaskState.Running) _taskRunning = true;
         return inner.SetTaskStateAsync(runId, number, state);
     }
-    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetTaskDoneAsync(runId, number, commitSha, changedFiles);
+    public Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles, int? linesAdded = null, int? linesRemoved = null) => inner.SetTaskDoneAsync(runId, number, commitSha, changedFiles, linesAdded, linesRemoved);
     public Task AddReplanAsync(long runId, Replan replan) => inner.AddReplanAsync(runId, replan);
     /// <summary>When set, ListReplansAsync runs this first with the run's id; what it throws, the call throws.</summary>
     public Func<long, Task>? BeforeListReplans { get; set; }

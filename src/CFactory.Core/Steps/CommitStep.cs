@@ -40,7 +40,7 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
             if (context.FixRound is not null && context.TaskNumber is { } fixTask && files.Count == 0)
             {
                 // The fix task changed nothing: no commit; the task is Done and the panel judges the branch again.
-                await store.SetTaskDoneAsync(run.Id, fixTask, run.CommitSha ?? "", []);
+                await store.SetTaskDoneAsync(run.Id, fixTask, run.CommitSha ?? "", [], 0, 0);
                 await write("system", "Fix task changed nothing; no commit");
                 return StepResult.Ok;
             }
@@ -54,7 +54,17 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
         var runFiles = files;
         if (context.TaskNumber is { } task)
         {
-            await store.SetTaskDoneAsync(run.Id, task, sha, files);
+            (int Added, int Removed)? lines = null;
+            try
+            {
+                // The commit exists; a stop must not skip the bookkeeping below.
+                lines = await workspaces.CountLinesAsync(workspace, sha, CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is WorkspaceException or OperationCanceledException)
+            {
+                await write("system", $"Could not count the changed lines: {ex.Message}");
+            }
+            await store.SetTaskDoneAsync(run.Id, task, sha, files, lines?.Added, lines?.Removed);
             // The run's files are those of all its Done tasks, in the order they were first changed.
             runFiles = [.. (await store.ListTasksAsync(run.Id))
                 .Where(t => t.State == TaskState.Done)

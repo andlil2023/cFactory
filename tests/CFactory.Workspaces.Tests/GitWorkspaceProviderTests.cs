@@ -55,6 +55,22 @@ public sealed class GitWorkspaceProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task CountLines_counts_text_changes_and_binary_files_as_zero()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "one\ntwo\nthree\n");
+        File.WriteAllBytes(Path.Combine(ws.Path, "image.bin"), [0, 1, 2, 0, 255, 0, 3]);
+        var sha = await provider.CommitAllAsync(ws, "change", CancellationToken.None);
+
+        var counted = await provider.CountLinesAsync(ws, sha, CancellationToken.None);
+
+        Assert.NotNull(counted);
+        // a.txt had one line ("a.txt") and now has three; the binary file adds nothing.
+        Assert.Equal(3, counted.Value.Added);
+        Assert.Equal(1, counted.Value.Removed);
+    }
+
+    [Fact]
     public async Task Create_fails_for_a_folder_that_is_not_a_repository()
     {
         var notARepo = Path.Combine(repo.Root, "plain folder");

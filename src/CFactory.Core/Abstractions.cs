@@ -77,7 +77,8 @@ public interface IRunStore
     /// <summary>Number order.</summary>
     Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId);
     Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state);
-    Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles);
+    Task<PlanTask> SetTaskDoneAsync(long runId, int number, string commitSha, IReadOnlyList<string> changedFiles,
+        int? linesAdded = null, int? linesRemoved = null);
     Task AddReplanAsync(long runId, Replan replan);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<Replan>> ListReplansAsync(long runId);
