@@ -44,9 +44,12 @@ public static class FactoryApp
             var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.Scheduler");
             var pipelines = new PipelineSelector(store, workspaces, config, config.ResolveWorktreeRoot(stateDirectory),
                 commands, config.ResolveRules(stateDirectory), config.ResolveReviewersPath(stateDirectory));
+            IBenchGrader? grader = store is IBenchStore graderStore
+                ? new BenchGrader(store, graderStore, commands, workspaces, config, stateDirectory)
+                : null;
             return new RunScheduler(store, runner, pipelines, workspaces, config, notifier, workRoot,
                 (context, ex) => logger.LogError(ex, "{Context}", context),
-                log: message => logger.LogWarning("{Message}", message));
+                log: message => logger.LogWarning("{Message}", message), grader: grader);
         });
         if (store is IBenchStore benchStore)
             builder.Services.AddSingleton(sp => new BenchService(benchStore, config, workspaces, stateDirectory,

@@ -8,7 +8,7 @@ public sealed class ProceedRefusedException(string message) : Exception(message)
 public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipelineSelector pipelines,
     IWorkspaceProvider workspaces, FactoryConfig config, IRunNotifier notifier, string workRoot,
     Action<string, Exception>? onError = null, TimeSpan? passRetryDelay = null, TimeProvider? timeProvider = null,
-    Action<string>? log = null)
+    Action<string>? log = null, IBenchGrader? grader = null)
 {
     /// <summary>A paused run resumes this long after the limit's reset time.</summary>
     private static readonly TimeSpan ResetMargin = TimeSpan.FromMinutes(1);
@@ -541,6 +541,17 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         try
         {
             await store.FailInterruptedRunsAsync("factory restarted");
+            if (grader is not null)
+            {
+                try
+                {
+                    await grader.RecoverInterruptedAsync();
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Report("could not mark interrupted benchmark grading", ex);
+                }
+            }
             // A run that was Paused when the factory stopped stays Paused: it resumes at its time (at once when overdue).
             var adopted = false;
             while (true)
@@ -711,6 +722,13 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 // Stop wins over a failure or a needs clarification recorded while the stop was landing.
                 ct.ThrowIfCancellationRequested();
                 await SetStateAsync(run.Id, end.State, end.Reason);
+                // Nobody decides on a benchmark run: Review failed counts as not passed and the run is stopped.
+                if (end.State == RunState.ReviewFailed && run.BenchId is not null)
+                {
+                    await SetStateAsync(run.Id, RunState.Stopped, null);
+                    // Not Succeeded: the grader copies nothing and records the item as failed.
+                    await GradeAsync(run, ct);
+                }
                 return;
             }
 
@@ -723,6 +741,28 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
 
         ct.ThrowIfCancellationRequested();
         await SetStateAsync(run.Id, RunState.Succeeded, null);
+        await GradeAsync(run, ct);
+    }
+
+    /// <summary>
+    /// Grades a succeeded benchmark run on the run's own task, so it keeps its slot until grading ends. A grading failure
+    /// never changes the run: an item without a result becomes error when the factory starts.
+    /// </summary>
+    private async Task GradeAsync(Run run, CancellationToken ct)
+    {
+        if (grader is null || run.BenchId is null) return;
+        try
+        {
+            await grader.GradeAsync(run, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Factory shutdown: the run stays Succeeded.
+        }
+        catch (Exception ex)
+        {
+            Report($"could not grade run {run.Id}", ex);
+        }
     }
 
     private static bool WorkspaceChanged(Run before, Run after) =>

@@ -37,6 +37,26 @@ public class PullRequestServiceTests
     }
 
     [Fact]
+    public async Task A_succeeded_benchmark_run_is_refused_and_no_command_runs()
+    {
+        var store = new InMemoryRunStore();
+        var run = new InMemoryBenchStore(store);
+        await run.CreateBenchAsync(null, 1, "{}", [new BenchRunSpec("alpha", 1, "T", PbiSnapshot.Create("b"), "repo", "C:/r", "abc1234")]);
+        var benchRun = (await store.ListRunsAsync()).Single();
+        await store.SetRunWorkspaceAsync(benchRun.Id, $"cfactory/run-{benchRun.Id}", "C:/w");
+        await store.SetRunStateAsync(benchRun.Id, RunState.Running);
+        await store.SetRunStateAsync(benchRun.Id, RunState.Succeeded);
+        var commands = new FakeCommandRunner();
+
+        var ex = await Assert.ThrowsAsync<PullRequestRefusedException>(
+            () => new PullRequestService(store, new ScriptedAz(commands, AzOk), Config()).OpenAsync(benchRun.Id, Describe));
+
+        Assert.Contains("benchmark run", ex.Message);
+        Assert.Empty(commands.Requests);
+        Assert.Null((await store.GetRunAsync(benchRun.Id))!.PullRequestUrl);
+    }
+
+    [Fact]
     public async Task Run_that_is_not_succeeded_is_refused_without_commands()
     {
         var (store, run) = await SeedAsync(succeeded: false);
