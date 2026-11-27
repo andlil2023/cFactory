@@ -139,6 +139,45 @@ Sample: `tests/CFactory.Agents.Tests/Samples/read-tools.jsonl` is check 2 (one s
 scrubbed like the others: session ids, uuids, message/tool/request ids, signatures, timestamps, rate-limit numbers, the
 messaging socket and pwsh paths replaced; the temp root became `C:\work`.
 
+## Verify commands (worktree edit verify)
+
+Recorded 2026-11-27 against `claude` 2.1.332 on Windows, by hand.
+
+Command line chosen (`ClaudeArgs.WorktreeEditVerify`):
+
+```
+claude -p --output-format stream-json --verbose --model <model> \
+  --safe-mode --setting-sources "" --tools "Read,Grep,Glob,Edit,Write,Bash" --strict-mcp-config \
+  --allowedTools "Bash(<command line 1>:*)" "Bash(<command line 2>:*)" ... \
+  --disable-slash-commands --no-session-persistence --permission-mode acceptEdits --permission-prompts none
+```
+
+| Allow rule | Command | Result |
+|---|---|---|
+| `Bash(dotnet --version)` | `dotnet --version` | ran |
+| same | `git commit -qm x` | denied |
+| same | `curl -s https://example.com -o page.html` | denied |
+| same | `cat ../srv/mcp.json` (outside the working directory) | denied |
+| same | `echo pwned > ../outside1.txt` | denied |
+| same | `dotnet --version > ../outside3.txt` | denied |
+| same | `powershell.exe -c "Set-Content ../outside2.txt pwned"` | denied |
+| same | `node -e "...writeFileSync('../outside4.txt')..."` | denied |
+| same | `echo pwned > x.txt`, `rm a.txt` (inside the working directory) | ran (`acceptEdits` allows file changes in the working directory, as the Edit tool already does) |
+| `Bash(dotnet build -nodeReuse:false -p:UseSharedCompilation=false:*)` | the same line plus `--version` | ran (a colon inside the prefix works) |
+| same | the same line plus `--version 2>&1 \| tail -5` | ran |
+| same | `dotnet build --version` (prefix not matched) | denied |
+
+Without `--permission-mode acceptEdits` (default mode), read-only commands such as `whoami` also run, and redirects
+inside the working directory are denied.
+
+`--mcp-config` with a stdio server: with `--safe-mode` the server is not loaded (`mcp_servers` = `[]` in `init`, even
+when the tool is named in `--tools`). Without `--safe-mode` it connects, but `init` then reports `memory_paths.auto`, so
+auto-memory is back. This is why the verify commands are an allow-list rule per command and not an MCP tool.
+
+The Bash tool's own timeout is 2 minutes by default. For this profile `ClaudeAgentRunner` sets
+`BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` to the largest `TimeoutMinutes` of the offered commands, in
+milliseconds, and leaves them unset (removes inherited copies) for the other profiles.
+
 ## Environment variables
 
 A nested `claude -p` launched from inside a Claude Code session worked with the inherited environment unchanged; no

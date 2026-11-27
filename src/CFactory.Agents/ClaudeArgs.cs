@@ -53,6 +53,25 @@ public static class ClaudeArgs
         "--permission-prompts", "none",
     ];
 
+    /// <summary>
+    /// The WorktreeEdit isolation plus the Bash tool, restricted by one allow rule per command line
+    /// (<c>Bash(&lt;line&gt;:*)</c>, a prefix rule: arguments may be appended). Everything else Bash would run is
+    /// denied, because no prompt can be answered. Verified against CLI 2.1.332;
+    /// see docs/claude-cli-notes.md, "Verify commands (worktree edit verify)".
+    /// </summary>
+    public static IReadOnlyList<string> WorktreeEditVerify(IReadOnlyList<string> commandLines) =>
+    [
+        "--safe-mode",
+        "--setting-sources", "",
+        "--tools", "Read,Grep,Glob,Edit,Write,Bash",
+        "--strict-mcp-config",
+        "--allowedTools", .. commandLines.Select(line => $"Bash({line}:*)"),
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--permission-mode", "acceptEdits",
+        "--permission-prompts", "none",
+    ];
+
     public static IReadOnlyList<string> For(ToolProfile profile) => profile switch
     {
         ToolProfile.None => ReadOnlyIsolated,

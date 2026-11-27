@@ -233,6 +233,89 @@ public class ClaudeAgentRunnerEnvironmentTests
         }
     }
 
+    private static readonly string[] BashTimeoutVariables = ["BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS"];
+
+    [Fact]
+    public void Verify_profile_arguments_are_exactly_the_documented_list()
+    {
+        var request = new AgentRequest("implement", "sonnet", "p", Path.GetTempPath(), ToolProfile.WorktreeEditVerify,
+            ["dotnet build -p:X=1", "dotnet test"], 30);
+
+        var args = ClaudeAgentRunner.BuildArguments(request);
+
+        Assert.Equal(
+        [
+            "-p", "--output-format", "stream-json", "--verbose", "--model", "sonnet",
+            "--safe-mode", "--setting-sources", "", "--tools", "Read,Grep,Glob,Edit,Write,Bash",
+            "--strict-mcp-config",
+            "--allowedTools", "Bash(dotnet build -p:X=1:*)", "Bash(dotnet test:*)",
+            "--disable-slash-commands", "--no-session-persistence",
+            "--permission-mode", "acceptEdits", "--permission-prompts", "none",
+        ], args);
+        Assert.Single(args, a => a == "--allowedTools");
+    }
+
+    [Theory]
+    [InlineData(ToolProfile.None)]
+    [InlineData(ToolProfile.WorktreeEdit)]
+    [InlineData(ToolProfile.WorktreeRead)]
+    public void Other_profiles_ignore_allowed_commands(ToolProfile profile)
+    {
+        var request = new AgentRequest("r", "m", "p", Path.GetTempPath(), profile, ["dotnet test"], 5);
+
+        Assert.Equal(ClaudeArgs.For(profile), ClaudeAgentRunner.BuildArguments(request).Skip(6));
+    }
+
+    [Fact]
+    public void Verify_profile_sets_the_bash_timeouts_and_other_profiles_clear_them()
+    {
+        var saved = BashTimeoutVariables.Select(Environment.GetEnvironmentVariable).ToArray();
+        try
+        {
+            foreach (var n in BashTimeoutVariables) Environment.SetEnvironmentVariable(n, "1");
+            var runner = new ClaudeAgentRunner(ClaudeAgentRunnerTests.FakeClaudePath);
+
+            var verify = runner.BuildStartInfo(new AgentRequest("i", "m", "p", Path.GetTempPath(),
+                ToolProfile.WorktreeEditVerify, ["dotnet test"], 30));
+            Assert.Equal("1800000", verify.Environment["BASH_DEFAULT_TIMEOUT_MS"]);
+            Assert.Equal("1800000", verify.Environment["BASH_MAX_TIMEOUT_MS"]);
+
+            foreach (var profile in new[] { ToolProfile.None, ToolProfile.WorktreeEdit, ToolProfile.WorktreeRead })
+            {
+                var psi = runner.BuildStartInfo(new AgentRequest("i", "m", "p", Path.GetTempPath(), profile));
+                foreach (var n in BashTimeoutVariables) Assert.False(psi.Environment.ContainsKey(n));
+            }
+        }
+        finally
+        {
+            for (var i = 0; i < BashTimeoutVariables.Length; i++)
+                Environment.SetEnvironmentVariable(BashTimeoutVariables[i], saved[i]);
+        }
+    }
+
+    [Fact]
+    public void Allow_rules_survive_the_cmd_shim_quoting()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var shimDir = Path.Combine(Path.GetTempPath(), "cfactory-shim-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(shimDir);
+        try
+        {
+            var shim = Path.Combine(shimDir, "claude.cmd");
+            File.WriteAllText(shim, "@echo off\r\n");
+            var request = new AgentRequest("i", "m", "p", shimDir, ToolProfile.WorktreeEditVerify,
+                ["dotnet build -p:UseSharedCompilation=false"], 1);
+
+            var psi = new ClaudeAgentRunner(shim).BuildStartInfo(request);
+
+            Assert.Contains("\"Bash(dotnet build -p:UseSharedCompilation=false:*)\"", psi.Arguments);
+        }
+        finally
+        {
+            Directory.Delete(shimDir, true);
+        }
+    }
+
     [Fact]
     public void The_child_never_searches_its_working_directory_for_executables()
     {
