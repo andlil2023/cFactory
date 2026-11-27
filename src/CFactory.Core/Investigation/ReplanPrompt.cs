@@ -62,7 +62,15 @@ public static class ReplanPrompt
     ];
 
     public static string Build(Run run, Specification? specification, IReadOnlyList<PlanTask> tasks, PlanTask failed,
-        IReadOnlyList<AttemptFeedback> feedback, int limit)
+        IReadOnlyList<AttemptFeedback> feedback, int limit) =>
+        Build(run, specification, tasks, failed, feedback, limit, null);
+
+    /// <summary>
+    /// As above; with external dependencies, or Blocked tasks in the plan, the prompt names the allowed dependencies and
+    /// the rules for blocked tasks.
+    /// </summary>
+    public static string Build(Run run, Specification? specification, IReadOnlyList<PlanTask> tasks, PlanTask failed,
+        IReadOnlyList<AttemptFeedback> feedback, int limit, IReadOnlyList<ExternalDependency>? dependencies)
     {
         var nl = Environment.NewLine;
         var count = limit == 1 ? "1 task" : $"{limit.ToString(CultureInfo.InvariantCulture)} tasks";
@@ -73,20 +81,50 @@ public static class ReplanPrompt
             Block("pbi", run.Snapshot.Text),
         };
         if (specification is not null) parts.Add(SpecificationPrompt.Block(specification));
-        parts.Add(Block("plan", JsonSerializer.Serialize(Plan(tasks, failed).Select(t => new
-        {
-            number = t.Number,
-            title = t.Title,
-            description = t.Description,
-            criteria = t.Criteria,
-            state = RulePrompt.Lower(t.State),
-        }), Indented)));
+        var plan = Plan(tasks, failed).ToList();
+        parts.Add(Block("plan", JsonSerializer.Serialize(plan.Select(PlanEntry), Indented)));
         parts.Add($"The task that failed is number {failed.Number.ToString(CultureInfo.InvariantCulture)} in the plan block.");
+        if (dependencies is { Count: > 0 } || plan.Any(t => t.State == TaskState.Blocked))
+        {
+            var blocked = plan.Where(t => t.State == TaskState.Blocked).ToList();
+            var lines = new List<string>
+            {
+                "Tasks with state \"blocked\" wait for an external dependency of the repository. Your tasks replace them too, " +
+                    "and a re-plan cannot unblock a task: keep every dependency a blocked task waits for as \"blockedOn\" " +
+                    "(with \"blockedReason\") on one of your tasks. Give blockedOn only to a task that cannot be done until " +
+                    "that thing exists outside the repository, and put blocked tasks last: no task without blockedOn may " +
+                    "come after a task with blockedOn.",
+            };
+            if (blocked.Count > 0)
+                lines.Add("Blocked now: " + string.Join("; ", blocked.Select(t => $"task {t.Number.ToString(CultureInfo.InvariantCulture)} on {t.BlockedOn}")));
+            if (dependencies is { Count: > 0 })
+            {
+                lines.Add("Allowed dependencies:");
+                lines.AddRange(dependencies.Select(d => $"- {d.Name}: {d.Description}"));
+            }
+            parts.Add(string.Join(nl, lines));
+        }
         if (specification is null) parts.Add("There is no specification: leave criteria and met empty.");
         parts.Add(Block("previous_attempts", AttemptFeedback.ToJsonArray(feedback)));
         // Repeated after the blocks: a format instruction only above the material is the one most easily lost.
         parts.Add(EndSentence);
         return string.Join(nl + nl, parts);
+    }
+
+    /// <summary>A task of the plan block; blockedOn and blockedReason only for a task that has them.</summary>
+    private static Dictionary<string, object?> PlanEntry(PlanTask t)
+    {
+        var entry = new Dictionary<string, object?>
+        {
+            ["number"] = t.Number,
+            ["title"] = t.Title,
+            ["description"] = t.Description,
+            ["criteria"] = t.Criteria,
+            ["state"] = RulePrompt.Lower(t.State),
+        };
+        if (t.BlockedOn is not null) entry["blockedOn"] = t.BlockedOn;
+        if (t.BlockedReason is not null) entry["blockedReason"] = t.BlockedReason;
+        return entry;
     }
 
     /// <summary>The current plan with the failed task counted in where its number puts it.</summary>

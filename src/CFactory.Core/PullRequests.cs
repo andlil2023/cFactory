@@ -27,6 +27,8 @@ public sealed class PullRequestService(IRunStore store, ICommandRunner commands,
             throw new PullRequestRefusedException($"Run #{id} is a benchmark run. A benchmark run never opens a pull request.");
         if (run.PullRequestUrl is not null)
             throw new PullRequestRefusedException($"Run #{id} already has a pull request: {run.PullRequestUrl}");
+        if (run.State == RunState.Blocked)
+            throw new PullRequestRefusedException($"Run #{id} is blocked. Unblock it and let it succeed before opening a pull request.");
         if (run.State != RunState.Succeeded)
             throw new PullRequestRefusedException($"Run #{id} is {run.State}, not Succeeded.");
         if (run.Repo is null || run.RepoPath is null || run.Branch is null)

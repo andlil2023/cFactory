@@ -354,7 +354,7 @@ public sealed class InMemoryRunStore : IRunStore
         {
             if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
             for (var i = 0; i < _tasks.Count; i++)
-                if (_tasks[i].RunId == runId && _tasks[i].Task.State == TaskState.Pending)
+                if (_tasks[i].RunId == runId && _tasks[i].Task.State is TaskState.Pending or TaskState.Blocked)
                     _tasks[i] = (runId, _tasks[i].Task with { State = TaskState.Replaced });
             return Task.FromResult(AddTasks(runId, plan, drafts));
         }
@@ -379,10 +379,43 @@ public sealed class InMemoryRunStore : IRunStore
         if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
         var next = _tasks.Where(t => t.RunId == runId).Select(t => t.Task.Number).DefaultIfEmpty(0).Max() + 1;
         var added = drafts.Select((d, i) => new PlanTask(next + i, plan, d.Title, d.Description, [.. d.Criteria], [.. d.Areas],
-                FixRound: d.FixRound))
+                d.BlockedOn is null ? TaskState.Pending : TaskState.Blocked, FixRound: d.FixRound,
+                BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason))
             .ToList();
         _tasks.AddRange(added.Select(t => (runId, t)));
         return added;
+    }
+
+    private readonly List<(long RunId, RunUnblock Unblock)> _unblocks = [];
+
+    public Task<Run> UnblockTasksAsync(long runId, string? note)
+    {
+        lock (_lock)
+        {
+            var index = _runs.FindIndex(r => r.Id == runId);
+            if (index < 0) throw new KeyNotFoundException($"Run {runId} not found.");
+            if (!RunTransitions.CanTransition(_runs[index].State, RunState.Queued))
+                throw new InvalidOperationException($"Illegal transition {_runs[index].State} -> {RunState.Queued}.");
+            var text = string.IsNullOrWhiteSpace(note) ? null : note;
+            for (var i = 0; i < _tasks.Count; i++)
+            {
+                if (_tasks[i].RunId != runId || _tasks[i].Task.State != TaskState.Blocked) continue;
+                var task = _tasks[i].Task;
+                _tasks[i] = (runId, task with
+                {
+                    State = TaskState.Pending,
+                    Description = text is null ? task.Description : $"{task.Description}\n\nDeveloper's note on unblock: {text}",
+                });
+            }
+            _unblocks.Add((runId, new RunUnblock(text, DateTimeOffset.UtcNow)));
+            _runs[index] = _runs[index] with { State = RunState.Queued, FailureReason = null, ResumeAt = null };
+            return Task.FromResult(_runs[index]);
+        }
+    }
+
+    public Task<IReadOnlyList<RunUnblock>> ListUnblocksAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<RunUnblock>>([.. _unblocks.Where(u => u.RunId == runId).Select(u => u.Unblock)]);
     }
 
     public Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId)
@@ -931,7 +964,16 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task AddInterventionAsync(long runId, string kind, string? note = null) => inner.AddInterventionAsync(runId, kind, note);
     public Task<IReadOnlyList<Intervention>> ListInterventionsAsync(long runId) => inner.ListInterventionsAsync(runId);
 
-    public Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null) => inner.AddExecutionAsync(runId, stage, role, model, attempt, task);
+    /// <summary>The stage of every execution added, by id; AppendOutputAsync throws for the stage in FailAppendForStage.</summary>
+    private readonly Dictionary<long, string> _stages = [];
+    public string? FailAppendForStage { get; set; }
+
+    public async Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null)
+    {
+        var execution = await inner.AddExecutionAsync(runId, stage, role, model, attempt, task);
+        lock (_stages) _stages[execution.Id] = stage;
+        return execution;
+    }
     private readonly HashSet<long> _finishFailed = [];
     /// <summary>While set, the first FinishExecutionAsync call for each execution throws; later calls for it pass.</summary>
     public bool FailFirstFinishOfEachExecution { get; set; }
@@ -947,6 +989,9 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text)
     {
         if (Interlocked.Decrement(ref _appendFailures) >= 0) throw new InvalidOperationException("cannot append output");
+        lock (_stages)
+            if (FailAppendForStage is { } stage && _stages.TryGetValue(executionId, out var s) && s == stage)
+                throw new InvalidOperationException("cannot append output");
         return inner.AppendOutputAsync(executionId, kind, text);
     }
 
@@ -992,6 +1037,12 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<IReadOnlyList<PlanTask>> ReplacePendingTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) => inner.ReplacePendingTasksAsync(runId, plan, drafts);
     public Task<IReadOnlyList<PlanTask>> ReplaceTasksAsync(long runId, int plan, IReadOnlyList<int> replaceNumbers, IReadOnlyList<TaskDraft> drafts) => inner.ReplaceTasksAsync(runId, plan, replaceNumbers, drafts);
     public Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId) => inner.ListTasksAsync(runId);
+    public Task<Run> UnblockTasksAsync(long runId, string? note)
+    {
+        if (FailSetStateTo == RunState.Queued) throw new InvalidOperationException("cannot write state");
+        return inner.UnblockTasksAsync(runId, note);
+    }
+    public Task<IReadOnlyList<RunUnblock>> ListUnblocksAsync(long runId) => inner.ListUnblocksAsync(runId);
     public Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state)
     {
         if (state == TaskState.Running) _taskRunning = true;

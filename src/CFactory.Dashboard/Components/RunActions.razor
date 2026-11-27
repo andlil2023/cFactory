@@ -17,6 +17,10 @@
             {
                 <input type="text" class="retry-note" aria-label="Note" placeholder="Note (optional)" @bind="_note" @bind:event="oninput" />
             }
+            @if (Run.State == "Blocked")
+            {
+                <input type="text" class="unblock-note-field" aria-label="Note" placeholder="Note (optional)" @bind="_note" @bind:event="oninput" />
+            }
             @if (!Connected)
             {
                 <p class="action-note">Factory not connected</p>
@@ -77,6 +81,14 @@
         return result;
     });
 
+    private ActionDef Unblock => new("unblock", "Unblock", "Unblocking…", null, async id =>
+    {
+        var note = string.IsNullOrWhiteSpace(_note) ? null : _note.Trim();
+        var result = await Actions.UnblockRunAsync(id, new UnblockRequest(note));
+        if (result.Success) _note = null;
+        return result;
+    });
+
     private List<ActionDef> Visible
     {
         get
@@ -84,7 +96,8 @@
             var list = new List<ActionDef>();
             var state = Run.State;
             var repo = Run.Repo is not null;
-            if (state is "Queued" or "Running" or "Paused" or "ReviewFailed") list.Add(Stop);
+            if (state is "Queued" or "Running" or "Paused" or "ReviewFailed" or "Blocked") list.Add(Stop);
+            if (state == "Blocked") list.Add(Unblock);
             if (state == "Paused") list.Add(Resume);
             if (state == "NeedsClarification") list.Add(Proceed);
             if (repo && FinishedStates.Contains(state) && Run.HasWorktree) list.Add(Clean);

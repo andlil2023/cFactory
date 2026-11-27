@@ -106,6 +106,7 @@ public static class Commands
         root.Subcommands.Add(BuildFix(context));
         root.Subcommands.Add(BuildAccept(context));
         root.Subcommands.Add(BuildRetry(context));
+        root.Subcommands.Add(BuildUnblock(context));
         root.Subcommands.Add(BuildClean(context));
         root.Subcommands.Add(BuildProceed(context));
         root.Subcommands.Add(BuildPr(context));
@@ -340,6 +341,39 @@ public static class Commands
                 return ExitCodes.Error;
             }
             context.Out.WriteLine($"Retrying run #{runId}.");
+            return ExitCodes.Ok;
+        }
+        catch (FactoryApiException ex)
+        {
+            context.Err.WriteLine(ex.Message);
+            return ExitCodes.Error;
+        }
+    }
+
+    private static Command BuildUnblock(CliContext context)
+    {
+        var runId = new Argument<long>("run-id") { Description = "Id of the blocked run to unblock." };
+        var note = new Option<string?>("--note") { Description = "A note added to the descriptions of the unblocked tasks." };
+        var command = new Command("unblock", "Continue a blocked run: its blocked tasks become pending and the run is queued again.");
+        command.Arguments.Add(runId);
+        command.Options.Add(note);
+        command.SetAction((parse, ct) => UnblockAsync(context, parse.GetValue(runId), parse.GetValue(note), ct));
+        return command;
+    }
+
+    private static async Task<int> UnblockAsync(CliContext context, long runId, string? note, CancellationToken ct)
+    {
+        var config = ConfigLoader.Load(context.StateDirectory);
+        using var client = context.CreateClient(config.ApiPort, null);
+        try
+        {
+            var run = await client.UnblockRunAsync(runId, note, ct);
+            if (run is null)
+            {
+                context.Err.WriteLine(RunActions.NotFoundMessage(runId));
+                return ExitCodes.Error;
+            }
+            context.Out.WriteLine($"Unblocking run #{runId}.");
             return ExitCodes.Ok;
         }
         catch (FactoryApiException ex)

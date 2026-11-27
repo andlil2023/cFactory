@@ -10,7 +10,11 @@ public sealed record RunDto(long Id, string Source, string Title, string State, 
     string? Repo = null, string? Branch = null, string? CommitSha = null, long? ProceedsFrom = null,
     int ExecutionCount = 0, int FinishedExecutionCount = 0, int TaskCount = 0, int TasksDone = 0,
     long? PullRequestId = null, string? PullRequestUrl = null, DateTimeOffset? ResumeAt = null,
-    bool HasWorktree = false);
+    bool HasWorktree = false, IReadOnlyList<string>? BlockedOnNames = null)
+{
+    /// <summary>The distinct dependency names of the run's Blocked tasks; empty when none.</summary>
+    public IReadOnlyList<string> BlockedOn { get; init; } = BlockedOnNames ?? [];
+}
 
 /// <summary>Result of a dashboard action. PullRequestUrl is set only by a successful OpenPullRequest.</summary>
 public sealed record RunActionResultDto(bool Success, string Message, string? PullRequestUrl = null);
@@ -20,6 +24,9 @@ public sealed record FixRequest(IReadOnlyList<string> Findings, string? Note = n
 
 public sealed record AcceptRequest(string? Note = null);
 public sealed record RetryRequest(string? Note = null);
+public sealed record UnblockRequest(string? Note = null);
+
+public sealed record UnblockDto(string? Note, DateTimeOffset At);
 
 public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role, string Model, string State,
     DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int InputTokens, int OutputTokens, string? Error, int Attempt = 1,
@@ -28,7 +35,7 @@ public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role
 /// <summary>State is the task state's name. Attempts is the highest implement attempt, 0 when none.</summary>
 public sealed record TaskDto(int Number, int Plan, string Title, string Description, IReadOnlyList<string> Criteria,
     IReadOnlyList<string> Areas, string State, int Attempts, string? CommitSha, IReadOnlyList<string> ChangedFiles,
-    int? FixRound = null, string? Explanation = null);
+    int? FixRound = null, string? Explanation = null, string? BlockedOn = null, string? BlockedReason = null);
 
 public sealed record ReplanDto(int Plan, int FailedTask, bool Solvable, string Reason, IReadOnlyList<string> Met, DateTimeOffset At);
 
@@ -100,7 +107,11 @@ public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList
     IReadOnlyList<string>? ChangedFiles = null, IReadOnlyList<AttemptFeedbackDto>? Feedback = null,
     IReadOnlyList<ReviewDto>? Reviews = null, SpecificationDto? Specification = null,
     IReadOnlyList<TaskDto>? Tasks = null, IReadOnlyList<ReplanDto>? Replans = null,
-    EvidenceDto? Evidence = null);
+    EvidenceDto? Evidence = null)
+{
+    /// <summary>The run's unblocks, oldest first.</summary>
+    public IReadOnlyList<UnblockDto> Unblocks { get; init; } = [];
+}
 
 public sealed record SubmitRequest(string Source, string Title, string SnapshotText, string? Repo = null);
 

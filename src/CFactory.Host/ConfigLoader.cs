@@ -57,6 +57,7 @@ public static class ConfigLoader
                 return $"repos.{name}.path must be an absolute path.";
             if (string.IsNullOrWhiteSpace(repo.BaseBranch)) return $"repos.{name}.baseBranch must not be empty.";
             if (ValidateVerify(name, repo.Verify) is { } problem) return problem;
+            if (ValidateDependencies(name, repo.ExternalDependencies) is { } depProblem) return depProblem;
         }
         return ValidateReviewers(config);
     }
@@ -111,6 +112,22 @@ public static class ConfigLoader
         var parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
         return full.Equals(parent, StringComparison.OrdinalIgnoreCase)
             || full.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ValidateDependencies(string repo, List<ExternalDependency>? dependencies)
+    {
+        if (dependencies is null) return null;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < dependencies.Count; i++)
+        {
+            var at = $"repos.{repo}.externalDependencies[{i}]";
+            var dependency = dependencies[i];
+            if (dependency is null) return $"{at} must not be null.";
+            if (string.IsNullOrWhiteSpace(dependency.Name)) return $"{at}.name must not be empty.";
+            if (!names.Add(dependency.Name))
+                return $"repos.{repo}.externalDependencies contains '{dependency.Name}' more than once (names are compared ignoring case).";
+        }
+        return null;
     }
 
     private static string? ValidateVerify(string repo, List<VerifyCommand>? verify)

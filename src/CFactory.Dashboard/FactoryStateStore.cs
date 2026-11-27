@@ -43,7 +43,7 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     public IReadOnlyList<RunDto> Queue => Snapshot(r => r.State == "Queued", r => r.CreatedAt, descending: false);
 
     /// <summary>Running, paused and review-failed runs, oldest first.</summary>
-    public IReadOnlyList<RunDto> Active => Snapshot(r => r.State is "Running" or "Paused" or "ReviewFailed",r => r.StartedAt ?? r.CreatedAt, descending: false);
+    public IReadOnlyList<RunDto> Active => Snapshot(r => r.State is "Running" or "Paused" or "ReviewFailed" or "Blocked", r => r.StartedAt ?? r.CreatedAt, descending: false);
 
     /// <summary>Succeeded, failed, stopped and needs-clarification runs, newest first.</summary>
     public IReadOnlyList<RunDto> Finished =>
@@ -165,6 +165,8 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     public Task<RunActionResultDto> AcceptRunAsync(long runId, AcceptRequest request) => InvokeActionAsync(HubContract.AcceptRun, runId, request);
 
     public Task<RunActionResultDto> RetryRunAsync(long runId, RetryRequest request) => InvokeActionAsync(HubContract.RetryRun, runId, request);
+
+    public Task<RunActionResultDto> UnblockRunAsync(long runId, UnblockRequest request) => InvokeActionAsync(HubContract.UnblockRun, runId, request);
 
     private Task<RunActionResultDto> InvokeActionAsync(string method, long runId) => InvokeActionAsync(method, runId, null);
 

@@ -46,7 +46,8 @@ public partial class RunSchedulerTests
             int maxAttempts = 3, IReadOnlyList<VerifyCommand>? verify = null, bool review = false, string? rulesFolder = null,
             bool investigate = true, int? maxReplans = 0, int? maxTasks = null, string? reviewModel = null,
             TimeProvider? time = null, Action<string>? log = null, int? usageLimitWaitMinutes = null,
-            List<ReviewerConfig>? reviewers = null, int? maxReviewRounds = null, IBenchGrader? grader = null)
+            List<ReviewerConfig>? reviewers = null, int? maxReviewRounds = null, IBenchGrader? grader = null,
+            List<ExternalDependency>? dependencies = null)
         {
             seed?.Invoke(Store);
             var config = new FactoryConfig
@@ -57,7 +58,7 @@ public partial class RunSchedulerTests
                 Repos = new()
                 {
                     ["r"] = new RepoConfig { Path = RepoPath, BaseBranch = "main", Verify = [.. verify ?? []], Review = review,
-                        Investigate = investigate },
+                        Investigate = investigate, ExternalDependencies = dependencies },
                 },
             };
             // No re-plan unless a test asks for one: a failed task then fails the run with today's reasons.

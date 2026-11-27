@@ -1,17 +1,24 @@
 namespace CFactory.Core;
 
-/// <summary>Replaced: still Pending when a re-plan replaced it. Stopped: Running when the run was stopped or the factory restarted.</summary>
-public enum TaskState { Pending, Running, Done, Failed, Replaced, Stopped }
+/// <summary>
+/// Replaced: still Pending (or Blocked) when a re-plan replaced it. Stopped: Running when the run was stopped or the factory
+/// restarted. Blocked: waits for an external dependency of the repository.
+/// </summary>
+public enum TaskState { Pending, Running, Done, Failed, Replaced, Stopped, Blocked }
 
-/// <summary>A task as a plan proposes it, before the store gives it a number.</summary>
+/// <summary>
+/// A task as a plan proposes it, before the store gives it a number. BlockedOn: the name of the external dependency the
+/// task waits for (it is stored as a Blocked task), BlockedReason why.
+/// </summary>
 public sealed record TaskDraft(string Title, string Description, IReadOnlyList<string> Criteria, IReadOnlyList<string> Areas,
-    int? FixRound = null);
+    int? FixRound = null, string? BlockedOn = null, string? BlockedReason = null);
 
 /// <summary>Number: 1, 2, 3, ... per run, never reused. Plan: 1 for the investigator's plan, 2 for the first re-plan, and so on.</summary>
 public sealed record PlanTask(int Number, int Plan, string Title, string Description, IReadOnlyList<string> Criteria,
     IReadOnlyList<string> Areas, TaskState State = TaskState.Pending, string? CommitSha = null,
     IReadOnlyList<string>? ChangedFiles = null, int? FixRound = null, string? Explanation = null,
-    int? LinesAdded = null, int? LinesRemoved = null);
+    int? LinesAdded = null, int? LinesRemoved = null,
+    string? BlockedOn = null, string? BlockedReason = null);
 
 /// <summary>Plan: the plan it produced, or would have produced. Met: ids of the criteria already met. At is set by the store.</summary>
 public sealed record Replan(int Plan, int FailedTask, long ExecutionId, bool Solvable, string Reason,

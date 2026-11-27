@@ -77,6 +77,14 @@ public interface IRunStore
     /// </summary>
     Task<IReadOnlyList<PlanTask>> ReplaceTasksAsync(long runId, int plan, IReadOnlyList<int> replaceNumbers,
         IReadOnlyList<TaskDraft> drafts);
+    /// <summary>
+    /// In one transaction: every Blocked task of the run becomes Pending (a note that is not blank is appended to their
+    /// descriptions as "\n\nDeveloper's note on unblock: note"), the unblock is stored with the note (null when blank) and the
+    /// run goes Blocked -> Queued. Nothing changes when any part fails. Returns the queued run.
+    /// </summary>
+    Task<Run> UnblockTasksAsync(long runId, string? note);
+    /// <summary>Oldest first.</summary>
+    Task<IReadOnlyList<RunUnblock>> ListUnblocksAsync(long runId);
     /// <summary>Number order.</summary>
     Task<IReadOnlyList<PlanTask>> ListTasksAsync(long runId);
     Task<PlanTask> SetTaskStateAsync(long runId, int number, TaskState state);

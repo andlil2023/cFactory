@@ -15,6 +15,15 @@ public sealed record RepoConfig
     public bool Investigate { get; init; } = true;
     /// <summary>Names of the reviewers this repo runs; null runs every enabled reviewer.</summary>
     public List<string>? Reviewers { get; init; }
+    /// <summary>Things outside the repository a task may wait for; null or missing means no task can be blocked.</summary>
+    public List<ExternalDependency>? ExternalDependencies { get; init; }
+}
+
+/// <summary>Something outside the repository, for example a NuGet version another pipeline has not published yet.</summary>
+public sealed record ExternalDependency
+{
+    public string Name { get; init; } = "";
+    public string Description { get; init; } = "";
 }
 
 /// <summary>A build or test command the factory runs to judge an attempt. No shell: Command is started directly.</summary>

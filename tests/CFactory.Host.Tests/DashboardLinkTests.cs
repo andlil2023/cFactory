@@ -449,6 +449,27 @@ public class DashboardLinkTests
         Assert.Equal(System.Text.Json.JsonSerializer.Serialize(cardApi), System.Text.Json.JsonSerializer.Serialize(cardLink));
     }
 
+    [Fact]
+    public async Task UnblockRun_reaches_the_factory_and_maps_the_outcomes()
+    {
+        await using var rig = await ActionRig.StartAsync();
+
+        var missing = await rig.Hub.InvokeActionAsync(HubContract.UnblockRun, 999, new UnblockRequest("n"));
+        Assert.False(missing.Success);
+        Assert.Equal("Run #999 not found.", missing.Message);
+
+        var done = await ApiTests.SeedSucceededRepoRunAsync(rig.Factory);
+        var refused = await rig.Hub.InvokeActionAsync(HubContract.UnblockRun, done.Id, new UnblockRequest(null));
+        Assert.False(refused.Success);
+        Assert.Contains("Only a blocked run can be unblocked.", refused.Message);
+
+        var blocked = await BlockedRunTests.SeedBlockedRunAsync(rig.Factory);
+        var ok = await rig.Hub.InvokeActionAsync(HubContract.UnblockRun, blocked.Id, new UnblockRequest("ready"));
+        Assert.True(ok.Success);
+        Assert.Equal($"Unblocking run #{blocked.Id}.", ok.Message);
+        Assert.Equal("ready", Assert.Single(await rig.Factory.Store.ListUnblocksAsync(blocked.Id)).Note);
+    }
+
     private static async Task<Run> SeedPausedAsync(TestFactory factory)
     {
         var run = await factory.Store.AddRunAsync("text", "Paused one", PbiSnapshot.Create("body"));

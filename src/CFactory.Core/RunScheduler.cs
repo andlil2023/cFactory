@@ -75,7 +75,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 var tasks = await store.ListTasksAsync(runId);
                 if (tasks.Count > 0)
                     await store.AddTasksAsync(proceeded.Id, 1,
-                        [.. tasks.OrderBy(t => t.Number).Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas))]);
+                        [.. tasks.OrderBy(t => t.Number).Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas,
+                            BlockedOn: t.BlockedOn, BlockedReason: t.BlockedReason))]);
             }
             catch (Exception)
             {
@@ -282,12 +283,17 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             output = await store.AppendOutputAsync(execution.Id, "system", line);
             try
             {
-                if (open > 0)
+                if (latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
                 {
                     var why = run.State == RunState.Stopped ? "stopped by the developer" : run.FailureReason ?? "it failed";
                     var drafts = new List<TaskDraft>();
                     var replaceNumbers = new List<int>();
-                    foreach (var t in latest.Where(t => t.State is not (TaskState.Done or TaskState.Replaced)))
+                    // Blocked tasks are written again last, unchanged: a retry never unblocks, and they stay after the others.
+                    foreach (var t in latest.Where(t => t.State == TaskState.Blocked))
+                    {
+                        replaceNumbers.Add(t.Number);
+                    }
+                    foreach (var t in latest.Where(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
                     {
                         if (t.State == TaskState.Pending)
                         {
@@ -299,6 +305,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                             (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
                         drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound));
                     }
+                    drafts.AddRange(latest.Where(t => t.State == TaskState.Blocked)
+                        .Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason)));
                     await store.ReplaceTasksAsync(runId, latestPlan, replaceNumbers, drafts);
                 }
                 execution = await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
@@ -385,6 +393,10 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     var pausedStopped = await store.SetRunStateAsync(runId, RunState.Stopped);
                     await NotifyAsync(n => n.RunChangedAsync(pausedStopped));
                     return true;
+                case RunState.Blocked:
+                    var blockedStopped = await store.SetRunStateAsync(runId, RunState.Stopped);
+                    await NotifyAsync(n => n.RunChangedAsync(blockedStopped));
+                    return true;
                 case RunState.ReviewFailed:
                     var reviewStopped = await store.SetRunStateAsync(runId, RunState.Stopped);
                     await NotifyAsync(n => n.RunChangedAsync(reviewStopped));
@@ -417,6 +429,38 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         {
             _gate.Release();
         }
+    }
+
+    /// <summary>
+    /// Unblocks a Blocked run: its Blocked tasks become Pending (with the note added), the unblock is stored and the run is
+    /// queued again. The branch is not merged or rebased. Null when the run does not exist; throws ProceedRefusedException,
+    /// changing nothing, when the run is not Blocked, its repository is no longer configured or its worktree is missing.
+    /// </summary>
+    public async Task<Run?> UnblockAsync(long runId, string? note)
+    {
+        Run queued;
+        await _gate.WaitAsync();
+        try
+        {
+            var run = await store.GetRunAsync(runId);
+            if (run is null) return null;
+            if (run.State != RunState.Blocked || run.Repo is null)
+                throw new ProceedRefusedException($"Run #{runId} is {run.State}. Only a blocked run can be unblocked.");
+            if (!config.TryGetRepo(run.Repo, out _, out _))
+                throw new ProceedRefusedException($"Repository '{run.Repo}' is no longer configured.");
+            if (run.WorktreePath is null || !Directory.Exists(run.WorktreePath))
+                throw new ProceedRefusedException($"The worktree of run #{runId} is missing. It cannot be unblocked.");
+
+            queued = await store.UnblockTasksAsync(runId, note);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        await NotifyAsync(n => n.RunChangedAsync(queued));
+        _wake.Writer.TryWrite(true);
+        return queued;
     }
 
     /// <summary>Paused to Running and the pipeline runs again. The gate is held.</summary>
@@ -721,7 +765,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             {
                 // Stop wins over a failure or a needs clarification recorded while the stop was landing.
                 ct.ThrowIfCancellationRequested();
-                await SetStateAsync(run.Id, end.State, end.Reason);
+                // A blocked run has no failure reason: its dependencies come from its Blocked tasks.
+                await SetStateAsync(run.Id, end.State, end.State == RunState.Blocked && end.Reason.Length == 0 ? null : end.Reason);
                 // Nobody decides on a benchmark run: Review failed counts as not passed and the run is stopped.
                 if (end.State == RunState.ReviewFailed && run.BenchId is not null)
                 {

@@ -84,7 +84,23 @@ public static class InvestigationPrompt
         EndSentence,
     ];
 
-    public static string Build(Run run, IReadOnlyList<VerifyCommand> verify, int maxTasks)
+    private static readonly string[] DependencyLines =
+    [
+        "This repository declares external dependencies: things outside the repository that a task may have to wait for. " +
+            "They are listed in the external_dependencies block below.",
+        "- Give a task \"blockedOn\" (the name of one of those dependencies, exactly as listed) and \"blockedReason\" " +
+            "(why the task needs it) only when the task cannot be done until that thing exists outside the repository. " +
+            "Do not block a task that can be done now.",
+        "- Blocked tasks must come last in the plan: no task without blockedOn may come after a task with blockedOn. " +
+            "Put everything that can be done first. A plan where every task is blocked is valid.",
+        "- Leave blockedOn and blockedReason out of every other task.",
+    ];
+
+    public static string Build(Run run, IReadOnlyList<VerifyCommand> verify, int maxTasks) => Build(run, verify, maxTasks, null);
+
+    /// <summary>As above; with external dependencies the prompt lists them and explains blockedOn and blockedReason.</summary>
+    public static string Build(Run run, IReadOnlyList<VerifyCommand> verify, int maxTasks,
+        IReadOnlyList<ExternalDependency>? dependencies)
     {
         var nl = Environment.NewLine;
         var parts = new List<string>
@@ -95,9 +111,15 @@ public static class InvestigationPrompt
             verify.Count > 0
                 ? Block("verify", string.Join(nl, verify.Select(v => $"- {v.Name}: {string.Join(" ", [v.Command, .. v.Args])}")), nl)
                 : NoVerifySentence,
-            // Repeated after the blocks: a format instruction only above the PBI is the one most easily lost.
-            EndSentence,
         };
+        if (dependencies is { Count: > 0 })
+        {
+            parts.Add(string.Join(nl, DependencyLines));
+            parts.Add(Block("external_dependencies",
+                string.Join(nl, dependencies.Select(d => $"- {d.Name}: {d.Description}")), nl));
+        }
+        // Repeated after the blocks: a format instruction only above the PBI is the one most easily lost.
+        parts.Add(EndSentence);
         return string.Join(nl + nl, parts);
     }
 

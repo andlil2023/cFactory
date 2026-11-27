@@ -7,7 +7,7 @@ namespace CFactory.Core;
 /// cfactory clean does. The tasks of the result are stored as plan 1, for either outcome.
 /// </summary>
 public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspaces, IReadOnlyList<VerifyCommand> verify,
-    int maxTasks) : IJudgedAgentStep, ISkippableStep
+    int maxTasks, IReadOnlyList<ExternalDependency>? dependencies = null) : IJudgedAgentStep, ISkippableStep
 {
     /// <summary>A run that resumes after a usage limit and already has its specification is not investigated again.</summary>
     public Task<bool> ShouldRunAsync(RunContext context, CancellationToken ct) => Task.FromResult(context.Specification is null);
@@ -20,13 +20,13 @@ public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspac
     public ToolProfile Tools => ToolProfile.WorktreeRead;
     public string Unreadable => "investigation produced no result";
 
-    public string BuildPrompt(RunContext context) => InvestigationPrompt.Build(context.Run, verify, maxTasks);
+    public string BuildPrompt(RunContext context) => InvestigationPrompt.Build(context.Run, verify, maxTasks, dependencies);
 
     public async Task<StepResult?> JudgeAsync(RunContext context, long executionId, string? finalText,
         Func<string, string, Task> write, CancellationToken ct)
     {
         var result = InvestigationResult.Parse(finalText, hasVerifyCommands: verify.Count > 0, maxTasks, context.Run.Title,
-            out var planRejection);
+            [.. dependencies?.Select(d => d.Name) ?? []], out var planRejection);
         if (result is null)
         {
             // Only the first unreadable result is followed by another investigation.

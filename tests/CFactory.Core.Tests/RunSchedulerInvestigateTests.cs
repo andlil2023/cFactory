@@ -255,6 +255,49 @@ public partial class RunSchedulerTests
         Assert.DoesNotContain(("system", "investigation: result unreadable, running the investigation once more"), second);
     }
 
+    private static AgentResult BlockedPlan(string blockedOn, string gaps = "") => new(true, null, 5, 3,
+        """{"summary":"S","criteria":[{"id":"AC1","text":"One.","check":"review"}]""" +
+        $$""","gaps":[{{gaps}}],"areas":[],"tasks":[{"title":"Use API","description":"D","criteria":["AC1"],"areas":[],"blockedOn":"{{blockedOn}}","blockedReason":"Not published yet"}]}""");
+
+    private static readonly List<ExternalDependency> ServerApi =
+        [new ExternalDependency { Name = "serverAPI", Description = "The serverAPI NuGet package" }];
+
+    [Fact]
+    public async Task A_task_blocked_on_a_declared_dependency_is_stored_as_a_Blocked_task()
+    {
+        await using var h = new Harness(dependencies: ServerApi);
+        h.Runner.AnswersInvestigation = false;
+        // A blocking gap ends the run after the plan is stored, so the task loop does not touch the task.
+        h.Runner.Script(BlockedPlan("SERVERAPI",
+            """{"severity":"blocking","criterion":"AC1","problem":"Which button?"}"""));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.NeedsClarification);
+
+        var task = Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        Assert.Equal(TaskState.Blocked, task.State);
+        Assert.Equal("serverAPI", task.BlockedOn);
+        Assert.Equal("Not published yet", task.BlockedReason);
+        Assert.Contains("serverAPI", h.Runner.Requests[0].Prompt);
+        Assert.Contains("The serverAPI NuGet package", h.Runner.Requests[0].Prompt);
+    }
+
+    [Fact]
+    public async Task A_task_blocked_on_an_unknown_dependency_logs_the_rejection()
+    {
+        await using var h = new Harness(dependencies: ServerApi);
+        h.Runner.AnswersInvestigation = false;
+        var plan = BlockedPlan("nuget");
+        h.Runner.Script(plan, plan, Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        var investigations = await Investigations(h.Store, run.Id);
+        Assert.Contains(("system", "investigation: task plan not valid: task 1 'Use API' is blocked on unknown external dependency nuget"),
+            await OutputOf(h.Store, investigations[0]));
+    }
+
     [Fact]
     public async Task Two_unreadable_results_fail_the_run()
     {

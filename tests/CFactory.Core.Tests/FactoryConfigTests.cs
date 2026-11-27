@@ -16,6 +16,27 @@ public class FactoryConfigTests
         Assert.Equal("haiku", config.ModelFor("summarise"));
     }
 
+    [Fact]
+    public void External_dependencies_round_trip_through_save_and_load()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "config.json");
+        try
+        {
+            new FactoryConfig
+            {
+                Repos = new() { ["r"] = new RepoConfig { ExternalDependencies = [new ExternalDependency { Name = "serverAPI", Description = "NuGet" }] } },
+            }.Save(path);
+            var loaded = FactoryConfig.Load(path);
+            var dep = Assert.Single(loaded.Repos["r"].ExternalDependencies!);
+            Assert.Equal("serverAPI", dep.Name);
+            Assert.Equal("NuGet", dep.Description);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(path)!, true);
+        }
+    }
+
     private static FactoryConfig WithReviewers(params string[] names) => new()
     {
         Reviewers = names.Select(n => new ReviewerConfig { Name = n }).ToList(),

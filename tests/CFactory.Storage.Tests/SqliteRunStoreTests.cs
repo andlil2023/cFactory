@@ -702,6 +702,100 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task A_draft_with_BlockedOn_is_stored_as_a_Blocked_task_and_read_back()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+
+        var added = await store.AddTasksAsync(run, 1,
+        [
+            DraftA,
+            new TaskDraft("Use it", "Bump.", ["AC2"], ["src/b"], BlockedOn: "serverAPI", BlockedReason: "Not published yet."),
+            new TaskDraft("No reason", "", [], [], BlockedOn: "serverAPI"),
+        ]);
+
+        Assert.Equal([TaskState.Pending, TaskState.Blocked, TaskState.Blocked], added.Select(t => t.State));
+        var got = await store.ListTasksAsync(run);
+        Assert.Equal([null, "serverAPI", "serverAPI"], got.Select(t => t.BlockedOn));
+        Assert.Equal([null, "Not published yet.", null], got.Select(t => t.BlockedReason));
+        Assert.Equal(TaskState.Blocked, got[1].State);
+    }
+
+    [Fact]
+    public async Task ReplacePendingTasksAsync_also_replaces_Blocked_tasks()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA, DraftB, new TaskDraft("Wait", "", [], [], BlockedOn: "serverAPI")]);
+        await store.SetTaskStateAsync(run, 1, TaskState.Done);
+
+        var added = await store.ReplacePendingTasksAsync(run, 2, [new TaskDraft("Wait", "", [], [], BlockedOn: "serverAPI")]);
+
+        Assert.Equal(TaskState.Blocked, Assert.Single(added).State);
+        Assert.Equal([TaskState.Done, TaskState.Replaced, TaskState.Replaced, TaskState.Blocked],
+            (await store.ListTasksAsync(run)).Select(t => t.State));
+    }
+
+    [Fact]
+    public async Task UnblockTasksAsync_makes_Blocked_tasks_Pending_adds_the_note_and_stores_the_unblock()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA, new TaskDraft("Wait", "Use it.", [], [], BlockedOn: "serverAPI", BlockedReason: "r")]);
+        await store.SetTaskDoneAsync(run, 1, "abc", []);
+
+        await store.SetRunStateAsync(run, RunState.Running);
+        await store.SetRunStateAsync(run, RunState.Blocked);
+        var queued = await store.UnblockTasksAsync(run, "Version 1.2 is out");
+        Assert.Equal(RunState.Queued, queued.State);
+        await store.SetRunStateAsync(run, RunState.Running);
+        await store.SetRunStateAsync(run, RunState.Blocked);
+        await store.UnblockTasksAsync(run, "  ");
+
+        var tasks = await store.ListTasksAsync(run);
+        Assert.Equal([TaskState.Done, TaskState.Pending], tasks.Select(t => t.State));
+        Assert.Equal(DraftA.Description, tasks[0].Description);
+        Assert.Equal("Use it.\n\nDeveloper's note on unblock: Version 1.2 is out", tasks[1].Description);
+        var unblocks = await store.ListUnblocksAsync(run);
+        Assert.Equal(["Version 1.2 is out", null], unblocks.Select(u => u.Note));
+        Assert.All(unblocks, u => Assert.NotEqual(default, u.At));
+    }
+
+    [Fact]
+    public async Task UnblockTasksAsync_of_a_run_that_is_not_Blocked_changes_nothing()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [new TaskDraft("Wait", "Use it.", [], [], BlockedOn: "serverAPI")]);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.UnblockTasksAsync(run, "n"));
+
+        Assert.Equal(TaskState.Blocked, Assert.Single(await store.ListTasksAsync(run)).State);
+        Assert.Empty(await store.ListUnblocksAsync(run));
+    }
+
+    [Fact]
+    public async Task UnblockTasksAsync_of_an_unknown_run_throws()
+    {
+        var store = await OpenAsync();
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => store.UnblockTasksAsync(99, null));
+    }
+
+    [Fact]
+    public async Task FailInterruptedRunsAsync_leaves_Blocked_tasks_alone()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA, new TaskDraft("Wait", "", [], [], BlockedOn: "serverAPI")]);
+        await store.SetRunStateAsync(run, RunState.Running);
+        await store.SetTaskStateAsync(run, 1, TaskState.Running);
+
+        await store.FailInterruptedRunsAsync("restart");
+
+        Assert.Equal([TaskState.Stopped, TaskState.Blocked], (await store.ListTasksAsync(run)).Select(t => t.State));
+    }
+
+    [Fact]
     public async Task ReplacePendingTasksAsync_replaces_only_pending_tasks()
     {
         var store = await OpenAsync();

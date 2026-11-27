@@ -22,6 +22,10 @@
             {
                 <span class="run-paused">@paused</span>
             }
+            @if (RunFormat.WaitsFor(_run) is { Length: > 0 } waits)
+            {
+                <span class="run-waits">@waits</span>
+            }
         </header>
         <RunActions Run="_run" Connected="Store.FactoryConnected" />
         @if (!string.IsNullOrEmpty(_run.FailureReason))
@@ -89,6 +93,19 @@
             @if (ShowTasks && _detail.Tasks is { } tasks)
             {
                 <TasksBlock Tasks="tasks" Replans="_detail.Replans" />
+            }
+
+            @if (_detail.Unblocks is { Count: > 0 } unblocks)
+            {
+                <section class="unblocks" data-section="unblocks">
+                    <h2>Unblocks</h2>
+                    <ul class="unblock-list">
+                        @foreach (var unblock in unblocks)
+                        {
+                            <li class="unblock"><span class="unblock-time">@unblock.At.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</span> <span class="unblock-note">@(string.IsNullOrWhiteSpace(unblock.Note) ? "no note" : unblock.Note)</span></li>
+                        }
+                    </ul>
+                </section>
             }
 
             @if (_detail.Executions is { Count: > 0 } executions)

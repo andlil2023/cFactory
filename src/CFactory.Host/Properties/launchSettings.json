@@ -1,0 +1,12 @@
+{
+  "profiles": {
+    "CFactory.Host": {
+      "commandName": "Project",
+      "launchBrowser": true,
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "applicationUrl": "https://localhost:57731;http://localhost:57732"
+    }
+  }
+}

@@ -13,7 +13,17 @@ public sealed record ReplanResult(bool Solvable, string Reason, IReadOnlyList<Ta
     /// counts as covered when it is there, in a new task or in met.
     /// </summary>
     public static ReplanResult? Parse(string? finalText, IReadOnlyList<string> criteriaIds,
-        IReadOnlySet<string> coveredByDone, int limit)
+        IReadOnlySet<string> coveredByDone, int limit) =>
+        Parse(finalText, criteriaIds, coveredByDone, limit, null, null);
+
+    /// <summary>
+    /// As above, with the names of the repository's external dependencies and the dependencies of the Blocked tasks the
+    /// new plan replaces. A new plan follows the blockedOn rules of TaskPlan.Read, and is unreadable when it leaves out
+    /// a dependency a replaced Blocked task waited for: a re-plan cannot unblock a task.
+    /// </summary>
+    public static ReplanResult? Parse(string? finalText, IReadOnlyList<string> criteriaIds,
+        IReadOnlySet<string> coveredByDone, int limit, IReadOnlyList<string>? dependencies,
+        IReadOnlyList<string>? replacedBlockedOn)
     {
         using var document = FinalJson.LastObject(finalText);
         if (document is null) return null;
@@ -32,8 +42,10 @@ public sealed record ReplanResult(bool Solvable, string Reason, IReadOnlyList<Ta
         // Missing tasks are an empty list. Coverage is checked below, across the Done tasks, the new tasks and met.
         IReadOnlyList<TaskDraft>? tasks = [];
         if (root.TryGetProperty("tasks", out var taskItems) && taskItems.ValueKind != JsonValueKind.Null)
-            tasks = TaskPlan.Read(taskItems, criteriaIds, new HashSet<string>(), limit);
+            tasks = TaskPlan.Read(taskItems, criteriaIds, new HashSet<string>(), limit, id => id, dependencies, out _);
         if (tasks is null) return null;
+        var kept = new HashSet<string>(tasks.Where(t => t.BlockedOn is not null).Select(t => t.BlockedOn!), StringComparer.OrdinalIgnoreCase);
+        if (replacedBlockedOn?.Any(d => !kept.Contains(d)) == true) return null;
 
         var covered = new HashSet<string>(coveredByDone.Select(c => c.Trim()), StringComparer.OrdinalIgnoreCase);
         covered.UnionWith(tasks.SelectMany(t => t.Criteria).Select(c => c.Trim()));

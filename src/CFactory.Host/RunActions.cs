@@ -29,7 +29,7 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         var run = await store.GetRunAsync(id);
         if (run is null) return NotFound(id);
         var refused = new RunActionOutcome(RunActionKind.Refused, $"Run #{id} has already finished.");
-        if (run.State is not (RunState.Queued or RunState.Running or RunState.Paused or RunState.ReviewFailed)) return refused;
+        if (run.State is not (RunState.Queued or RunState.Running or RunState.Paused or RunState.ReviewFailed or RunState.Blocked)) return refused;
         if (!await scheduler.StopAsync(id)) return refused;
         await store.AddInterventionAsync(id, "stop");
         return new(RunActionKind.Ok, $"Stopping run #{id}.");
@@ -93,6 +93,19 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         }
     }
 
+    public async Task<RunActionOutcome> UnblockAsync(long id, string? note)
+    {
+        try
+        {
+            var run = await scheduler.UnblockAsync(id, note);
+            return run is null ? NotFound(id) : await RecordAsync(new(RunActionKind.Ok, $"Unblocking run #{id}.", run), id, "unblock");
+        }
+        catch (ProceedRefusedException ex)
+        {
+            return new(RunActionKind.Refused, ex.Message);
+        }
+    }
+
     public async Task<RunActionOutcome> ProceedAsync(long id)
     {
         try
@@ -115,6 +128,8 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         if (run is null) return NotFound(id);
         if (run.State is RunState.Queued or RunState.Running)
             return new(RunActionKind.Refused, $"Run #{id} is still {run.State}.");
+        if (run.State == RunState.Blocked)
+            return new(RunActionKind.Refused, $"Run #{id} is blocked. Unblock or stop it before cleaning its worktree.");
         if (run.WorktreePath is null || run.RepoPath is null)
             return new(RunActionKind.Refused, $"Run #{id} has no worktree.");
 

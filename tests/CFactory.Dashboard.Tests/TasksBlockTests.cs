@@ -38,6 +38,18 @@ public class TasksBlockTests : BunitContext
     }
 
     [Fact]
+    public void A_blocked_task_shows_its_badge_dependency_and_reason_and_counts_in_the_size()
+    {
+        var blocked = Task(2, "Blocked", attempts: 0) with { BlockedOn = "serverAPI", BlockedReason = "needs the new version" };
+        var cut = RenderBlock([Task(1, "Done"), blocked]);
+
+        Assert.Equal("Blocked", cut.Find("td .task-blocked").TextContent);
+        Assert.Equal("serverAPI", cut.Find(".task-dependency").TextContent);
+        Assert.Contains("needs the new version", cut.Find(".task-blocked-reason").TextContent);
+        Assert.Equal("1 of 2 done", cut.Find(".output-count").TextContent);
+    }
+
+    [Fact]
     public void Failed_and_replaced_tasks_are_muted()
     {
         var cut = RenderBlock([Task(1, "Failed"), Task(2, "Replaced"), Task(3, "Done"), Task(4, "Pending")]);

@@ -33,6 +33,44 @@ public class FactoryStateStoreTests
     }
 
     [Fact]
+    public void A_blocked_run_is_listed_as_active()
+    {
+        var store = new FactoryStateStore();
+        store.SetConnected("c1", new FactoryStateDto("BOX", [Run(1, "Blocked"), Run(2, "Queued")]));
+
+        Assert.Equal([1L], store.Active.Select(r => r.Id));
+        Assert.Empty(store.Finished);
+        Assert.Equal("state-blocked", RunFormat.StateClass("Blocked"));
+    }
+
+    [Fact]
+    public void RunFormat_WaitsFor_names_the_dependencies_of_a_blocked_run()
+    {
+        var blocked = Run(1, "Blocked") with { BlockedOn = ["serverAPI", "other"] };
+
+        Assert.Equal("waits for serverAPI, other", RunFormat.WaitsFor(blocked));
+        Assert.Equal("", RunFormat.WaitsFor(Run(2, "Queued") with { BlockedOn = ["x"] }));
+        Assert.Equal("", RunFormat.WaitsFor(Run(3, "Blocked")));
+    }
+
+    [Fact]
+    public async Task UnblockRunAsync_invokes_UnblockRun_with_the_run_id_and_request()
+    {
+        var proxy = new RecordingProxy();
+        var store = new FactoryStateStore(new FakeHub(proxy));
+        store.SetConnected("c1", new FactoryStateDto("BOX", []));
+        var request = new UnblockRequest("ready");
+
+        var result = await store.UnblockRunAsync(7, request);
+
+        Assert.True(result.Success);
+        Assert.Equal(HubContract.UnblockRun, proxy.Method);
+        Assert.Equal(7L, proxy.Args![0]);
+        Assert.Same(request, proxy.Args[1]);
+        Assert.False((await new FactoryStateStore().UnblockRunAsync(1, request)).Success);
+    }
+
+    [Fact]
     public void RunFormat_shows_paused_until_and_limited()
     {
         var at = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);

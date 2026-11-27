@@ -11,7 +11,7 @@ public static class StatusFormatter
         IReadOnlyDictionary<long, EvidenceDto>? evidence = null)
     {
         var queued = runs.Where(r => r.State == "Queued").OrderBy(r => r.Id).ToList();
-        var active = runs.Where(r => r.State is "Running" or "Paused" or "ReviewFailed").OrderBy(r => r.Id).ToList();
+        var active = runs.Where(r => r.State is "Running" or "Paused" or "ReviewFailed" or "Blocked").OrderBy(r => r.Id).ToList();
         var finished = runs.Where(r => r.State is "Succeeded" or "Failed" or "Stopped" or "NeedsClarification")
             .OrderByDescending(r => r.FinishedAt ?? r.CreatedAt).ThenByDescending(r => r.Id)
             .Take(FinishedShown).ToList();
@@ -42,6 +42,8 @@ public static class StatusFormatter
             if (run.State == "Paused" && run.ResumeAt is { } resumeAt)
                 state = $"Paused until {resumeAt.ToLocalTime():yyyy-MM-dd HH:mm}";
             if (run.State == "ReviewFailed") state = "review failed";
+            if (run.State == "Blocked")
+                state = run.BlockedOn.Count > 0 ? $"Blocked on {string.Join(", ", run.BlockedOn)}" : "Blocked";
             output.WriteLine($"  #{run.Id}{repo}  {run.Title}  {run.Model ?? "-"}  {state}  {Duration(run, now)}".TrimEnd());
 
             if (evidence is not null && evidence.TryGetValue(run.Id, out var e) && e.Reviewers.Count > 0)

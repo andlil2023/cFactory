@@ -512,6 +512,48 @@ Then the Executions table has a Task column, and the headings in Attempts and Re
 - A plan with more than `maxTasks` tasks twice fails the run with `investigation produced no result`; the run log names the reason for each rejection (`investigation: task plan not valid: plan has 9 tasks, more than maxTasks 8`).
 - How well the investigator splits, and how often a re-plan helps, is not yet known from real runs.
 
+## Blocked tasks
+
+A task can need something outside the run, for example a new serverAPI NuGet version that another pipeline has not published yet. The factory does all the work it can, parks the run, and continues when you say the dependency exists.
+
+### externalDependencies
+
+Each repository in `config.json` can have an optional `externalDependencies` list of `{ "name", "description" }`:
+
+```json
+"externalDependencies": [
+  { "name": "serverAPI", "description": "New serverAPI NuGet version from the c4D_Server pipeline" }
+]
+```
+
+A blank name, or two names in one repository that differ only in case, is a config error naming the repository and the name. Without the list, no task in that repository can be blocked.
+
+### How a run becomes Blocked
+
+- The investigator prompt lists the dependencies with their descriptions. The investigator may give a task `blockedOn` (one of the names, matched case-insensitively) and a `blockedReason`, only for a task that cannot be done until that thing exists outside the repository.
+- Blocked tasks must come last. The plan check rejects a plan with an unknown `blockedOn` name or an unblocked task after a blocked one (the run log names the reason). A re-plan follows the same rules and cannot unblock a task.
+- Tasks with `blockedOn` start `Blocked`. The run does all tasks before them. When the next task is Blocked, the run goes `Blocked` without starting it. Branch, worktree and commits are kept and the run slot is freed. A plan where every task is blocked parks right after investigation.
+- The run log says `blocked: <n> task(s) wait for <names>`. The final verification and the review panel run only when all tasks are Done. A restart keeps a Blocked run Blocked.
+- `cfactory status` and the dashboard show `Blocked on <names>`; the run page shows the blocked tasks with the dependency and the reason.
+
+### How to unblock
+
+Unblocking applies to the whole run: every Blocked task becomes Pending, the optional note is appended to each of their descriptions as `Developer's note on unblock: <note>`, and the run is queued again. Only a Blocked run whose repository is still configured and whose worktree exists can be unblocked.
+
+- Command: `cfactory unblock <run-id> [--note "<text>"]`. It prints `Unblocking run #<id>.`, or the refusal message.
+- Endpoint: `POST /api/runs/{id}/unblock` with an optional JSON body `{"note": "<text>"}`. 200 with the run, 404 for an unknown run, 409 with `{"error": "<message>"}` on a refusal.
+- Button: Unblock on the run page, with a note field, no confirmation. The page lists each unblock with its note.
+
+Stop works on a Blocked run.
+
+### Limits
+
+- The implementer cannot block a task in the middle of its work; only the investigator plans blocked tasks.
+- There is no automatic unblocking: nothing polls a NuGet feed or watches a pipeline.
+- Dependencies are unblocked together, not one at a time.
+- Unblocking does not merge or rebase the base branch; the branch stays as it is.
+- No pull request and no clean while the run is Blocked. Retry does not apply to a Blocked run, and a retry of a stopped run keeps its blocked tasks blocked.
+
 ## Retry
 
 A failed or stopped run can be tried again without submitting the PBI again.

@@ -143,6 +143,16 @@ public sealed class FactoryClient : IDisposable
         return await response.Content.ReadFromJsonAsync<RunDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
     }
 
+    /// <summary>Unblocks a Blocked run; null when the run does not exist. Throws FactoryApiException on refusal.</summary>
+    public async Task<RunDto?> UnblockRunAsync(long id, string? note, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(() => _http.PostAsJsonAsync($"/api/runs/{id}/unblock", new UnblockRequest(note), ct), ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));
+        return await response.Content.ReadFromJsonAsync<RunDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
+    }
+
     /// <summary>Queues a run that implements a run needing clarification; null when the run does not exist.</summary>
     public async Task<RunDto?> ProceedRunAsync(long id, CancellationToken ct = default)
     {
