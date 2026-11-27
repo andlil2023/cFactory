@@ -548,6 +548,61 @@ The command is refused, with a message and a non-zero exit code, when the run do
 When the push or `az repos pr create` fails (non-zero exit, `az` not installed, not logged in), the output of the failing command is printed, the exit code is non-zero and nothing is stored. Run the command again: it pushes again (a no-op if nothing changed) and retries the creation.
 Out of scope: completing or merging, reviewers, auto-complete, GitHub, and updating a pull request after it was created.
 
+## Metrics
+
+The factory turns the stored data of each run into a **scorecard**, and aggregates the same figures over many runs into **factory metrics**. Both are computed by the same code from the same stored data, so they cannot disagree.
+
+### Unknown values
+
+An unknown value (an older run, a field missing in the `claude` output) is never counted as `0`. It is shown as `-`, is left out of sums and averages, and every figure shows how many runs it is based on and how many were left out.
+
+Cost is **notional cost**: the factory runs on a subscription, so `total_cost_usd` is not billed, but it is the one unit that compares runs across models.
+
+### Scorecard (one run)
+
+- **Outcome**: the final state: Succeeded, Failed, Stopped or NeedsClarification. A run that is not finished (including Review failed) has outcome `open`.
+- **Tasks**: committed tasks / planned tasks (latest plan), and the number of re-plans.
+- **First-pass yield**: committed tasks whose commit came from attempt 1 / committed tasks.
+- **Attempts per committed task**: implement attempts of committed tasks / committed tasks.
+- **Rejections by cause**: rejected attempts per cause: `no-change`, `verify:<name>`, `review`, `other`, read from the stored attempt feedback.
+- **Review panel**: the number of rounds, and per reviewer the final status (its latest review in the last round).
+- **Interventions**: count per kind: `proceed`, `retry`, `fix`, `accept`, `stop`, `resume` (manual resume only; the automatic resume at the reset time is not one).
+- **Specification**: criteria count, blocking gaps, assumption notes.
+- **Size**: changed files, lines added, lines removed.
+- **Tokens**: input, cache read, cache creation and output, per role (investigate, implement, review, other) and in total. Input includes both cache kinds.
+- **Notional cost**: sum of `CostUsd` of the run's agent executions, per role and in total. Unknown when any agent execution's cost is unknown.
+- **Time**: wall-clock (`started_at` to `finished_at`), paused time, active time (wall-clock minus paused time) and total verify time.
+
+### Factory metrics (many runs)
+
+Computed over finished repository runs that match the filter, in total and per ISO week of `finished_at`.
+
+- **Runs**: count per outcome.
+- **Success rate**: Succeeded / (Succeeded + Failed). Stopped and NeedsClarification are shown separately.
+- **First-pass yield** and **attempts per committed task**: over all committed tasks in the range.
+- **Interventions per run**: total interventions / runs.
+- **Runs without intervention**: Succeeded runs with zero interventions / Succeeded runs.
+- **Cost per succeeded run**: notional cost of all finished runs in the range (failed and stopped included) / Succeeded runs.
+- **Tokens per succeeded run**: same rule as cost.
+- **Cost per 100 changed lines**: notional cost of all finished runs / (lines added + removed of Succeeded runs) × 100.
+- **Active time**: median and 90th percentile, Succeeded runs only.
+- **Top rejection causes**: the five most frequent causes.
+
+### Where to read them
+
+- Dashboard: the Scorecard block on the run page (after Executions) and the Metrics page in the top bar, with repository, implement model, since and until filters.
+- API: `GET /api/runs/{id}/scorecard` (404 for an unknown run) and `GET /api/metrics?repo=&model=&since=&until=` (dates inclusive).
+- CLI: `cfactory metrics [--repo <name>] [--model <name>] [--since <yyyy-mm-dd>] [--until <yyyy-mm-dd>]` prints the totals and a table per week. It needs a running factory, like `cfactory status`.
+
+### Assumptions
+
+- A run's implement model is the model of its latest `implement` execution; a run without one matches no model filter.
+- Weeks and the since/until dates use UTC dates of `finished_at`.
+- Only agent executions count towards cost and tokens. An agent execution that ended without a result has unknown cost.
+- Total verify time is the sum of the stored verify results, which are those of the run's last accepted attempt.
+- Lines changed come from `git diff --numstat` of the task's commit (binary files count 0). If counting fails they stay unknown.
+- Older runs (before the metrics upgrade) have unknown cache, cost, turns and lines. Their interventions are only derived from review decisions (`fix`, `accept`) and `proceeds_from`; stops, retries and resumes are not guessed, so they are left out of the intervention figures and counted as left out. Their paused time is 0 when no execution hit a usage limit, otherwise unknown.
+
 ## Upgrade
 
 Pull the latest changes and run `install.ps1` again. If the factory is running, run `cfactory shutdown` first
