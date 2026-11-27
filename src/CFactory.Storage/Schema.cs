@@ -132,6 +132,20 @@ internal static class Schema
         CREATE INDEX ix_review_decisions_run ON review_decisions(run_id);
         """;
 
+    /// <summary>User_version 9 to 10: blocked tasks (the dependency and the reason) and the unblocks of a run with their notes.</summary>
+    public const string UpgradeToV10 = """
+        ALTER TABLE tasks ADD COLUMN blocked_on TEXT NULL;
+        ALTER TABLE tasks ADD COLUMN blocked_reason TEXT NULL;
+
+        CREATE TABLE run_unblocks (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id     INTEGER NOT NULL REFERENCES runs(id),
+            note       TEXT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX ix_run_unblocks_run ON run_unblocks(run_id);
+        """;
+
     /// <summary>User_version 5 to 6: the verify results of a run's last accepted attempt.</summary>
     public const string UpgradeToV6 = """
         CREATE TABLE verify_results (

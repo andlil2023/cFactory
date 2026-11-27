@@ -135,8 +135,10 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         var failed = tasks.First(t => t.Number == failedTask.Number);
         var feedback = (await store.ListFeedbackAsync(runId, step.Implement.Name, failed.Number)).Select(f => f.Feedback).ToList();
         var done = tasks.Count(t => t.State == TaskState.Done);
+        IReadOnlyList<ExternalDependency>? dependencies = context.Run.Repo is { } repoName
+            && config.TryGetRepo(repoName, out _, out var repo) ? repo.ExternalDependencies : null;
         var replanner = new ReplanStep(store, workspaces, tasks, failed, feedback,
-            Math.Max(1, config.EffectiveMaxTasks - done), tasks.Max(t => t.Plan) + 1);
+            Math.Max(1, config.EffectiveMaxTasks - done), tasks.Max(t => t.Plan) + 1, dependencies);
 
         StepEnd? end;
         context.TaskNumber = failed.Number;
@@ -224,7 +226,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
     /// replaces the Pending tasks and resets the worktree to its last commit, while its execution is still running.
     /// </summary>
     private sealed class ReplanStep(IRunStore store, IWorkspaceProvider workspaces, IReadOnlyList<PlanTask> tasks,
-        PlanTask failed, IReadOnlyList<AttemptFeedback> feedback, int limit, int plan) : IJudgedAgentStep
+        PlanTask failed, IReadOnlyList<AttemptFeedback> feedback, int limit, int plan,
+        IReadOnlyList<ExternalDependency>? dependencies) : IJudgedAgentStep
     {
         private int _unreadable;
 
@@ -243,7 +246,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         public bool GoesOn { get; private set; }
 
         public string BuildPrompt(RunContext context) =>
-            ReplanPrompt.Build(context.Run, context.Specification, tasks, failed, feedback, limit);
+            ReplanPrompt.Build(context.Run, context.Specification, tasks, failed, feedback, limit, dependencies);
 
         public IReadOnlyList<string> Notes(RunContext context)
         {
@@ -257,7 +260,11 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             IReadOnlyList<string> criteria = [.. context.Specification?.Criteria.Select(c => c.Id) ?? []];
             var coveredByDone = new HashSet<string>(
                 tasks.Where(t => t.State == TaskState.Done).SelectMany(t => t.Criteria), StringComparer.OrdinalIgnoreCase);
-            if (ReplanResult.Parse(finalText, criteria, coveredByDone, limit) is not { } result)
+            // The new plan replaces the Blocked tasks too, and cannot unblock them.
+            IReadOnlyList<string> waits = [.. TaskPlan.Current(tasks)
+                .Where(t => t.State == TaskState.Blocked && t.BlockedOn is not null).Select(t => t.BlockedOn!).Distinct()];
+            if (ReplanResult.Parse(finalText, criteria, coveredByDone, limit,
+                    [.. dependencies?.Select(d => d.Name) ?? []], waits) is not { } result)
             {
                 // Only the first unreadable answer is followed by another re-plan.
                 if (Interlocked.Increment(ref _unreadable) == 1)

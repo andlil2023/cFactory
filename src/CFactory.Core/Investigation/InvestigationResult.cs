@@ -30,7 +30,12 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
 
     /// <summary>As Parse; when the result is null because its task plan is not valid, planRejection tells why, else it is null.</summary>
     public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands, int maxTasks, string runTitle,
-        out string? planRejection)
+        out string? planRejection) =>
+        Parse(finalText, hasVerifyCommands, maxTasks, runTitle, null, out planRejection);
+
+    /// <summary>As Parse, with the names of the repository's external dependencies a task may be blocked on.</summary>
+    public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands, int maxTasks, string runTitle,
+        IReadOnlyList<string>? dependencies, out string? planRejection)
     {
         planRejection = null;
         using var document = FinalJson.LastObject(finalText);
@@ -75,7 +80,7 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
             // Manual criteria need no task: they may be work outside the repository.
             var mustCover = new HashSet<string>(
                 criteria.Where(c => c.Check != CriterionCheck.Manual).Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
-            tasks = TaskPlan.Read(taskItems, ids, mustCover, maxTasks, map, out reason);
+            tasks = TaskPlan.Read(taskItems, ids, mustCover, maxTasks, map, dependencies, out reason);
         }
         // A clear result stands on its plan; a result that needs clarification stops for its gaps, not for its plan.
         if (tasks is null && clear)

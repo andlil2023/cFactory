@@ -8,13 +8,13 @@ namespace CFactory.Core;
 /// </summary>
 public static class TaskPlan
 {
-    /// <summary>The Done tasks plus the Pending and Running tasks of the latest plan, in number order.</summary>
+    /// <summary>The Done tasks plus the Pending, Running and Blocked tasks of the latest plan, in number order.</summary>
     public static IReadOnlyList<PlanTask> Current(IReadOnlyList<PlanTask> tasks)
     {
         var latest = tasks.Count == 0 ? 0 : tasks.Max(t => t.Plan);
         return [.. tasks
             .Where(t => t.State == TaskState.Done
-                || (t.Plan == latest && t.State is TaskState.Pending or TaskState.Running))
+                || (t.Plan == latest && t.State is TaskState.Pending or TaskState.Running or TaskState.Blocked))
             .OrderBy(t => t.Number)];
     }
 
@@ -47,7 +47,17 @@ public static class TaskPlan
 
     /// <summary>As Read; when the result is null, reason tells why the tasks are not valid.</summary>
     public static IReadOnlyList<TaskDraft>? Read(JsonElement tasks, IReadOnlyList<string> criteriaIds,
-        IReadOnlySet<string> mustCover, int limit, Func<string, string?> map, out string? reason)
+        IReadOnlySet<string> mustCover, int limit, Func<string, string?> map, out string? reason) =>
+        Read(tasks, criteriaIds, mustCover, limit, map, null, out reason);
+
+    /// <summary>
+    /// As Read, with the names of the repository's external dependencies (null or empty: none). A task's blockedOn is
+    /// matched case-insensitively and kept as the configured name; an unknown name, and an unblocked task after a
+    /// blocked one, make the tasks not valid. A blank blockedReason is null.
+    /// </summary>
+    public static IReadOnlyList<TaskDraft>? Read(JsonElement tasks, IReadOnlyList<string> criteriaIds,
+        IReadOnlySet<string> mustCover, int limit, Func<string, string?> map, IReadOnlyList<string>? dependencies,
+        out string? reason)
     {
         reason = null;
         if (tasks.ValueKind != JsonValueKind.Array)
@@ -60,8 +70,19 @@ public static class TaskPlan
         foreach (var item in tasks.EnumerateArray())
         {
             number++;
-            if (ReadTask(item, criteriaIds, map, number, out reason) is not { } draft) return null;
+            if (ReadTask(item, criteriaIds, map, dependencies ?? [], number, out reason) is not { } draft) return null;
             drafts.Add(draft);
+        }
+        var firstBlocked = drafts.FindIndex(d => d.BlockedOn is not null);
+        if (firstBlocked >= 0)
+        {
+            var unblocked = drafts.FindIndex(firstBlocked, d => d.BlockedOn is null);
+            if (unblocked >= 0)
+            {
+                reason = $"task {unblocked + 1} '{drafts[unblocked].Title}' is not blocked but comes after task " +
+                    $"{firstBlocked + 1} '{drafts[firstBlocked].Title}', which is blocked; blocked tasks must come last";
+                return null;
+            }
         }
         if (drafts.Count == 0) return drafts;
         if (drafts.Count > limit)
@@ -78,7 +99,7 @@ public static class TaskPlan
     }
 
     private static TaskDraft? ReadTask(JsonElement item, IReadOnlyList<string> criteriaIds, Func<string, string?> map,
-        int number, out string? reason)
+        IReadOnlyList<string> dependencies, int number, out string? reason)
     {
         reason = null;
         if (item.ValueKind != JsonValueKind.Object)
@@ -134,7 +155,24 @@ public static class TaskPlan
             }
         }
 
-        return new TaskDraft(title, Text(item, "description") ?? "", criteria, areas);
+        string? blockedOn = null;
+        string? blockedReason = null;
+        if (Text(item, "blockedOn") is { } blockedName && !string.IsNullOrWhiteSpace(blockedName))
+        {
+            blockedOn = dependencies.FirstOrDefault(d => string.Equals(d.Trim(), blockedName.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (blockedOn is null)
+            {
+                reason = dependencies.Count == 0
+                    ? $"task {number} '{title}' is blocked on {blockedName.Trim()}, but the repository has no external dependencies"
+                    : $"task {number} '{title}' is blocked on unknown external dependency {blockedName.Trim()}";
+                return null;
+            }
+            var why = Text(item, "blockedReason");
+            blockedReason = string.IsNullOrWhiteSpace(why) ? null : why;
+        }
+
+        return new TaskDraft(title, Text(item, "description") ?? "", criteria, areas,
+            BlockedOn: blockedOn, BlockedReason: blockedReason);
     }
 
     /// <summary>The member when it is a JSON string; null when it is missing or of another type.</summary>

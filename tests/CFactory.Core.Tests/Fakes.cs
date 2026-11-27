@@ -252,7 +252,7 @@ public sealed class InMemoryRunStore : IRunStore
         {
             if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
             for (var i = 0; i < _tasks.Count; i++)
-                if (_tasks[i].RunId == runId && _tasks[i].Task.State == TaskState.Pending)
+                if (_tasks[i].RunId == runId && _tasks[i].Task.State is TaskState.Pending or TaskState.Blocked)
                     _tasks[i] = (runId, _tasks[i].Task with { State = TaskState.Replaced });
             return Task.FromResult(AddTasks(runId, plan, drafts));
         }
@@ -277,7 +277,8 @@ public sealed class InMemoryRunStore : IRunStore
         if (!_runs.Any(r => r.Id == runId)) throw new KeyNotFoundException($"Run {runId} not found.");
         var next = _tasks.Where(t => t.RunId == runId).Select(t => t.Task.Number).DefaultIfEmpty(0).Max() + 1;
         var added = drafts.Select((d, i) => new PlanTask(next + i, plan, d.Title, d.Description, [.. d.Criteria], [.. d.Areas],
-                FixRound: d.FixRound))
+                d.BlockedOn is null ? TaskState.Pending : TaskState.Blocked, FixRound: d.FixRound,
+                BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason))
             .ToList();
         _tasks.AddRange(added.Select(t => (runId, t)));
         return added;

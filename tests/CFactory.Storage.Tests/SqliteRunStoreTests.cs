@@ -635,6 +635,55 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task A_draft_with_BlockedOn_is_stored_as_a_Blocked_task_and_read_back()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+
+        var added = await store.AddTasksAsync(run, 1,
+        [
+            DraftA,
+            new TaskDraft("Use it", "Bump.", ["AC2"], ["src/b"], BlockedOn: "serverAPI", BlockedReason: "Not published yet."),
+            new TaskDraft("No reason", "", [], [], BlockedOn: "serverAPI"),
+        ]);
+
+        Assert.Equal([TaskState.Pending, TaskState.Blocked, TaskState.Blocked], added.Select(t => t.State));
+        var got = await store.ListTasksAsync(run);
+        Assert.Equal([null, "serverAPI", "serverAPI"], got.Select(t => t.BlockedOn));
+        Assert.Equal([null, "Not published yet.", null], got.Select(t => t.BlockedReason));
+        Assert.Equal(TaskState.Blocked, got[1].State);
+    }
+
+    [Fact]
+    public async Task ReplacePendingTasksAsync_also_replaces_Blocked_tasks()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA, DraftB, new TaskDraft("Wait", "", [], [], BlockedOn: "serverAPI")]);
+        await store.SetTaskStateAsync(run, 1, TaskState.Done);
+
+        var added = await store.ReplacePendingTasksAsync(run, 2, [new TaskDraft("Wait", "", [], [], BlockedOn: "serverAPI")]);
+
+        Assert.Equal(TaskState.Blocked, Assert.Single(added).State);
+        Assert.Equal([TaskState.Done, TaskState.Replaced, TaskState.Replaced, TaskState.Blocked],
+            (await store.ListTasksAsync(run)).Select(t => t.State));
+    }
+
+    [Fact]
+    public async Task FailInterruptedRunsAsync_leaves_Blocked_tasks_alone()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        await store.AddTasksAsync(run, 1, [DraftA, new TaskDraft("Wait", "", [], [], BlockedOn: "serverAPI")]);
+        await store.SetRunStateAsync(run, RunState.Running);
+        await store.SetTaskStateAsync(run, 1, TaskState.Running);
+
+        await store.FailInterruptedRunsAsync("restart");
+
+        Assert.Equal([TaskState.Stopped, TaskState.Blocked], (await store.ListTasksAsync(run)).Select(t => t.State));
+    }
+
+    [Fact]
     public async Task ReplacePendingTasksAsync_replaces_only_pending_tasks()
     {
         var store = await OpenAsync();

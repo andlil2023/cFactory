@@ -15,7 +15,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task";
 
     private const string TaskColumns =
-        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation";
+        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation, blocked_on, blocked_reason";
 
     private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
 
@@ -72,6 +72,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 7) await ExecAsync(conn, Schema.UpgradeToV7 + "\nPRAGMA user_version = 7;");
             if (current < 8) await ExecAsync(conn, Schema.UpgradeToV8 + "\nPRAGMA user_version = 8;");
             if (current < 9) await ExecAsync(conn, Schema.UpgradeToV9 + "\nPRAGMA user_version = 9;");
+            if (current < 10) await ExecAsync(conn, Schema.UpgradeToV10 + "\nPRAGMA user_version = 10;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -473,14 +474,14 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         WriteTasksAsync(runId, plan, drafts, replacePending: false);
 
     public Task<IReadOnlyList<PlanTask>> ReplacePendingTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts) =>
-        WriteTasksAsync(runId, plan, drafts, replacePending: true);
+        WriteTasksAsync(runId, plan, drafts, replacePending: true, replaceBlocked: true);
 
     public Task<IReadOnlyList<PlanTask>> ReplaceTasksAsync(long runId, int plan, IReadOnlyList<int> replaceNumbers,
         IReadOnlyList<TaskDraft> drafts) =>
         WriteTasksAsync(runId, plan, drafts, replacePending: true, replaceNumbers);
 
     private async Task<IReadOnlyList<PlanTask>> WriteTasksAsync(long runId, int plan, IReadOnlyList<TaskDraft> drafts,
-        bool replacePending, IReadOnlyList<int>? replaceNumbers = null)
+        bool replacePending, IReadOnlyList<int>? replaceNumbers = null, bool replaceBlocked = false)
     {
         return await WriteAsync(async conn =>
         {
@@ -490,10 +491,12 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (replacePending)
             {
                 await using var replace = Cmd(conn,
-                    "UPDATE tasks SET state = $replaced, finished_at = $now WHERE run_id = $run AND state = $pending");
+                    "UPDATE tasks SET state = $replaced, finished_at = $now WHERE run_id = $run AND (state = $pending OR state = $blocked)");
                 replace.Transaction = tx;
                 replace.Parameters.AddWithValue("$replaced", TaskState.Replaced.ToString());
                 replace.Parameters.AddWithValue("$pending", TaskState.Pending.ToString());
+                // Only a re-plan replaces Blocked tasks; a retry keeps them (the impossible state never matches).
+                replace.Parameters.AddWithValue("$blocked", (replaceBlocked ? TaskState.Blocked : TaskState.Pending).ToString());
                 replace.Parameters.AddWithValue("$now", now);
                 replace.Parameters.AddWithValue("$run", runId);
                 await replace.ExecuteNonQueryAsync();
@@ -516,9 +519,11 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             {
                 await using var cmd = Cmd(conn,
                     """
-                    INSERT INTO tasks (run_id, number, plan, title, description, criteria, areas, state, created_at, fix_round)
+                    INSERT INTO tasks (run_id, number, plan, title, description, criteria, areas, state, created_at, fix_round,
+                                       blocked_on, blocked_reason)
                     VALUES ($run, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE run_id = $run),
-                            $plan, $title, $description, $criteria, $areas, $state, $now, $fixRound)
+                            $plan, $title, $description, $criteria, $areas, $state, $now, $fixRound,
+                            $blockedOn, $blockedReason)
                     RETURNING number
                     """);
                 cmd.Transaction = tx;
@@ -528,9 +533,11 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 cmd.Parameters.AddWithValue("$description", draft.Description);
                 cmd.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(draft.Criteria, FindingJson));
                 cmd.Parameters.AddWithValue("$areas", JsonSerializer.Serialize(draft.Areas, FindingJson));
-                cmd.Parameters.AddWithValue("$state", TaskState.Pending.ToString());
+                cmd.Parameters.AddWithValue("$state", (draft.BlockedOn is null ? TaskState.Pending : TaskState.Blocked).ToString());
                 cmd.Parameters.AddWithValue("$now", now);
                 cmd.Parameters.AddWithValue("$fixRound", (object?)draft.FixRound ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$blockedOn", (object?)draft.BlockedOn ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$blockedReason", draft.BlockedOn is null ? DBNull.Value : (object?)draft.BlockedReason ?? DBNull.Value);
                 try { numbers.Add(Convert.ToInt32(await cmd.ExecuteScalarAsync())); }
                 catch (SqliteException e) when (e.SqliteErrorCode == 19)
                 {
@@ -891,7 +898,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         Text(r, 7),
         r.IsDBNull(8) ? null : JsonSerializer.Deserialize<string[]>(r.GetString(8), FindingJson),
         r.IsDBNull(9) ? null : r.GetInt32(9),
-        Text(r, 10));
+        Text(r, 10), Text(r, 11), Text(r, 12));
 
     private static Run ReadRun(SqliteDataReader r) => new(
         r.GetInt64(0), r.GetString(1), r.GetString(2),
