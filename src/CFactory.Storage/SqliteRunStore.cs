@@ -9,7 +9,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
-        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded, base_commit, bench_id, agent_backend, hosting_provider, github_repository";
+        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded, base_commit, bench_id, agent_backend, hosting_provider, github_repository, pr_status, pr_merged_at, pr_synced_at";
 
     private const string ExecutionColumns =
         "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task, "
@@ -78,6 +78,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 12) await ExecAsync(conn, Schema.UpgradeToV12 + "\nPRAGMA user_version = 12;");
             if (current < 13) await ExecAsync(conn, Schema.UpgradeToV13 + "\nPRAGMA user_version = 13;");
             if (current < 14) await ExecAsync(conn, Schema.UpgradeToV14 + "\nPRAGMA user_version = 14;");
+            if (current < 15) await ExecAsync(conn, Schema.UpgradeToV15 + "\nPRAGMA user_version = 15;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -292,6 +293,18 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             return (await GetRunAsync(conn, id))!;
         });
     }
+
+    public Task<Run> SetRunPullRequestObservationAsync(long id, string status, DateTimeOffset? mergedAt, DateTimeOffset syncedAt) =>
+        WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn, "UPDATE runs SET pr_status = $status, pr_merged_at = $merged, pr_synced_at = $synced WHERE id = $id");
+            cmd.Parameters.AddWithValue("$status", status);
+            cmd.Parameters.AddWithValue("$merged", (object?)mergedAt?.ToString("O") ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$synced", syncedAt.ToString("O"));
+            cmd.Parameters.AddWithValue("$id", id);
+            if (await cmd.ExecuteNonQueryAsync() == 0) throw new KeyNotFoundException($"Run {id} not found.");
+            return (await GetRunAsync(conn, id))!;
+        });
 
     private async Task<Run> UpdateRunAsync(long id, string assignments, string? a, string? b)
     {
@@ -1205,7 +1218,9 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         r.IsDBNull(19) ? null : ParseTime(r.GetString(19)),
         r.GetInt64(20) != 0,
         Text(r, 21),
-        r.IsDBNull(22) ? null : r.GetInt64(22), r.GetString(23), r.GetString(24), Text(r, 25));
+        r.IsDBNull(22) ? null : r.GetInt64(22), r.GetString(23), r.GetString(24), Text(r, 25), Text(r, 26),
+        r.IsDBNull(27) ? null : ParseTime(r.GetString(27)),
+        r.IsDBNull(28) ? null : ParseTime(r.GetString(28)));
 
     private static string? Text(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 

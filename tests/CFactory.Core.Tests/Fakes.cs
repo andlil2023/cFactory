@@ -242,6 +242,11 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock) return Task.FromResult(UpdateRun(id, r => r with { WorktreePath = null }));
     }
 
+    public Task<Run> SetRunPullRequestObservationAsync(long id, string status, DateTimeOffset? mergedAt, DateTimeOffset syncedAt)
+    {
+        lock (_lock) return Task.FromResult(UpdateRun(id, r => r with { PullRequestStatus = status, PullRequestMergedAt = mergedAt, PullRequestSyncedAt = syncedAt }));
+    }
+
     public Task<Run> SetRunPullRequestAsync(long id, long pullRequestId, string pullRequestUrl)
     {
         lock (_lock)
@@ -1008,6 +1013,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath) => inner.SetRunWorkspaceAsync(id, branch, worktreePath);
     public Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetRunCommitAsync(id, commitSha, changedFiles);
     public Task<Run> ClearRunWorktreeAsync(long id) => inner.ClearRunWorktreeAsync(id);
+    public Task<Run> SetRunPullRequestObservationAsync(long id, string status, DateTimeOffset? mergedAt, DateTimeOffset syncedAt) => inner.SetRunPullRequestObservationAsync(id, status, mergedAt, syncedAt);
     public Task<Run> SetRunPullRequestAsync(long id, long pullRequestId, string pullRequestUrl) => inner.SetRunPullRequestAsync(id, pullRequestId, pullRequestUrl);
 
     public async Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null)

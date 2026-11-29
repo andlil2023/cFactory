@@ -10,6 +10,16 @@ Otherwise an agent implements the PBI in a git worktree and the factory commits 
 (see "Running against a repository"). The result is built and tested when the repository has verify commands, and a second agent reviews it against your rules unless review is turned off for the repository. A big PBI is split into ordered tasks, with one commit each (see "Tasks"). A successful run has an evidence report, and `cfactory pr <run-id>` opens a draft pull request on Azure DevOps or GitHub with it (see "Pull request").
 For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-design.md`.
 
+## Manual pull request status
+
+With the host running (`cfactory start`), sync one run's saved PR:
+
+```text
+cfactory pr-sync 42
+```
+
+This read-only command uses `gh pr view` for GitHub.com or `az repos pr show` for Azure DevOps, using the host operator's existing CLI authentication (and the Azure DevOps extension for `az`). It selects the run's saved provider and destination, not today's global defaults, and never touches the checkout or changes the PR. Status is **unknown** until the first successful sync; then the CLI and run detail page show draft, open, merged, or closed (without merging), with the last successful sync time and provider merge time when available. Failures keep the previous observation. Sync is manual only; there is no background polling.
+
 ## Prerequisites
 
 - Windows 11, a normal user account (the installer needs no admin rights).

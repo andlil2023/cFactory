@@ -52,6 +52,8 @@ public interface IRunStore
     Task<Run> ClearRunWorktreeAsync(long id);
     /// <summary>Stores the pull request of the run; a second call for a run that already has one throws InvalidOperationException.</summary>
     Task<Run> SetRunPullRequestAsync(long id, long pullRequestId, string pullRequestUrl);
+    /// <summary>Atomically changes only the saved PR observation.</summary>
+    Task<Run> SetRunPullRequestObservationAsync(long id, string status, DateTimeOffset? mergedAt, DateTimeOffset syncedAt);
     Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null);
     /// <summary>Oldest first; all steps when step is null; all tasks when task is null.</summary>
     Task<IReadOnlyList<(string Step, AttemptFeedback Feedback)>> ListFeedbackAsync(long runId, string? step = null, int? task = null);

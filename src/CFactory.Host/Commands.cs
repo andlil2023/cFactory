@@ -111,6 +111,7 @@ public static class Commands
         root.Subcommands.Add(BuildClean(context));
         root.Subcommands.Add(BuildProceed(context));
         root.Subcommands.Add(BuildPr(context));
+        root.Subcommands.Add(BuildPrSync(context));
         root.Subcommands.Add(BuildProposal(context));
         root.Subcommands.Add(BuildShutdown(context));
         root.Subcommands.Add(BuildRules(context));
@@ -401,6 +402,27 @@ public static class Commands
         var command = new Command("proceed", "Implement a run that needs clarification anyway, as a new run without investigation.");
         command.Arguments.Add(runId);
         command.SetAction((parse, ct) => ProceedAsync(context, parse.GetValue(runId), ct));
+        return command;
+    }
+
+    private static Command BuildPrSync(CliContext context)
+    {
+        var runId = new Argument<long>("run-id");
+        var command = new Command("pr-sync", "Read the saved pull request status through the running host (read-only).");
+        command.Arguments.Add(runId);
+        command.SetAction(async (parse, ct) =>
+        {
+            var config = ConfigLoader.Load(context.StateDirectory);
+            using var client = context.CreateClient(config.ApiPort, PrTimeout);
+            try
+            {
+                var run = await client.SyncPullRequestAsync(parse.GetValue(runId), ct);
+                if (run is null) { context.Err.WriteLine("Run not found."); return ExitCodes.Error; }
+                context.Out.WriteLine($"PR #{run.PullRequestId}: {run.PullRequestStatus ?? "unknown"}; last successful sync: {run.PullRequestSyncedAt:O}; merged: {run.PullRequestMergedAt:O}");
+                return ExitCodes.Ok;
+            }
+            catch (FactoryApiException ex) { context.Err.WriteLine(ex.Message); return ExitCodes.Error; }
+        });
         return command;
     }
 

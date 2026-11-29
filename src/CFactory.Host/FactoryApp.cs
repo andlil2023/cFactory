@@ -39,6 +39,7 @@ public static class FactoryApp
         builder.Services.AddSingleton<IRunNotifier>(notifier);
         builder.Services.AddSingleton(workspaces);
         builder.Services.AddSingleton(new PullRequestService(store, commands, config));
+        builder.Services.AddSingleton(new PullRequestSync(store, commands));
         builder.Services.AddSingleton(new GitHubIssues(commands, stateDirectory));
         builder.Services.AddSingleton(sp =>
         {
@@ -175,6 +176,19 @@ public static class FactoryApp
                 string.IsNullOrWhiteSpace(model) ? null : model, sinceDate, untilDate,
                 includeBench == true);
             return Results.Ok(await MetricsMapper.GetMetricsAsync(store, query));
+        });
+
+        api.MapPost("/runs/{id:long}/pr-sync", async (long id, PullRequestSync sync, IRunStore store, DtoMapper mapper, IRunNotifier notifier, CancellationToken ct) =>
+        {
+            try
+            {
+                var run = await sync.SyncAsync(id, ct);
+                if (run is null) return Results.NotFound();
+                await notifier.RunChangedAsync(run);
+                return Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)));
+            }
+            catch (PullRequestRefusedException ex) { return Results.Conflict(new { error = ex.Message }); }
+            catch (PullRequestFailedException ex) { return Results.Json(new { error = ex.Message }, statusCode: 502); }
         });
 
         api.MapPost("/runs/{id:long}/stop", async (long id, RunActions actions) =>

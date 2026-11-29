@@ -21,7 +21,8 @@ public sealed record Run(long Id, string Source, string Title, PbiSnapshot Snaps
     long? PullRequestId = null, string? PullRequestUrl = null,
     DateTimeOffset? ResumeAt = null, bool MetricsRecorded = true,
     string? BaseCommit = null, long? BenchId = null, string AgentBackend = AgentBackends.ClaudeCode,
-    string HostingProvider = GitHosting.AzureDevOps, string? GitHubRepository = null);
+    string HostingProvider = GitHosting.AzureDevOps, string? GitHubRepository = null,
+    string? PullRequestStatus = null, DateTimeOffset? PullRequestMergedAt = null, DateTimeOffset? PullRequestSyncedAt = null);
 
 public sealed record AgentExecution(long Id, long RunId, string Stage, string Role, string Model,
     ExecutionState State, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt,

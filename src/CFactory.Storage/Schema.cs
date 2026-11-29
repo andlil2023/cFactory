@@ -221,6 +221,13 @@ internal static class Schema
         UPDATE executions SET agent_backend = 'claude-code' WHERE role <> 'factory';
         """;
 
+    /// <summary>User_version 14 to 15: nullable, manually observed PR state.</summary>
+    public const string UpgradeToV15 = """
+        ALTER TABLE runs ADD COLUMN pr_status TEXT NULL;
+        ALTER TABLE runs ADD COLUMN pr_merged_at TEXT NULL;
+        ALTER TABLE runs ADD COLUMN pr_synced_at TEXT NULL;
+        """;
+
     /// <summary>User_version 13 to 14: the saved Git hosting destination for each run.</summary>
     public const string UpgradeToV14 = """
         ALTER TABLE runs ADD COLUMN hosting_provider TEXT NOT NULL DEFAULT 'azure-devops';

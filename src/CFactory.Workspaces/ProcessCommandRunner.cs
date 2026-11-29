@@ -50,7 +50,7 @@ public sealed class ProcessCommandRunner : ICommandRunner
             // Both pipes are drained concurrently so that neither can fill up and block the child.
             pumps = Task.WhenAll(
                 PumpAsync(process, process.StandardOutput, forwarder),
-                PumpAsync(process, process.StandardError, forwarder));
+                PumpAsync(process, process.StandardError, forwarder, forward: !request.StandardOutputOnly));
             try
             {
                 // A pump whose onLine throws kills the tree, so the wait ends and the pump's exception surfaces below.
@@ -127,13 +127,13 @@ public sealed class ProcessCommandRunner : ICommandRunner
         return psi;
     }
 
-    private static async Task PumpAsync(Process process, StreamReader reader, LineForwarder forwarder)
+    private static async Task PumpAsync(Process process, StreamReader reader, LineForwarder forwarder, bool forward = true)
     {
         try
         {
             while (await reader.ReadLineAsync() is { } line)
             {
-                if (!await forwarder.ForwardAsync(line)) return;
+                if (forward && !await forwarder.ForwardAsync(line)) return;
             }
         }
         catch

@@ -100,6 +100,15 @@ public sealed class FactoryClient : IDisposable
     }
 
     /// <summary>Opens a draft pull request for a run and returns the run; null when it does not exist. Throws FactoryApiException with the reason or the command output on refusal or failure.</summary>
+    public async Task<RunDto?> SyncPullRequestAsync(long id, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(() => _http.PostAsync($"/api/runs/{id}/pr-sync", null, ct), ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
+            throw new FactoryApiException(await ReadErrorAsync(response, "PR sync failed.", ct));
+        return await response.Content.ReadFromJsonAsync<RunDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");
+    }
+
     public async Task<RunDto?> OpenPullRequestAsync(long id, CancellationToken ct = default)
     {
         using var response = await SendAsync(() => _http.PostAsync($"/api/runs/{id}/pull-request", null, ct), ct);

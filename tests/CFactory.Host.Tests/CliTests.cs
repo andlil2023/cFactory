@@ -42,6 +42,7 @@ public class CliTests
     [InlineData("clean", "1")]
     [InlineData("proceed", "1")]
     [InlineData("pr", "1")]
+    [InlineData("pr-sync", "1")]
     [InlineData("proposal", "1", "--out", "x.json")]
     [InlineData("shutdown")]
     public async Task Client_commands_without_factory_exit_2_with_message(params string[] args)

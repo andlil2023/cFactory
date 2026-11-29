@@ -47,6 +47,12 @@
             }
             @if (_run.PullRequestUrl is { } prUrl)
             {
+                <div><dt>PR status</dt><dd>@(_run.PullRequestStatus ?? "unknown")</dd></div>
+                <div><dt>Last successful PR sync</dt><dd>@(_run.PullRequestSyncedAt?.ToString("O") ?? "never")</dd></div>
+                @if (_run.PullRequestMergedAt is { } mergedAt)
+                {
+                    <div><dt>PR merged</dt><dd>@mergedAt.ToString("O")</dd></div>
+                }
                 <div><dt>Pull request</dt><dd><a class="pull-request-link" href="@prUrl" target="_blank" rel="noopener">#@_run.PullRequestId</a></dd></div>
             }
             @if (_detail?.WorktreePath is { } worktree)
