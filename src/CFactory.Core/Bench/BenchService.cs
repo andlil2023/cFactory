@@ -139,7 +139,8 @@ public sealed class BenchService(IBenchStore store, FactoryConfig config, IWorks
             if (!config.TryGetRepo(c.Repo, out _, out var repo))
                 throw new BenchStartException($"Malformed: {c.Name}: repository '{c.Repo}' is not configured");
             for (var i = 1; i <= count; i++)
-                specs.Add(new BenchRunSpec(c.Name, i, c.Title, PbiSnapshot.Create(c.PbiText), c.Repo, repo.Path, c.BaseCommit));
+                specs.Add(new BenchRunSpec(c.Name, i, c.Title, PbiSnapshot.Create(c.PbiText), c.Repo, repo.Path, c.BaseCommit,
+                    config.AgentBackend, config.HostingFor(repo), GitHubRepository.Parse(repo.GitHubRepository)?.Slug));
         }
 
         var configJson = BenchConfigSnapshot.Capture(config, stateDirectory, version).ToJson();

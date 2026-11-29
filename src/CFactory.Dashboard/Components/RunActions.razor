@@ -66,7 +66,7 @@
     private ActionDef Clean => new("clean", "Clean", "Cleaning…",
         "Remove the worktree of this run? The branch is kept.", Actions.CleanRunAsync);
     private ActionDef Pr => new("pull-request", "Open pull request", "Opening pull request…",
-        "Open a pull request? The branch is pushed to origin and a draft pull request is opened in Azure DevOps.",
+        $"Open a pull request? The branch is pushed to origin and a draft pull request is opened on {RunFormat.Hosting(Run.HostingProvider)}.",
         Actions.OpenPullRequestAsync);
 
     private string? _note;

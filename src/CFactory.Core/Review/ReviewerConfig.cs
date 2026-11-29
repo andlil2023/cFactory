@@ -6,6 +6,7 @@ public sealed record ReviewerConfig
     public string Name { get; init; } = "";
     /// <summary>Model of this reviewer; null falls back to the model of the "review" role.</summary>
     public string? Model { get; init; }
+    public string? PiModel { get; init; }
     /// <summary>Focus file, relative to the reviewers folder; null uses the built-in focus.</summary>
     public string? PromptFile { get; init; }
     public bool Enabled { get; init; } = true;

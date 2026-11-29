@@ -9,7 +9,7 @@ public sealed record AgentRequest(string Role, string Model, string Prompt, stri
     public IReadOnlyList<string> AllowedCommands { get; init; } = AllowedCommands ?? [];
 }
 public sealed record AgentOutput(string Kind, string Text);
-/// <summary>FinalText: the result line's "result" string when the run succeeded, else null.</summary>
+/// <summary>FinalText: the agent’s authoritative final answer when it succeeded, else null.</summary>
 public sealed record AgentResult(bool Success, string? Error, int InputTokens, int OutputTokens, string? FinalText = null,
     bool UsageLimited = false, DateTimeOffset? LimitResetsAt = null, ExecutionUsage? Usage = null);
 
@@ -25,7 +25,8 @@ public interface IAgentRunner
 public interface IRunStore
 {
     Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null,
-        long? proceedsFrom = null);
+        long? proceedsFrom = null, string agentBackend = AgentBackends.ClaudeCode,
+        string hostingProvider = GitHosting.AzureDevOps, string? githubRepository = null);
     Task<Run?> GetRunAsync(long id);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<Run>> ListRunsAsync();

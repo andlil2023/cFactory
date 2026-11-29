@@ -1,11 +1,13 @@
 ---
 name: factory-submit
-description: Submit an Azure DevOps PBI to the local cFactory software factory. Use for `/factory-submit <pbi-id> [repo]`, or when the user asks to send, queue or submit a PBI to the factory.
+description: Submit an Azure DevOps PBI or GitHub issue to cFactory. Use /factory-submit <pbi-id> [repo] or /factory-submit --issue <number-or-URL> [repo].
 ---
 
 # factory-submit
 
-Sends one Azure DevOps PBI to the local cFactory, which queues a run and shows it on the dashboard.
+For `--issue <number-or-URL> [repo]`, call `cfactory submit --issue "<number-or-URL>"` and add `--repo "<name>"` only when the user supplied it. An issue number must be positive and requires a configured GitHub repository name. A URL must be a plain `https://github.com/owner/repository/issues/number` URL (no query, fragments, or shell characters). The optional repository name must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`. Reject invalid arguments without altering them. Let cFactory read and snapshot the issue itself; do not fetch or edit the issue. Report the queued run number, or report the error and stop. Without a repository the issue is summarised only.
+
+The Azure DevOps workflow below sends one Azure DevOps PBI to the local cFactory, which queues a run and shows it on the dashboard.
 With a repository name the run implements the PBI in a worktree of that repository. Without one it only summarises the PBI.
 The work item is only read. It is never edited, updated, commented on or moved to another state.
 

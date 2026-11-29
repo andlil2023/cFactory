@@ -67,6 +67,41 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Pi_runs_repository_stages_with_role_models_and_factory_only_verification()
+    {
+        await using var h = new Harness(verify: [BuildAndLint[0]], review: true,
+            pi: new() { DefaultModel = "gpt-default", Models = new() { ["implement"] = "gpt-implement" } },
+            reviewers: [new ReviewerConfig { Name = "acceptance", Model = "opus", PiModel = "gpt-panel" }]);
+        h.Commands.On("dotnet build --nologo", FakeCommand.Fail(1, "compile error"), FakeCommand.Pass());
+        Answer(h, Investigation("Only task"), (call, _, _) => Task.FromResult(call.Request.Role != "review"
+            ? Ok
+            : IsFinalReview(call.Request) ? FinalApprove : Approve));
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        Assert.Equal(AgentBackends.Pi, run.AgentBackend);
+        var implements = h.Runner.Requests.Where(r => r.Role == "implement").ToList();
+        Assert.Equal(2, implements.Count);
+        Assert.All(implements, r =>
+        {
+            Assert.Equal("gpt-implement", r.Model);
+            Assert.Equal(ToolProfile.WorktreeEdit, r.Tools);
+            Assert.Empty(r.AllowedCommands);
+            Assert.Contains("After you finish, the factory runs", r.Prompt);
+            Assert.DoesNotContain("Bash", r.Prompt);
+        });
+        Assert.Contains("compile error", implements[1].Prompt);
+        Assert.Contains(h.Runner.Requests, r => r.Role == "investigate" && r.Model == "gpt-default" && r.Tools == ToolProfile.WorktreeRead);
+        Assert.Contains(h.Runner.Requests, r => r.Role == "review" && r.Model == "gpt-panel" && r.Tools == ToolProfile.WorktreeRead);
+        Assert.Equal(2, h.Commands.CommandLines.Count(line => line == "dotnet build --nologo"));
+        Assert.All(await Implements(h.Store, run.Id), e =>
+        {
+            Assert.Equal(AgentBackends.Pi, e.AgentBackend);
+            Assert.Equal(AgentBackends.OpenAi, e.Provider);
+        });
+    }
+
+    [Fact]
     public async Task Other_agents_keep_their_profiles_and_get_no_allowed_commands()
     {
         await using var h = new Harness(verify: BuildAndLint, review: true, reviewers: Panel(("acceptance", null), ("code-quality", null)));

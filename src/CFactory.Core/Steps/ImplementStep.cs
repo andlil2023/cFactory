@@ -5,7 +5,7 @@ namespace CFactory.Core;
 /// after each attempt; the prompt lists them so the agent knows what will be judged.
 /// </summary>
 public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnlyList<VerifyCommand>? verify = null,
-    bool selfVerify = false) : IAgentStep
+    bool selfVerify = false, bool factoryOnlyVerify = false) : IAgentStep
 {
     private readonly SelfVerifySelection selection = SelfVerifySelection.Select(verify ?? [], selfVerify);
 
@@ -18,7 +18,9 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
     public int? CommandTimeoutMinutes => selection.MaxTimeoutMinutes;
 
     public IReadOnlyList<string> Notes(RunContext context) =>
-        [RulePrompt.Note(Rules(context)), .. selection.Refused.Select(r => $"self-verify: {r.Name} not offered: {r.Reason}")];
+        [RulePrompt.Note(Rules(context)),
+            .. (factoryOnlyVerify && Verify.Count > 0 ? new[] { "Pi has no shell access: cFactory runs verification after implementation." } : []),
+            .. selection.Refused.Select(r => $"self-verify: {r.Name} not offered: {r.Reason}")];
 
     public string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts)
     {

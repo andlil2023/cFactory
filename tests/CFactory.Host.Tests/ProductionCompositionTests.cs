@@ -15,6 +15,13 @@ public class ProductionCompositionTests
     }
 
     [Fact]
+    public void Pi_config_selects_the_Pi_runner()
+    {
+        var config = new FactoryConfig { AgentBackend = AgentBackends.Pi, Pi = new() { DefaultModel = "gpt-example" } };
+        Assert.IsType<PiAgentRunner>(CliContext.Default().CreateRunner(config));
+    }
+
+    [Fact]
     public void Default_cli_context_builds_the_git_workspace_provider()
     {
         Assert.IsType<GitWorkspaceProvider>(CliContext.Default().CreateWorkspaces(new FactoryConfig()));

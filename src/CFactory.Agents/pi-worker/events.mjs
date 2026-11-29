@@ -1,0 +1,63 @@
+export function classifyFailure(message, now = Date.now()) {
+    const text = typeof message === "string" ? message : "";
+    if (/\b(?:invalid_grant|invalid_api_key|token_expired|invalid_refresh_token|unauthorized)\b|(?:^|\()401\b|provider is not configured|authentication failed|no api key/i.test(text))
+        return { error: "auth" };
+    if (/\b(?:model_not_found|unsupported_model|model_not_available|unsupported_country_region_territory)\b|(?:^|\()404\b/i.test(text))
+        return { error: "model" };
+    if (/insufficient_quota|workspace.*usage limit|workplace_individual_usage_limit|quota exceeded|out of budget|no available balance|billing/i.test(text))
+        return { error: "quota" };
+    if (/rate_limit_exceeded|subscription_sharing_usage_limit_exceeded|\busage_limit_reached\b|(?:^|\()429\b/i.test(text)) {
+        const absolute = /"(?:resets_at|reset_at)"\s*:\s*(\d{1,13})/.exec(text);
+        const relative = /"(?:retry_after|resets_in_seconds)"\s*:\s*(\d{1,9})/.exec(text);
+        const when = absolute ? Number(absolute[1]) * (absolute[1].length > 10 ? 1 : 1000)
+            : relative ? now + Number(relative[1]) * 1000 : 0;
+        return { error: "rate-limit", ...(when > now ? { limitResetsAt: new Date(when).toISOString() } : {}) };
+    }
+    return { error: "provider" };
+}
+
+export function observeSession(emit) {
+    let pending = "";
+    let lastLogAt = -Infinity;
+    const seen = new Set();
+    const usage = { inputTokens: 0, outputTokens: 0, turns: 0 };
+    function flush() {
+        if (!pending) return;
+        emit({ type: "output", kind: "text", text: pending.toWellFormed() });
+        pending = "";
+        lastLogAt = Date.now();
+    }
+    function event(ev) {
+        if (ev.type === "message_update" && ev.assistantMessageEvent.type === "text_delta") {
+            const delta = ev.assistantMessageEvent.delta;
+            pending += delta;
+            if (pending.length >= 512 || delta.includes("\n") || Date.now() - lastLogAt >= 150) flush();
+        } else if (ev.type === "tool_execution_start") {
+            flush();
+            emit({ type: "output", kind: "tool", text: ev.toolName });
+        } else if (ev.type === "tool_execution_end" && ev.isError) {
+            emit({ type: "output", kind: "error", text: "Tool could not complete the request: " + ev.toolName });
+        } else if (ev.type === "message_end" && ev.message.role === "assistant") {
+            flush();
+            const { usage: u, stopReason, responseId } = ev.message;
+            if (responseId && seen.has(responseId)) return;
+            if (!u || (u.totalTokens === 0 && (stopReason === "error" || stopReason === "aborted"))) return;
+            if (responseId) seen.add(responseId);
+            usage.turns++;
+            // Pi's input excludes cached tokens. cFactory's input includes them, like its Claude runner.
+            usage.inputTokens += (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+            usage.outputTokens += u.output ?? 0;
+            if (Number.isInteger(u.cacheRead)) usage.cacheReadTokens = (usage.cacheReadTokens ?? 0) + u.cacheRead;
+            if (Number.isInteger(u.cacheWrite)) usage.cacheWriteTokens = (usage.cacheWriteTokens ?? 0) + u.cacheWrite;
+        }
+    }
+    function result(messages) {
+        flush();
+        const last = messages.findLast(m => m.role === "assistant");
+        if (last?.stopReason === "error") return { success: false, ...usage, ...classifyFailure(last.errorMessage) };
+        if (last?.stopReason !== "stop") return { success: false, ...usage, error: "incomplete" };
+        const finalText = last.content.filter(c => c.type === "text").map(c => c.text).join("\n").toWellFormed();
+        return finalText.trim() ? { success: true, ...usage, finalText } : { success: false, ...usage, error: "incomplete" };
+    }
+    return { event, result };
+}

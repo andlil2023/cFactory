@@ -7,6 +7,8 @@ public sealed record RepoConfig
 {
     public string Path { get; init; } = "";
     public string BaseBranch { get; init; } = "main";
+    public string? HostingProvider { get; init; }
+    [JsonPropertyName("githubRepository")] public string? GitHubRepository { get; init; }
     /// <summary>Commands run in the worktree after every attempt that changed something; all must succeed.</summary>
     public List<VerifyCommand> Verify { get; init; } = [];
     /// <summary>Whether a review agent judges an attempt after verify accepted it.</summary>
@@ -39,6 +41,20 @@ public sealed record VerifyCommand
     public Dictionary<string, string> Env { get; init; } = [];
 }
 
+public static class AgentBackends
+{
+    public const string ClaudeCode = "claude-code";
+    public const string Pi = "pi";
+    public const string OpenAi = "openai";
+}
+
+public sealed record PiConfig
+{
+    public string NodePath { get; init; } = "node";
+    public string DefaultModel { get; init; } = "";
+    public Dictionary<string, string> Models { get; init; } = [];
+}
+
 public sealed record FactoryConfig
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
@@ -49,6 +65,9 @@ public sealed record FactoryConfig
     public int ApiPort { get; init; } = 5080;
     public int DashboardPort { get; init; } = 8080;
     public int MaxActiveRuns { get; init; } = 1;
+    public string AgentBackend { get; init; } = AgentBackends.ClaudeCode;
+    public string HostingProvider { get; init; } = GitHosting.AzureDevOps;
+    public PiConfig? Pi { get; init; }
     public string ClaudePath { get; init; } = "claude";
     public Dictionary<string, string> Models { get; init; } = new() { ["summarise"] = "haiku" };
 
@@ -104,8 +123,18 @@ public sealed record FactoryConfig
         File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));
     }
 
+    public static IReadOnlyList<string> AgentRoles { get; } = Array.AsReadOnly(
+        new[] { "summarise", "implement", "review", "investigate" });
+
     public string ModelFor(string role)
     {
+        if (AgentBackend == AgentBackends.Pi)
+        {
+            var pi = Pi ?? throw new InvalidOperationException("Pi is not configured.");
+            if (!AgentRoles.Contains(role))
+                throw new InvalidOperationException($"No model configured for role '{role}'.");
+            return pi.Models.TryGetValue(role, out var piModel) ? piModel : pi.DefaultModel;
+        }
         if (Models.TryGetValue(role, out var model)) return model;
         return role switch
         {
@@ -132,8 +161,18 @@ public sealed record FactoryConfig
         return all.ToList();
     }
 
-    public string ModelFor(ReviewerConfig reviewer) =>
-        string.IsNullOrWhiteSpace(reviewer.Model) ? ModelFor("review") : reviewer.Model;
+    public string ModelFor(ReviewerConfig reviewer)
+    {
+        var model = AgentBackend == AgentBackends.Pi ? reviewer.PiModel : reviewer.Model;
+        return string.IsNullOrWhiteSpace(model) ? ModelFor("review") : model;
+    }
+
+    public string HostingFor(RepoConfig? repo) => repo?.HostingProvider ?? HostingProvider;
+
+    public IEnumerable<string> PiModelIds() =>
+        AgentRoles.Select(ModelFor)
+            .Concat((Reviewers ?? []).Where(r => r.Enabled).Select(ModelFor))
+            .Distinct(StringComparer.Ordinal);
 
     /// <summary>Finds a configured repository by name, ignoring case; canonicalName is the name as configured.</summary>
     public bool TryGetRepo(string name, out string canonicalName, out RepoConfig repo)

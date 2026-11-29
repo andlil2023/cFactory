@@ -3,7 +3,7 @@ namespace CFactory.Core.Tests;
 public class PullRequestServiceTests
 {
     private const string Push = "git push origin cfactory/run-1";
-    private const string Origin = "git remote get-url origin";
+    private const string Origin = "git remote get-url --push --all origin";
     private const string AzOk = """{"pullRequestId": 42, "repository": {"webUrl": "https://dev.azure.com/o/p/_git/r"}}""";
 
     private static FactoryConfig Config() => new()
@@ -135,7 +135,8 @@ public class PullRequestServiceTests
     public async Task Failing_push_prints_its_output_and_stores_nothing()
     {
         var (store, run) = await SeedAsync();
-        var commands = new FakeCommandRunner().On(Push, FakeCommand.Fail(1, "remote: denied"));
+        var commands = new FakeCommandRunner().On(Origin, FakeCommand.Pass("https://dev.azure.com/o/p/_git/r"))
+            .On(Push, FakeCommand.Fail(1, "remote: denied"));
         var ex = await Assert.ThrowsAsync<PullRequestFailedException>(() => new PullRequestService(store, commands, Config()).OpenAsync(run.Id, Describe));
         Assert.Contains("remote: denied", ex.Message);
         Assert.DoesNotContain(commands.CommandLines, IsAz);
@@ -209,7 +210,7 @@ public sealed class ScriptedAz : ICommandRunner
 
         public ScriptedAz(FakeCommandRunner inner, params (string Output, int Exit)[] answers)
         {
-            _inner = inner;
+            _inner = inner.On("git remote get-url --push --all origin", FakeCommand.Pass("https://dev.azure.com/o/p/_git/r"));
             _answers = answers;
         }
 

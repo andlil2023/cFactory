@@ -3,9 +3,9 @@
   Installs or upgrades cFactory for the current user. Needs no admin rights.
 
 .DESCRIPTION
-  Checks prerequisites (.NET SDK, git, podman, claude, az), publishes cfactory.exe to <state dir>\bin, adds that folder to the user PATH,
-  builds the dashboard image, installs the factory-submit and factory-update-pbi skills, and writes a default config.json
-  if none exists. Existing factory.db and config.json are never touched.
+  Checks prerequisites for the selected backend, publishes cfactory.exe to <state dir>\bin, adds that folder to the user PATH,
+  builds the dashboard image, installs the selected backend's skills, and writes config.json if none exists.
+  Existing factory.db and config.json are never touched.
   The state dir is %LOCALAPPDATA%\cFactory, or the folder named by the CFACTORY_HOME environment variable.
 
 .PARAMETER CheckOnly
@@ -20,6 +20,16 @@
 .PARAMETER SkillsDir
   Where Claude Code skills live. Default: $HOME\.claude\skills
 
+.PARAMETER Backend
+  Prepares claude-code or pi. Defaults to agentBackend in config.json, or claude-code for a new install.
+  This switch does not change an existing config.json.
+
+.PARAMETER PiModel
+  OpenAI model ID for a new Pi config. Required for a fresh Pi install, not for upgrades or CheckOnly.
+
+.PARAMETER PiSkillsDir
+  Where interactive Pi skills live. Defaults to PI_CODING_AGENT_DIR\skills or $HOME\.pi\agent\skills.
+
 .PARAMETER NoPathUpdate
   Do not change the user PATH.
 #>
@@ -29,6 +39,9 @@ param(
     [switch]$SkipImage,
     [switch]$SkipPrereqChecks,
     [string]$SkillsDir = (Join-Path $HOME '.claude\skills'),
+    [ValidateSet('claude-code', 'pi')][string]$Backend,
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')][string]$PiModel,
+    [string]$PiSkillsDir,
     [switch]$NoPathUpdate
 )
 
@@ -42,6 +55,32 @@ if ([string]::IsNullOrEmpty($StateDir)) {
     $StateDir = Join-Path $env:LOCALAPPDATA 'cFactory'
 }
 $BinDir = Join-Path $StateDir 'bin'
+$ConfigPath = Join-Path $StateDir 'config.json'
+$PiWorkerDir = Join-Path $StateDir 'pi\worker'
+$PiAgentDir = Join-Path $StateDir 'pi\agent'
+$ExistingConfig = $null
+if (Test-Path -LiteralPath $ConfigPath) {
+    try { $ExistingConfig = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json }
+    catch {
+        Write-Host "[failed] Invalid config.json at $ConfigPath. Fix it before installing."
+        exit 1
+    }
+}
+if (-not $Backend) {
+    $Backend = if ($ExistingConfig -and $null -ne $ExistingConfig.agentBackend) { $ExistingConfig.agentBackend } else { 'claude-code' }
+}
+if ($Backend -cnotin 'claude-code', 'pi') {
+    Write-Host '[failed] agentBackend must be "claude-code" or "pi".'
+    exit 1
+}
+if ($Backend -eq 'pi' -and -not (Test-Path -LiteralPath $ConfigPath) -and -not $CheckOnly -and -not $PiModel) {
+    Write-Host '[failed] Provide -PiModel <openai-model-id> for a new Pi install.'
+    exit 1
+}
+if (-not $PiSkillsDir) {
+    $InteractivePiDir = if ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR } else { Join-Path $HOME '.pi\agent' }
+    $PiSkillsDir = Join-Path $InteractivePiDir 'skills'
+}
 
 $script:RequiredMissing = $false
 
@@ -154,6 +193,32 @@ function Test-Claude {
     }
 }
 
+function Get-NpmCommand {
+    $command = Get-Command 'npm.cmd' -CommandType Application -ErrorAction SilentlyContinue
+    if (-not $command) { $command = Get-Command 'npm' -CommandType Application -ErrorAction SilentlyContinue }
+    return $command | Select-Object -First 1
+}
+
+function Test-PiRuntime {
+    $node = 'node'
+    if ($ExistingConfig -and $ExistingConfig.pi -and $ExistingConfig.pi.nodePath) { $node = $ExistingConfig.pi.nodePath }
+    $version = $null
+    try {
+        $rawVersion = & $node --version 2>$null
+        if ($LASTEXITCODE -eq 0 -and "$rawVersion" -match '^v(\d+\.\d+\.\d+)') { $version = [version]$Matches[1] }
+    } catch {}
+    if ($version -and $version -ge [version]'22.19.0') {
+        Write-Check 'ok' 'node' "Node.js $version found"
+    } else {
+        Write-Missing 'node' 'Node.js 22.19 or newer was not found' 'Install Node.js (https://nodejs.org) and add it to PATH or set pi.nodePath'
+    }
+    if (Get-NpmCommand) {
+        Write-Check 'ok' 'npm' 'npm found (installs the pinned Pi SDK)'
+    } else {
+        Write-Missing 'npm' 'npm not found' 'Install Node.js with npm and add it to PATH'
+    }
+}
+
 function Test-AzureCli {
     $extension = $null
     try {
@@ -165,13 +230,36 @@ function Test-AzureCli {
     if ($extension) {
         Write-Check 'ok' 'az' 'az found with the azure-devops extension'
     } else {
-        Write-Missing 'az' 'az or its azure-devops extension not found (only the factory-submit and factory-update-pbi skills need it)' 'Install the Azure CLI, then run: az extension add --name azure-devops' -WarningOnly
+        Write-Missing 'az' 'az or its azure-devops extension not found (needed for Azure DevOps work items and PRs)' 'Install the Azure CLI, then run: az extension add --name azure-devops' -WarningOnly
+    }
+}
+
+function Test-GitHubCli {
+    if (Get-Command 'gh' -CommandType Application -ErrorAction SilentlyContinue) {
+        Write-Check 'ok' 'gh' 'GitHub CLI found'
+    } else {
+        Write-Missing 'gh' 'GitHub CLI not found (needed for GitHub issues and PRs)' 'Install GitHub CLI (https://cli.github.com), then run: gh auth login --hostname github.com' -WarningOnly
+    }
+}
+
+function Get-HostingProviders {
+    $default = if ($ExistingConfig -and $ExistingConfig.hostingProvider) { $ExistingConfig.hostingProvider } else { 'azure-devops' }
+    $default
+    if ($ExistingConfig -and $ExistingConfig.repos) {
+        foreach ($entry in $ExistingConfig.repos.PSObject.Properties) {
+            if ($entry.Value.hostingProvider) { $entry.Value.hostingProvider }
+        }
     }
 }
 
 function Invoke-PrereqChecks {
+    $providers = @(Get-HostingProviders)
     if ($SkipPrereqChecks) {
-        foreach ($name in 'dotnet', 'git', 'podman', 'claude', 'az') {
+        $agentChecks = if ($Backend -eq 'pi') { @('node', 'npm') } else { @('claude') }
+        $hostingChecks = @()
+        if ($providers -contains 'azure-devops') { $hostingChecks += 'az' }
+        if ($providers -contains 'github') { $hostingChecks += 'gh' }
+        foreach ($name in (@('dotnet', 'git', 'podman') + $hostingChecks + $agentChecks)) {
             Write-Check 'skipped' $name 'prerequisite check skipped (-SkipPrereqChecks)'
         }
         return
@@ -183,8 +271,9 @@ function Invoke-PrereqChecks {
     } else {
         Test-Podman
     }
-    Test-Claude
-    Test-AzureCli
+    if ($Backend -eq 'pi') { Test-PiRuntime } else { Test-Claude }
+    if ($providers -contains 'azure-devops') { Test-AzureCli }
+    if ($providers -contains 'github') { Test-GitHubCli }
 }
 
 function Send-EnvironmentChange {
@@ -264,13 +353,44 @@ function Install-Skill {
     Write-Host "[ok] Skill installed to $target"
 }
 
+function Install-PiWorker {
+    $npm = Get-NpmCommand
+    if (-not $npm) { throw 'npm is required to install the Pi worker.' }
+    $source = Join-Path $RepoRoot 'src\CFactory.Agents\pi-worker'
+    New-Item -ItemType Directory -Path $PiWorkerDir -Force | Out-Null
+    foreach ($file in 'worker.mjs', 'session.mjs', 'workspace.mjs', 'events.mjs', 'package.json', 'package-lock.json') {
+        Copy-Item -LiteralPath (Join-Path $source $file) -Destination $PiWorkerDir -Force
+    }
+    Push-Location -LiteralPath $PiWorkerDir
+    try {
+        & $npm.Source ci --omit=dev --ignore-scripts --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw 'npm ci failed while installing the pinned Pi worker.' }
+    } finally {
+        Pop-Location
+    }
+    Write-Host "[ok] Pi worker installed to $PiWorkerDir"
+}
+
+function Install-PiSkill {
+    $source = Join-Path $RepoRoot 'skills\factory-submit'
+    $target = Join-Path $PiSkillsDir 'factory-submit'
+    New-Item -ItemType Directory -Path $target -Force | Out-Null
+    foreach ($file in 'submit-pbi.ps1', 'pbi-snapshot.ps1') {
+        Copy-Item -LiteralPath (Join-Path $source $file) -Destination $target -Force
+    }
+    Copy-Item -LiteralPath (Join-Path $RepoRoot 'skills\pi\factory-submit\SKILL.md') -Destination $target -Force
+    Write-Host "[ok] Pi skill installed to $target"
+}
+
 function Write-DefaultConfig {
-    $configPath = Join-Path $StateDir 'config.json'
-    if (Test-Path -LiteralPath $configPath) {
-        Write-Host "[ok] Kept existing $configPath"
+    if (Test-Path -LiteralPath $ConfigPath) {
+        Write-Host "[ok] Kept existing $ConfigPath"
         return
     }
-    $json = @'
+    if ($Backend -eq 'pi') {
+        $json = [ordered]@{ agentBackend = 'pi'; pi = @{ defaultModel = $PiModel; models = @{} } } | ConvertTo-Json -Depth 5
+    } else {
+        $json = @'
 {
   "apiPort": 5080,
   "dashboardPort": 8080,
@@ -281,8 +401,9 @@ function Write-DefaultConfig {
   }
 }
 '@
-    [System.IO.File]::WriteAllText($configPath, $json, (New-Object System.Text.UTF8Encoding($false)))
-    Write-Host "[ok] Wrote default $configPath"
+    }
+    [System.IO.File]::WriteAllText($ConfigPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "[ok] Wrote default $ConfigPath"
 }
 
 function Initialize-RulesFolder {
@@ -321,9 +442,15 @@ if ($NoPathUpdate) {
 }
 
 # Skills and config first: they need no podman, so a failed image build does not leave them out.
-# factory-update-pbi uses the snapshot code in factory-submit, so both are always installed.
-Install-Skill 'factory-submit'
-Install-Skill 'factory-update-pbi'
+if ($Backend -eq 'pi') {
+    Install-PiWorker
+    Install-PiSkill
+    Write-Host ('Sign in using: & "{0}" --agent-dir "{1}" auth login openai' -f (Join-Path $PiWorkerDir 'node_modules\.bin\pi.cmd'), $PiAgentDir)
+} else {
+    # factory-update-pbi uses the snapshot code in factory-submit.
+    Install-Skill 'factory-submit'
+    Install-Skill 'factory-update-pbi'
+}
 Write-DefaultConfig
 Initialize-RulesFolder
 

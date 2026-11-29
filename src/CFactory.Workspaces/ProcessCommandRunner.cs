@@ -91,6 +91,8 @@ public sealed class ProcessCommandRunner : ICommandRunner
         if (!Path.IsPathRooted(name) && (name.Contains(Path.DirectorySeparatorChar) || name.Contains(Path.AltDirectorySeparatorChar)))
             name = Path.Combine(request.WorkingDirectory, name);
         var (fileName, prefix) = ExecutableResolver.Resolve(name);
+        if (request.RequireDirectExecutable && (prefix.Length != 0 || !Path.IsPathFullyQualified(fileName) || !File.Exists(fileName)))
+            throw new CommandStartException($"'{request.FileName}' requires an executable on PATH, not a shell wrapper.");
 
         var psi = new ProcessStartInfo(fileName)
         {

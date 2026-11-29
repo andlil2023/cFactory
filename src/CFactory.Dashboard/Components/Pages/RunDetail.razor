@@ -41,6 +41,7 @@
             @if (_run.Repo is not null)
             {
                 <div><dt>Repository</dt><dd>@_run.Repo</dd></div>
+                <div><dt>Hosting</dt><dd>@RunFormat.Hosting(_run.HostingProvider)</dd></div>
                 <div><dt>Branch</dt><dd><code>@(_run.Branch ?? RunFormat.None)</code></dd></div>
                 <div><dt>Commit</dt><dd><code>@(_run.CommitSha is { } sha ? Hash(sha) : RunFormat.None)</code></dd></div>
             }
@@ -53,6 +54,7 @@
                 <div class="meta-path"><dt>Worktree</dt><dd><code>@worktree</code></dd></div>
             }
             <div><dt>Snapshot</dt><dd><code>@Hash(_run.SnapshotSha256)</code></dd></div>
+            <div><dt>Backend</dt><dd>@_run.AgentBackend</dd></div>
             <div><dt>Model</dt><dd>@RunFormat.Model(_run)</dd></div>
             <div><dt>Tokens</dt><dd>@RunFormat.Tokens(_run)</dd></div>
             <div><dt>Time</dt><dd>@(RunFormat.Duration(_run, _now) is { Length: > 0 } d ? d : RunFormat.None)</dd></div>

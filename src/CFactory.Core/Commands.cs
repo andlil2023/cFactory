@@ -2,10 +2,10 @@ namespace CFactory.Core;
 
 /// <summary>
 /// One command the factory runs itself: no shell, the file name and arguments as given. Env holds variables (already
-/// expanded) set on the started process only; null means none.
+/// expanded) set on the started process only; null means none. RequireDirectExecutable permits only a resolved executable, not a shell shim.
 /// </summary>
 public sealed record CommandRequest(string FileName, IReadOnlyList<string> Args, string WorkingDirectory, TimeSpan Timeout,
-    IReadOnlyDictionary<string, string>? Env = null);
+    IReadOnlyDictionary<string, string>? Env = null, bool RequireDirectExecutable = false);
 
 /// <summary>ExitCode is null when the command timed out (and was killed).</summary>
 public sealed record CommandResult(int? ExitCode, bool TimedOut, TimeSpan Duration);

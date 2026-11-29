@@ -1,0 +1,119 @@
+using CFactory.Core;
+
+namespace CFactory.Agents.Tests;
+
+public sealed class NodeFactAttribute : FactAttribute
+{
+    public NodeFactAttribute()
+    {
+        if (!Path.IsPathFullyQualified(ExecutableResolver.Resolve("node").FileName))
+            Skip = "Node.js not found on PATH.";
+    }
+}
+
+public sealed class PiAgentRunnerTests : IDisposable
+{
+    private readonly string _state = Path.Combine(Path.GetTempPath(), "cfactory pi " + Guid.NewGuid().ToString("N"));
+
+    private async Task<PiAgentRunner> FakeAsync(string source)
+    {
+        var folder = Path.Combine(_state, "pi", "worker");
+        Directory.CreateDirectory(folder);
+        await File.WriteAllTextAsync(Path.Combine(folder, "worker.mjs"), """
+            import fs from 'node:fs';
+            const request = JSON.parse(fs.readFileSync(0, 'utf8'));
+            const send = fields => console.log(JSON.stringify(fields));
+            """ + "\n" + source);
+        return new PiAgentRunner("node", _state);
+    }
+
+    private AgentRequest Request() => new("review", "gpt-example", "日本語 and emoji 🍵", _state, ToolProfile.WorktreeRead);
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_state)) Directory.Delete(_state, recursive: true);
+    }
+
+    [NodeFact]
+    public async Task Sends_UTF8_and_reads_stream_usage_and_final_text()
+    {
+        var runner = await FakeAsync("""
+            if (process.argv.length !== 2 || request.tools !== 'read' || request.model !== 'gpt-example') process.exit(2);
+            send({type:'output',kind:'text',text:request.prompt});
+            send({type:'output',kind:'tool',text:'workspace_read'});
+            send({type:'result',success:true,finalText:'{"approved":true}',inputTokens:31,outputTokens:7,cacheReadTokens:11,turns:2});
+            """);
+        var output = new List<AgentOutput>();
+        var request = Request();
+        var result = await runner.RunAsync(request, item => { output.Add(item); return Task.CompletedTask; }, CancellationToken.None);
+        Assert.True(result.Success, result.Error);
+        Assert.Equal([new("text", request.Prompt), new("tool", "workspace_read")], output);
+        Assert.Equal("{\"approved\":true}", result.FinalText);
+        Assert.Equal(31, result.InputTokens);
+        Assert.Equal(7, result.OutputTokens);
+        Assert.Equal(11, result.Usage?.CacheReadTokens);
+        Assert.Equal(2, result.Usage?.Turns);
+        Assert.Null(result.Usage?.CostUsd);
+    }
+
+    [NodeFact]
+    public async Task Readiness_checks_models_and_classifies_temporary_limits_only()
+    {
+        var runner = await FakeAsync("""
+            if (request.command === 'check' && request.models.length === 1 && request.models[0] === 'gpt-example') send({type:'result',success:true});
+            else send({type:'result',success:false,error:'rate-limit',limitResetsAt:'2030-01-01T00:00:00Z'});
+            """);
+        Assert.True((await runner.CheckAsync(["gpt-example"], CancellationToken.None)).Success);
+        var result = await runner.RunAsync(Request(), _ => Task.CompletedTask, CancellationToken.None);
+        Assert.False(result.Success);
+        Assert.True(result.UsageLimited);
+        Assert.Equal(DateTimeOffset.Parse("2030-01-01T00:00:00Z"), result.LimitResetsAt);
+    }
+
+    [NodeFact]
+    public async Task Invalid_or_missing_result_is_failure_without_dumping_stderr()
+    {
+        var runner = await FakeAsync("console.error('private debug value');");
+        var result = await runner.RunAsync(Request(), _ => Task.CompletedTask, CancellationToken.None);
+        Assert.False(result.Success);
+        Assert.DoesNotContain("private debug value", result.Error);
+        Assert.Contains("without a result", result.Error);
+
+        runner = await FakeAsync("console.log('not JSON');");
+        result = await runner.RunAsync(Request(), _ => Task.CompletedTask, CancellationToken.None);
+        Assert.False(result.Success);
+        Assert.Contains("invalid protocol", result.Error);
+
+        runner = await FakeAsync("send({type:'result',success:true});");
+        result = await runner.RunAsync(Request(), _ => Task.CompletedTask, CancellationToken.None);
+        Assert.False(result.Success);
+        Assert.Contains("without a complete final answer", result.Error);
+    }
+
+    [NodeFact]
+    public async Task Cancel_kills_the_worker()
+    {
+        var runner = await FakeAsync("""
+            send({type:'output',kind:'system',text:String(process.pid)});
+            setInterval(() => {}, 100000);
+            """);
+        using var cancel = new CancellationTokenSource();
+        var started = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = runner.RunAsync(Request(), item => { started.TrySetResult(int.Parse(item.Text)); return Task.CompletedTask; }, cancel.Token);
+        var pid = await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        using var worker = System.Diagnostics.Process.GetProcessById(pid);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)));
+        await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task Shell_profile_is_refused_before_starting_a_worker()
+    {
+        var runner = new PiAgentRunner("unused", _state);
+        var result = await runner.RunAsync(Request() with { Tools = ToolProfile.WorktreeEditVerify },
+            _ => throw new InvalidOperationException(), CancellationToken.None);
+        Assert.False(result.Success);
+        Assert.Contains("does not run shell", result.Error);
+    }
+}

@@ -9,7 +9,8 @@ public sealed record BenchItem(long BenchId, string CaseName, int Iteration, lon
 
 /// <summary>A run to queue for a benchmark.</summary>
 public sealed record BenchRunSpec(string CaseName, int Iteration, string Title, PbiSnapshot Snapshot,
-    string Repo, string RepoPath, string BaseCommit);
+    string Repo, string RepoPath, string BaseCommit, string AgentBackend = AgentBackends.ClaudeCode,
+    string HostingProvider = GitHosting.AzureDevOps, string? GitHubRepository = null);
 
 public static class BenchResults
 {

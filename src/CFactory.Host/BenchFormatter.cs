@@ -12,7 +12,7 @@ public static class BenchMapper
 
     public static BenchConfigDto ToDto(BenchConfigSnapshot c) =>
         new(new Dictionary<string, string>(c.Models), c.Reviewers.Select(r => new BenchReviewerDto(r.Name, r.Model, r.PromptFile)).ToList(),
-            c.MaxAttempts, c.MaxTasks, c.MaxReplans, c.RulesHash, c.Version);
+            c.MaxAttempts, c.MaxTasks, c.MaxReplans, c.RulesHash, c.Version, c.AgentBackend, c.Provider);
 
     public static BenchReportDto ToDto(BenchReport r) =>
         new(r.Bench.Id, r.Bench.Label, r.Bench.K, r.Bench.CreatedAt, r.Bench.FinishedAt, ToDto(r.Config),
@@ -152,6 +152,7 @@ public static class BenchFormatter
     private static void WriteConfig(TextWriter output, BenchConfigDto c)
     {
         output.WriteLine("Configuration:");
+        output.WriteLine($"  backend: {c.AgentBackend}" + (c.Provider is { } provider ? $" ({provider})" : ""));
         output.WriteLine("  models: " + (c.Models.Count == 0 ? "-" : string.Join(", ", c.Models.Select(m => $"{m.Key} {m.Value}"))));
         output.WriteLine("  reviewers: " + (c.Reviewers.Count == 0 ? "-"
             : string.Join(", ", c.Reviewers.Select(r => $"{r.Name} ({r.Model}, prompt {r.PromptFile ?? "built-in"})"))));

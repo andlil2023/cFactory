@@ -37,7 +37,15 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         if (string.IsNullOrWhiteSpace(title)) throw new ArgumentException("Title is required.", nameof(title));
         if (string.IsNullOrWhiteSpace(snapshotText)) throw new ArgumentException("Snapshot text is required.", nameof(snapshotText));
 
-        var run = await store.AddRunAsync(source, title, PbiSnapshot.Create(snapshotText), repo, repoPath);
+        var target = repo is not null && config.TryGetRepo(repo, out _, out var configured) ? configured : null;
+        var issue = GitHubRepository.FromIssueUrl(source);
+        var hosting = target is not null ? config.HostingFor(target)
+            : issue is not null ? GitHosting.GitHub
+            : source.StartsWith("pbi:", StringComparison.Ordinal) ? GitHosting.AzureDevOps : config.HostingProvider;
+        var github = hosting == GitHosting.GitHub
+            ? GitHubRepository.Parse(target?.GitHubRepository)?.Slug ?? issue?.Repo.Slug : null;
+        var run = await store.AddRunAsync(source, title, PbiSnapshot.Create(snapshotText), repo, repoPath,
+            agentBackend: config.AgentBackend, hostingProvider: hosting, githubRepository: github);
         await NotifyAsync(n => n.RunChangedAsync(run));
         _wake.Writer.TryWrite(true);
         return run;
@@ -62,7 +70,13 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             var specification = await store.GetSpecificationAsync(runId)
                 ?? throw new ProceedRefusedException($"Run #{runId} has no specification.");
 
-            proceeded = await store.AddRunAsync(original.Source, original.Title, original.Snapshot, original.Repo, repo.Path, runId);
+            if (original.HostingProvider != config.HostingFor(repo)
+                || (original.HostingProvider == GitHosting.GitHub
+                    && GitHubRepository.Parse(repo.GitHubRepository)?.Slug != original.GitHubRepository))
+                throw new ProceedRefusedException($"The hosting destination for '{original.Repo}' changed. Submit a new run.");
+
+            proceeded = await store.AddRunAsync(original.Source, original.Title, original.Snapshot, original.Repo, repo.Path, runId,
+                config.AgentBackend, original.HostingProvider, original.GitHubRepository);
             try
             {
                 await store.AddSpecificationAsync(proceeded.Id, specification with
@@ -244,6 +258,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             if (run is null) return null;
             if (run.State is not (RunState.Failed or RunState.Stopped))
                 throw new ProceedRefusedException($"Run #{runId} is {run.State}. Only a failed or stopped run can be retried.");
+            if (await AgentSetupMismatchAsync(run) is { } mismatch)
+                throw new ProceedRefusedException(mismatch);
             if (run.Repo is null)
                 throw new ProceedRefusedException($"Run #{runId} has no repository. Only a repository run can be retried.");
             if (!config.TryGetRepo(run.Repo, out _, out var repo))
@@ -727,9 +743,29 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         }
     }
 
+    private async Task<string?> AgentSetupMismatchAsync(Run run)
+    {
+        if (run.AgentBackend != config.AgentBackend)
+            return $"Run #{run.Id} requires '{run.AgentBackend}', but this factory is using '{config.AgentBackend}'. "
+                + "Switch back or submit a new run.";
+        if (run.BenchId is { } id && store is IBenchStore bench)
+        {
+            var recorded = await bench.GetBenchAsync(id);
+            if (recorded is null || !BenchConfigSnapshot.FromJson(recorded.ConfigJson).MatchesAgentSetup(config))
+                return $"Run #{run.Id} no longer matches benchmark #{id}'s agent setup. Restore its settings or start a new benchmark.";
+        }
+        return null;
+    }
+
     private async Task ExecuteStepsAsync(Run run, CancellationToken ct)
     {
         // The run is already Running here: Queued -> Failed is not a legal transition.
+        if (await AgentSetupMismatchAsync(run) is { } mismatch)
+        {
+            await TryStopRunningTasksAsync(run.Id);
+            await SetStateAsync(run.Id, RunState.Failed, mismatch);
+            return;
+        }
         if (!run.Snapshot.IsIntact())
         {
             await SetStateAsync(run.Id, RunState.Failed, "PBI snapshot hash mismatch");
