@@ -24,6 +24,21 @@ For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-d
   and sign in with `az login` (or set `AZURE_DEVOPS_EXT_PAT`).
 - For **GitHub.com**: GitHub CLI (`gh`) and `gh auth login --hostname github.com`. For HTTPS pushes, use the Git credential helper or run `gh auth setup-git --hostname github.com`; for SSH, use your normal GitHub SSH key. No hosting credentials go in cFactory config.
 
+## Continuous integration
+
+The **Windows CI** GitHub Actions workflow runs on every pull request targeting `main` and every push to `main`. Independent **.NET solution tests** and **Pi worker offline tests** jobs run on Windows Server 2022, so Actions shows which suite failed even if the other fails. The workflow uses a read-only GitHub token, does not persist checkout credentials, and needs no provider credentials.
+
+To run the same checks locally, use Windows with the .NET SDK specified in `global.json` (currently 10.0.404) and Node.js 24 with npm. From the repository root:
+
+```powershell
+dotnet test CFactory.slnx --nologo -nodeReuse:false -p:UseSharedCompilation=false
+cd src/CFactory.Agents/pi-worker
+npm ci
+npm test
+```
+
+These tests make no live model calls and need no provider sign-in, unlike running the factory with Pi below. Installing the SDK and public npm dependencies still requires network access.
+
 ## Install
 
 From the repository root:
