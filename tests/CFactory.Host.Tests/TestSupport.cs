@@ -5,6 +5,8 @@ using CFactory.Core.Tests;
 using CFactory.Host;
 using CFactory.Storage;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace CFactory.Host.Tests;
 
@@ -24,11 +26,14 @@ public sealed class FakeAgentRunner : IAgentRunner
 
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    private int _executionCount;
+    public int ExecutionCount => Volatile.Read(ref _executionCount);
     public bool Hold { get; init; }
     public Task Started => _started.Task;
 
     public async Task<AgentResult> RunAsync(AgentRequest request, Func<AgentOutput, Task> onOutput, CancellationToken ct)
     {
+        Interlocked.Increment(ref _executionCount);
         await onOutput(new AgentOutput("text", "Summary: logout button"));
         _started.TrySetResult();
         if (Hold) await Task.Delay(Timeout.Infinite, ct);
@@ -69,6 +74,32 @@ public static class TestPorts
 public sealed class TestFactory : IAsyncDisposable
 {
     private readonly SqliteRunStore _store;
+    private FixtureStore _barrier = null!;
+
+    // AddRunAsync initially inserts Queued. Hold list snapshots until a live test's
+    // seed helper has finished all transitions and related records, so the real
+    // scheduler cannot take that intermediate fixture state. Inspection tests stop
+    // only the scheduler, before inserting anything; dashboard notifiers stay alive.
+    // Live seed scopes must leave a non-Queued run and must not invoke actions or
+    // list APIs while holding the lease. Release it before the behavior under test.
+    public async Task<IDisposable> BeginSeedAsync()
+    {
+        await _barrier.Ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await _barrier.SetupGate.WaitAsync();
+        _barrier.ReadBlocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        return new SeedLease(_barrier.SetupGate);
+    }
+
+    private sealed class SeedLease(SemaphoreSlim gate) : IDisposable
+    {
+        public void Dispose() => gate.Release();
+    }
+
+    internal Task SeedReadBlocked => _barrier.ReadBlocked.Task;
+
+    public Task StopSchedulerAsync() => App.Services.GetServices<IHostedService>()
+        .Single(service => service.GetType().Name == "SchedulerService")
+        .StopAsync(CancellationToken.None);
 
     private TestFactory(string directory, FactoryConfig config, SqliteRunStore store, WebApplication app, HttpClient http)
     {
@@ -88,7 +119,7 @@ public sealed class TestFactory : IAsyncDisposable
 
     public static async Task<TestFactory> StartAsync(IAgentRunner runner, FakeWorkspaceProvider? workspaces = null,
         Dictionary<string, RepoConfig>? repos = null, int maxReplans = 0, ICommandRunner? commands = null,
-        Func<IRunStore, IEnumerable<IRunNotifier>>? notifiers = null)
+        Func<IRunStore, IEnumerable<IRunNotifier>>? notifiers = null, bool inspectionOnly = false)
     {
         workspaces ??= new FakeWorkspaceProvider();
         commands ??= new FakeCommandRunner();
@@ -102,10 +133,27 @@ public sealed class TestFactory : IAsyncDisposable
 
         var store = new SqliteRunStore(Path.Combine(directory, "factory.db"), TimeProvider.System);
         await store.InitializeAsync();
-        var app = FactoryApp.Build(config, store, runner, workspaces, commands, notifiers?.Invoke(store) ?? [], Path.Combine(directory, "work"), directory);
-        await app.StartAsync();
-        var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{config.ApiPort}") };
-        return new TestFactory(directory, config, store, app, http) { Workspaces = workspaces };
+        var (hostStore, barrier) = FixtureStore.Create(store);
+        var app = FactoryApp.Build(config, hostStore, runner, workspaces, commands, notifiers?.Invoke(store) ?? [], Path.Combine(directory, "work"), directory);
+        HttpClient? http = null;
+        try
+        {
+            await app.StartAsync();
+            await barrier.Ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{config.ApiPort}") };
+            var factory = new TestFactory(directory, config, store, app, http) { Workspaces = workspaces, _barrier = barrier };
+            if (inspectionOnly) await factory.StopSchedulerAsync();
+            return factory;
+        }
+        catch
+        {
+            http?.Dispose();
+            await app.StopAsync();
+            await app.DisposeAsync();
+            await store.DisposeAsync();
+            System.IO.Directory.Delete(directory, true);
+            throw;
+        }
     }
 
     public async ValueTask DisposeAsync()
