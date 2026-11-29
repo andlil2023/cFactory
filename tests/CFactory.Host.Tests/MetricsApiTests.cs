@@ -12,6 +12,7 @@ public class MetricsApiTests
 
     private static async Task<Run> FinishedRunAsync(TestFactory factory, RunState final)
     {
+        using var seed = await factory.BeginSeedAsync();
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path);
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         await factory.Store.SetRunStateAsync(run.Id, final, final == RunState.Failed ? "boom" : null);
@@ -30,6 +31,7 @@ public class MetricsApiTests
     public async Task Scorecard_of_an_unfinished_run_has_outcome_open()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        await factory.StopSchedulerAsync();
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         await factory.Store.SetRunStateAsync(run.Id, RunState.ReviewFailed, "review failed");
@@ -41,7 +43,7 @@ public class MetricsApiTests
     [Fact]
     public async Task Scorecard_of_a_finished_run_has_its_outcome_and_unknown_cost()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, inspectionOnly: true);
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path);
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         var execution = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m");
@@ -101,11 +103,14 @@ public class MetricsApiTests
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
         await FinishedRunAsync(factory, RunState.Succeeded);
+        await factory.StopSchedulerAsync();
         await ((IBenchStore)factory.Store).CreateBenchAsync(null, 1, "{}",
             [new BenchRunSpec("alpha", 1, "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path, "abc1234")]);
         var benchRun = (await factory.Store.ListRunsAsync()).Single(r => r.BenchId is not null);
         await factory.Store.SetRunStateAsync(benchRun.Id, RunState.Running);
         await factory.Store.SetRunStateAsync(benchRun.Id, RunState.Succeeded);
+        Assert.Equal(RunState.Succeeded, (await factory.Store.GetRunAsync(benchRun.Id))!.State);
+        Assert.Empty(await factory.Store.ListExecutionsAsync(benchRun.Id));
 
         var off = await factory.Http.GetFromJsonAsync<MetricsDto>("/api/metrics");
         Assert.False(off!.Query.IncludeBench);

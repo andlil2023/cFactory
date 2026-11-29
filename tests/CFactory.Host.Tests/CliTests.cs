@@ -415,6 +415,7 @@ public class CliTests
     public async Task Pr_of_a_run_that_is_not_succeeded_exits_1_with_the_reason()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        await factory.StopSchedulerAsync();
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path);
         var result = await RunAsync(factory.Directory, ["pr", run.Id.ToString()]);
         Assert.Equal(1, result.Exit);
@@ -455,7 +456,7 @@ public class CliTests
     [Fact]
     public async Task Proceed_prints_the_refusal_and_exits_with_an_error()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, inspectionOnly: true);
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("body"));
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         await factory.Store.SetRunStateAsync(run.Id, RunState.Failed, "boom");
@@ -482,6 +483,7 @@ public class CliTests
 
     private static async Task<Run> SeedProposalRunAsync(TestFactory factory)
     {
+        await factory.StopSchedulerAsync();
         var run = await factory.Store.AddRunAsync("pbi:1234", "T", PbiSnapshot.Create("Body \"quoted\" Å."), "cfactory", @"C:\repos\cfactory");
         await factory.Store.AddSpecificationAsync(run.Id, new Specification(1, SpecificationOutcome.NeedsClarification, "S",
             [new Criterion("AC1", "Shows \"Ångström\" on login.", null, CriterionCheck.Review, null)],
@@ -903,7 +905,7 @@ public class CliTests
     [Fact]
     public async Task Resume_reports_not_found_and_conflict_with_an_error_exit()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), inspectionOnly: true);
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("body"));
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         await factory.Store.SetRunStateAsync(run.Id, RunState.Failed, "boom");
@@ -1032,7 +1034,7 @@ public class CliTests
     [Fact]
     public async Task A_refused_cli_retry_records_no_intervention()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), inspectionOnly: true);
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("body"));
 
         Assert.Equal(1, (await RunAsync(factory.Directory, ["retry", run.Id.ToString()])).Exit);
@@ -1045,7 +1047,7 @@ public class CliTests
     [Fact]
     public async Task Retry_reports_not_found_and_refusal()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), inspectionOnly: true);
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("body"));
 
         var unknown = await RunAsync(factory.Directory, ["retry", "99"]);
@@ -1073,7 +1075,7 @@ public class CliTests
     [Fact]
     public async Task Unblock_reports_not_found_and_refusal()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), inspectionOnly: true);
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("body"));
 
         var unknown = await RunAsync(factory.Directory, ["unblock", "99"]);
@@ -1094,7 +1096,7 @@ public class CliTests
     [Fact]
     public async Task Fix_and_accept_report_not_found_and_refusal()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), inspectionOnly: true);
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("body"));
 
         var unknown = await RunAsync(factory.Directory, ["fix", "99", "--all"]);
