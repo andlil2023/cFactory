@@ -59,7 +59,7 @@ public sealed class DtoMapper
         var reviews = (await store.ListReviewsAsync(runId))
             .Select(r => new ReviewDto(r.Attempt, r.ExecutionId, r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
                 [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
-                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion))],
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.History))],
                 r.At, r.Task, [.. r.Criteria.Select(c => new ReviewCriterionDto(c.Id, c.Met, c.Reason))]))
             .ToList();
 
@@ -207,7 +207,7 @@ public sealed class DtoMapper
         {
             var reference = new ReviewItemRef(review.Id, ReviewItemKind.Finding, i, null).ToString();
             return new ReviewerFindingDto(reference, f.Severity.ToString().ToLowerInvariant(), f.File, f.Line, f.Problem, f.Fix,
-                DecisionFor(reference));
+                DecisionFor(reference), f.History);
         }).ToList();
         var unmet = review.Criteria.Where(c => !c.Met && !previousDismissed.Contains(c.Id)).ToList();
         return new ReviewerResultDto(e.Name, review.Model, e.Round, e.Status, review.Summary, review.ExecutionId, findings,

@@ -56,6 +56,42 @@ public class ReviewPanelEvidenceTests
     }
 
     [Fact]
+    public async Task Detail_projects_history_without_changing_references_or_decisions()
+    {
+        var (store, run) = await SeedAsync();
+        ReviewFinding[] findings =
+        [
+            new(RuleSeverity.Must, "R1", "a.cs", 3, "first", "fix", "AC1") { History = "new" },
+            new(RuleSeverity.Must, null, "b.cs", 4, "second", null, "AC2") { History = "repeat" },
+            new(RuleSeverity.Should, null, null, null, "legacy", null),
+        ];
+        await store.AddReviewAsync(run.Id, new Review(1, 10, false, "task", [], findings, Task: 1));
+        var panelId = await store.AddReviewAsync(run.Id, Panel("test-coverage", 2, ReviewStatus.Fail, findings));
+        await store.AddReviewDecisionAsync(run.Id, new ReviewDecision(2, ReviewAction.SendBack,
+            [$"{panelId}:0"], [$"{panelId}:1"], null));
+
+        var detail = (await new DtoMapper().BuildDetailAsync(store, run.Id))!;
+        Assert.Equal(2, detail.Reviews!.Count);
+        foreach (var review in detail.Reviews)
+        {
+            Assert.Equal(new[] { "new", "repeat", null }, review.Findings.Select(f => f.History));
+            Assert.Equal(new[] { "must", "must", "should" }, review.Findings.Select(f => f.Severity));
+            Assert.Equal(new[] { "first", "second", "legacy" }, review.Findings.Select(f => f.Problem));
+            Assert.Equal("R1", review.Findings[0].Rule);
+            Assert.Equal("AC1", review.Findings[0].Criterion);
+            Assert.Equal("a.cs", review.Findings[0].File);
+            Assert.Equal(3, review.Findings[0].Line);
+            Assert.Equal("fix", review.Findings[0].Fix);
+        }
+        var panel = Assert.Single(detail.Evidence!.Reviewers);
+        Assert.Equal(new[] { $"{panelId}:0", $"{panelId}:1", $"{panelId}:2" }, panel.Findings.Select(f => f.Ref));
+        Assert.Equal(new[] { "sent-back", "dismissed", "" }, panel.Findings.Select(f => f.Decision));
+        Assert.Equal(new[] { "new", "repeat", null }, panel.Findings.Select(f => f.History));
+        Assert.Equal(new[] { "must", "must", "should" }, panel.Findings.Select(f => f.Severity));
+        Assert.Equal(new[] { "first", "second", "legacy" }, panel.Findings.Select(f => f.Problem));
+    }
+
+    [Fact]
     public async Task Legacy_final_review_maps_to_acceptance_round_1()
     {
         var (store, run) = await SeedAsync();
