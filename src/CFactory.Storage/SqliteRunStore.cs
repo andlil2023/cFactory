@@ -790,11 +790,22 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                     return false;
                 }
 
+                // Keep earlier human criterion dismissals effective in the next panel. No automatic
+                // decision may create a new dismissal; finding references remain round-specific.
+                await using var previous = Cmd(conn, """
+                    SELECT dismissed FROM review_decisions WHERE run_id = $run AND action = 'SendBack'
+                    ORDER BY id DESC LIMIT 1
+                    """);
+                previous.Parameters.AddWithValue("$run", runId);
+                var prior = await previous.ExecuteScalarAsync() as string;
+                var dismissed = (prior is null ? [] : JsonSerializer.Deserialize<List<string>>(prior) ?? [])
+                    .Where(r => ReviewItemRef.Parse(r)?.Kind == ReviewItemKind.Criterion).ToList();
                 var now = Now();
                 await using var decision = Cmd(conn, """
                     INSERT INTO review_decisions (run_id, round, action, selected, dismissed, note, created_at)
-                    VALUES ($run, $round, 'SendBack', $selected, '[]', $note, $now) RETURNING id
+                    VALUES ($run, $round, 'SendBack', $selected, $dismissed, $note, $now) RETURNING id
                     """);
+                decision.Parameters.AddWithValue("$dismissed", JsonSerializer.Serialize(dismissed));
                 decision.Parameters.AddWithValue("$run", runId);
                 decision.Parameters.AddWithValue("$round", round);
                 decision.Parameters.AddWithValue("$selected", JsonSerializer.Serialize(selected));

@@ -90,6 +90,8 @@ public sealed record FactoryConfig
     /// <summary>The review panel's reviewers; null gives only "acceptance".</summary>
     public List<ReviewerConfig>? Reviewers { get; init; }
     public int MaxReviewRounds { get; init; } = 3;
+    /// <summary>Opt in to one automatic repair of actionable final-panel findings per run.</summary>
+    public bool AutoFinalReviewRepair { get; init; } = false;
     /// <summary>MaxReviewRounds, at least 1.</summary>
     [JsonIgnore] public int EffectiveMaxReviewRounds => Math.Max(1, MaxReviewRounds);
     public string? ReviewersPath { get; init; }

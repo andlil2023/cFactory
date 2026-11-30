@@ -57,6 +57,20 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
     });
 
     [Fact]
+    public async Task Automatic_send_back_carries_only_existing_human_criterion_dismissals()
+    {
+        await using var store = OpenStore();
+        var id = await SeedAsync(store);
+        await store.AddReviewDecisionAsync(id, new ReviewDecision(2, ReviewAction.SendBack,
+            ["42:0"], ["1:criterion:AC2", "1:1"], "human choice"));
+        Assert.True(await AllocateAsync(store, id, round: 3));
+        var decisions = await store.ListReviewDecisionsAsync(id);
+        Assert.Equal(["1:criterion:AC2"], decisions.Last().Dismissed);
+        Assert.Equal(["1:criterion:AC2", "1:1"], decisions[^2].Dismissed);
+        Assert.Single(await store.ListInterventionsAsync(id));
+    }
+
+    [Fact]
     public async Task Migration_and_reopen_preserve_manual_records_and_complete_allocation()
     {
         long id;
