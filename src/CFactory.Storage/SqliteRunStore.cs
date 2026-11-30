@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CFactory.Core;
 using Microsoft.Data.Sqlite;
 
@@ -26,7 +27,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         StoredEvidence[]? Evidence = null);
 
     private sealed record StoredFinding(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
-        string? Criterion = null);
+        string? Criterion = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? History = null);
 
     private sealed record StoredCriterion(string Id, string Text, string? Source, string Check, string? How);
 
@@ -383,7 +385,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             cmd.Parameters.AddWithValue("$rules", JsonSerializer.Serialize(review.Rules));
             cmd.Parameters.AddWithValue("$findings", JsonSerializer.Serialize(
                 review.Findings.Select(f => new StoredFinding(f.Severity.ToString().ToLowerInvariant(),
-                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion)), FindingJson));
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.History)), FindingJson));
             cmd.Parameters.AddWithValue("$now", Now());
             cmd.Parameters.AddWithValue("$task", (object?)review.Task ?? DBNull.Value);
             try { return (long)(await cmd.ExecuteScalarAsync())!; }
@@ -406,7 +408,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         {
             var findings = JsonSerializer.Deserialize<StoredFinding[]>(r.GetString(5), FindingJson)!
                 .Select(f => new ReviewFinding(Enum.Parse<RuleSeverity>(f.Severity, ignoreCase: true),
-                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion))
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion) { History = f.History })
                 .ToList();
             list.Add(new Review(r.GetInt32(0), r.GetInt64(1), r.GetInt64(2) != 0, r.GetString(3),
                 JsonSerializer.Deserialize<string[]>(r.GetString(4))!, findings, ParseTime(r.GetString(6)),
