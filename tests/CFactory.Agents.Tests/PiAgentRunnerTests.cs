@@ -91,6 +91,30 @@ public sealed class PiAgentRunnerTests : IDisposable
     }
 
     [NodeFact]
+    public async Task Named_check_returns_diagnostics_to_worker_and_logs_status_only()
+    {
+        var runner = await FakeAsync("");
+        await File.WriteAllTextAsync(Path.Combine(_state, "pi", "worker", "worker.mjs"), """
+            import {createInterface} from 'node:readline';
+            const input=createInterface({input:process.stdin})[Symbol.asyncIterator]();
+            const request=JSON.parse((await input.next()).value);
+            console.log(JSON.stringify({type:'check',text:request.checks[0]}));
+            const reply=JSON.parse((await input.next()).value);
+            console.log(JSON.stringify({type:'result',success:true,finalText:reply.diagnostic}));
+            process.exit(0);
+            """);
+        var request = Request() with { Role = "implement", Tools = ToolProfile.WorktreeEdit, QuickCheckNames = ["unit"],
+            RunQuickCheck = (name, ct) => Task.FromResult(name + ": failed\ncompile error") };
+        var log = new List<AgentOutput>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var result = await runner.RunAsync(request, o => { log.Add(o); return Task.CompletedTask; }, timeout.Token);
+        Assert.True(result.Success, result.Error);
+        Assert.Equal("unit: failed\ncompile error", result.FinalText);
+        Assert.Equal("quick check: unit: failed", Assert.Single(log).Text);
+        Assert.False((await runner.RunAsync(request with { Role = "review" }, _ => Task.CompletedTask, default)).Success);
+    }
+
+    [NodeFact]
     public async Task Cancel_kills_the_worker()
     {
         var runner = await FakeAsync("""

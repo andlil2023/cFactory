@@ -200,7 +200,7 @@ function tool(name, description, parameters, run) {
         async execute(_id, args, signal) {
             signal?.throwIfAborted();
             let text;
-            try { text = run(args) || "(no matches)"; }
+            try { text = await run(args) || "(no matches)"; }
             catch (error) {
                 // Never relay raw native errors, which can contain absolute paths.
                 throw new Error(error instanceof ToolError ? error.message : "Could not complete the worktree operation.");
@@ -210,7 +210,7 @@ function tool(name, description, parameters, run) {
     };
 }
 
-export function workspaceTools(profile, cwd, workerArea) {
+export function workspaceTools(profile, cwd, workerArea, check) {
     if (profile === "none") return [];
     if (profile !== "read" && profile !== "edit") fail("Invalid tool profile.");
     const workspace = createWorkspace(cwd, workerArea);
@@ -233,5 +233,7 @@ export function workspaceTools(profile, cwd, workerArea) {
             Type.Object({ path: pathParam, content: Type.String() }),
             p => workspace.write(p.path, p.content)),
     );
+    if (profile === "edit" && check) tools.push(tool("factory_check", "Request a named factory quick check (no command or arguments).",
+        Type.Object({ name: Type.String({ minLength: 1, maxLength: 64 }) }), p => check(p.name)));
     return tools;
 }

@@ -12,6 +12,8 @@ public static class InvestigationPrompt
 
     private const string NoVerifySentence = "This repository has no verify commands, so no criterion can be \"test\".";
 
+    internal const string EvidenceExample = "For a risky behavior, put one discriminating example in the task description: name a plausible wrong implementation, the input that distinguishes it, and the expected observation. Split independent behaviors; do not invent requirements.";
+
     private static readonly string[] InstructionLines =
     [
         "Investigate the PBI below against the repository in the current directory. Do not change anything. " +
@@ -31,6 +33,7 @@ public static class InvestigationPrompt
             "paths, and never write a criterion that changes their behaviour unless the PBI asks for it.",
         "- Where the PBI leaves something open, choose the most reasonable reading, state it as an assumption and report " +
             "it as a gap with severity \"note\". This is the normal case.",
+        EvidenceExample,
         "- Report a gap with severity \"blocking\" only when no defensible reading exists: criteria that contradict each " +
             "other, no criteria and nothing to derive them from, or work that must be done outside this repository.",
         "- List the files and folders you expect to change, each with a reason. " +

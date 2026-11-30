@@ -242,8 +242,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
 
                         var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
+                        var checks = (step as ImplementStep)?.QuickChecks;
                         return new AgentRequest(step.Role, model, step.BuildPrompt(context, previous),
-                            context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes);
+                            context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes)
+                        {
+                            QuickCheckNames = checks?.Names ?? [],
+                            RunQuickCheck = checks?.Bind(context.Workspace ?? throw new InvalidOperationException("No implementation worktree.")),
+                        };
                     },
                     async (execution, _, output) =>
                     {
