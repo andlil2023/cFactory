@@ -12,6 +12,12 @@
                 <tr><th>Interventions</th><td class="sc-interventions">@Dict(Scorecard.Interventions)@(Scorecard.InterventionsPartial ? " (partial: recorded before metrics)" : "")</td></tr>
                 <tr><th>Specification</th><td>@(Scorecard.Specification is { } s ? $"{s.Criteria} criteria, {s.BlockingGaps} blocking gaps, {s.AssumptionNotes} assumption notes" : MetricsFormat.Unknown)</td></tr>
                 <tr><th>Size</th><td class="sc-size">@Scorecard.ChangedFiles files, +@MetricsFormat.Number(Scorecard.LinesAdded) / -@MetricsFormat.Number(Scorecard.LinesRemoved) lines</td></tr>
+                <tr><th>Pull request</th><td class="sc-pr-status">@(Scorecard.PrStatus ?? MetricsFormat.Unknown)</td></tr>
+                <tr><th>Time to merge</th><td class="sc-pr-merge">@MetricsFormat.Seconds(Scorecard.TimeToMergeSeconds)</td></tr>
+                <tr><th>Merged as-is</th><td class="sc-pr-asis">@(Scorecard.MergedAsIs is { } m ? (m ? "yes" : "no") : MetricsFormat.Unknown)</td></tr>
+                <tr><th>Human commits</th><td class="sc-pr-commits">@MetricsFormat.Number(Scorecard.HumanCommits)</td></tr>
+                <tr><th>Human lines</th><td class="sc-pr-lines">@(Scorecard.HumanLinesAdded is { } ha && Scorecard.HumanLinesRemoved is { } hr ? $"+{MetricsFormat.Number(ha)} / -{MetricsFormat.Number(hr)}" : MetricsFormat.Unknown)</td></tr>
+                <tr><th>Revert</th><td class="sc-pr-revert">@(Scorecard.RevertPrId is { } rv ? $"PR {rv} (possible)" : Scorecard.PrStatus is null ? MetricsFormat.Unknown : "none found")</td></tr>
                 <tr><th>Wall-clock</th><td class="sc-wall">@MetricsFormat.Seconds(Scorecard.WallClockSeconds)</td></tr>
                 <tr><th>Paused</th><td class="sc-paused">@MetricsFormat.Seconds(Scorecard.PausedSeconds)</td></tr>
                 <tr><th>Active time</th><td class="sc-active">@MetricsFormat.Seconds(Scorecard.ActiveSeconds)</td></tr>

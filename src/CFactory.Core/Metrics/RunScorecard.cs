@@ -39,8 +39,26 @@ public sealed record RunScorecard(
     TimeSpan? WallClock,
     TimeSpan? Paused,
     TimeSpan? Active,
-    TimeSpan VerifyTime)
+    TimeSpan VerifyTime,
+    PrOutcome? Pr = null)
 {
+    /// <summary>The pull request status (active, completed, abandoned); null (unknown) without an outcome.</summary>
+    public string? PrStatus => Pr?.Status;
+
+    /// <summary>From the run's finished_at to the pull request's closedDate, for a completed pull request.</summary>
+    public TimeSpan? TimeToMerge => Pr is { Status: "completed", ClosedAt: { } closed } && FinishedAt is { } fin ? closed - fin : null;
+
+    public bool? MergedAsIs => Pr?.MergedAsIs;
+    public int? HumanCommits => Pr?.HumanCommits;
+    public int? HumanLinesAdded => Pr?.HumanLinesAdded;
+    public int? HumanLinesRemoved => Pr?.HumanLinesRemoved;
+
+    /// <summary>The id of a possible revert pull request; never a certain one.</summary>
+    public long? RevertPrId => Pr?.RevertPrId;
+
+    /// <summary>The run's finished_at, kept for the time-to-merge figure.</summary>
+    public DateTimeOffset? FinishedAt { get; init; }
+
     public static readonly string[] Roles = ["investigate", "implement", "review", "other"];
 
     public double? FirstPassYield => CommittedTasks == 0 || AttemptKnownTasks < CommittedTasks
@@ -116,7 +134,10 @@ public sealed record RunScorecard(
         return new RunScorecard(run.Id, OutcomeOf(run.State), committed.Count, planned, data.Replans.Count,
             attempts.Count, attempts.Count(a => a == 1), attempts.Sum(), rejections, rounds, reviewers, interventions,
             !run.MetricsRecorded, spec, run.ChangedFiles?.Count ?? 0, added, removed, roleUsage, total, wall, paused, active,
-            TimeSpan.FromTicks(data.VerifyResults.Sum(v => v.Duration.Ticks)));
+            TimeSpan.FromTicks(data.VerifyResults.Sum(v => v.Duration.Ticks)), data.PrOutcome)
+        {
+            FinishedAt = run.FinishedAt,
+        };
     }
 
     private static string RoleOf(string role) => role is "investigate" or "implement" or "review" ? role : "other";

@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 import path from "node:path";
 import { classifyFailure, observeSession } from "./events.mjs";
 
-// stdin: one JSON object (check or run), then EOF. stdout: JSONL output events, then exactly one result.
+// First stdin line is the request; optional subsequent lines are host-owned quick-check replies.
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const lines = input[Symbol.asyncIterator]();
 // Never forward exception bodies, provider errors, tool arguments, or credential data.
 const emit = message => process.stdout.write(JSON.stringify(message) + "\n");
 const result = fields => emit({ type: "result", ...fields });
@@ -13,7 +15,7 @@ async function main() {
     const [major, minor] = process.versions.node.split(".").map(Number);
     if (major < 22 || (major === 22 && minor < 19)) return reject("runtime");
     let request;
-    try { request = JSON.parse(readFileSync(0, "utf8")); }
+    try { request = JSON.parse((await lines.next()).value); }
     catch { return reject("request"); }
     if (!request || typeof request.agentDirectory !== "string" || !path.isAbsolute(request.agentDirectory))
         return reject("request");
@@ -31,11 +33,21 @@ async function main() {
     if (typeof request.workingDirectory !== "string" || !path.isAbsolute(request.workingDirectory)
         || typeof request.prompt !== "string" || !["none", "read", "edit"].includes(request.tools))
         return reject("request");
+    let busy = false;
+    const check = request.tools === "edit" && Array.isArray(request.checks) && request.checks.length ? async name => {
+        if (!request.checks.includes(name)) return "Unknown check.";
+        if (busy) return "A check is already running.";
+        busy = true;
+        try {
+            emit({ type: "check", text: name });
+            return JSON.parse((await lines.next()).value).diagnostic;
+        } finally { busy = false; }
+    } : undefined;
     let session;
     try {
         session = await createFactorySession({
             modelRuntime, model: modelRuntime.getModel(provider, request.model), cwd: request.workingDirectory,
-            agentDirectory: request.agentDirectory, profile: request.tools,
+            agentDirectory: request.agentDirectory, profile: request.tools, check,
         });
     } catch { return reject("workspace"); }
     const observer = observeSession(emit);
@@ -60,4 +72,7 @@ try {
 } catch {
     // Includes a missing/incompatible SDK dependency. No raw errors go into factory logs.
     process.exitCode = 1;
+} finally {
+    input.close();
+    process.stdin.destroy();
 }

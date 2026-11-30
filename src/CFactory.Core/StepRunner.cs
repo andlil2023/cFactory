@@ -242,14 +242,19 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
 
                         var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
+                        var checks = (step as ImplementStep)?.QuickChecks;
                         return new AgentRequest(step.Role, model, step.BuildPrompt(context, previous),
-                            context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes);
+                            context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes)
+                        {
+                            QuickCheckNames = checks?.Names ?? [],
+                            RunQuickCheck = checks?.Bind(context.Workspace ?? throw new InvalidOperationException("No implementation worktree.")),
+                        };
                     },
-                    async (execution, _, output) =>
+                    async (execution, agent, output) =>
                     {
                         context.VerifyResults.Clear();
                         var services = new AttemptServices(this, context, execution.Id, current, maxAttempts);
-                        var (rejection, isFinal) = await CheckAsync(step, context, new AttemptInfo(current, output), services, ct);
+                        var (rejection, isFinal) = await CheckAsync(step, context, new AttemptInfo(current, output, agent.FinalText), services, ct);
                         ct.ThrowIfCancellationRequested();
 
                         if (rejection is null) return ((null, false), ExecutionState.Succeeded, null);

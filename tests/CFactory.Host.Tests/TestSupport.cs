@@ -5,6 +5,7 @@ using CFactory.Core.Tests;
 using CFactory.Host;
 using CFactory.Storage;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -26,14 +27,11 @@ public sealed class FakeAgentRunner : IAgentRunner
 
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private int _executionCount;
-    public int ExecutionCount => Volatile.Read(ref _executionCount);
     public bool Hold { get; init; }
     public Task Started => _started.Task;
 
     public async Task<AgentResult> RunAsync(AgentRequest request, Func<AgentOutput, Task> onOutput, CancellationToken ct)
     {
-        Interlocked.Increment(ref _executionCount);
         await onOutput(new AgentOutput("text", "Summary: logout button"));
         _started.TrySetResult();
         if (Hold) await Task.Delay(Timeout.Infinite, ct);
@@ -70,36 +68,15 @@ public static class TestPorts
     }
 }
 
-/// <summary>A started factory on a free loopback port with a temp state directory; config.json points CLI clients at it.</summary>
+/// <summary>
+/// A started factory on a free loopback port with a temp state directory; config.json points CLI clients at it.
+/// Seeded runs must not be visible to a live scheduler: it starts a Queued run, and its start-up pass fails runs that
+/// are Running. So a test seeds with <see cref="SeedRunAsync"/> (one transaction, straight into the target state) or
+/// starts the factory with startScheduler: false. Only tests that mean the scheduler to run a run leave it on.
+/// </summary>
 public sealed class TestFactory : IAsyncDisposable
 {
     private readonly SqliteRunStore _store;
-    private FixtureStore _barrier = null!;
-
-    // AddRunAsync initially inserts Queued. Hold list snapshots until a live test's
-    // seed helper has finished all transitions and related records, so the real
-    // scheduler cannot take that intermediate fixture state. Inspection tests stop
-    // only the scheduler, before inserting anything; dashboard notifiers stay alive.
-    // Live seed scopes must leave a non-Queued run and must not invoke actions or
-    // list APIs while holding the lease. Release it before the behavior under test.
-    public async Task<IDisposable> BeginSeedAsync()
-    {
-        await _barrier.Ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
-        await _barrier.SetupGate.WaitAsync();
-        _barrier.ReadBlocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        return new SeedLease(_barrier.SetupGate);
-    }
-
-    private sealed class SeedLease(SemaphoreSlim gate) : IDisposable
-    {
-        public void Dispose() => gate.Release();
-    }
-
-    internal Task SeedReadBlocked => _barrier.ReadBlocked.Task;
-
-    public Task StopSchedulerAsync() => App.Services.GetServices<IHostedService>()
-        .Single(service => service.GetType().Name == "SchedulerService")
-        .StopAsync(CancellationToken.None);
 
     private TestFactory(string directory, FactoryConfig config, SqliteRunStore store, WebApplication app, HttpClient http)
     {
@@ -119,7 +96,7 @@ public sealed class TestFactory : IAsyncDisposable
 
     public static async Task<TestFactory> StartAsync(IAgentRunner runner, FakeWorkspaceProvider? workspaces = null,
         Dictionary<string, RepoConfig>? repos = null, int maxReplans = 0, ICommandRunner? commands = null,
-        Func<IRunStore, IEnumerable<IRunNotifier>>? notifiers = null, bool inspectionOnly = false)
+        Func<IRunStore, IEnumerable<IRunNotifier>>? notifiers = null, bool startScheduler = true)
     {
         workspaces ??= new FakeWorkspaceProvider();
         commands ??= new FakeCommandRunner();
@@ -133,27 +110,81 @@ public sealed class TestFactory : IAsyncDisposable
 
         var store = new SqliteRunStore(Path.Combine(directory, "factory.db"), TimeProvider.System);
         await store.InitializeAsync();
-        var (hostStore, barrier) = FixtureStore.Create(store);
-        var app = FactoryApp.Build(config, hostStore, runner, workspaces, commands, notifiers?.Invoke(store) ?? [], Path.Combine(directory, "work"), directory);
-        HttpClient? http = null;
-        try
+        var app = FactoryApp.Build(config, store, runner, workspaces, commands, notifiers?.Invoke(store) ?? [], Path.Combine(directory, "work"), directory);
+        await app.StartAsync();
+        if (!startScheduler)
         {
-            await app.StartAsync();
-            await barrier.Ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
-            http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{config.ApiPort}") };
-            var factory = new TestFactory(directory, config, store, app, http) { Workspaces = workspaces, _barrier = barrier };
-            if (inspectionOnly) await factory.StopSchedulerAsync();
-            return factory;
+            // The store is still empty, so the loop's start-up pass did nothing; stop it and wait for it to end.
+            var service = app.Services.GetServices<IHostedService>().First(s => s.GetType().DeclaringType == typeof(FactoryApp));
+            await service.StopAsync(CancellationToken.None);
         }
-        catch
+        var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{config.ApiPort}") };
+        return new TestFactory(directory, config, store, app, http) { Workspaces = workspaces };
+    }
+
+    /// <summary>
+    /// Writes a run straight into its target state in one transaction, so it is never visible as Queued or Running.
+    /// Tasks, executions and reviews are added afterwards through the store, which does not change the run state.
+    /// </summary>
+    public async Task<Run> SeedRunAsync(RunState state, string source = "text", string title = "T", PbiSnapshot? snapshot = null,
+        string? repo = null, string? repoPath = null, string? branch = null, string? worktreePath = null,
+        string? failureReason = null, DateTimeOffset? resumeAt = null, long? proceedsFrom = null)
+    {
+        snapshot ??= PbiSnapshot.Create("body");
+        var now = DateTimeOffset.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        var started = state == RunState.Queued ? null : now;
+        var finished = state is RunState.Succeeded or RunState.Failed or RunState.Stopped or RunState.NeedsClarification ? now : null;
+        var resume = state == RunState.Paused
+            ? (resumeAt ?? DateTimeOffset.UtcNow.AddHours(1)).ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture)
+            : null;
+        var connectionString = new SqliteConnectionStringBuilder
         {
-            http?.Dispose();
-            await app.StopAsync();
-            await app.DisposeAsync();
-            await store.DisposeAsync();
-            System.IO.Directory.Delete(directory, true);
-            throw;
+            DataSource = Path.Combine(Directory, "factory.db"), Pooling = false, DefaultTimeout = 30,
+        }.ToString();
+        await using var conn = new SqliteConnection(connectionString);
+        await conn.OpenAsync();
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+        long id;
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText =
+                """
+                INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, started_at, finished_at,
+                                  failure_reason, repo, repo_path, branch, worktree_path, proceeds_from, resume_at, metrics_recorded)
+                VALUES ($source, $title, $text, $sha, $state, $now, $started, $finished,
+                        $reason, $repo, $repoPath, $branch, $worktree, $proceedsFrom, $resume, 1)
+                RETURNING id
+                """;
+            cmd.Parameters.AddWithValue("$source", source);
+            cmd.Parameters.AddWithValue("$title", title);
+            cmd.Parameters.AddWithValue("$text", snapshot.Text);
+            cmd.Parameters.AddWithValue("$sha", snapshot.Sha256);
+            cmd.Parameters.AddWithValue("$state", state.ToString());
+            cmd.Parameters.AddWithValue("$now", now);
+            cmd.Parameters.AddWithValue("$started", (object?)started ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$finished", (object?)finished ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$reason", (object?)failureReason ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$repo", (object?)repo ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$repoPath", (object?)repoPath ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$branch", (object?)branch ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$worktree", (object?)worktreePath ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$proceedsFrom", (object?)proceedsFrom ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$resume", (object?)resume ?? DBNull.Value);
+            id = (long)(await cmd.ExecuteScalarAsync())!;
         }
+        if (state == RunState.Paused)
+        {
+            await using var pause = conn.CreateCommand();
+            pause.Transaction = tx;
+            pause.CommandText =
+                "INSERT INTO run_pauses (run_id, paused_at, resumed_at, reason) VALUES ($id, $now, NULL, 'usage limit')";
+            pause.Parameters.AddWithValue("$id", id);
+            pause.Parameters.AddWithValue("$now", now);
+            await pause.ExecuteNonQueryAsync();
+        }
+        await tx.CommitAsync();
+        return (await Store.GetRunAsync(id))!;
     }
 
     public async ValueTask DisposeAsync()

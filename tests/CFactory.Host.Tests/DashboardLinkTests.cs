@@ -388,26 +388,15 @@ public class DashboardLinkTests
         var missingAccept = await rig.Hub.Store.AcceptRunAsync(999, new AcceptRequest("note"));
         Assert.Equal("Run #999 not found.", missingAccept.Message);
 
-        Run run;
-        using (await rig.Factory.BeginSeedAsync())
-        {
-            run = await rig.Factory.Store.AddRunAsync("text", "Failed one", PbiSnapshot.Create("body"));
-            await rig.Factory.Store.SetRunStateAsync(run.Id, RunState.Running);
-            await rig.Factory.Store.SetRunStateAsync(run.Id, RunState.Failed, "boom");
-        }
+        var run = await rig.Factory.SeedRunAsync(RunState.Failed, "text", "Failed one", PbiSnapshot.Create("body"), failureReason: "boom");
         var refusedFix = await rig.Hub.Store.FixRunAsync(run.Id, new FixRequest([], null, true));
         Assert.False(refusedFix.Success);
         Assert.Equal($"Run #{run.Id} is Failed. Only a run whose review failed can be sent back.", refusedFix.Message);
         var refusedAccept = await rig.Hub.Store.AcceptRunAsync(run.Id, new AcceptRequest(null));
         Assert.Equal($"Run #{run.Id} is Failed. Only a run whose review failed can be accepted.", refusedAccept.Message);
 
-        Run reviewFailed;
-        using (await rig.Factory.BeginSeedAsync())
-        {
-            reviewFailed = await rig.Factory.Store.AddRunAsync("text", "Review failed", PbiSnapshot.Create("body"));
-            await rig.Factory.Store.SetRunStateAsync(reviewFailed.Id, RunState.Running);
-            await rig.Factory.Store.SetRunStateAsync(reviewFailed.Id, RunState.ReviewFailed, "review panel round 1: acceptance failed");
-        }
+        var reviewFailed = await rig.Factory.SeedRunAsync(RunState.ReviewFailed, "text", "Review failed", PbiSnapshot.Create("body"),
+            failureReason: "review panel round 1: acceptance failed");
         var accepted = await rig.Hub.Store.AcceptRunAsync(reviewFailed.Id, new AcceptRequest("fine"));
         Assert.True(accepted.Success);
         Assert.Equal(RunState.Succeeded, (await rig.Factory.Store.GetRunAsync(reviewFailed.Id))!.State);
@@ -430,7 +419,8 @@ public class DashboardLinkTests
         Assert.False(refused.Success);
         Assert.Contains("Only a failed or stopped run can be retried.", refused.Message);
 
-        var failed = await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
+        var failed = await rig.Factory.SeedRunAsync(RunState.Failed, "text", "Failed", PbiSnapshot.Create("body"), "cfactory",
+            @"C:\repos\cfactory", failureReason: "boom");
         var ok = await rig.Hub.InvokeActionAsync(HubContract.RetryRun, failed.Id, new RetryRequest("again"));
         Assert.True(ok.Success);
         Assert.Equal($"Retrying run #{failed.Id}.", ok.Message);
@@ -478,11 +468,8 @@ public class DashboardLinkTests
 
     private static async Task<Run> SeedPausedAsync(TestFactory factory)
     {
-        using var seed = await factory.BeginSeedAsync();
-        var run = await factory.Store.AddRunAsync("text", "Paused one", PbiSnapshot.Create("body"));
-        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
-        await factory.Store.PauseRunAsync(run.Id, DateTimeOffset.UtcNow.AddHours(1));
-        return run;
+        return await factory.SeedRunAsync(RunState.Paused, "text", "Paused one", PbiSnapshot.Create("body"),
+            resumeAt: DateTimeOffset.UtcNow.AddHours(1));
     }
 
     [Fact]

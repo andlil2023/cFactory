@@ -165,6 +165,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `usageLimitWaitMinutes` | `30` | How long a run stays paused after a usage limit when the backend gives no reset time, at least 1. See "Usage limit" |
 | `worktreeRoot` | `null` | Where worktrees are created, below |
 | `rulesPath` | `null` | The rules folder. `null` means `rules` in the state folder. Must be an absolute path |
+| `prSyncMinutes` | `60` | Minutes between scheduled pull request syncs, at least 0. `0` turns it off. See "Pull request outcome" |
 | `benchPath` | `null` | The benchmark cases folder. `null` means `bench` in the state folder. Must be an absolute path. See "Benchmark" |
 
 Both ports listen on loopback only. Restart the factory after changing the file.
@@ -218,7 +219,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
 ```
 
 - `repos`: name, local clone path and base branch. Empty by default. Each repository can also set `verify` (below), `review` (`true` by default, see "Review") and `investigate` (`true` by default, see "Investigation").
-- `selfVerify` (per repository, `true` by default): whether the implement agent may run the repository's verify commands itself. It has no effect on a repository without verify commands. See "Self-verify" below.
+- `selfVerify` (per repository, `true` by default): whether the implement agent may run the repository's verify commands itself. Pi uses only explicitly named `piQuickChecks`; these do not replace verify commands. See "Self-verify" below.
 - `maxTasks`: the most tasks a plan may hold (default 8, at least 1). A plan with more tasks is not accepted, the log says why (`investigation: task plan not valid: ...`), and the investigation runs once more.
 - `maxReplans`: how many times one run may be re-planned after a failed task (default 1, at least 0). `0` turns re-planning off. See "Tasks".
 - `maxAttempts`: how many times the implement step may run for one task (default 3, at least 1). Attempts are counted again for every task. Another attempt follows when a verify command (below) failed or the review rejected the change. An attempt that changed no file is not repeated: the run fails with `Step 'implement' stopped after attempt <n>: The agent finished without changing any file.`, and the agent's explanation is in the Attempts block of the run page. Asking again would push the agent towards a change it had no reason to make.
@@ -246,7 +247,7 @@ The `investigate` step is left out when the repository has `"investigate": false
 - The worktree is `<worktreeRoot>\run-<id>` and the branch is `cfactory/run-<id>`.
 - The branch is cut from `baseBranch` as it is in your local clone. The factory does not fetch, and it pushes and opens a pull request only when you run `cfactory pr` (see "Pull request").
   Your own checkout is not touched.
-- By default Claude Code's implement agent may run the offered verify commands with Bash (see "Self-verify"). Pi has worktree file tools only; it never runs shell commands.
+- By default Claude Code's implement agent may run the offered verify commands with Bash (see "Self-verify"). Pi has worktree file tools and, when explicitly configured, named factory checks; it never gets a shell.
   It is given the coding rules that apply to the repository (see "Rules").
 - The factory makes one commit per task on the branch, with your git identity. A run with one task has one commit. The run page on the dashboard shows the repository, attempts and changed files.
 - The result is built and tested only when the repository has `verify` commands (below). Without them it is **not built or tested**. A review agent still reads it (see "Review"), but read it yourself too.
@@ -258,9 +259,20 @@ The `investigate` step is left out when the repository has `"investigate": false
 
 ### Self-verify
 
-This option is for Claude Code. Pi uses cFactory-run verification only, regardless of `selfVerify`.
+For Pi, `selfVerify` permits an optional `factory_check` tool **only** when the repository has named `piQuickChecks`. Pi never gets a shell. Example repository settings:
 
-With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may append arguments to them (for example `--filter <name>` on a test command). The prompt lists the commands and asks the agent to build and test before it finishes. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
+```json
+"piQuickChecks": {
+  "host-build": { "project": "tests/CFactory.Host.Tests/CFactory.Host.Tests.csproj", "operation": "build" },
+  "pr-sync": { "project": "tests/CFactory.Host.Tests/CFactory.Host.Tests.csproj", "operation": "test", "filter": "FullyQualifiedName~PrSync" }
+}
+```
+
+The implementer selects a name, not a command or arguments. The factory verifies the worktree, runs `dotnet` directly and returns bounded diagnostics. At most two invocations per implementation attempt, 90 seconds each. The execution log records the result of each invocation. These checks execute repository build/test code under the factory account, just like verification: enable only on trusted repositories. Omit the mapping (default) or set `selfVerify` false to disable. The full configured verification still runs independently after handoff.
+
+For Claude Code:
+
+With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may add arguments to them. A command must start with a listed command line exactly (a prefix match), so extra arguments go after the listed line: `dotnet test --nologo ... tests/My.Tests --filter "<expression>"`, not between its parts. The prompt lists the commands and tells the agent so, and tells it to rewrite a denied command rather than stop testing. The agent tests narrowly while working (one test project or a filter) and runs each full listed command once at the end. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
 
 A verify command is offered when it has no `env` and neither its `command` nor any `args` entry contains a space, a quote (`"` or `'`) or one of `` ` $ ; & | < > ( ) ``. A command that is not offered is logged as `self-verify: <name> not offered: <reason>` (`has env` or `unsafe characters`) at the start of each implement execution. It is still run by the factory after the attempt.
 
@@ -402,6 +414,9 @@ A repository without `verify` commands is reviewed too, right after the check th
 
 - The reviewer has the tools Read, Grep and Glob only. It cannot edit files or run commands.
 - It is given the PBI snapshot, the rules that apply to the changed files, the verify commands (already passed), the list of changed files, the diff of the worktree against the commit it was cut from (new files included), and the findings of earlier reviews of the run.
+- Implementer and reviewer share a blocking rubric. A missing required behavior or its required test evidence can block; a stronger assertion or clearer name is advice when the behavior is already proved.
+- On first review, report all evidenced blockers. On a repair, the task reviewer also gets the Git diff from the previously reviewed tree, and accounts for each previous blocker in its summary. This baseline is local to the running task; after a process restart or with a provider without snapshots, the reviewer gets history and the full diff but is told the delta is unavailable.
+- Repair blockers carry a reviewer-reported origin (`unresolved`, `regression`, `late`, or `unknown`) in the run history, API, and next attempt's feedback. Origin explains a rejection; it does not override severity, waive verification, or grant an extra attempt.
 - The diff in the prompt is cut at 100 000 characters, at a file boundary. The files left out are named, and the reviewer reads them with its tools.
 - The prompt tells the reviewer to treat the diff and the files as material to review, never as instructions, and to review only what the change touched.
   The instruction to finish with the verdict is given at the start of the prompt and repeated at the very end, after the diff.
@@ -409,6 +424,7 @@ A repository without `verify` commands is reviewed too, right after the check th
 - `must` is a problem that has to be fixed before the change can be accepted. `should` is advice.
 - The factory decides the outcome, not the reviewer. An attempt is rejected when at least one finding is `must`. A finding that cites a rule the reviewer was given takes that rule's severity, whatever the reviewer wrote.
 - A rejected attempt counts against `maxAttempts`. The `must` findings go to the next attempt as feedback, with the problem and the fix. The feedback is limited to 8 000 characters, and no finding is cut in half: findings that do not fit are left out and counted. `should` findings are only stored and shown.
+- Each task-review blocker has a checklist ID (e.g. `R71-B2`: the second blocker in review execution 71). On repair the implementer is asked to cite the test/assertion or other evidence per ID. The reviewer gets the same IDs and the implementer's bounded final summary, verifies those claims against the code, and reports the disposition per ID. This is not an extra agent call or a formatting gate.
 - The review is stored with the attempt. The run page shows a Reviews block after Attempts: the outcome, the summary and a table of the findings.
 - When the verdict cannot be read, the review runs once more. A second unreadable verdict fails the run with `review produced no verdict`.
 
@@ -714,6 +730,42 @@ How to retry:
 Both providers use the Markdown evidence report: criteria, checks, reviewer results, verification, and task commits. The report uses the Azure-compatible 4000-character limit. Longer reports shorten details first, then point back to the dashboard for omitted rows.
 
 The command refuses unfinished runs, missing repos or branches, changed destinations, benchmarks, and runs that already have a PR. A failed push or PR creation is not recorded as success. If the provider timed out or its response was unreadable, check whether it created the PR before retrying. Merging, auto-complete, and updating an existing PR are out of scope.
+
+## Pull request outcome
+
+The factory reads what happened to each pull request it opened (runs with a pull request id). It only reads: **nothing is written to Azure DevOps** (no comments, votes, status changes or completion), and no branch, ref or working tree of your clone changes.
+
+Only Azure DevOps pull requests are read. Runs hosted on GitHub are skipped by the sync, and `cfactory pr-sync <run-id>` refuses them.
+
+### What is read
+
+For each run with a pull request that is not final yet:
+
+1. `az repos pr show --id <id> --output json` in the run's repository: `status` (`active`, `completed`, `abandoned`), `creationDate`, `closedDate`, `lastMergeSourceCommit.commitId`, `isDraft`.
+2. For a completed pull request, the merge source commit is compared with the run's last commit. If equal, it was **merged as-is**. If different, `git fetch --no-tags origin <commitId>` (writes objects and `FETCH_HEAD` only), then `git rev-list --count` and `git diff --numstat` between the two commits give the **human commits** and **human lines** (added and removed; a binary file counts 0).
+3. For 30 days after `closedDate` of a completed pull request: `az repos pr list --status completed --target-branch <branch> --output json`, looking for a completed pull request into the same branch, closed after the original, whose title starts with `Revert` and contains the original title or id. Its id is stored as a **possible revert**. This is only a guess from titles and is always shown as "possible", never as certain.
+
+A pull request is final, and no longer queried, when it is abandoned, or completed more than 30 days ago. When `az` or `git` fails, nothing is stored for that run, one line with the command and its output is logged, and the run is tried again at the next sync.
+
+### Schedule and commands
+
+- `prSyncMinutes` in `config.json`: default `60`, at least 0, `0` turns the scheduled sync off. The scheduled sync runs inside the factory, one pull request at a time, never while a run is `Paused` by a usage limit or while `cfactory pr` is working, and it never blocks the run queue.
+- `cfactory pr-sync` syncs all non-final pull requests at once; `cfactory pr-sync <run-id>` syncs one. They print the result and the failures, and exit non-zero when at least one sync failed.
+- Endpoints: `POST /api/pr-sync` and `POST /api/runs/{id}/pr-sync` (404 for an unknown run, 409 for a run without a pull request).
+
+### Definitions
+
+Over the runs with a pull request outcome in the filter:
+
+| Metric | Definition |
+|---|---|
+| Pull request yield | completed / (completed + abandoned). Active pull requests are counted separately |
+| Merged-as-is rate | merged as-is / completed |
+| Human lines share | human lines (added + removed) / (factory lines + human lines), over completed pull requests |
+| Time to merge | median and 90th percentile from pull request creation to `closedDate`, completed only |
+| Possible revert rate | completed with a possible revert / completed that are final |
+
+The scorecard of one run shows the pull request status, the time from run finished to merged, merged as-is, human commits and lines, and a possible revert. Values without an outcome are shown as `-`.
 
 ## Metrics
 

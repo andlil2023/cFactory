@@ -27,7 +27,16 @@ public sealed record MetricsFigures(
     Figure<decimal> CostPer100ChangedLines,
     Figure<TimeSpan> ActiveTimeMedian,
     Figure<TimeSpan> ActiveTimeP90,
-    IReadOnlyList<CauseCount> TopRejectionCauses);
+    IReadOnlyList<CauseCount> TopRejectionCauses,
+    int PrCompleted = 0,
+    int PrAbandoned = 0,
+    int PrActive = 0,
+    Figure<double>? PrYield = null,
+    Figure<double>? MergedAsIsRate = null,
+    Figure<double>? HumanLinesShare = null,
+    Figure<TimeSpan>? TimeToMergeMedian = null,
+    Figure<TimeSpan>? TimeToMergeP90 = null,
+    Figure<double>? PossibleRevertRate = null);
 
 public sealed record WeekMetrics(int IsoYear, int IsoWeek, MetricsFigures Figures)
 {
@@ -138,6 +147,41 @@ public static class FactoryMetrics
             .GroupBy(r => r.Key).Select(g => new CauseCount(g.Key, g.Sum(r => r.Value)))
             .OrderByDescending(c => c.Count).ThenBy(c => c.Cause, StringComparer.Ordinal).Take(5).ToList();
 
+        // Pull requests: only runs with an outcome take part.
+        var withPr = cards.Where(c => c.Pr is not null).ToList();
+        var completed = withPr.Where(c => c.Pr!.Status == "completed").ToList();
+        var abandoned = withPr.Count(c => c.Pr!.Status == "abandoned");
+        var prActive = withPr.Count(c => c.Pr!.Status == "active");
+        var prDecided = completed.Count + abandoned;
+        var prYield = prDecided == 0 ? Unknown<double>(0, 0)
+            : new Figure<double>((double)completed.Count / prDecided, prDecided, 0);
+
+        var asIsKnown = completed.Where(c => c.MergedAsIs is not null).ToList();
+        var asIsRate = asIsKnown.Count == 0 ? Unknown<double>(0, completed.Count)
+            : new Figure<double>((double)asIsKnown.Count(c => c.MergedAsIs == true) / asIsKnown.Count, asIsKnown.Count,
+                completed.Count - asIsKnown.Count);
+
+        var shareKnown = completed.Where(c => c.HumanLinesAdded is not null && c.HumanLinesRemoved is not null
+            && c.LinesAdded is not null && c.LinesRemoved is not null).ToList();
+        var humanSum = shareKnown.Sum(c => (long)c.HumanLinesAdded!.Value + c.HumanLinesRemoved!.Value);
+        var factorySum = shareKnown.Sum(c => (long)c.LinesAdded!.Value + c.LinesRemoved!.Value);
+        var humanShare = shareKnown.Count == 0 || humanSum + factorySum == 0
+            ? Unknown<double>(shareKnown.Count, completed.Count - shareKnown.Count)
+            : new Figure<double>((double)humanSum / (humanSum + factorySum), shareKnown.Count, completed.Count - shareKnown.Count);
+
+        var merge = completed.Where(c => c.Pr!.ClosedAt is not null)
+            .Select(c => c.Pr!.ClosedAt!.Value - c.Pr.CreatedAt).OrderBy(t => t).ToList();
+        var mergeLeftOut = completed.Count - merge.Count;
+        var mergeMedian = merge.Count == 0 ? Unknown<TimeSpan>(0, mergeLeftOut)
+            : new Figure<TimeSpan>(Median(merge), merge.Count, mergeLeftOut);
+        var mergeP90 = merge.Count == 0 ? Unknown<TimeSpan>(0, mergeLeftOut)
+            : new Figure<TimeSpan>(merge[(int)Math.Ceiling(0.9 * merge.Count) - 1], merge.Count, mergeLeftOut);
+
+        var finalCompleted = completed.Where(c => c.Pr!.Final).ToList();
+        var revertRate = finalCompleted.Count == 0 ? Unknown<double>(0, completed.Count)
+            : new Figure<double>((double)finalCompleted.Count(c => c.Pr!.RevertPrId is not null) / finalCompleted.Count,
+                finalCompleted.Count, completed.Count - finalCompleted.Count);
+
         var rateRuns = succeeded.Count + failed;
         var successRate = rateRuns == 0
             ? Unknown<double>(0, 0)
@@ -147,7 +191,8 @@ public static class FactoryMetrics
             cards.Count(c => c.Outcome == ScorecardOutcome.Stopped),
             cards.Count(c => c.Outcome == ScorecardOutcome.NeedsClarification),
             successRate, firstPass, attempts, interventionsPerRun, withoutIntervention, costPerRun, tokensPerRun,
-            costPer100, median, p90, causes);
+            costPer100, median, p90, causes,
+            completed.Count, abandoned, prActive, prYield, asIsRate, humanShare, mergeMedian, mergeP90, revertRate);
     }
 
     private static Figure<T> Unknown<T>(int basedOn, int leftOut) where T : struct => new(null, basedOn, leftOut);

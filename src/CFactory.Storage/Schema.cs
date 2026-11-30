@@ -2,8 +2,8 @@ namespace CFactory.Storage;
 
 internal static class Schema
 {
-    /// <summary>User_version 14 to 15: one durable automatic final-review repair allocation per run.</summary>
-    public const string UpgradeToV15 = """
+    /// <summary>User_version 15 to 16: one durable automatic final-review repair allocation per run.</summary>
+    public const string UpgradeToV16 = """
         CREATE TABLE automatic_final_review_repairs (
             run_id INTEGER PRIMARY KEY REFERENCES runs(id),
             round INTEGER NOT NULL,
@@ -237,6 +237,23 @@ internal static class Schema
     public const string UpgradeToV14 = """
         ALTER TABLE runs ADD COLUMN hosting_provider TEXT NOT NULL DEFAULT 'azure-devops';
         ALTER TABLE runs ADD COLUMN github_repository TEXT NULL;
+        """;
+
+    /// <summary>User_version 14 to 15: the last read outcome of each run's pull request.</summary>
+    public const string UpgradeToV15 = """
+        CREATE TABLE pr_outcomes (
+            run_id             INTEGER PRIMARY KEY REFERENCES runs(id),
+            status             TEXT NOT NULL,
+            created_at         TEXT NOT NULL,
+            closed_at          TEXT NULL,
+            merged_as_is       INTEGER NULL,
+            human_commits      INTEGER NULL,
+            human_lines_added  INTEGER NULL,
+            human_lines_removed INTEGER NULL,
+            revert_pr_id       INTEGER NULL,
+            final              INTEGER NOT NULL,
+            synced_at          TEXT NOT NULL
+        );
         """;
 
     /// <summary>User_version 5 to 6: the verify results of a run's last accepted attempt.</summary>

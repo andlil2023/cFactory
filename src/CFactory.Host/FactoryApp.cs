@@ -38,7 +38,18 @@ public static class FactoryApp
         builder.Services.AddSingleton(new DtoMapper { Config = config });
         builder.Services.AddSingleton<IRunNotifier>(notifier);
         builder.Services.AddSingleton(workspaces);
-        builder.Services.AddSingleton(new PullRequestService(store, commands, config));
+        var prGate = new PullRequestGate();
+        builder.Services.AddSingleton(prGate);
+        builder.Services.AddSingleton(new PullRequestService(store, commands, config, prGate));
+        builder.Services.AddSingleton(sp =>
+        {
+            var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.PrSync");
+            return new PullRequestSyncService(store, commands, config, TimeProvider.System,
+                message => logger.LogWarning("{Message}", message), prGate);
+        });
+        builder.Services.AddHostedService(sp => new PrSyncScheduler(store, sp.GetRequiredService<PullRequestSyncService>(),
+            prGate, config, TimeProvider.System,
+            message => sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.PrSync").LogWarning("{Message}", message)));
         builder.Services.AddSingleton(new GitHubIssues(commands, stateDirectory));
         builder.Services.AddSingleton(sp =>
         {
@@ -220,6 +231,22 @@ public static class FactoryApp
             await ToResultAsync(await actions.OpenPullRequestAsync(id), StatusCodes.Status502BadGateway,
                 async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
 
+        api.MapPost("/pr-sync", async (PullRequestSyncService sync, CancellationToken ct) =>
+            Results.Ok(ToDto(await sync.SyncAllAsync(ct))));
+
+        api.MapPost("/runs/{id:long}/pr-sync", async (long id, PullRequestSyncService sync, CancellationToken ct) =>
+        {
+            try
+            {
+                var result = await sync.SyncRunAsync(id, ct);
+                return result is null ? Results.NotFound(new { error = $"Run #{id} not found." }) : Results.Ok(ToDto(result));
+            }
+            catch (PullRequestRefusedException ex)
+            {
+                return Results.Conflict(new { error = ex.Message });
+            }
+        });
+
         api.MapGet("/runs/{id:long}/proposal", async (long id, IRunStore store, DtoMapper mapper) =>
         {
             var run = await store.GetRunAsync(id);
@@ -300,6 +327,11 @@ public static class FactoryApp
         date = parsed;
         return true;
     }
+
+    private static PrSyncResultDto ToDto(PrSyncResult result) => new(
+        [.. result.Synced.Select(o => new PrOutcomeDto(o.RunId, o.Status, o.CreatedAt, o.ClosedAt, o.MergedAsIs, o.HumanCommits,
+            o.HumanLinesAdded, o.HumanLinesRemoved, o.RevertPrId, o.Final, o.SyncedAt))],
+        [.. result.Failures.Select(f => new PrSyncFailureDto(f.RunId, f.Command, f.Message))]);
 
     private static async Task<IResult> ToResultAsync(RunActionOutcome outcome, int failedStatus, Func<Run, Task<IResult>> ok) =>
         outcome.Kind switch

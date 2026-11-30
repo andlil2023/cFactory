@@ -12,11 +12,8 @@ public class MetricsApiTests
 
     private static async Task<Run> FinishedRunAsync(TestFactory factory, RunState final)
     {
-        using var seed = await factory.BeginSeedAsync();
-        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path);
-        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
-        await factory.Store.SetRunStateAsync(run.Id, final, final == RunState.Failed ? "boom" : null);
-        return run;
+        return await factory.SeedRunAsync(final, "text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path,
+            failureReason: final == RunState.Failed ? "boom" : null);
     }
 
     [Fact]
@@ -31,10 +28,7 @@ public class MetricsApiTests
     public async Task Scorecard_of_an_unfinished_run_has_outcome_open()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
-        await factory.StopSchedulerAsync();
-        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
-        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
-        await factory.Store.SetRunStateAsync(run.Id, RunState.ReviewFailed, "review failed");
+        var run = await factory.SeedRunAsync(RunState.ReviewFailed, "text", "T", PbiSnapshot.Create("b"), failureReason: "review failed");
 
         var card = await factory.Http.GetFromJsonAsync<ScorecardDto>($"/api/runs/{run.Id}/scorecard");
         Assert.Equal("open", card!.Outcome);
@@ -43,17 +37,83 @@ public class MetricsApiTests
     [Fact]
     public async Task Scorecard_of_a_finished_run_has_its_outcome_and_unknown_cost()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, inspectionOnly: true);
-        var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path);
-        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var run = await factory.SeedRunAsync(RunState.Succeeded, "text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path);
         var execution = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m");
         await factory.Store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 10, 5, null);
-        await factory.Store.SetRunStateAsync(run.Id, RunState.Succeeded);
 
         var card = await factory.Http.GetFromJsonAsync<ScorecardDto>($"/api/runs/{run.Id}/scorecard");
         Assert.Equal("succeeded", card!.Outcome);
         Assert.Equal(run.Id, card.RunId);
         Assert.Null(card.TotalUsage.Cost);
+    }
+
+    [Fact]
+    public async Task Scorecard_and_metrics_show_the_pull_request_outcome()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var run = await FinishedRunAsync(factory, RunState.Succeeded);
+        var bare = await FinishedRunAsync(factory, RunState.Succeeded);
+        var created = new DateTimeOffset(2026, 11, 2, 8, 0, 0, TimeSpan.Zero);
+        await factory.Store.UpsertPrOutcomeAsync(new PrOutcome(run.Id, "completed", created, created.AddHours(4), false, 2, 7, 3, 99, true,
+            created.AddDays(40)));
+
+        var card = await factory.Http.GetFromJsonAsync<ScorecardDto>($"/api/runs/{run.Id}/scorecard");
+        Assert.Equal("completed", card!.PrStatus);
+        Assert.Equal(false, card.MergedAsIs);
+        Assert.Equal(2, card.HumanCommits);
+        Assert.Equal(7, card.HumanLinesAdded);
+        Assert.Equal(3, card.HumanLinesRemoved);
+        Assert.Equal(99, card.RevertPrId);
+        Assert.NotNull(card.TimeToMergeSeconds);
+
+        var none = await factory.Http.GetFromJsonAsync<ScorecardDto>($"/api/runs/{bare.Id}/scorecard");
+        Assert.Null(none!.PrStatus);
+        Assert.Null(none.TimeToMergeSeconds);
+        Assert.Null(none.HumanLinesAdded);
+        Assert.Null(none.HumanLinesRemoved);
+
+        var metrics = await factory.Http.GetFromJsonAsync<MetricsDto>("/api/metrics");
+        Assert.Equal(1, metrics!.Total.PrCompleted);
+        Assert.Equal(1.0, metrics.Total.PrYield!.Value);
+        Assert.Equal(0.0, metrics.Total.MergedAsIsRate!.Value);
+        Assert.Equal(4 * 3600, metrics.Total.TimeToMergeMedianSeconds!.Value);
+        Assert.Equal(1.0, metrics.Total.PossibleRevertRate!.Value);
+    }
+
+    [Fact]
+    public void Formatter_prints_the_pull_request_figures_in_week_rows()
+    {
+        var unknown = new FigureDto(null, 0, 0);
+        var figures = new MetricsFiguresDto(2, 2, 0, 0, 0, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown,
+            unknown, unknown, [], 3, 1, 2, new FigureDto(0.75, 4, 0), new FigureDto(0.5, 3, 0), new FigureDto(0.1, 3, 0),
+            new FigureDto(3600, 3, 0), new FigureDto(7200, 3, 0), new FigureDto(0.25, 4, 0));
+        var writer = new StringWriter();
+        MetricsFormatter.Write(writer, new MetricsDto(new MetricsQuery(), figures, [new WeekMetricsDto(2026, 48, "2026-W48", figures)]));
+        var row = writer.ToString().Split('\n').Single(l => l.StartsWith("2026-W48"));
+
+        Assert.Contains("75%", row);
+        Assert.Contains("50%", row);
+        Assert.Contains("1h 00m", row);
+        Assert.Contains("25%", row);
+    }
+
+    [Fact]
+    public void Formatter_prints_the_pull_request_figures()
+    {
+        var unknown = new FigureDto(null, 0, 0);
+        var figures = new MetricsFiguresDto(2, 2, 0, 0, 0, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown,
+            unknown, unknown, [], 3, 1, 2, new FigureDto(0.75, 4, 0), new FigureDto(0.5, 3, 0), new FigureDto(0.1, 3, 0),
+            new FigureDto(3600, 3, 0), new FigureDto(7200, 3, 0), new FigureDto(0.25, 4, 0));
+        var writer = new StringWriter();
+        MetricsFormatter.Write(writer, new MetricsDto(new MetricsQuery(), figures, []));
+        var text = writer.ToString();
+
+        Assert.Contains("Pull requests: completed 3, abandoned 1, active 2", text);
+        Assert.Contains("Pull request yield: 75% (based on 4 runs, 0 left out)", text);
+        Assert.Contains("Merged-as-is rate: 50%", text);
+        Assert.Contains("Time to merge median: 1h 00m", text);
+        Assert.Contains("Possible revert rate: 25%", text);
     }
 
     [Fact]
@@ -101,16 +161,14 @@ public class MetricsApiTests
     [Fact]
     public async Task Include_bench_parameter_is_read_by_the_api_and_sent_by_the_cli()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        // CreateBenchAsync queues its runs, so the scheduler stays off.
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, startScheduler: false);
         await FinishedRunAsync(factory, RunState.Succeeded);
-        await factory.StopSchedulerAsync();
         await ((IBenchStore)factory.Store).CreateBenchAsync(null, 1, "{}",
             [new BenchRunSpec("alpha", 1, "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path, "abc1234")]);
         var benchRun = (await factory.Store.ListRunsAsync()).Single(r => r.BenchId is not null);
         await factory.Store.SetRunStateAsync(benchRun.Id, RunState.Running);
         await factory.Store.SetRunStateAsync(benchRun.Id, RunState.Succeeded);
-        Assert.Equal(RunState.Succeeded, (await factory.Store.GetRunAsync(benchRun.Id))!.State);
-        Assert.Empty(await factory.Store.ListExecutionsAsync(benchRun.Id));
 
         var off = await factory.Http.GetFromJsonAsync<MetricsDto>("/api/metrics");
         Assert.False(off!.Query.IncludeBench);

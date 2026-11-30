@@ -242,6 +242,9 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
     public Task AddReplanAsync(long runId, Replan replan) => inner.AddReplanAsync(runId, replan);
     public Task<IReadOnlyList<Replan>> ListReplansAsync(long runId) => inner.ListReplansAsync(runId);
     public Task<int> FailInterruptedRunsAsync(string reason) => inner.FailInterruptedRunsAsync(reason);
+    public Task<PrOutcome?> GetPrOutcomeAsync(long runId) => inner.GetPrOutcomeAsync(runId);
+    public Task UpsertPrOutcomeAsync(PrOutcome outcome) => inner.UpsertPrOutcomeAsync(outcome);
+    public Task<IReadOnlyList<PrOutcome>> ListPrOutcomesAsync() => inner.ListPrOutcomesAsync();
 }
 
 public sealed class ListLogger : ILogger<DashboardLink>

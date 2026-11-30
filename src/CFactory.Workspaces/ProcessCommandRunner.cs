@@ -9,7 +9,7 @@ namespace CFactory.Workspaces;
 /// Runs a verify command as a child process: no shell, the file name resolved on PATH (a .cmd/.bat goes through
 /// <c>cmd.exe /s /c</c>), stdin closed, stdout and stderr forwarded line by line.
 /// </summary>
-public sealed class ProcessCommandRunner : ICommandRunner
+public sealed class ProcessCommandRunner : ISeparatedCommandRunner
 {
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
@@ -22,7 +22,13 @@ public sealed class ProcessCommandRunner : ICommandRunner
     /// <summary>Longer timeouts than a timer supports mean no timeout.</summary>
     private static readonly TimeSpan MaxTimeout = TimeSpan.FromMilliseconds(int.MaxValue);
 
-    public async Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct)
+    public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct) =>
+        RunCoreAsync(request, onLine, onLine, ct);
+
+    public Task<CommandResult> RunSeparatedAsync(CommandRequest request, Func<string, Task> onStdout, Func<string, Task> onStderr, CancellationToken ct) =>
+        RunCoreAsync(request, onStdout, onStderr, ct);
+
+    private async Task<CommandResult> RunCoreAsync(CommandRequest request, Func<string, Task> onStdout, Func<string, Task> onStderr, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -41,7 +47,7 @@ public sealed class ProcessCommandRunner : ICommandRunner
         using var timeout = new CancellationTokenSource();
         if (request.Timeout < MaxTimeout) timeout.CancelAfter(request.Timeout);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
-        var forwarder = new LineForwarder(onLine);
+        var forwarder = new LineForwarder(onStdout, onStderr);
         Task pumps = Task.CompletedTask;
         try
         {
@@ -49,8 +55,8 @@ public sealed class ProcessCommandRunner : ICommandRunner
             process.StandardInput.Close();
             // Both pipes are drained concurrently so that neither can fill up and block the child.
             pumps = Task.WhenAll(
-                PumpAsync(process, process.StandardOutput, forwarder),
-                PumpAsync(process, process.StandardError, forwarder));
+                PumpAsync(process, process.StandardOutput, forwarder, false),
+                PumpAsync(process, process.StandardError, forwarder, true));
             try
             {
                 // A pump whose onLine throws kills the tree, so the wait ends and the pump's exception surfaces below.
@@ -127,13 +133,13 @@ public sealed class ProcessCommandRunner : ICommandRunner
         return psi;
     }
 
-    private static async Task PumpAsync(Process process, StreamReader reader, LineForwarder forwarder)
+    private static async Task PumpAsync(Process process, StreamReader reader, LineForwarder forwarder, bool stderr)
     {
         try
         {
             while (await reader.ReadLineAsync() is { } line)
             {
-                if (!await forwarder.ForwardAsync(line)) return;
+                if (!await forwarder.ForwardAsync(line, stderr)) return;
             }
         }
         catch
@@ -161,19 +167,19 @@ public sealed class ProcessCommandRunner : ICommandRunner
     }
 
     /// <summary>Passes lines to onLine one at a time, from either pipe, until closed.</summary>
-    private sealed class LineForwarder(Func<string, Task> onLine)
+    private sealed class LineForwarder(Func<string, Task> onStdout, Func<string, Task> onStderr)
     {
         private readonly SemaphoreSlim _gate = new(1, 1);
         private bool _closed;
 
         /// <summary>False once closed: the line was dropped.</summary>
-        public async Task<bool> ForwardAsync(string line)
+        public async Task<bool> ForwardAsync(string line, bool stderr)
         {
             await _gate.WaitAsync();
             try
             {
                 if (_closed) return false;
-                await onLine(line);
+                await (stderr ? onStderr : onStdout)(line);
                 return true;
             }
             finally

@@ -201,16 +201,20 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         return (added, removed);
     }
 
-    public Task<string> DiffAsync(Workspace workspace, CancellationToken ct) => DiffAgainstAsync(workspace, "HEAD", ct);
+    public async Task<string> DiffAsync(Workspace workspace, CancellationToken ct) =>
+        (await DiffAgainstAsync(workspace, "HEAD", false, null, ct)).Full;
 
-    public Task<string> DiffFromBaseAsync(Workspace workspace, CancellationToken ct)
+    public Task<ReviewDiff> ReviewDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
+        DiffAgainstAsync(workspace, "HEAD", true, previousTree, ct);
+
+    public async Task<string> DiffFromBaseAsync(Workspace workspace, CancellationToken ct)
     {
         if (workspace.BaseCommit.Length == 0)
             throw new WorkspaceException("the workspace has no base commit.");
-        return DiffAgainstAsync(workspace, workspace.BaseCommit, ct);
+        return (await DiffAgainstAsync(workspace, workspace.BaseCommit, false, null, ct)).Full;
     }
 
-    private async Task<string> DiffAgainstAsync(Workspace workspace, string against, CancellationToken ct)
+    private async Task<ReviewDiff> DiffAgainstAsync(Workspace workspace, string against, bool snapshot, string? previousTree, CancellationToken ct)
     {
         using var _ = await LockRepoAsync(workspace.RepoPath, ct);
 
@@ -228,8 +232,13 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
                 throw NestedRepository(gitlink);
 
             // core.quotepath is a git option, not part of the command: a failure then reads "git diff failed: ...".
-            return await git.RunCheckedAsync(workspace.Path, [.. WorktreeOptions(workspace), "-c", "core.quotepath=false"],
-                ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M", against, "--"], ct, env);
+            Task<string> Diff(string tree) => git.RunCheckedAsync(workspace.Path, [.. WorktreeOptions(workspace), "-c", "core.quotepath=false"],
+                ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M", tree, "--"], ct, env);
+            var full = await Diff(against);
+            if (!snapshot) return new(full);
+            var current = (await RunInWorktreeAsync(workspace, ["write-tree"], ct, env)).Trim();
+            var repair = previousTree is null ? null : previousTree == current ? "" : await Diff(previousTree);
+            return new(full, current, repair);
         }
         finally
         {

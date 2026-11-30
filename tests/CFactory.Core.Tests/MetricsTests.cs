@@ -281,4 +281,140 @@ public class MetricsTests
         Assert.Equal(2, FactoryMetrics.Compute(all, new MetricsFilter(Until: since)).Total.Runs);
         Assert.Equal(1, FactoryMetrics.Compute(all, new MetricsFilter(Since: since, Until: since)).Total.Runs);
     }
+
+    private static RunMetricsData WithPr(Run run, PrOutcome? pr, int? added = 10, int? removed = 0) =>
+        Data(run, tasks: [Done(1, added, removed)]) with { PrOutcome = pr };
+
+    private static PrOutcome Pr(Run run, string status, DateTimeOffset? created = null, DateTimeOffset? closed = null,
+        bool? asIs = true, int? commits = 0, int? hAdded = 0, int? hRemoved = 0, long? revert = null, bool final = false) =>
+        new(run.Id, status, created ?? T0, closed, asIs, commits, hAdded, hRemoved, revert, final, T0);
+
+    [Fact]
+    public void Scorecard_pr_fields_are_unknown_without_an_outcome()
+    {
+        var card = RunScorecard.Compute(Data(MakeRun(RunState.Succeeded, T0.AddHours(2))));
+        Assert.Null(card.PrStatus);
+        Assert.Null(card.TimeToMerge);
+        Assert.Null(card.MergedAsIs);
+        Assert.Null(card.HumanCommits);
+        Assert.Null(card.HumanLinesAdded);
+        Assert.Null(card.HumanLinesRemoved);
+        Assert.Null(card.RevertPrId);
+    }
+
+    [Fact]
+    public void Scorecard_pr_fields_come_from_the_outcome()
+    {
+        var run = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var pr = Pr(run, "completed", closed: T0.AddHours(5), asIs: false, commits: 2, hAdded: 7, hRemoved: 3, revert: 99);
+        var card = RunScorecard.Compute(WithPr(run, pr));
+        Assert.Equal("completed", card.PrStatus);
+        Assert.Equal(TimeSpan.FromHours(3), card.TimeToMerge);
+        Assert.False(card.MergedAsIs);
+        Assert.Equal(2, card.HumanCommits);
+        Assert.Equal(7, card.HumanLinesAdded);
+        Assert.Equal(3, card.HumanLinesRemoved);
+        Assert.Equal(99, card.RevertPrId);
+
+        var active = RunScorecard.Compute(WithPr(run, Pr(run, "active", asIs: null, commits: null, hAdded: null, hRemoved: null)));
+        Assert.Null(active.TimeToMerge);
+    }
+
+    [Fact]
+    public void Pr_yield_counts_active_apart_and_is_unknown_without_decided_prs()
+    {
+        var a = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var b = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var c = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var d = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var e = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var total = FactoryMetrics.Compute([
+            WithPr(a, Pr(a, "completed", closed: T0)), WithPr(b, Pr(b, "completed", closed: T0)),
+            WithPr(c, Pr(c, "abandoned", closed: T0)), WithPr(d, Pr(d, "active")), Data(e)]).Total;
+        Assert.Equal(2.0 / 3, total.PrYield!.Value!.Value, 6);
+        Assert.Equal(3, total.PrYield.BasedOn);
+        Assert.Equal((2, 1, 1), (total.PrCompleted, total.PrAbandoned, total.PrActive));
+
+        var onlyActive = FactoryMetrics.Compute([WithPr(d, Pr(d, "active"))]).Total;
+        Assert.Null(onlyActive.PrYield!.Value);
+        Assert.Equal(1, onlyActive.PrActive);
+        Assert.Null(FactoryMetrics.Compute([Data(e)]).Total.PrYield!.Value);
+    }
+
+    [Fact]
+    public void Merged_as_is_rate_is_over_completed_pull_requests()
+    {
+        var a = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var b = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var c = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var total = FactoryMetrics.Compute([
+            WithPr(a, Pr(a, "completed", closed: T0, asIs: true)), WithPr(b, Pr(b, "completed", closed: T0, asIs: false)),
+            WithPr(c, Pr(c, "abandoned", closed: T0, asIs: null))]).Total;
+        Assert.Equal(0.5, total.MergedAsIsRate!.Value!.Value);
+        Assert.Equal(2, total.MergedAsIsRate.BasedOn);
+    }
+
+    [Fact]
+    public void Human_lines_share_is_human_over_factory_plus_human_and_skips_unknown_factory_lines()
+    {
+        var a = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var b = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var total = FactoryMetrics.Compute([
+            WithPr(a, Pr(a, "completed", closed: T0, hAdded: 6, hRemoved: 4), added: 20, removed: 10),
+            WithPr(b, Pr(b, "completed", closed: T0, hAdded: 100, hRemoved: 0), added: null)]).Total;
+        Assert.Equal(0.25, total.HumanLinesShare!.Value!.Value);
+        Assert.Equal(1, total.HumanLinesShare.BasedOn);
+        Assert.Equal(1, total.HumanLinesShare.LeftOut);
+    }
+
+    [Fact]
+    public void Time_to_merge_is_median_and_p90_from_creation_to_close_of_completed_pull_requests()
+    {
+        var runs = new List<RunMetricsData>();
+        foreach (var hours in new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 })
+        {
+            var r = MakeRun(RunState.Succeeded, T0.AddHours(2));
+            runs.Add(WithPr(r, Pr(r, "completed", created: T0, closed: T0.AddHours(hours))));
+        }
+        var open = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        runs.Add(WithPr(open, Pr(open, "active", created: T0)));
+        var total = FactoryMetrics.Compute(runs).Total;
+        Assert.Equal(TimeSpan.FromHours(5.5), total.TimeToMergeMedian!.Value);
+        Assert.Equal(TimeSpan.FromHours(9), total.TimeToMergeP90!.Value);
+        Assert.Equal(10, total.TimeToMergeP90.BasedOn);
+
+        Assert.Null(FactoryMetrics.Compute([runs[^1]]).Total.TimeToMergeMedian!.Value);
+    }
+
+    [Fact]
+    public void Weeks_carry_their_own_pull_request_figures()
+    {
+        var a = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var b = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var report = FactoryMetrics.Compute([
+            WithPr(a, Pr(a, "completed", closed: T0.AddHours(2), asIs: true)),
+            WithPr(b, Pr(b, "abandoned", closed: T0.AddHours(2), asIs: null))]);
+        var week = report.Weeks.Single().Figures;
+        Assert.Equal(1, week.PrCompleted);
+        Assert.Equal(1, week.PrAbandoned);
+        Assert.Equal(0.5, week.PrYield!.Value);
+        Assert.Equal(1.0, week.MergedAsIsRate!.Value);
+        Assert.Equal(TimeSpan.FromHours(2), week.TimeToMergeMedian!.Value);
+    }
+
+    [Fact]
+    public void Possible_revert_rate_is_over_final_completed_pull_requests()
+    {
+        var a = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var b = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var c = MakeRun(RunState.Succeeded, T0.AddHours(2));
+        var total = FactoryMetrics.Compute([
+            WithPr(a, Pr(a, "completed", closed: T0, revert: 5, final: true)),
+            WithPr(b, Pr(b, "completed", closed: T0, final: true)),
+            WithPr(c, Pr(c, "completed", closed: T0, revert: 6, final: false))]).Total;
+        Assert.Equal(0.5, total.PossibleRevertRate!.Value!.Value);
+        Assert.Equal(2, total.PossibleRevertRate.BasedOn);
+
+        Assert.Null(FactoryMetrics.Compute([WithPr(c, Pr(c, "completed", closed: T0))]).Total.PossibleRevertRate!.Value);
+    }
 }

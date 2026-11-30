@@ -30,8 +30,10 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
             steps.Add(new InvestigateStep(store, workspaces, verify, config.EffectiveMaxTasks,
                 repo.ExternalDependencies));
         var pi = config.AgentBackend == AgentBackends.Pi;
+        var quickChecks = pi && configured && repo.SelfVerify && repo.PiQuickChecks.Count > 0
+            ? new PiQuickChecks(repo.PiQuickChecks, workspaces, commands) : null;
         steps.Add(new TaskLoopStep(
-            new ImplementStep(checks, verify, configured && repo.SelfVerify && !pi, factoryOnlyVerify: pi),
+            new ImplementStep(checks, verify, configured && repo.SelfVerify && !pi, factoryOnlyVerify: pi, quickChecks: quickChecks),
             new CommitStep(store, workspaces)));
         // The review panel decides at run time which reviewers run (acceptance needs a criterion).
         if (configured && repo.Review) steps.Add(new ReviewPanelStep(store, workspaces, config, repo, reviewersPath));

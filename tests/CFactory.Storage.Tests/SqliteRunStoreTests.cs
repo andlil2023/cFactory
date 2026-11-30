@@ -573,13 +573,13 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task A_finding_keeps_its_criterion()
+    public async Task A_finding_keeps_its_criterion_and_repair_origin()
     {
         var store = await OpenAsync();
         var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
         await store.AddReviewAsync(run.Id, new Review(1, 10, false, "s", [],
         [
-            new ReviewFinding(RuleSeverity.Must, null, "x.cs", 3, "p", "f", "AC2"),
+            new ReviewFinding(RuleSeverity.Must, null, "x.cs", 3, "p", "f", "AC2", "late"),
             new ReviewFinding(RuleSeverity.Should, null, null, null, "q", null),
         ]));
 
@@ -587,6 +587,8 @@ public sealed class SqliteRunStoreTests : IDisposable
 
         Assert.Equal("AC2", findings[0].Criterion);
         Assert.Null(findings[1].Criterion);
+        Assert.Equal("late", findings[0].Origin);
+        Assert.Null(findings[1].Origin);
     }
 
     [Fact]
