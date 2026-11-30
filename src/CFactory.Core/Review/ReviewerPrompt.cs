@@ -53,7 +53,14 @@ public static class ReviewerPrompt
         }
         if (bits.Length == 2 && int.TryParse(bits[1], NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
             index < review.Findings.Count)
-            return review.Findings[index].Problem;
+        {
+            var finding = review.Findings[index];
+            var location = finding.File is not null ? $" ({finding.File}" : finding.Line is not null ? " (" : "";
+            if (finding.Line is not null)
+                location += (finding.File is not null ? ":" : "line ") + finding.Line.Value.ToString(CultureInfo.InvariantCulture);
+            if (location.Length > 0) location += ")";
+            return $"{reference}: {finding.Problem}{location}";
+        }
         return reference;
     }
 }
