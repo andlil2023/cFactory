@@ -52,6 +52,9 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
             && string.Equals(r.Reviewer, n, StringComparison.OrdinalIgnoreCase)))];
     }
 
+    internal static IReadOnlyList<Review>? EarlierHistory(int round, IReadOnlyList<Review> reviews) =>
+        round > 1 ? reviews.Where(r => r.Reviewer is null || (r.Round.HasValue && r.Round.Value < round)).ToArray() : null;
+
     internal async Task<PanelPlan> PrepareAsync(RunContext context, CancellationToken ct)
     {
         var run = context.Run;
@@ -79,6 +82,9 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         var verify = (IReadOnlyList<VerifyCommand>)[.. repo.Verify];
         var frame = FinalReviewPrompt.Build(run, rules, verify, diff, context.Specification, tasks, replanMet);
 
+        // All reviewers share the same pre-round snapshot, including on a resumed round.
+        // Task reviews have no panel round and remain eligible as earlier run history.
+        var history = EarlierHistory(round, reviews);
         var previousRound = reviews.Where(r => r.Round == round - 1 && r.Reviewer is not null).ToList();
         var dismissed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var reference in previous?.Dismissed ?? [])
@@ -96,7 +102,7 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
             var prompt = ReviewerPrompt.Build(focus, frame, round > 1 ? previous : null, previousRound, isAcceptance);
             var model = config.ModelFor(reviewer);
             var step = new ReviewerStep(store, reviewer, model, round, prompt, rules,
-                isAcceptance ? dismissed : new HashSet<string>(), isAcceptance ? replanMet : null);
+                isAcceptance ? dismissed : new HashSet<string>(), isAcceptance ? replanMet : null, history);
             entries.Add(new PanelEntry(reviewer, model, step));
         }
         return new PanelPlan(round, all, entries);
