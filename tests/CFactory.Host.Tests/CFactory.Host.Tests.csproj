@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="bunit" Version="2.15.2" />
     <PackageReference Include="coverlet.collector" Version="6.0.4" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
@@ -16,6 +17,9 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="..\CFactory.Dashboard.Tests\RunDetailPageTests.cs" Link="Dashboard\RunDetailPageTests.cs" />
+    <Compile Include="..\CFactory.Dashboard.Tests\RunProgressTests.cs" Link="Dashboard\RunProgressTests.cs" />
+    <Compile Include="..\CFactory.Dashboard.Tests\TasksBlockTests.cs" Link="Dashboard\TasksBlockTests.cs" />
   </ItemGroup>
 
   <ItemGroup>

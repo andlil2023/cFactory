@@ -1,0 +1,48 @@
+<div class="run-progress" aria-label="Run progress">
+    @if (Progress.Activities.Count == 0)
+    {
+        <span class="progress-state">@Progress.State</span>
+    }
+    else
+    {
+        @foreach (var activity in Progress.Activities)
+        {
+            <div class="progress-activity" @key="activity.ExecutionId">
+                @if (activity.TaskTitle is { } title)
+                {
+                    <span class="progress-task">
+                        @if (activity.TaskPosition is { } position)
+                        {
+                            <strong>Task @position of @activity.TaskTotal</strong><span> · </span>
+                        }
+                        @title
+                    </span>
+                }
+                <span class="progress-stage">@activity.Activity</span>
+                <span class="progress-attempt">Attempt @activity.Attempt</span>
+                <span class="progress-duration">Execution elapsed: @(activity.ExecutionElapsed ?? "unavailable")</span>
+            </div>
+        }
+    }
+    @foreach (var verification in Progress.Verifications)
+    {
+        <div class="progress-verification progress-activity">
+            <span>cFactory verification · @verification.Name</span>
+            <span>Verification elapsed: @(verification.Elapsed ?? "unavailable")</span>
+            <span>Attempt execution elapsed: @(verification.ExecutionElapsed ?? "unavailable")</span>
+        </div>
+    }
+    @if (Progress.Badges.Count > 0)
+    {
+        <div class="progress-badges" aria-label="Implementation, verification and review status">
+            @foreach (var badge in Progress.Badges)
+            {
+                <span class="progress-badge badge-@badge.Status">@badge.Label: @badge.StatusLabel</span>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public RunProgress Progress { get; set; } = null!;
+}

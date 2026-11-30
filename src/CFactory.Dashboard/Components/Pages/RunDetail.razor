@@ -7,7 +7,7 @@
 
 <PageTitle>@(_run is null ? $"Run #{Id}" : $"#{_run.Id} {_run.Title}") - cFactory</PageTitle>
 
-<div class="run-view">
+<div class="run-view" @key="Id">
     @if (_run is null)
     {
         <h1>Run #@Id</h1>
@@ -37,6 +37,7 @@
             <p class="proceeds"><a class="proceeds-from" href="@($"/runs/{from}")">Proceeds from run #@from</a></p>
         }
         <dl class="meta">
+            <div class="meta-progress"><dt>Progress</dt><dd><RunProgressOverview Progress="RunProgress.From(_run, _detail, _now, _verification)" /></dd></div>
             <div><dt>Source</dt><dd>@RunFormat.Source(_run.Source)</dd></div>
             @if (_run.Repo is not null)
             {
@@ -66,13 +67,21 @@
         }
         else
         {
-            <details class="snapshot">
-                <summary>PBI snapshot</summary>
-                <pre>@_detail.SnapshotText</pre>
-            </details>
+            <RunDetailSection SectionId="snapshot" Title="PBI snapshot" @bind-Expanded='Sections["snapshot"]'>
+                <pre class="snapshot">@_detail.SnapshotText</pre>
+            </RunDetailSection>
 
-            @if (_detail.Feedback is { Count: > 0 } feedback)
+            var feedback = _detail.Feedback ?? [];
+            // Only an explicit task identifies a task-attempt review. Never infer one
+            // from the attempt number: final reviews can share that number.
+            var attemptReviews = (_detail.Reviews ?? [])
+                .Where(r => r.Task is not null && r.Findings.Count > 0)
+                .OrderBy(r => r.Task).ThenBy(r => r.Attempt).ThenBy(r => r.At).ToArray();
+            var attemptCount = feedback.Select(f => (f.Task, f.Attempt))
+                .Concat(attemptReviews.Select(r => (r.Task, r.Attempt))).Distinct().Count();
+            if (attemptCount > 0)
             {
+                <RunDetailSection SectionId="attempts" Title="Attempts" Count="attemptCount" @bind-Expanded='Sections["attempts"]'>
                 <section class="attempts" data-section="attempts">
                     <h2>Attempts</h2>
                     @foreach (var item in feedback)
@@ -89,16 +98,53 @@
                             }
                         </article>
                     }
+                    @foreach (var review in attemptReviews)
+                    {
+                        var withCriterion = review.Findings.Any(f => f.Criterion is not null);
+                        <article class="attempt attempt-review" data-task="@review.Task" data-attempt="@review.Attempt">
+                            <p class="attempt-review-head">Task @review.Task · Attempt @review.Attempt · Review <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
+                            <p class="attempt-summary">@review.Summary</p>
+                            <div class="table-scroll">
+                                <table class="findings">
+                                    <thead>
+                                        <tr>
+                                            <th>Severity</th><th>Rule</th><th>Location</th>
+                                            @if (withCriterion) { <th>Criterion</th> }
+                                            <th>Problem</th><th>Fix</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var finding in review.Findings)
+                                        {
+                                            <tr class="finding-@finding.Severity">
+                                                <td>@finding.Severity</td>
+                                                <td>@finding.Rule</td>
+                                                <td>@Location(finding)</td>
+                                                @if (withCriterion) { <td>@finding.Criterion</td> }
+                                                <td>@finding.Problem</td>
+                                                <td>@finding.Fix</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </article>
+                    }
                 </section>
+                </RunDetailSection>
             }
 
-            @if (ShowTasks && _detail.Tasks is { } tasks)
+            @if (_tasksMounted)
             {
-                <TasksBlock Tasks="tasks" Replans="_detail.Replans" />
+                @* Retain disclosure state through incomplete same-run snapshots. *@
+                <div class="run-tasks-slot" hidden="@(!ShowTasks || _detail.Tasks is null)">
+                    <TasksBlock Tasks="@(_detail.Tasks ?? [])" Replans="_detail.Replans" InitiallyCollapsed="true" />
+                </div>
             }
 
             @if (_detail.Unblocks is { Count: > 0 } unblocks)
             {
+                <RunDetailSection SectionId="unblocks" Title="Unblocks" Count="unblocks.Count" @bind-Expanded='Sections["unblocks"]'>
                 <section class="unblocks" data-section="unblocks">
                     <h2>Unblocks</h2>
                     <ul class="unblock-list">
@@ -108,31 +154,50 @@
                         }
                     </ul>
                 </section>
+                </RunDetailSection>
             }
 
             @if (_detail.Executions is { Count: > 0 } executions)
             {
-                <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" />
+                <RunDetailSection SectionId="executions" Title="Executions" Count="executions.Count" @bind-Expanded='Sections["executions"]'>
+                    <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" />
+                </RunDetailSection>
             }
 
             @if (_scorecard is { } scorecard && _run.Repo is not null)
             {
-                <ScorecardBlock Scorecard="scorecard" />
+                <RunDetailSection SectionId="scorecard" Title="Scorecard · tokens and cost" @bind-Expanded='Sections["scorecard"]'>
+                    <ScorecardBlock Scorecard="scorecard" />
+                </RunDetailSection>
             }
 
             @if (_detail.Specification is { } specification)
             {
-                <SpecificationBlock Specification="specification" RunId="_run.Id" State="@_run.State" />
+                <RunDetailSection SectionId="specification" Title="Specification" @bind-Expanded='Sections["specification"]'>
+                    <SpecificationBlock Specification="specification" RunId="_run.Id" State="@_run.State" />
+                </RunDetailSection>
             }
 
             @if (_detail.Evidence is { } evidence)
             {
-                <EvidenceBlock Evidence="evidence" />
-                <ReviewPanelBlock Evidence="evidence" RunId="_run.Id" State="@_run.State" />
+                <RunDetailSection SectionId="evidence" Title="Evidence" @bind-Expanded='Sections["evidence"]'>
+                    <EvidenceBlock Evidence="evidence" />
+                </RunDetailSection>
+            }
+            @if (_panelEvidence is { } panelEvidence)
+            {
+                @* Hiding, rather than removing, preserves the unsent selection and note.
+                   Retained data is never displayed when the current snapshot has no panel. *@
+                <div class="run-panel-slot" hidden="@(_detail.Evidence?.Reviewers.Count is not > 0)">
+                    <RunDetailSection SectionId="review-panel" Title="Review panel" Count="panelEvidence.Reviewers.Count" @bind-Expanded='Sections["review-panel"]'>
+                        <ReviewPanelBlock Evidence="panelEvidence" RunId="_run.Id" State="@_run.State" />
+                    </RunDetailSection>
+                </div>
             }
 
             @if (_detail.Reviews is { Count: > 0 } reviews)
             {
+                <RunDetailSection SectionId="reviews" Title="Reviews" Count="reviews.Count" @bind-Expanded='Sections["reviews"]'>
                 <section class="reviews" data-section="reviews">
                     <h2>Reviews</h2>
                     @foreach (var review in reviews.OrderBy(r => IsFinal(r) ? 1 : 0).ThenBy(r => r.Attempt).ThenBy(r => r.At))
@@ -196,10 +261,12 @@
                         </article>
                     }
                 </section>
+                </RunDetailSection>
             }
 
             @if (_detail.ChangedFiles is { Count: > 0 } changedFiles)
             {
+                <RunDetailSection SectionId="changed-files" Title="Changed files" Count="changedFiles.Count" @bind-Expanded='Sections["changed-files"]'>
                 <section class="changed-files" data-section="changed-files">
                     <h2>Changed files (@changedFiles.Count)</h2>
                     <ul class="file-list">
@@ -209,16 +276,18 @@
                         }
                     </ul>
                 </section>
+                </RunDetailSection>
             }
 
             <section class="output-section @(_outputOpen ? "open" : "collapsed")">
                 <h2 class="output-header">
-                    <button type="button" class="output-toggle" aria-expanded="@(_outputOpen ? "true" : "false")" @onclick="ToggleOutput">
+                    <button type="button" class="output-toggle" aria-controls="run-agent-output" aria-expanded="@(_outputOpen ? "true" : "false")" @onclick="ToggleOutput">
                         <span class="output-chevron" aria-hidden="true">@(_outputOpen ? "▾" : "▸")</span>
                         <span class="output-title">Agent output</span>
                         <span class="output-count">@_output.Count @(_output.Count == 1 ? "line" : "lines")</span>
                     </button>
                 </h2>
+                <div id="run-agent-output" hidden="@(!_outputOpen)">
                 @if (_outputOpen)
                 {
                     @if (_hidden > 0)
@@ -240,6 +309,7 @@
                         }
                     </div>
                 }
+                </div>
             </section>
         }
     }
@@ -251,6 +321,8 @@
     private RunDto? _run;
     private RunDetailDto? _detail;
     private ScorecardDto? _scorecard;
+    private bool _tasksMounted;
+    private EvidenceDto? _panelEvidence;
     private const int MaxLines = 2000;
     private static readonly TimeSpan RenderInterval = TimeSpan.FromMilliseconds(100);
 
@@ -261,6 +333,14 @@
     private readonly Dictionary<long, int> _hiddenUpTo = [];
     private int _hidden;
     private bool _outputOpen;
+    private static Dictionary<string, bool> NewSections() => new()
+    {
+        ["snapshot"] = false, ["attempts"] = false, ["unblocks"] = false,
+        ["executions"] = false, ["scorecard"] = false, ["specification"] = false,
+        ["evidence"] = false, ["review-panel"] = false, ["reviews"] = false,
+        ["changed-files"] = false
+    };
+    private Dictionary<string, bool> Sections = NewSections();
     private int _version;
     private int _followedVersion = -1;
     private bool _renderPending;
@@ -272,6 +352,7 @@
     private bool _disposed;
     private Timer? _ticker;
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
+    private VerificationProgress _verification = new();
 
     protected override void OnInitialized()
     {
@@ -283,8 +364,12 @@
     {
         if (_currentId == Id) return;
         _currentId = Id;
+        Sections = NewSections();
+        _tasksMounted = false;
+        _panelEvidence = null;
         _detail = null;
         _scorecard = null;
+        _verification = new();
         _output.Clear();
         _seen.Clear();
         _hiddenUpTo.Clear();
@@ -349,6 +434,9 @@
                 if (detail is not null)
                 {
                     _detail = detail;
+                    _tasksMounted |= ShowTasks && detail.Tasks is not null;
+                    if (detail.Evidence is { Reviewers.Count: > 0 } panelEvidence)
+                        _panelEvidence = panelEvidence;
                     foreach (var line in detail.Output) AddOutput(line);
                     _output.Sort((x, y) => x.ExecutionId != y.ExecutionId
                         ? x.ExecutionId.CompareTo(y.ExecutionId)
@@ -380,6 +468,7 @@
 
     private bool AddOutput(OutputEventDto line)
     {
+        _verification.Observe(line);
         if (_hiddenUpTo.TryGetValue(line.ExecutionId, out var hiddenUpTo) && line.Seq <= hiddenUpTo) return false;
         if (!_seen.Add((line.ExecutionId, line.Seq))) return false;
         _output.Add(line);
@@ -417,6 +506,9 @@
     {
         if (_disposed) return;
         _run = FindRun() ?? _detail?.Run;
+        _now = DateTimeOffset.UtcNow;
+        // State is authoritative even while a detail refresh is awaiting the factory.
+        StateHasChanged();
         // Load when detail is missing, and again under every new connection generation (a reconnect or a
         // replacement connection) to back-fill what was produced during the gap. Also load when the run gained
         // a branch or commit or changed state (the changed files and attempt feedback belong to those), or when one
@@ -431,7 +523,7 @@
         if (runId != Id) return;
         _ = InvokeAsync(() =>
         {
-            if (_disposed || !AddOutput(line)) return;
+            if (_disposed || runId != Id || !AddOutput(line)) return;
             Trim();
             ScheduleRender();
         });
