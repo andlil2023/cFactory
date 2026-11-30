@@ -9,6 +9,72 @@ public class ReplanResultTests
     private static ReplanResult? Parse(string text, IReadOnlySet<string>? coveredByDone = null, int limit = 3) =>
         ReplanResult.Parse(text, Ids, coveredByDone ?? new HashSet<string>(), limit);
 
+    // AC3 is manual: known, but not required to be covered.
+    private static readonly IReadOnlyList<string> MustCover = ["AC1", "AC2"];
+
+    private static ReplanResult? ParseManual(string text, out string? rejection,
+        IReadOnlySet<string>? coveredByDone = null, IReadOnlyList<string>? replacedBlockedOn = null) =>
+        ReplanResult.Parse(text, Ids, MustCover, coveredByDone ?? new HashSet<string>(), 3, null, replacedBlockedOn, out rejection);
+
+    [Fact]
+    public void A_manual_criterion_need_not_be_covered()
+    {
+        var result = ParseManual("""{ "solvable": true, "reason": "R", "tasks": [{ "title": "T", "criteria": ["AC1", "AC2"] }] }""",
+            out var rejection);
+        Assert.NotNull(result);
+        Assert.Null(rejection);
+    }
+
+    [Fact]
+    public void Uncovered_non_manual_criteria_are_named()
+    {
+        var result = ParseManual("""{ "solvable": true, "reason": "R", "tasks": [] }""", out var rejection);
+        Assert.Null(result);
+        Assert.Equal("criteria not covered: AC1, AC2", rejection);
+    }
+
+    [Fact]
+    public void A_task_or_met_may_name_a_manual_criterion()
+    {
+        Assert.NotNull(ParseManual("""{ "solvable": true, "reason": "R", "tasks": [{ "title": "T", "criteria": ["AC1", "AC2", "AC3"] }] }""", out _));
+        Assert.NotNull(ParseManual("""{ "solvable": true, "reason": "R", "tasks": [{ "title": "T", "criteria": ["AC1", "AC2"] }], "met": ["AC3"] }""", out _));
+    }
+
+    [Fact]
+    public void An_unknown_criterion_is_still_rejected()
+    {
+        Assert.Null(ParseManual("""{ "solvable": true, "reason": "R", "tasks": [{ "title": "T", "criteria": ["AC1", "AC2", "AC9"] }] }""", out var r1));
+        Assert.StartsWith("task plan not valid:", r1);
+        Assert.Null(ParseManual("""{ "solvable": true, "reason": "R", "tasks": [], "met": ["AC9"] }""", out var r2));
+        Assert.Contains("AC9", r2);
+    }
+
+    [Theory]
+    [InlineData("no json here", "no JSON object found")]
+    [InlineData("""{ "reason": "R" }""", "solvable is missing or not a boolean")]
+    [InlineData("""{ "solvable": "yes", "reason": "R" }""", "solvable is missing or not a boolean")]
+    [InlineData("""{ "solvable": true }""", "reason is missing or empty")]
+    [InlineData("""{ "solvable": true, "reason": "  " }""", "reason is missing or empty")]
+    [InlineData("""{ "solvable": true, "reason": "R", "met": "AC1" }""", "met is not a list of strings")]
+    [InlineData("""{ "solvable": true, "reason": "R", "met": [1] }""", "met is not a list of strings")]
+    [InlineData("""{ "solvable": true, "reason": "R", "met": ["AC9"] }""", "met names an unknown criterion: AC9")]
+    [InlineData("""{ "solvable": true, "reason": "R", "tasks": [{ "criteria": ["AC1"] }] }""", "task plan not valid:")]
+    [InlineData("""{ "solvable": true, "reason": "R", "tasks": [{ "title": "T", "criteria": ["AC1"] }] }""", "criteria not covered: AC2")]
+    public void Each_rejection_has_its_reason(string text, string expected)
+    {
+        Assert.Null(ParseManual(text, out var rejection));
+        Assert.Contains(expected, rejection);
+    }
+
+    [Fact]
+    public void A_dropped_blocked_dependency_has_a_reason()
+    {
+        var result = ParseManual("""{ "solvable": true, "reason": "R", "tasks": [{ "title": "T", "criteria": ["AC1", "AC2"] }] }""",
+            out var rejection, null, ["db"]);
+        Assert.Null(result);
+        Assert.Contains("db", rejection);
+    }
+
     private static ReplanResult Read(string text, IReadOnlySet<string>? coveredByDone = null, int limit = 3) =>
         Parse(text, coveredByDone, limit) ?? throw new Xunit.Sdk.XunitException($"Unreadable: {text}");
 

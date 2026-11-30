@@ -257,6 +257,53 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task A_re_plan_that_leaves_a_criterion_uncovered_is_logged_and_the_reason_is_sent_again()
+    {
+        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
+        AnswerReplan(h, ThreeTasks, Replanned(
+            """{"solvable":true,"reason":"Only AC2.","tasks":[{"title":"Only","description":"Do.","criteria":["AC2"]}]}"""), SplitInTwo);
+        FailTaskTwo(h);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var replans = await ReplanExecutions(h.Store, run.Id);
+        var lines = await SystemLines(h.Store, replans[0]);
+        Assert.Contains("replan: result not valid: criteria not covered: AC3", lines);
+        Assert.Contains("replan: result unreadable, running the re-plan once more", lines);
+        var prompts = h.Runner.Requests.Where(IsReplan).Select(r => r.Prompt).ToList();
+        Assert.Equal(2, prompts.Count);
+        Assert.DoesNotContain("criteria not covered", prompts[0]);
+        var second = prompts[1];
+        Assert.True(second.IndexOf("criteria not covered: AC3", StringComparison.Ordinal)
+            > second.IndexOf("</previous_attempts>", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_re_plan_need_not_cover_a_manual_criterion()
+    {
+        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
+        var criteria = string.Join(",", Enumerable.Range(1, 14).Select(i =>
+            $$"""{"id":"AC{{i}}","text":"C{{i}}.","check":"{{(i == 14 ? "manual" : i % 2 == 0 ? "test" : "review")}}"}"""));
+        string Task(string title, int from, int to) => JsonSerializer.Serialize(new
+        {
+            title, description = $"Do {title}.", criteria = Enumerable.Range(from, to - from + 1).Select(i => $"AC{i}").ToArray(),
+        });
+        var investigation = new AgentResult(true, null, 5, 3,
+            $$"""{"summary":"S","criteria":[{{criteria}}],"gaps":[],"tasks":[{{Task("First", 1, 6)}},{{Task("Second", 7, 10)}},{{Task("Third", 11, 13)}}]}""");
+        var answer = Replanned(
+            $$"""{"solvable":true,"reason":"Split.","tasks":[{{Task("Split A", 7, 8)}},{{Task("Split B", 9, 10)}},{{Task("Third", 11, 13)}}]}""");
+        AnswerReplan(h, investigation, answer);
+        FailTaskTwo(h);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var replan = Assert.Single(await ReplanExecutions(h.Store, run.Id));
+        Assert.Equal(ExecutionState.Succeeded, replan.State);
+    }
+
+    [Fact]
     public async Task Two_unreadable_re_plans_fail_the_run()
     {
         await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);

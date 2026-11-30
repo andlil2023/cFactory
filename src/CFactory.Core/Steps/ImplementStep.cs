@@ -100,13 +100,26 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
 
     private string CommandSentence(string nl) => selection.Offered.Count == 0
         ? "Do not run git or any other command. "
-        : "You may run only these commands, in this directory, with the Bash tool; you may append arguments to them " +
-          "(for example a test filter). Any other command is denied. Do not try git." +
-          nl + string.Join(nl, selection.Offered.Select(c => $"- {c}")) + nl + nl;
+        : "You may run only these commands, in this directory, with the Bash tool. Any other command is denied. Do not try git." +
+          nl + string.Join(nl, selection.Offered.Select(c => $"- {c}")) + nl + nl +
+          "A command must start with one of the listed lines exactly, character for character. Anything you add " +
+          "(a project or file path, a test filter, a flag such as --no-build) goes after the listed line. " +
+          $"Example: {ExampleCommand()}" + nl +
+          "If a command is denied, it was written in the wrong form: write it again starting with the listed line. " +
+          "Do not give up testing because of one denied command." + nl + nl;
+
+    private string ExampleCommand()
+    {
+        var test = selection.Offered.FirstOrDefault(c => c == "dotnet test" || c.StartsWith("dotnet test ", StringComparison.Ordinal));
+        return test is not null
+            ? $"{test} <test project path> --filter \"<expression>\""
+            : $"{selection.Offered[0]} <extra arguments>";
+    }
 
     private string RunVerifySection(string nl) => selection.Offered.Count == 0
         ? ""
-        : "Run the build and the tests before you finish, and fix what fails. " +
+        : "While you work, run only what your change affects (one test project or a filter). " +
+          "Run each listed command once in full, unchanged, as the last step before you finish, and fix what fails. " +
           "The factory runs the commands again after you finish and judges the attempt by that run." + nl + nl;
 
     /// <summary>Empty without rules; else the sentence, a blank line, the rules block and a blank line.</summary>

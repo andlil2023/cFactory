@@ -626,13 +626,49 @@ public class StepsTests
         Assert.Equal(["dotnet build -p:A=b"], step.AllowedCommands);
         Assert.Equal(20, step.CommandTimeoutMinutes);
         Assert.DoesNotContain("Do not run git or any other command.", prompt);
-        Assert.Contains("You may run only these commands, in this directory, with the Bash tool; you may append arguments " +
-            "to them (for example a test filter). Any other command is denied. Do not try git." + nl + "- dotnet build -p:A=b", prompt);
+        Assert.Contains("You may run only these commands, in this directory, with the Bash tool. " +
+            "Any other command is denied. Do not try git." + nl + "- dotnet build -p:A=b", prompt);
         Assert.Equal(2, prompt.Split("- dotnet build -p:A=b").Length);
         Assert.Contains("- build: dotnet build -p:A=b", prompt);
         Assert.Contains("- lint: lint", prompt);
-        Assert.Contains("Run the build and the tests before you finish, and fix what fails. The factory runs the commands " +
-            "again after you finish and judges the attempt by that run.", prompt);
+        Assert.Contains("The factory runs the commands again after you finish and judges the attempt by that run.", prompt);
+    }
+
+    private static string OfferedPrompt(params VerifyCommand[] verify) =>
+        new ImplementStep([], verify, selfVerify: true).BuildPrompt(Context(NewRun()), []);
+
+    [Fact]
+    public void An_offered_command_adds_the_prefix_rule_the_denied_instruction_and_the_testing_order()
+    {
+        var prompt = OfferedPrompt(OfferedBuild);
+
+        Assert.Contains("A command must start with one of the listed lines exactly, character for character. Anything you add " +
+            "(a project or file path, a test filter, a flag such as --no-build) goes after the listed line.", prompt);
+        Assert.Contains("If a command is denied, it was written in the wrong form: write it again starting with the listed line. " +
+            "Do not give up testing because of one denied command.", prompt);
+        Assert.Contains("While you work, run only what your change affects (one test project or a filter). " +
+            "Run each listed command once in full, unchanged, as the last step before you finish", prompt);
+    }
+
+    [Fact]
+    public void The_example_uses_the_dotnet_test_line_when_there_is_one()
+    {
+        var test = new VerifyCommand { Name = "test", Command = "dotnet", Args = ["test", "--nologo"] };
+        var prompt = OfferedPrompt(OfferedBuild, test);
+        const string example = "Example: dotnet test --nologo <test project path> --filter \"<expression>\"";
+
+        Assert.Contains(example, prompt);
+        Assert.Equal(2, prompt.Split(example).Length);
+        Assert.DoesNotContain("<extra arguments>", prompt);
+    }
+
+    [Fact]
+    public void The_example_for_another_command_ends_in_extra_arguments()
+    {
+        var prompt = OfferedPrompt(new VerifyCommand { Name = "test", Command = "npm", Args = ["test"] });
+
+        Assert.Contains("Example: npm test <extra arguments>", prompt);
+        Assert.DoesNotContain("--filter", prompt);
     }
 
     [Fact]

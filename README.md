@@ -168,7 +168,7 @@ The `investigate` step is left out when the repository has `"investigate": false
 
 ### Self-verify
 
-With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may append arguments to them (for example `--filter <name>` on a test command). The prompt lists the commands and asks the agent to build and test before it finishes. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
+With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may add arguments to them. A command must start with a listed command line exactly (a prefix match), so extra arguments go after the listed line: `dotnet test --nologo ... tests/My.Tests --filter "<expression>"`, not between its parts. The prompt lists the commands and tells the agent so, and tells it to rewrite a denied command rather than stop testing. The agent tests narrowly while working (one test project or a filter) and runs each full listed command once at the end. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
 
 A verify command is offered when it has no `env` and neither its `command` nor any `args` entry contains a space, a quote (`"` or `'`) or one of `` ` $ ; & | < > ( ) ``. A command that is not offered is logged as `self-verify: <name> not offered: <reason>` (`has env` or `unsafe characters`) at the start of each implement execution. It is still run by the factory after the attempt.
 
@@ -481,7 +481,7 @@ A task fails when its attempts are used up, or when an attempt changed no file. 
 1. The re-planner is a read-only agent with the `investigate` model. It is an execution with the stage `replan`. It reads the PBI, the plan, the failed task's feedback and the files the failed attempts left in the worktree.
 2. It answers either with a new plan for the rest of the work, or that no plan can work. The failed task and every task after it are replaced. Finished tasks stay.
 3. A new plan may list criteria in `met`: criteria the committed code already meets, so no task is needed for them. A task that needed no change ends this way.
-4. With a new plan, the worktree is reset to its last commit and the run goes on with the new tasks. An unreadable answer runs the re-planner once more. A second unreadable answer fails the run.
+4. With a new plan, the worktree is reset to its last commit and the run goes on with the new tasks. Every `test` and `review` criterion must be covered by a finished task, a new task or `met`; a `manual` criterion need not be (a task or `met` may still name it). An unreadable or rejected answer runs the re-planner once more, and the second attempt's prompt names the reason the first was rejected. A second unreadable answer fails the run.
 5. A new plan with no tasks ends the run `Succeeded` when at least one task is done. With no task done it counts as "cannot be solved", because a run never succeeds without a commit.
 
 When no re-plan is left, or the re-planner says no plan can work, the run ends `Failed`. The commits of the finished tasks stay on the branch. The worktree is kept, with what the failed attempt left in it.
@@ -499,7 +499,7 @@ In the reasons below, `<task>` is `Task <position> of <size> '<title>'` in the c
 
 With the default config a failed task, also the only one, is re-planned first. If the re-planner says it cannot be solved, the reason is `<task> failed and cannot be solved by a new plan: <reason>`.
 
-The `replan` execution writes system lines: `replan: <n> tasks` (or `replan: 1 task`) followed by one `task <number>: <title> (<criteria>)` line per new task and `replan: already met: <ids>`, or `replan: cannot be solved: <reason>`.
+The `replan` execution writes system lines: `replan: <n> tasks` (or `replan: 1 task`) followed by one `task <number>: <title> (<criteria>)` line per new task and `replan: already met: <ids>`, or `replan: cannot be solved: <reason>`. A rejected answer writes `replan: result not valid: <reason>` (for example `criteria not covered: AC3`).
 A `claude` error, a review without a verdict, a tampered worktree and a failed commit fail the run as before. They are not a problem of the plan, so they are not re-planned.
 
 With `"maxReplans": 0` there is no re-plan: a failed task fails the run at once.
