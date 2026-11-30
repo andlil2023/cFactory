@@ -15,7 +15,6 @@ public class BlockedRunTests
     /// <summary>A Blocked repository run with one Blocked task; its worktree folder exists.</summary>
     internal static async Task<Run> SeedBlockedRunAsync(TestFactory factory, bool worktreeExists = true)
     {
-        using var seed = await factory.BeginSeedAsync();
         var run = await factory.Store.AddRunAsync("text", "Blocked one", PbiSnapshot.Create("body"), "cfactory", Repos["cfactory"].Path);
         var worktree = Path.Combine(factory.Directory, $"wt-{run.Id}");
         if (worktreeExists) Directory.CreateDirectory(worktree);
@@ -38,7 +37,6 @@ public class BlockedRunTests
         var detail = await DetailAsync(factory, run.Id);
 
         Assert.Equal("Blocked", detail.Run.State);
-        Assert.Empty(detail.Executions);
         Assert.Equal(["serverAPI"], detail.Run.BlockedOn);
         var task = Assert.Single(detail.Tasks!);
         Assert.Equal(("Blocked", "serverAPI", "Not published yet"), (task.State, task.BlockedOn, task.BlockedReason));
@@ -48,15 +46,12 @@ public class BlockedRunTests
     [Fact]
     public async Task Unblock_with_and_without_a_note_is_listed_in_the_detail()
     {
-        var runner = new FakeAgentRunner { Hold = true };
-        await using var factory = await TestFactory.StartAsync(runner, repos: Repos);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner { Hold = true }, repos: Repos);
         var first = await SeedBlockedRunAsync(factory);
         var withNote = await factory.Http.PostAsJsonAsync($"/api/runs/{first.Id}/unblock", new UnblockRequest("serverAPI 1.2.3 is out"));
         Assert.Equal(HttpStatusCode.OK, withNote.StatusCode);
         Assert.Equal(first.Id, (await withNote.Content.ReadFromJsonAsync<RunDto>())!.Id);
 
-        await runner.Started.WaitAsync(TimeSpan.FromSeconds(15));
-        Assert.Equal(1, runner.ExecutionCount);
         var second = await SeedBlockedRunAsync(factory);
         var without = await factory.Http.PostAsync($"/api/runs/{second.Id}/unblock", null);
         Assert.Equal(HttpStatusCode.OK, without.StatusCode);

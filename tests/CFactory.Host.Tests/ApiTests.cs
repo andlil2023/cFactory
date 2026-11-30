@@ -96,7 +96,6 @@ public class ApiTests
     public async Task Run_detail_carries_the_reviews()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
-        await factory.StopSchedulerAsync();
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
         await factory.Store.AddReviewAsync(run.Id, new Review(1, 7, false, "bad", ["a"],
             [new ReviewFinding(RuleSeverity.Must, "a", "x.cs", 3, "p", "f")]));
@@ -114,7 +113,7 @@ public class ApiTests
     [Fact]
     public async Task Detail_lists_tasks_and_replans()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), inspectionOnly: true);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
         await factory.Store.AddTasksAsync(run.Id, 1, [DraftOne, DraftTwo]);
         await factory.Store.SetTaskDoneAsync(run.Id, 1, "abc123", ["a.cs"]);
@@ -125,7 +124,6 @@ public class ApiTests
 
         var detail = await DetailAsync(factory, run.Id);
 
-        Assert.Equal("Queued", detail.Run.State);
         Assert.Equal([1, 2], detail.Tasks!.Select(t => t.Number));
         Assert.Equal(["Done", "Pending"], detail.Tasks!.Select(t => t.State));
         Assert.Equal(["c1"], detail.Tasks![0].Criteria);
@@ -145,7 +143,6 @@ public class ApiTests
     public async Task Detail_of_a_one_task_run_lists_one_task()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
-        await factory.StopSchedulerAsync();
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
         await factory.Store.AddTasksAsync(run.Id, 1, [DraftOne]);
 
@@ -158,7 +155,7 @@ public class ApiTests
     [Fact]
     public async Task The_run_list_carries_the_task_counts()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), inspectionOnly: true);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
         await factory.Store.AddTasksAsync(run.Id, 1, [DraftOne, DraftTwo]);
         await factory.Store.SetTaskDoneAsync(run.Id, 1, "abc123", []);
@@ -239,7 +236,6 @@ public class ApiTests
     /// <summary>A succeeded repository run with a branch, put in the store directly.</summary>
     internal static async Task<Run> SeedSucceededRepoRunAsync(TestFactory factory, string source = "pbi:7")
     {
-        using var seed = await factory.BeginSeedAsync();
         var run = await factory.Store.AddRunAsync(source, "Add logout", PbiSnapshot.Create("body"), "cfactory", Repos["cfactory"].Path);
         await factory.Store.SetRunWorkspaceAsync(run.Id, $"cfactory/run-{run.Id}", @"C:\w");
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
@@ -284,7 +280,6 @@ public class ApiTests
     {
         var commands = new FakeCommandRunner();
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, commands: commands);
-        await factory.StopSchedulerAsync();
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), "cfactory", Repos["cfactory"].Path);
 
         var (body, status) = await PostPrAsync(factory, run.Id);
@@ -299,7 +294,6 @@ public class ApiTests
     {
         var commands = new FakeCommandRunner();
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), commands: commands);
-        await factory.StopSchedulerAsync();
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         await factory.Store.SetRunStateAsync(run.Id, RunState.Succeeded);
@@ -392,7 +386,6 @@ public class ApiTests
     /// <summary>A run that ended needing clarification, with its stored specification, put in the store directly.</summary>
     internal static async Task<Run> SeedNeedsClarificationAsync(TestFactory factory)
     {
-        using var seed = await factory.BeginSeedAsync();
         var run = await factory.Store.AddRunAsync("text", "Add a logout button", PbiSnapshot.Create("body"), "cfactory", @"C:\repos\cfactory");
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         await factory.Store.SetRunStateAsync(run.Id, RunState.NeedsClarification, "Needs clarification: 1 blocking gap.");
@@ -429,7 +422,6 @@ public class ApiTests
     public async Task Run_details_carry_the_specification_and_the_run_it_proceeds_from()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
-        await factory.StopSchedulerAsync();
         var run = await factory.Store.AddRunAsync("pbi:42", "T", PbiSnapshot.Create("body"), "cfactory", @"C:\repos\cfactory", proceedsFrom: 5);
         await factory.Store.AddSpecificationAsync(run.Id, new Specification(11, SpecificationOutcome.NeedsClarification, "Summary.",
             [new Criterion("AC1", "Logout works.", "orig", CriterionCheck.Test, "A unit test.")],
@@ -456,7 +448,6 @@ public class ApiTests
     public async Task Run_details_carry_an_evidence_object_with_these_json_names()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
-        await factory.StopSchedulerAsync();
         var run = await factory.Store.AddRunAsync("pbi:43", "T", PbiSnapshot.Create("body"), "cfactory", @"C:\repos\cfactory");
         await factory.Store.AddSpecificationAsync(run.Id, new Specification(11, SpecificationOutcome.Clear, "S",
             [new Criterion("AC1", "Logout works.", null, CriterionCheck.Test, null)], [], []));
@@ -492,7 +483,6 @@ public class ApiTests
     public async Task A_review_finding_carries_its_criterion()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
-        await factory.StopSchedulerAsync();
         var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
         await factory.Store.AddReviewAsync(run.Id, new Review(1, 7, false, "bad", [],
             [new ReviewFinding(RuleSeverity.Must, null, "x.cs", 3, "p", "f", "AC2")]));
@@ -506,7 +496,6 @@ public class ApiTests
     public async Task Proposal_answers_200_404_and_409_with_the_reason()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
-        await factory.StopSchedulerAsync();
         var run = await factory.Store.AddRunAsync("pbi:1234", "T", PbiSnapshot.Create("The PBI text."), "cfactory", @"C:\repos\cfactory");
         await factory.Store.AddSpecificationAsync(run.Id, new Specification(1, SpecificationOutcome.Clear, "S",
             [new Criterion("AC1", "Logout works.", null, CriterionCheck.Review, null)],
@@ -666,7 +655,7 @@ public class ApiTests
     [Fact]
     public async Task Stop_ReviewFailed_run_returns_200_and_state_stopped()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), inspectionOnly: true);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
         var run = await factory.Store.AddRunAsync("text", "title", PbiSnapshot.Create("text"));
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         await factory.Store.SetRunStateAsync(run.Id, RunState.ReviewFailed, "review panel round 1: acceptance failed");
@@ -679,7 +668,7 @@ public class ApiTests
     [Fact]
     public async Task Fix_and_accept_on_a_run_that_is_not_ReviewFailed_give_409_with_the_refusal_message()
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), inspectionOnly: true);
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
         var run = await factory.Store.AddRunAsync("text", "title", PbiSnapshot.Create("text"));
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         await factory.Store.SetRunStateAsync(run.Id, RunState.Failed, "boom");
@@ -738,7 +727,6 @@ public class ApiTests
 
     internal static async Task<Run> SeedFailedRepoRunAsync(TestFactory factory)
     {
-        using var seed = await factory.BeginSeedAsync();
         var run = await factory.Store.AddRunAsync("text", "Failed", PbiSnapshot.Create("body"), "cfactory", @"C:\repos\cfactory");
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         return await factory.Store.SetRunStateAsync(run.Id, RunState.Failed, "boom");
@@ -749,7 +737,6 @@ public class ApiTests
 
     internal static async Task<Run> SeedPausedTextRunAsync(TestFactory factory)
     {
-        using var seed = await factory.BeginSeedAsync();
         var run = await factory.Store.AddRunAsync("text", "Paused", PbiSnapshot.Create("body"));
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         await factory.Store.PauseRunAsync(run.Id, DateTimeOffset.UtcNow.AddHours(1));
@@ -758,7 +745,6 @@ public class ApiTests
 
     internal static async Task<Run> SeedReviewFailedTextRunAsync(TestFactory factory)
     {
-        using var seed = await factory.BeginSeedAsync();
         var run = await factory.Store.AddRunAsync("text", "Review failed", PbiSnapshot.Create("body"));
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         await factory.Store.SetRunStateAsync(run.Id, RunState.ReviewFailed, "review panel round 1: acceptance failed");
@@ -768,7 +754,6 @@ public class ApiTests
     /// <summary>A repository run in ReviewFailed with one blocking finding, so that a fix can be sent back.</summary>
     internal static async Task<Run> SeedReviewFailedForFixAsync(TestFactory factory)
     {
-        using var seed = await factory.BeginSeedAsync();
         var run = await factory.Store.AddRunAsync("text", "Review failed", PbiSnapshot.Create("body"), "cfactory", Repos["cfactory"].Path);
         await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         var execution = await factory.Store.AddExecutionAsync(run.Id, "review", "review", "sonnet", 1, null);

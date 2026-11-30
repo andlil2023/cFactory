@@ -212,9 +212,6 @@ public sealed class BenchCliTests : IDisposable
         Assert.Equal(0, (await RunCliAsync(factory, "bench", "run", "--k", "1")).Exit);
         var first = (await ((IBenchStore)factory.Store).GetBenchAsync(1))!;
         var changed = BenchConfigSnapshot.FromJson(first.ConfigJson) with { RulesHash = "different-hash" };
-        // The first benchmark intentionally used the live queue. The comparison
-        // below is historical fixture data, not more work for that scheduler.
-        await factory.StopSchedulerAsync();
         await ((IBenchStore)factory.Store).CreateBenchAsync("second", 1, changed.ToJson(),
         [
             new BenchRunSpec("alpha", 1, "T", PbiSnapshot.Create("x"), "cfactory", repo, commit),
