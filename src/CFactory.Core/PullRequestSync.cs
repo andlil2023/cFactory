@@ -177,7 +177,32 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
                 "abandoned" => Date(root, "closedAt") ?? throw new FormatException("closedAt is missing"),
                 _ => null,
             };
-            return new PrOutcome(run.Id, status, created, closed, null, null, null, null, null,
+            bool? mergedAsIs = null;
+            int? humanCommits = null, humanAdded = null, humanRemoved = null;
+            if (status == "completed" && run.CommitSha is not null)
+            {
+                var head = Str(root, "headRefOid");
+                if (head is null || !Regex.IsMatch(head, @"\A[0-9a-fA-F]{40}\z", RegexOptions.CultureInvariant))
+                    throw new FormatException("headRefOid is missing or invalid");
+                if (string.Equals(head, run.CommitSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    mergedAsIs = true;
+                    humanCommits = humanAdded = humanRemoved = 0;
+                }
+                else
+                {
+                    mergedAsIs = false;
+                    await RunAsync(dir, "git", ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "fetch.bundleURI=", "-c", "fetch.writeCommitGraph=false", "-c", "fetch.pruneTags=false", "-c", "remote.origin.followRemoteHEAD=never", "fetch", "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", "origin", head], GitTimeout, ct);
+                    var count = await RunAsync(dir, "git", ["rev-list", "--count", $"{run.CommitSha}..{head}"], GitTimeout, ct);
+                    if (!int.TryParse(count.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var commitCount))
+                        throw new SyncFailedException($"git rev-list --count {run.CommitSha}..{head}",
+                            $"git rev-list --count gave output the factory cannot read:\n{count}".TrimEnd());
+                    humanCommits = commitCount;
+                    var numstat = await RunAsync(dir, "git", ["diff", "--numstat", run.CommitSha, head], GitTimeout, ct);
+                    (humanAdded, humanRemoved) = SumNumstat(numstat);
+                }
+            }
+            return new PrOutcome(run.Id, status, created, closed, mergedAsIs, humanCommits, humanAdded, humanRemoved, null,
                 status == "abandoned", time.GetUtcNow());
         }
         catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
