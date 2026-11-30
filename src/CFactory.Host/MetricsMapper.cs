@@ -31,7 +31,10 @@ public static class MetricsMapper
         Fig(f.InterventionsPerRun), Fig(f.RunsWithoutIntervention),
         Fig(f.CostPerSucceededRun), Fig(f.TokensPerSucceededRun), Fig(f.CostPer100ChangedLines),
         Fig(f.ActiveTimeMedian), Fig(f.ActiveTimeP90),
-        f.TopRejectionCauses.Select(c => new CauseCountDto(c.Cause, c.Count)).ToList());
+        f.TopRejectionCauses.Select(c => new CauseCountDto(c.Cause, c.Count)).ToList(),
+        f.PrCompleted, f.PrAbandoned, f.PrActive,
+        Fig(f.PrYield), Fig(f.MergedAsIsRate), Fig(f.HumanLinesShare),
+        Fig(f.TimeToMergeMedian), Fig(f.TimeToMergeP90), Fig(f.PossibleRevertRate));
 
     public static ScorecardDto ToDto(RunScorecard c) => new(
         c.RunId, OutcomeName(c.Outcome), c.CommittedTasks, c.PlannedTasks, c.Replans,
@@ -42,7 +45,9 @@ public static class MetricsMapper
         c.Specification is { } s ? new SpecificationFiguresDto(s.Criteria, s.BlockingGaps, s.AssumptionNotes) : null,
         c.ChangedFiles, c.LinesAdded, c.LinesRemoved,
         c.UsageByRole.Select(Usage).ToList(), Usage(c.TotalUsage),
-        c.WallClock?.TotalSeconds, c.Paused?.TotalSeconds, c.Active?.TotalSeconds, c.VerifyTime.TotalSeconds);
+        c.WallClock?.TotalSeconds, c.Paused?.TotalSeconds, c.Active?.TotalSeconds, c.VerifyTime.TotalSeconds,
+        c.PrStatus, c.TimeToMerge?.TotalSeconds, c.MergedAsIs, c.HumanCommits, c.HumanLinesAdded, c.HumanLinesRemoved,
+        c.RevertPrId);
 
     private static RoleUsageDto Usage(RoleUsage u) => new(u.Role, u.Input, u.CacheRead, u.CacheCreation, u.Output, u.Cost);
 
@@ -52,7 +57,7 @@ public static class MetricsMapper
         _ => outcome.ToString().ToLowerInvariant(),
     };
 
-    private static FigureDto Fig(Figure<double> f) => new(f.Value, f.BasedOn, f.LeftOut);
+    private static FigureDto Fig(Figure<double>? f) => f is null ? new FigureDto(null, 0, 0) : new(f.Value, f.BasedOn, f.LeftOut);
+    private static FigureDto Fig(Figure<TimeSpan>? f) => f is null ? new FigureDto(null, 0, 0) : new(f.Value?.TotalSeconds, f.BasedOn, f.LeftOut);
     private static FigureDto Fig(Figure<decimal> f) => new(f.Value is { } v ? (double)v : null, f.BasedOn, f.LeftOut);
-    private static FigureDto Fig(Figure<TimeSpan> f) => new(f.Value?.TotalSeconds, f.BasedOn, f.LeftOut);
 }

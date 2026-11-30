@@ -104,6 +104,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `usageLimitWaitMinutes` | `30` | How long a run stays paused after a usage limit when `claude` gives no reset time, at least 1. See "Usage limit" |
 | `worktreeRoot` | `null` | Where worktrees are created, below |
 | `rulesPath` | `null` | The rules folder. `null` means `rules` in the state folder. Must be an absolute path |
+| `prSyncMinutes` | `60` | Minutes between scheduled pull request syncs, at least 0. `0` turns it off. See "Pull request outcome" |
 | `benchPath` | `null` | The benchmark cases folder. `null` means `bench` in the state folder. Must be an absolute path. See "Benchmark" |
 
 Both ports listen on loopback only. Restart the factory after changing the file.
@@ -604,6 +605,40 @@ Prerequisites: the Azure CLI `az` with the `azure-devops` extension (`az extensi
 The command is refused, with a message and a non-zero exit code, when the run does not exist, is not Succeeded, has no repository or branch, the repository is no longer configured or has no remote `origin`, or the run already has a pull request (the message shows its URL).
 When the push or `az repos pr create` fails (non-zero exit, `az` not installed, not logged in), the output of the failing command is printed, the exit code is non-zero and nothing is stored. Run the command again: it pushes again (a no-op if nothing changed) and retries the creation.
 Out of scope: completing or merging, reviewers, auto-complete, GitHub, and updating a pull request after it was created.
+
+## Pull request outcome
+
+The factory reads what happened to each pull request it opened (runs with a pull request id). It only reads: **nothing is written to Azure DevOps** (no comments, votes, status changes or completion), and no branch, ref or working tree of your clone changes.
+
+### What is read
+
+For each run with a pull request that is not final yet:
+
+1. `az repos pr show --id <id> --output json` in the run's repository: `status` (`active`, `completed`, `abandoned`), `creationDate`, `closedDate`, `lastMergeSourceCommit.commitId`, `isDraft`.
+2. For a completed pull request, the merge source commit is compared with the run's last commit. If equal, it was **merged as-is**. If different, `git fetch --no-tags origin <commitId>` (writes objects and `FETCH_HEAD` only), then `git rev-list --count` and `git diff --numstat` between the two commits give the **human commits** and **human lines** (added and removed; a binary file counts 0).
+3. For 30 days after `closedDate` of a completed pull request: `az repos pr list --status completed --target-branch <branch> --output json`, looking for a completed pull request into the same branch, closed after the original, whose title starts with `Revert` and contains the original title or id. Its id is stored as a **possible revert**. This is only a guess from titles and is always shown as "possible", never as certain.
+
+A pull request is final, and no longer queried, when it is abandoned, or completed more than 30 days ago. When `az` or `git` fails, nothing is stored for that run, one line with the command and its output is logged, and the run is tried again at the next sync.
+
+### Schedule and commands
+
+- `prSyncMinutes` in `config.json`: default `60`, at least 0, `0` turns the scheduled sync off. The scheduled sync runs inside the factory, one pull request at a time, never while a run is `Paused` by a usage limit or while `cfactory pr` is working, and it never blocks the run queue.
+- `cfactory pr-sync` syncs all non-final pull requests at once; `cfactory pr-sync <run-id>` syncs one. They print the result and the failures, and exit non-zero when at least one sync failed.
+- Endpoints: `POST /api/pr-sync` and `POST /api/runs/{id}/pr-sync` (404 for an unknown run, 409 for a run without a pull request).
+
+### Definitions
+
+Over the runs with a pull request outcome in the filter:
+
+| Metric | Definition |
+|---|---|
+| Pull request yield | completed / (completed + abandoned). Active pull requests are counted separately |
+| Merged-as-is rate | merged as-is / completed |
+| Human lines share | human lines (added + removed) / (factory lines + human lines), over completed pull requests |
+| Time to merge | median and 90th percentile from pull request creation to `closedDate`, completed only |
+| Possible revert rate | completed with a possible revert / completed that are final |
+
+The scorecard of one run shows the pull request status, the time from run finished to merged, merged as-is, human commits and lines, and a possible revert. Values without an outcome are shown as `-`.
 
 ## Metrics
 

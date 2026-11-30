@@ -66,6 +66,8 @@ public sealed record FactoryConfig
     public int UsageLimitWaitMinutes { get; init; } = 30;
     /// <summary>UsageLimitWaitMinutes, at least 1.</summary>
     [JsonIgnore] public int EffectiveUsageLimitWaitMinutes => Math.Max(1, UsageLimitWaitMinutes);
+    /// <summary>Minutes between scheduled pull request syncs; 0 turns the scheduled sync off.</summary>
+    public int PrSyncMinutes { get; init; } = 60;
     public string? WorktreeRoot { get; init; }
     public string? RulesPath { get; init; }
     /// <summary>The review panel's reviewers; null gives only "acceptance".</summary>

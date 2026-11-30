@@ -49,6 +49,8 @@
                             <th>Week</th><th class="num">Runs</th><th>Outcomes</th><th class="num">Success rate</th>
                             <th class="num">First-pass yield</th><th class="num">Attempts / task</th>
                             <th class="num">Notional cost / succeeded run</th><th class="num">Active time (median)</th>
+                            <th class="num">PR yield</th><th class="num">Merged as-is</th>
+                            <th class="num">Time to merge (median)</th><th class="num">Possible revert rate</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -64,11 +66,15 @@
                                 <td class="num">@MetricsFormat.Decimal(f.AttemptsPerCommittedTask.Value)@Left(f.AttemptsPerCommittedTask)</td>
                                 <td class="num">@MetricsFormat.Money(f.CostPerSucceededRun.Value)@Left(f.CostPerSucceededRun)</td>
                                 <td class="num">@MetricsFormat.Seconds(f.ActiveTimeMedianSeconds.Value)@Left(f.ActiveTimeMedianSeconds)</td>
+                                <td class="num pr-yield">@MetricsFormat.Ratio(Pr(f.PrYield).Value)@Left(Pr(f.PrYield))</td>
+                                <td class="num pr-as-is">@MetricsFormat.Ratio(Pr(f.MergedAsIsRate).Value)@Left(Pr(f.MergedAsIsRate))</td>
+                                <td class="num pr-ttm">@MetricsFormat.Seconds(Pr(f.TimeToMergeMedianSeconds).Value)@Left(Pr(f.TimeToMergeMedianSeconds))</td>
+                                <td class="num pr-revert">@MetricsFormat.Ratio(Pr(f.PossibleRevertRate).Value)@Left(Pr(f.PossibleRevertRate))</td>
                             </tr>
                         }
                         @if (_metrics.Weeks.Count == 0)
                         {
-                            <tr><td colspan="8" class="empty">No finished runs match.</td></tr>
+                            <tr><td colspan="12" class="empty">No finished runs match.</td></tr>
                         }
                     </tbody>
                 </table>
@@ -105,6 +111,8 @@
     private static string Causes(MetricsFiguresDto f) =>
         f.TopRejectionCauses.Count == 0 ? "none" : string.Join(", ", f.TopRejectionCauses.Select(c => $"{c.Cause} {c.Count}"));
 
+    private static FigureDto Pr(FigureDto? f) => f ?? new FigureDto(null, 0, 0);
+
     private static string Left(FigureDto f) => f.LeftOut > 0 ? $" ({f.LeftOut} unknown)" : "";
 
     private static MarkupString Bar(double? value) =>
@@ -124,5 +132,19 @@
         yield return ("Notional cost per 100 changed lines", (MetricsFormat.Money(f.CostPer100ChangedLines.Value), f.CostPer100ChangedLines));
         yield return ("Active time median", (MetricsFormat.Seconds(f.ActiveTimeMedianSeconds.Value), f.ActiveTimeMedianSeconds));
         yield return ("Active time 90th percentile", (MetricsFormat.Seconds(f.ActiveTimeP90Seconds.Value), f.ActiveTimeP90Seconds));
+        var none = new FigureDto(null, 0, 0);
+        var yield = f.PrYield ?? none;
+        yield return ("Pull request yield", (MetricsFormat.Ratio(yield.Value), yield));
+        yield return ("Pull requests (completed / abandoned / active)", ($"{f.PrCompleted} / {f.PrAbandoned} / {f.PrActive}", none));
+        var asIs = f.MergedAsIsRate ?? none;
+        yield return ("Merged-as-is rate", (MetricsFormat.Ratio(asIs.Value), asIs));
+        var share = f.HumanLinesShare ?? none;
+        yield return ("Human lines share", (MetricsFormat.Ratio(share.Value), share));
+        var med = f.TimeToMergeMedianSeconds ?? none;
+        yield return ("Time to merge median", (MetricsFormat.Seconds(med.Value), med));
+        var p90 = f.TimeToMergeP90Seconds ?? none;
+        yield return ("Time to merge 90th percentile", (MetricsFormat.Seconds(p90.Value), p90));
+        var rev = f.PossibleRevertRate ?? none;
+        yield return ("Possible revert rate", (MetricsFormat.Ratio(rev.Value), rev));
     }
 }

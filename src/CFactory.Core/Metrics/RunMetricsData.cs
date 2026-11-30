@@ -11,7 +11,8 @@ public sealed record RunMetricsData(
     IReadOnlyList<VerifyResult> VerifyResults,
     Specification? Specification,
     IReadOnlyList<RunPause> Pauses,
-    IReadOnlyList<Intervention> Interventions)
+    IReadOnlyList<Intervention> Interventions,
+    PrOutcome? PrOutcome = null)
 {
     /// <summary>The model of the latest implement execution; null when the run has none.</summary>
     public string? ImplementModel =>
@@ -33,7 +34,8 @@ public sealed record RunMetricsData(
         await store.ListVerifyResultsAsync(run.Id),
         await store.GetSpecificationAsync(run.Id),
         await store.ListPausesAsync(run.Id),
-        await store.ListInterventionsAsync(run.Id));
+        await store.ListInterventionsAsync(run.Id),
+        await store.GetPrOutcomeAsync(run.Id));
 
     /// <summary>The data of every finished repository run, oldest first.</summary>
     public static async Task<IReadOnlyList<RunMetricsData>> LoadFinishedRepositoryRunsAsync(IRunStore store)

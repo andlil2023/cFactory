@@ -49,6 +49,74 @@ public class MetricsApiTests
     }
 
     [Fact]
+    public async Task Scorecard_and_metrics_show_the_pull_request_outcome()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
+        var run = await FinishedRunAsync(factory, RunState.Succeeded);
+        var bare = await FinishedRunAsync(factory, RunState.Succeeded);
+        var created = new DateTimeOffset(2026, 11, 2, 8, 0, 0, TimeSpan.Zero);
+        await factory.Store.UpsertPrOutcomeAsync(new PrOutcome(run.Id, "completed", created, created.AddHours(4), false, 2, 7, 3, 99, true,
+            created.AddDays(40)));
+
+        var card = await factory.Http.GetFromJsonAsync<ScorecardDto>($"/api/runs/{run.Id}/scorecard");
+        Assert.Equal("completed", card!.PrStatus);
+        Assert.Equal(false, card.MergedAsIs);
+        Assert.Equal(2, card.HumanCommits);
+        Assert.Equal(7, card.HumanLinesAdded);
+        Assert.Equal(3, card.HumanLinesRemoved);
+        Assert.Equal(99, card.RevertPrId);
+        Assert.NotNull(card.TimeToMergeSeconds);
+
+        var none = await factory.Http.GetFromJsonAsync<ScorecardDto>($"/api/runs/{bare.Id}/scorecard");
+        Assert.Null(none!.PrStatus);
+        Assert.Null(none.TimeToMergeSeconds);
+        Assert.Null(none.HumanLinesAdded);
+        Assert.Null(none.HumanLinesRemoved);
+
+        var metrics = await factory.Http.GetFromJsonAsync<MetricsDto>("/api/metrics");
+        Assert.Equal(1, metrics!.Total.PrCompleted);
+        Assert.Equal(1.0, metrics.Total.PrYield!.Value);
+        Assert.Equal(0.0, metrics.Total.MergedAsIsRate!.Value);
+        Assert.Equal(4 * 3600, metrics.Total.TimeToMergeMedianSeconds!.Value);
+        Assert.Equal(1.0, metrics.Total.PossibleRevertRate!.Value);
+    }
+
+    [Fact]
+    public void Formatter_prints_the_pull_request_figures_in_week_rows()
+    {
+        var unknown = new FigureDto(null, 0, 0);
+        var figures = new MetricsFiguresDto(2, 2, 0, 0, 0, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown,
+            unknown, unknown, [], 3, 1, 2, new FigureDto(0.75, 4, 0), new FigureDto(0.5, 3, 0), new FigureDto(0.1, 3, 0),
+            new FigureDto(3600, 3, 0), new FigureDto(7200, 3, 0), new FigureDto(0.25, 4, 0));
+        var writer = new StringWriter();
+        MetricsFormatter.Write(writer, new MetricsDto(new MetricsQuery(), figures, [new WeekMetricsDto(2026, 48, "2026-W48", figures)]));
+        var row = writer.ToString().Split('\n').Single(l => l.StartsWith("2026-W48"));
+
+        Assert.Contains("75%", row);
+        Assert.Contains("50%", row);
+        Assert.Contains("1h 00m", row);
+        Assert.Contains("25%", row);
+    }
+
+    [Fact]
+    public void Formatter_prints_the_pull_request_figures()
+    {
+        var unknown = new FigureDto(null, 0, 0);
+        var figures = new MetricsFiguresDto(2, 2, 0, 0, 0, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown,
+            unknown, unknown, [], 3, 1, 2, new FigureDto(0.75, 4, 0), new FigureDto(0.5, 3, 0), new FigureDto(0.1, 3, 0),
+            new FigureDto(3600, 3, 0), new FigureDto(7200, 3, 0), new FigureDto(0.25, 4, 0));
+        var writer = new StringWriter();
+        MetricsFormatter.Write(writer, new MetricsDto(new MetricsQuery(), figures, []));
+        var text = writer.ToString();
+
+        Assert.Contains("Pull requests: completed 3, abandoned 1, active 2", text);
+        Assert.Contains("Pull request yield: 75% (based on 4 runs, 0 left out)", text);
+        Assert.Contains("Merged-as-is rate: 50%", text);
+        Assert.Contains("Time to merge median: 1h 00m", text);
+        Assert.Contains("Possible revert rate: 25%", text);
+    }
+
+    [Fact]
     public async Task Metrics_count_finished_repository_runs_and_apply_the_repo_filter()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);

@@ -213,6 +213,23 @@ internal static class Schema
         CREATE INDEX ix_run_unblocks_run ON run_unblocks(run_id);
         """;
 
+    /// <summary>User_version 12 to 13: the last read outcome of each run's pull request.</summary>
+    public const string UpgradeToV13 = """
+        CREATE TABLE pr_outcomes (
+            run_id             INTEGER PRIMARY KEY REFERENCES runs(id),
+            status             TEXT NOT NULL,
+            created_at         TEXT NOT NULL,
+            closed_at          TEXT NULL,
+            merged_as_is       INTEGER NULL,
+            human_commits      INTEGER NULL,
+            human_lines_added  INTEGER NULL,
+            human_lines_removed INTEGER NULL,
+            revert_pr_id       INTEGER NULL,
+            final              INTEGER NOT NULL,
+            synced_at          TEXT NOT NULL
+        );
+        """;
+
     /// <summary>User_version 5 to 6: the verify results of a run's last accepted attempt.</summary>
     public const string UpgradeToV6 = """
         CREATE TABLE verify_results (
