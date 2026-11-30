@@ -15,13 +15,13 @@ public class BlockedRunTests
     /// <summary>A Blocked repository run with one Blocked task; its worktree folder exists.</summary>
     internal static async Task<Run> SeedBlockedRunAsync(TestFactory factory, bool worktreeExists = true)
     {
-        var run = await factory.Store.AddRunAsync("text", "Blocked one", PbiSnapshot.Create("body"), "cfactory", Repos["cfactory"].Path);
+        var run = await factory.SeedRunAsync(RunState.Blocked, "text", "Blocked one", PbiSnapshot.Create("body"), "cfactory",
+            Repos["cfactory"].Path);
+        // Branch and worktree carry the run id, known only after the insert; setting them does not change the state.
         var worktree = Path.Combine(factory.Directory, $"wt-{run.Id}");
         if (worktreeExists) Directory.CreateDirectory(worktree);
         await factory.Store.SetRunWorkspaceAsync(run.Id, $"cfactory/run-{run.Id}", worktree);
-        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
         await factory.Store.AddTasksAsync(run.Id, 1, [BlockedDraft]);
-        await factory.Store.SetRunStateAsync(run.Id, RunState.Blocked);
         return run;
     }
 

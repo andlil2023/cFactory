@@ -5,6 +5,9 @@ using CFactory.Core.Tests;
 using CFactory.Host;
 using CFactory.Storage;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace CFactory.Host.Tests;
 
@@ -65,7 +68,12 @@ public static class TestPorts
     }
 }
 
-/// <summary>A started factory on a free loopback port with a temp state directory; config.json points CLI clients at it.</summary>
+/// <summary>
+/// A started factory on a free loopback port with a temp state directory; config.json points CLI clients at it.
+/// Seeded runs must not be visible to a live scheduler: it starts a Queued run, and its start-up pass fails runs that
+/// are Running. So a test seeds with <see cref="SeedRunAsync"/> (one transaction, straight into the target state) or
+/// starts the factory with startScheduler: false. Only tests that mean the scheduler to run a run leave it on.
+/// </summary>
 public sealed class TestFactory : IAsyncDisposable
 {
     private readonly SqliteRunStore _store;
@@ -88,7 +96,7 @@ public sealed class TestFactory : IAsyncDisposable
 
     public static async Task<TestFactory> StartAsync(IAgentRunner runner, FakeWorkspaceProvider? workspaces = null,
         Dictionary<string, RepoConfig>? repos = null, int maxReplans = 0, ICommandRunner? commands = null,
-        Func<IRunStore, IEnumerable<IRunNotifier>>? notifiers = null)
+        Func<IRunStore, IEnumerable<IRunNotifier>>? notifiers = null, bool startScheduler = true)
     {
         workspaces ??= new FakeWorkspaceProvider();
         commands ??= new FakeCommandRunner();
@@ -104,8 +112,79 @@ public sealed class TestFactory : IAsyncDisposable
         await store.InitializeAsync();
         var app = FactoryApp.Build(config, store, runner, workspaces, commands, notifiers?.Invoke(store) ?? [], Path.Combine(directory, "work"), directory);
         await app.StartAsync();
+        if (!startScheduler)
+        {
+            // The store is still empty, so the loop's start-up pass did nothing; stop it and wait for it to end.
+            var service = app.Services.GetServices<IHostedService>().First(s => s.GetType().DeclaringType == typeof(FactoryApp));
+            await service.StopAsync(CancellationToken.None);
+        }
         var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{config.ApiPort}") };
         return new TestFactory(directory, config, store, app, http) { Workspaces = workspaces };
+    }
+
+    /// <summary>
+    /// Writes a run straight into its target state in one transaction, so it is never visible as Queued or Running.
+    /// Tasks, executions and reviews are added afterwards through the store, which does not change the run state.
+    /// </summary>
+    public async Task<Run> SeedRunAsync(RunState state, string source = "text", string title = "T", PbiSnapshot? snapshot = null,
+        string? repo = null, string? repoPath = null, string? branch = null, string? worktreePath = null,
+        string? failureReason = null, DateTimeOffset? resumeAt = null, long? proceedsFrom = null)
+    {
+        snapshot ??= PbiSnapshot.Create("body");
+        var now = DateTimeOffset.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        var started = state == RunState.Queued ? null : now;
+        var finished = state is RunState.Succeeded or RunState.Failed or RunState.Stopped or RunState.NeedsClarification ? now : null;
+        var resume = state == RunState.Paused
+            ? (resumeAt ?? DateTimeOffset.UtcNow.AddHours(1)).ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture)
+            : null;
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(Directory, "factory.db"), Pooling = false, DefaultTimeout = 30,
+        }.ToString();
+        await using var conn = new SqliteConnection(connectionString);
+        await conn.OpenAsync();
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+        long id;
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText =
+                """
+                INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, started_at, finished_at,
+                                  failure_reason, repo, repo_path, branch, worktree_path, proceeds_from, resume_at, metrics_recorded)
+                VALUES ($source, $title, $text, $sha, $state, $now, $started, $finished,
+                        $reason, $repo, $repoPath, $branch, $worktree, $proceedsFrom, $resume, 1)
+                RETURNING id
+                """;
+            cmd.Parameters.AddWithValue("$source", source);
+            cmd.Parameters.AddWithValue("$title", title);
+            cmd.Parameters.AddWithValue("$text", snapshot.Text);
+            cmd.Parameters.AddWithValue("$sha", snapshot.Sha256);
+            cmd.Parameters.AddWithValue("$state", state.ToString());
+            cmd.Parameters.AddWithValue("$now", now);
+            cmd.Parameters.AddWithValue("$started", (object?)started ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$finished", (object?)finished ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$reason", (object?)failureReason ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$repo", (object?)repo ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$repoPath", (object?)repoPath ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$branch", (object?)branch ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$worktree", (object?)worktreePath ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$proceedsFrom", (object?)proceedsFrom ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$resume", (object?)resume ?? DBNull.Value);
+            id = (long)(await cmd.ExecuteScalarAsync())!;
+        }
+        if (state == RunState.Paused)
+        {
+            await using var pause = conn.CreateCommand();
+            pause.Transaction = tx;
+            pause.CommandText =
+                "INSERT INTO run_pauses (run_id, paused_at, resumed_at, reason) VALUES ($id, $now, NULL, 'usage limit')";
+            pause.Parameters.AddWithValue("$id", id);
+            pause.Parameters.AddWithValue("$now", now);
+            await pause.ExecuteNonQueryAsync();
+        }
+        await tx.CommitAsync();
+        return (await Store.GetRunAsync(id))!;
     }
 
     public async ValueTask DisposeAsync()
