@@ -304,7 +304,9 @@ public class PullRequestSyncTests
                 entered.TrySetResult();
                 await _release[line].Task;
             }
-            if (line.StartsWith("az repos pr show", StringComparison.Ordinal)) await onLine(Show("active", null, Sha));
+            // OpenAsync checks that origin is an Azure DevOps repository before it pushes.
+            if (line.StartsWith("git remote get-url", StringComparison.Ordinal)) await onLine("https://dev.azure.com/o/p/_git/r");
+            else if (line.StartsWith("az repos pr show", StringComparison.Ordinal)) await onLine(Show("active", null, Sha));
             else if (line.StartsWith("az repos pr create", StringComparison.Ordinal))
                 await onLine("""{"pullRequestId": 42, "repository": {"webUrl": "https://dev.azure.com/o/p/_git/r"}}""");
             return new CommandResult(0, false, TimeSpan.Zero);
@@ -503,5 +505,26 @@ public class PullRequestSyncTests
         {
             DeleteDir(root);
         }
+    }
+
+    [Fact]
+    public async Task GitHub_hosted_runs_are_skipped_by_the_sync_and_refused_by_a_single_sync()
+    {
+        var store = new InMemoryRunStore();
+        var github = await store.AddRunAsync("pbi:7", "On GitHub", PbiSnapshot.Create("b"), "repo", "C:/r",
+            hostingProvider: GitHosting.GitHub, githubRepository: "acme/widgets");
+        await store.SetRunCommitAsync(github.Id, Sha, []);
+        await store.SetRunPullRequestAsync(github.Id, 5, "https://github.com/acme/widgets/pull/5");
+        var recorder = new Recorder(_ => (0, ""));
+        var sync = new PullRequestSyncService(store, recorder, Config(), new FakeTimeProvider(Now), null);
+
+        var result = await sync.SyncAllAsync();
+
+        Assert.Empty(result.Synced);
+        Assert.Empty(result.Failures);
+        Assert.Empty(recorder.Lines);
+        var refused = await Assert.ThrowsAsync<PullRequestRefusedException>(() => sync.SyncRunAsync(github.Id));
+        Assert.Contains("Azure DevOps pull requests only", refused.Message);
+        Assert.Empty(recorder.Lines);
     }
 }

@@ -57,6 +57,17 @@ public sealed class ProcessCommandRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Direct_execution_does_not_use_a_cmd_shim()
+    {
+        var shim = Path.Combine(_dir, "tool.cmd");
+        File.WriteAllText(shim, "@echo should not run");
+        var lines = new Lines();
+        await Assert.ThrowsAsync<CommandStartException>(() => _runner.RunAsync(
+            new CommandRequest(shim, [], _dir, Long, RequireDirectExecutable: true), lines.OnLine, default));
+        Assert.Empty(lines.All);
+    }
+
+    [Fact]
     public async Task Env_is_seen_by_the_command_only()
     {
         Assert.Null(Environment.GetEnvironmentVariable("CFACTORY_MY_VAR"));

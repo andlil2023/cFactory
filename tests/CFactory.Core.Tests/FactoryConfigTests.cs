@@ -83,6 +83,29 @@ public class FactoryConfigTests
     }
 
     [Fact]
+    public void Pi_models_are_resolved_separately_from_Claude_and_in_benchmark_snapshots()
+    {
+        var config = new FactoryConfig
+        {
+            AgentBackend = AgentBackends.Pi,
+            Pi = new() { DefaultModel = "gpt-default", Models = new() { ["implement"] = "gpt-code" } },
+            Models = new() { ["review"] = "opus" },
+            Reviewers = [new() { Name = "acceptance", Model = "haiku", PiModel = "gpt-panel" }],
+        };
+        var reviewer = Assert.Single(config.Reviewers);
+        Assert.Equal("gpt-default", config.ModelFor("review"));
+        Assert.Equal("gpt-code", config.ModelFor("implement"));
+        Assert.Equal("gpt-panel", config.ModelFor(reviewer));
+        Assert.Equal("haiku", (config with { AgentBackend = AgentBackends.ClaudeCode }).ModelFor(reviewer));
+        var snapshot = BenchConfigSnapshot.Capture(config, Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+        Assert.Equal("openai", snapshot.Provider);
+        Assert.Equal("pi", snapshot.AgentBackend);
+        Assert.Equal("gpt-panel", Assert.Single(snapshot.Reviewers).Model);
+        Assert.True(BenchConfigSnapshot.FromJson(snapshot.ToJson()).MatchesAgentSetup(config));
+        Assert.False(snapshot.MatchesAgentSetup(config with { Pi = config.Pi with { DefaultModel = "gpt-other" } }));
+    }
+
+    [Fact]
     public void ResolveReviewersPath_defaults_next_to_state()
     {
         Assert.Equal(Path.Combine("state", "reviewers"), new FactoryConfig().ResolveReviewersPath("state"));

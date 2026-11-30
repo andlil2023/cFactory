@@ -213,8 +213,22 @@ internal static class Schema
         CREATE INDEX ix_run_unblocks_run ON run_unblocks(run_id);
         """;
 
-    /// <summary>User_version 12 to 13: the last read outcome of each run's pull request.</summary>
+    /// <summary>User_version 12 to 13: backend binding and execution provenance.</summary>
     public const string UpgradeToV13 = """
+        ALTER TABLE runs ADD COLUMN agent_backend TEXT NOT NULL DEFAULT 'claude-code';
+        ALTER TABLE executions ADD COLUMN agent_backend TEXT NULL;
+        ALTER TABLE executions ADD COLUMN provider TEXT NULL;
+        UPDATE executions SET agent_backend = 'claude-code' WHERE role <> 'factory';
+        """;
+
+    /// <summary>User_version 13 to 14: the saved Git hosting destination for each run.</summary>
+    public const string UpgradeToV14 = """
+        ALTER TABLE runs ADD COLUMN hosting_provider TEXT NOT NULL DEFAULT 'azure-devops';
+        ALTER TABLE runs ADD COLUMN github_repository TEXT NULL;
+        """;
+
+    /// <summary>User_version 14 to 15: the last read outcome of each run's pull request.</summary>
+    public const string UpgradeToV15 = """
         CREATE TABLE pr_outcomes (
             run_id             INTEGER PRIMARY KEY REFERENCES runs(id),
             status             TEXT NOT NULL,

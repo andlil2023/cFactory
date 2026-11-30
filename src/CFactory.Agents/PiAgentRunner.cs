@@ -1,0 +1,193 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using CFactory.Core;
+
+namespace CFactory.Agents;
+
+/// <summary>Runs the pinned Pi SDK worker as a subprocess. Prompts and paths go over stdin, never the command line.</summary>
+public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAgentRunner
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly UTF8Encoding Utf8 = new(false);
+    private static readonly string[] ChildEnvironment =
+        ["SystemRoot", "WINDIR", "SystemDrive", "TEMP", "TMP", "TMPDIR", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME"];
+
+    public static string FactoryPiDirectory(string stateDirectory) => Path.GetFullPath(Path.Combine(stateDirectory, "pi"));
+    private string AgentDirectory => Path.Combine(FactoryPiDirectory(stateDirectory), "agent");
+    private string WorkerPath => Path.Combine(FactoryPiDirectory(stateDirectory), "worker", "worker.mjs");
+
+    public async Task<AgentResult> CheckAsync(IEnumerable<string> models, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        try
+        {
+            return await InvokeAsync(new { command = "check", agentDirectory = AgentDirectory, models = models.ToArray() },
+                _ => Task.CompletedTask, timeout.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Failure("Worker readiness check timed out. Check the Pi worker installation and auth profile.");
+        }
+    }
+
+    public async Task<AgentResult> RunAsync(AgentRequest request, Func<AgentOutput, Task> onOutput, CancellationToken ct)
+    {
+        var tools = request.Tools switch
+        {
+            ToolProfile.None => "none",
+            ToolProfile.WorktreeRead => "read",
+            ToolProfile.WorktreeEdit => "edit",
+            _ => null,
+        };
+        if (tools is null || request.AllowedCommands.Count != 0 || request.CommandTimeoutMinutes is not null)
+            return Failure("Pi does not run shell commands. cFactory runs verification instead.");
+
+        var result = await InvokeAsync(new
+        {
+            command = "run", agentDirectory = AgentDirectory, request.Model, request.Prompt,
+            workingDirectory = Path.GetFullPath(request.WorkingDirectory), tools,
+        }, onOutput, ct);
+        return result.Success && string.IsNullOrWhiteSpace(result.FinalText)
+            ? result with { Success = false, Error = "Pi stopped without a complete final answer." }
+            : result;
+    }
+
+    private ProcessStartInfo? StartInfo(out string? error)
+    {
+        error = null;
+        if (!File.Exists(WorkerPath))
+        {
+            error = "Pi worker not installed. Run install.ps1 for the Pi backend.";
+            return null;
+        }
+        var (node, prefix) = ExecutableResolver.Resolve(nodePath);
+        if (prefix.Length != 0 || !Path.IsPathFullyQualified(node) || !File.Exists(node))
+        {
+            error = "Node.js executable not found. Install Node.js 22.19 or newer or set pi.nodePath to the full executable path.";
+            return null;
+        }
+        var info = new ProcessStartInfo(node)
+        {
+            WorkingDirectory = Path.GetDirectoryName(WorkerPath)!,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = Utf8,
+            StandardOutputEncoding = Utf8,
+            StandardErrorEncoding = Utf8,
+        };
+        info.ArgumentList.Add(WorkerPath);
+        // No inherited API key, alternate endpoint, NODE_OPTIONS, proxy, or parent Pi session settings.
+        info.Environment.Clear();
+        foreach (var name in ChildEnvironment)
+            if (Environment.GetEnvironmentVariable(name) is { } value) info.Environment[name] = value;
+        info.Environment["PI_CODING_AGENT_DIR"] = AgentDirectory;
+        info.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
+        return info;
+    }
+
+    private async Task<AgentResult> InvokeAsync(object request, Func<AgentOutput, Task> onOutput, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var info = StartInfo(out var error);
+        if (info is null) return Failure(error!);
+        using var process = new Process { StartInfo = info };
+        try
+        {
+            if (!process.Start()) return Failure("Could not start the Pi worker.");
+        }
+        catch (Win32Exception) { return Failure("Could not start Node.js for the Pi worker. Check pi.nodePath."); }
+
+        // Never display SDK stderr: diagnostics can contain provider data. The worker emits safe error codes on stdout.
+        var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
+        var stdout = PumpAsync(process, onOutput, ct);
+        try
+        {
+            try
+            {
+                await process.StandardInput.WriteAsync(JsonSerializer.Serialize(request, Json).AsMemory(), ct);
+                await process.StandardInput.FlushAsync(ct);
+                process.StandardInput.Close();
+            }
+            catch (IOException) { /* The worker stopped before reading the full request. */ }
+
+            var result = await stdout;
+            await process.WaitForExitAsync(ct);
+            await stderr;
+            return process.ExitCode != 0
+                ? Failure($"Pi worker exited with code {process.ExitCode}. Check the worker installation and Node.js version.")
+                : result ?? Failure("Pi worker ended without a result.");
+        }
+        catch (JsonException) { return Failure("Pi worker sent an invalid protocol message."); }
+        finally
+        {
+            KillTree(process);
+            // In particular, never call onOutput after the scheduler has closed the execution.
+            try { await Task.WhenAll(stdout, stderr); }
+            catch (Exception) { /* The reader failure has already been surfaced, or the run was cancelled. */ }
+        }
+    }
+
+    private static async Task<AgentResult?> PumpAsync(Process process, Func<AgentOutput, Task> onOutput, CancellationToken ct)
+    {
+        try
+        {
+            AgentResult? result = null;
+            while (await process.StandardOutput.ReadLineAsync(ct) is { } line)
+            {
+                var message = JsonSerializer.Deserialize<WorkerMessage>(line, Json);
+                if (message is null || result is not null) throw new JsonException();
+                if (message is { Type: "output", Kind: "text" or "tool" or "error" or "system", Text: not null })
+                    await onOutput(new AgentOutput(message.Kind, message.Text));
+                else if (message is { Type: "result", Success: not null })
+                    result = ToResult(message);
+                else throw new JsonException();
+            }
+            return result;
+        }
+        catch
+        {
+            KillTree(process); // Unblock a stdin write if the child wasn't reading.
+            throw;
+        }
+    }
+
+    private static AgentResult ToResult(WorkerMessage m)
+    {
+        var error = m.Success == true ? null : m.Error switch
+        {
+            "auth" => "Sign in with ChatGPT in the dedicated Pi profile (pi auth login openai), then try again.",
+            "model" => m.Model is { Length: > 0 and <= 128 } && m.Model.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-')
+                ? $"OpenAI model '{m.Model}' is unavailable. Check the Pi model configuration and account."
+                : "The configured OpenAI model is unavailable. Check the Pi model configuration and account.",
+            "rate-limit" => "OpenAI temporarily limited requests.",
+            "quota" => "The ChatGPT account or workspace has no available quota. Check its usage or billing settings.",
+            "workspace" => "Pi could not open the isolated worktree.",
+            "incomplete" => "Pi stopped without a complete final answer.",
+            "runtime" => "Pi worker requires Node.js 22.19 or newer.",
+            "request" => "Pi worker rejected the request.",
+            _ => "Pi could not complete the OpenAI request. Check provider availability and the Pi setup.",
+        };
+        return new AgentResult(m.Success == true, error, Math.Max(m.InputTokens ?? 0, 0), Math.Max(m.OutputTokens ?? 0, 0),
+            m.Success == true ? m.FinalText : null, m.Success == false && m.Error == "rate-limit", m.LimitResetsAt,
+            new ExecutionUsage(m.CacheWriteTokens, m.CacheReadTokens, null, m.Turns, null));
+    }
+
+    private static void KillTree(Process process)
+    {
+        try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+        catch (InvalidOperationException) { }
+        catch (Win32Exception) { }
+    }
+
+    private static AgentResult Failure(string error) => new(false, error, 0, 0);
+
+    private sealed record WorkerMessage(string? Type, string? Kind, string? Text, bool? Success, string? Error, string? Model,
+        string? FinalText, int? InputTokens, int? OutputTokens, int? CacheWriteTokens, int? CacheReadTokens, int? Turns,
+        DateTimeOffset? LimitResetsAt);
+}

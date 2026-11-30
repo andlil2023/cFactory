@@ -41,14 +41,24 @@ public static class ConfigLoader
         if (config.MaxActiveRuns < 1) return "maxActiveRuns must be at least 1.";
         if (config.MaxAttempts < 1) return "maxAttempts must be at least 1.";
         if (config.PrSyncMinutes < 0) return "prSyncMinutes must be at least 0.";
-        if (string.IsNullOrWhiteSpace(config.ClaudePath)) return "claudePath must not be empty.";
-        if (config.Models is null) return "models must not be null.";
-        foreach (var (role, model) in config.Models)
-            if (string.IsNullOrWhiteSpace(model)) return $"models.{role} must not be empty.";
+        if (config.AgentBackend == AgentBackends.Pi)
+        {
+            if (ValidatePi(config.Pi) is { } piProblem) return piProblem;
+        }
+        else if (config.AgentBackend == AgentBackends.ClaudeCode)
+        {
+            if (string.IsNullOrWhiteSpace(config.ClaudePath)) return "claudePath must not be empty.";
+            if (config.Models is null) return "models must not be null.";
+            foreach (var (role, model) in config.Models)
+                if (string.IsNullOrWhiteSpace(model)) return $"models.{role} must not be empty.";
+        }
+        else return "agentBackend must be \"claude-code\" or \"pi\".";
         if (!string.IsNullOrEmpty(config.RulesPath) && !Path.IsPathFullyQualified(config.RulesPath))
             return "rulesPath must be an absolute path.";
         if (!string.IsNullOrEmpty(config.BenchPath) && !Path.IsPathFullyQualified(config.BenchPath))
             return "benchPath must be an absolute path.";
+        if (!GitHosting.IsKnown(config.HostingProvider))
+            return "hostingProvider must be \"azure-devops\" or \"github\".";
         if (config.Repos is null) return "repos must not be null.";
         foreach (var (name, repo) in config.Repos)
         {
@@ -57,10 +67,30 @@ public static class ConfigLoader
             if (string.IsNullOrWhiteSpace(repo.Path) || !Path.IsPathFullyQualified(repo.Path))
                 return $"repos.{name}.path must be an absolute path.";
             if (string.IsNullOrWhiteSpace(repo.BaseBranch)) return $"repos.{name}.baseBranch must not be empty.";
+            if (!GitHosting.IsKnown(config.HostingFor(repo)))
+                return $"repos.{name}.hostingProvider must be \"azure-devops\" or \"github\".";
+            if (config.HostingFor(repo) == GitHosting.GitHub && GitHubRepository.Parse(repo.GitHubRepository) is null)
+                return $"repos.{name}.githubRepository must be a GitHub owner/repository.";
             if (ValidateVerify(name, repo.Verify) is { } problem) return problem;
             if (ValidateDependencies(name, repo.ExternalDependencies) is { } depProblem) return depProblem;
         }
         return ValidateReviewers(config);
+    }
+
+    private static readonly Regex PiModelId = new(@"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z", RegexOptions.CultureInvariant);
+
+    private static string? ValidatePi(PiConfig? pi)
+    {
+        if (pi is null) return "pi is required when agentBackend is pi.";
+        if (string.IsNullOrWhiteSpace(pi.NodePath)) return "pi.nodePath must not be empty.";
+        if (!PiModelId.IsMatch(pi.DefaultModel ?? "")) return "pi.defaultModel must be an OpenAI model ID (without a provider prefix).";
+        if (pi.Models is null) return "pi.models must not be null.";
+        foreach (var (role, model) in pi.Models)
+        {
+            if (!FactoryConfig.AgentRoles.Contains(role)) return $"pi.models contains an unknown role: '{role}'.";
+            if (!PiModelId.IsMatch(model ?? "")) return $"pi.models.{role} must be an OpenAI model ID.";
+        }
+        return null;
     }
 
     private static readonly Regex ReviewerName = new(@"^[a-z0-9-]+\z", RegexOptions.CultureInvariant);
@@ -80,6 +110,8 @@ public static class ConfigLoader
                 var name = reviewer.Name ?? "";
                 if (!known.Add(name)) return $"reviewers contains \"{name}\" twice.";
                 if (!ReviewerName.IsMatch(name)) return $"reviewers.{name}.name must match [a-z0-9-]+.";
+                if (config.AgentBackend == AgentBackends.Pi && reviewer.PiModel is { } model && !PiModelId.IsMatch(model))
+                    return $"reviewers.{name}.piModel must be an OpenAI model ID.";
                 if (reviewer.Mode != "manual") return $"reviewers.{name}.mode must be \"manual\".";
                 if (!Reviewers.IsBuiltIn(name) && string.IsNullOrWhiteSpace(reviewer.PromptFile))
                     return $"reviewers.{name}.promptFile is required for a custom reviewer.";

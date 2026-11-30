@@ -48,9 +48,15 @@ public sealed class FactoryClient : IDisposable
         }
     }
 
-    public async Task<RunDto> SubmitAsync(SubmitRequest request, CancellationToken ct = default)
+    public Task<RunDto> SubmitAsync(SubmitRequest request, CancellationToken ct = default) =>
+        SubmitAsync("/api/runs", request, ct);
+
+    public Task<RunDto> SubmitGitHubIssueAsync(SubmitGitHubIssueRequest request, CancellationToken ct = default) =>
+        SubmitAsync("/api/runs/github-issue", request, ct);
+
+    private async Task<RunDto> SubmitAsync<T>(string route, T request, CancellationToken ct)
     {
-        using var response = await SendAsync(() => _http.PostAsJsonAsync("/api/runs", request, ct), ct);
+        using var response = await SendAsync(() => _http.PostAsJsonAsync(route, request, ct), ct);
         if (!response.IsSuccessStatusCode)
             throw new FactoryApiException(await ReadErrorAsync(response, $"Factory rejected the run ({(int)response.StatusCode}).", ct));
         return await response.Content.ReadFromJsonAsync<RunDto>(ct) ?? throw new FactoryApiException("Factory sent an empty response.");

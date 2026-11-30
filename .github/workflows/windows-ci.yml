@@ -1,0 +1,46 @@
+name: Windows CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  dotnet:
+    name: .NET solution tests
+    runs-on: windows-2022
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Build and test solution
+        run: dotnet test CFactory.slnx --nologo -nodeReuse:false -p:UseSharedCompilation=false
+
+  pi-worker:
+    name: Pi worker offline tests
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: src/CFactory.Agents/pi-worker
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Run offline tests
+        run: npm test

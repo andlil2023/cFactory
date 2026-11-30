@@ -50,6 +50,7 @@ public static class FactoryApp
         builder.Services.AddHostedService(sp => new PrSyncScheduler(store, sp.GetRequiredService<PullRequestSyncService>(),
             prGate, config, TimeProvider.System,
             message => sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.PrSync").LogWarning("{Message}", message)));
+        builder.Services.AddSingleton(new GitHubIssues(commands, stateDirectory));
         builder.Services.AddSingleton(sp =>
         {
             var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("CFactory.Scheduler");
@@ -102,6 +103,14 @@ public static class FactoryApp
     public static string? FindNonLoopbackAddress(WebApplication app) =>
         FindNonLoopbackAddress(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses ?? []);
 
+    private static (string? Name, RepoConfig? Repo, IResult? Error) ResolveSubmissionRepo(FactoryConfig config, string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return (null, null, null);
+        if (config.TryGetRepo(name, out var canonical, out var repo)) return (canonical, repo, null);
+        var names = config.Repos.Count == 0 ? "none" : string.Join(", ", config.Repos.Keys);
+        return (null, null, Results.BadRequest(new { error = $"Unknown repository '{name}'. Configured repositories: {names}." }));
+    }
+
     private static void MapRoutes(WebApplication app)
     {
         var api = app.MapGroup("/api");
@@ -114,20 +123,39 @@ public static class FactoryApp
                 || string.IsNullOrWhiteSpace(request.Title) || string.IsNullOrWhiteSpace(request.SnapshotText))
                 return Results.BadRequest(new { error = "Source, title and snapshot text are required." });
 
-            string? repoName = null, repoPath = null;
-            if (!string.IsNullOrWhiteSpace(request.Repo))
-            {
-                if (!config.TryGetRepo(request.Repo, out var canonical, out var repo))
-                {
-                    var names = config.Repos.Count == 0 ? "none" : string.Join(", ", config.Repos.Keys);
-                    return Results.BadRequest(new { error = $"Unknown repository '{request.Repo}'. Configured repositories: {names}." });
-                }
-                repoName = canonical;
-                repoPath = repo.Path;
-            }
+            if (GitHubRepository.FromIssueUrl(request.Source) is not null)
+                return Results.BadRequest(new { error = "Use --issue for GitHub issue submission." });
+            var target = ResolveSubmissionRepo(config, request.Repo);
+            if (target.Error is not null) return target.Error;
+            if (target.Repo is not null && config.HostingFor(target.Repo) == GitHosting.GitHub
+                && request.Source.StartsWith("pbi:", StringComparison.Ordinal))
+                return Results.BadRequest(new { error = "Use --issue for a GitHub repository, or submit as text." });
 
-            var run = await scheduler.SubmitAsync(request.Source, request.Title, request.SnapshotText, repoName, repoPath);
+            var run = await scheduler.SubmitAsync(request.Source, request.Title, request.SnapshotText, target.Name, target.Repo?.Path);
             return Results.Created($"/api/runs/{run.Id}", mapper.ToDto(run, []));
+        });
+
+        api.MapPost("/runs/github-issue", async (SubmitGitHubIssueRequest? request, GitHubIssues issues,
+            RunScheduler scheduler, DtoMapper mapper, FactoryConfig config, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(request?.Issue) || request.Issue.Length > 2048)
+                return Results.BadRequest(new { error = "An issue number or GitHub issue URL is required." });
+            var target = ResolveSubmissionRepo(config, request.Repo);
+            if (target.Error is not null) return target.Error;
+            try
+            {
+                var issue = await issues.ReadAsync(request.Issue.Trim(), target.Repo, config, ct);
+                var run = await scheduler.SubmitAsync(issue.Url, issue.Title, issue.Text, target.Name, target.Repo?.Path);
+                return Results.Created($"/api/runs/{run.Id}", mapper.ToDto(run, []));
+            }
+            catch (GitHubIssueRefusedException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+            catch (GitHubIssueFailedException ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status502BadGateway);
+            }
         });
 
         api.MapGet("/runs", async (IRunStore store, DtoMapper mapper) =>

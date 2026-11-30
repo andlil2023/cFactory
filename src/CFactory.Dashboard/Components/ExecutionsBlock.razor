@@ -6,7 +6,7 @@
                 <tr>
                     <th>Stage</th>
                     @if (ShowTask) { <th>Task</th> }
-                    <th>Attempt</th><th>Role</th><th>Model</th><th>State</th><th class="num">Duration</th>
+                    <th>Attempt</th><th>Role</th>@if (withBackend) { <th>Backend</th> }<th>Model</th><th>State</th><th class="num">Duration</th>
                     <th class="num">Input tokens</th><th class="num">Output tokens</th>
                     @if (withError) { <th>Error</th> }
                 </tr>
@@ -19,6 +19,10 @@
                         @if (ShowTask) { <td>@(execution.Task?.ToString() ?? RunFormat.None)</td> }
                         <td class="num">@execution.Attempt</td>
                         <td>@execution.Role</td>
+                        @if (withBackend)
+                        {
+                            <td>@(execution.Provider is { } provider ? $"{execution.AgentBackend}/{provider}" : execution.AgentBackend ?? RunFormat.None)</td>
+                        }
                         <td>@RunFormat.Model(execution)</td>
                         <td class="@RunFormat.ExecutionStateClass(execution.State)">@RunFormat.ExecutionStateLabel(execution.State)</td>
                         <td class="num">@RunFormat.Duration(execution, Now ?? DateTimeOffset.UtcNow, RunState is null or "Running")</td>
@@ -45,5 +49,6 @@
     [Parameter] public bool ShowTask { get; set; }
 
     private IEnumerable<ExecutionDto> ordered => Executions.OrderBy(e => e.Id);
+    private bool withBackend => Executions.Any(e => e.AgentBackend is not null);
     private bool withError => Executions.Any(e => !string.IsNullOrEmpty(e.Error));
 }

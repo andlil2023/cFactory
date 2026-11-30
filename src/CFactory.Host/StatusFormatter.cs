@@ -44,7 +44,7 @@ public static class StatusFormatter
             if (run.State == "ReviewFailed") state = "review failed";
             if (run.State == "Blocked")
                 state = run.BlockedOn.Count > 0 ? $"Blocked on {string.Join(", ", run.BlockedOn)}" : "Blocked";
-            output.WriteLine($"  #{run.Id}{repo}  {run.Title}  {run.Model ?? "-"}  {state}  {Duration(run, now)}".TrimEnd());
+            output.WriteLine($"  #{run.Id}{repo}  {run.Title}  {run.Model ?? "-"}  {state}  {Duration(run, now)}".TrimEnd() + $" [{run.AgentBackend}]");
 
             if (evidence is not null && evidence.TryGetValue(run.Id, out var e) && e.Reviewers.Count > 0)
             {

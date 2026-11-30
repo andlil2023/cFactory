@@ -72,6 +72,8 @@ public sealed record BenchReport(BenchRun Bench, BenchConfigSnapshot Config, IRe
             if (!string.Equals(x, y, StringComparison.Ordinal)) result.Add(new BenchConfigDifference(field, x, y));
         }
 
+        Add("agentBackend", a.AgentBackend, b.AgentBackend);
+        Add("provider", a.Provider, b.Provider);
         foreach (var role in a.Models.Keys.Union(b.Models.Keys).OrderBy(r => r, StringComparer.Ordinal))
             Add("model." + role, a.Models.GetValueOrDefault(role), b.Models.GetValueOrDefault(role));
 

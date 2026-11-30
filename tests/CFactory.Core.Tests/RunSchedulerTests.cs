@@ -47,11 +47,13 @@ public partial class RunSchedulerTests
             bool investigate = true, int? maxReplans = 0, int? maxTasks = null, string? reviewModel = null,
             TimeProvider? time = null, Action<string>? log = null, int? usageLimitWaitMinutes = null,
             List<ReviewerConfig>? reviewers = null, int? maxReviewRounds = null, IBenchGrader? grader = null,
-            List<ExternalDependency>? dependencies = null, bool selfVerify = true)
+            List<ExternalDependency>? dependencies = null, bool selfVerify = true, PiConfig? pi = null)
         {
             seed?.Invoke(Store);
             var config = new FactoryConfig
             {
+                AgentBackend = pi is null ? AgentBackends.ClaudeCode : AgentBackends.Pi,
+                Pi = pi,
                 MaxActiveRuns = maxActiveRuns,
                 MaxAttempts = maxAttempts,
                 Models = new() { ["summarise"] = "haiku", ["implement"] = "sonnet" },

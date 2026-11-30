@@ -193,6 +193,35 @@ public class InstallScriptTests : IDisposable
     }
 
     [PowerShellFact]
+    public async Task Pi_check_only_checks_Node_and_npm_not_Claude()
+    {
+        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, null,
+            "-Backend", "pi", "-CheckOnly", "-SkipPrereqChecks", "-NoPathUpdate", "-PiSkillsDir", _skills);
+        Assert.Equal(0, exitCode);
+        Assert.Contains("[skipped] node:", output);
+        Assert.Contains("[skipped] npm:", output);
+        Assert.DoesNotContain("claude:", output);
+        Assert.False(Directory.Exists(_state));
+        Assert.False(Directory.Exists(_skills));
+    }
+
+    [PowerShellFact]
+    public async Task Mixed_hosting_checks_both_CLIs_without_installing_anything()
+    {
+        Directory.CreateDirectory(_state);
+        await File.WriteAllTextAsync(Path.Combine(_state, "config.json"), """
+            {"hostingProvider":"github","repos":{"legacy":{"hostingProvider":"azure-devops"}}}
+            """);
+        var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, null,
+            "-Backend", "pi", "-CheckOnly", "-SkipPrereqChecks", "-NoPathUpdate", "-PiSkillsDir", _skills);
+        Assert.Equal(0, exitCode);
+        Assert.Contains("[skipped] gh:", output);
+        Assert.Contains("[skipped] az:", output);
+        Assert.False(Directory.Exists(_skills));
+        Assert.False(Directory.Exists(Path.Combine(_state, "bin")));
+    }
+
+    [PowerShellFact]
     public async Task Install_with_SkipImage_publishes_exe_writes_config_and_installs_skill()
     {
         var (exitCode, output) = await InstallScript.RunAsync(_state, _skills, null, "-SkipPrereqChecks", "-SkipImage", "-NoPathUpdate");

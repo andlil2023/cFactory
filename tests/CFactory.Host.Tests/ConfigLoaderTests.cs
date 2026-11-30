@@ -38,6 +38,28 @@ public sealed class ConfigLoaderTests : IDisposable
         Assert.Equal("prSyncMinutes must be at least 0.", Reason("""{ "prSyncMinutes": -1 }"""));
 
     [Fact]
+    public void Hosting_defaults_to_Azure_and_can_be_overridden_per_repository()
+    {
+        Assert.Equal("azure-devops", ConfigLoader.Load(_directory).HostingProvider);
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), """
+            { "hostingProvider": "github", "repos": {
+              "web": { "path": "C:\\repos\\web", "githubRepository": "acme/web" },
+              "azure": { "path": "C:\\repos\\azure", "hostingProvider": "azure-devops" }
+            } }
+            """);
+        var config = ConfigLoader.Load(_directory);
+        Assert.Equal("github", config.HostingFor(config.Repos["web"]));
+        Assert.Equal("acme/web", config.Repos["web"].GitHubRepository);
+        Assert.Equal("azure-devops", config.HostingFor(config.Repos["azure"]));
+    }
+
+    [Theory]
+    [InlineData("""{"hostingProvider":"gitlab"}""", "hostingProvider")]
+    [InlineData("""{"repos":{"r":{"path":"C:\\repos\\r","hostingProvider":"github"}}}""", "repos.r.githubRepository")]
+    [InlineData("""{"hostingProvider":"github","repos":{"r":{"path":"C:\\repos\\r","githubRepository":"https://github.com/a/b"}}}""", "repos.r.githubRepository")]
+    public void Invalid_hosting_config_is_refused(string json, string key) => Assert.StartsWith(key, Reason(json));
+
+    [Fact]
     public void Repos_null_is_refused() =>
         Assert.Equal("repos must not be null.", Reason("""{ "repos": null }"""));
 

@@ -17,7 +17,7 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
             foreach (var s in specs)
             {
                 var run = runs.AddBenchRun($"bench:{s.CaseName}#{s.Iteration}", s.Title, s.Snapshot, s.Repo, s.RepoPath,
-                    s.BaseCommit, bench.Id);
+                    s.BaseCommit, bench.Id, s.AgentBackend, s.HostingProvider, s.GitHubRepository);
                 _items.Add(new BenchItem(bench.Id, s.CaseName, s.Iteration, run.Id, null, null));
             }
             return Task.FromResult(bench);
@@ -79,9 +79,11 @@ public sealed class InMemoryRunStore : IRunStore
     private long _nextExecutionId = 1;
 
     public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null,
-        long? proceedsFrom = null)
+        long? proceedsFrom = null, string agentBackend = AgentBackends.ClaudeCode,
+        string hostingProvider = GitHosting.AzureDevOps, string? githubRepository = null)
     {
-        lock (_lock) return Task.FromResult(AddRun(source, title, snapshot, RunState.Queued, repo, repoPath, proceedsFrom));
+        lock (_lock) return Task.FromResult(AddRun(source, title, snapshot, RunState.Queued, repo, repoPath, proceedsFrom,
+            agentBackend, hostingProvider, githubRepository));
     }
 
     /// <summary>Seeds a run directly in the given state (Running also sets StartedAt).</summary>
@@ -98,11 +100,13 @@ public sealed class InMemoryRunStore : IRunStore
 
     /// <summary>Adds a Queued benchmark run with its base commit and benchmark id.</summary>
     public Run AddBenchRun(string source, string title, PbiSnapshot snapshot, string repo, string repoPath,
-        string baseCommit, long benchId)
+        string baseCommit, long benchId, string agentBackend = AgentBackends.ClaudeCode,
+        string hostingProvider = GitHosting.AzureDevOps, string? githubRepository = null)
     {
         lock (_lock)
         {
-            var run = AddRun(source, title, snapshot, RunState.Queued, repo, repoPath);
+            var run = AddRun(source, title, snapshot, RunState.Queued, repo, repoPath, agentBackend: agentBackend,
+                hostingProvider: hostingProvider, githubRepository: githubRepository);
             run = run with { BaseCommit = baseCommit, BenchId = benchId };
             _runs[_runs.FindIndex(r => r.Id == run.Id)] = run;
             return run;
@@ -115,19 +119,23 @@ public sealed class InMemoryRunStore : IRunStore
     }
 
     private Run AddRun(string source, string title, PbiSnapshot snapshot, RunState state, string? repo = null, string? repoPath = null,
-        long? proceedsFrom = null)
+        long? proceedsFrom = null, string agentBackend = AgentBackends.ClaudeCode,
+        string hostingProvider = GitHosting.AzureDevOps, string? githubRepository = null)
     {
         var now = DateTimeOffset.UtcNow;
         var run = new Run(_nextRunId++, source, title, snapshot, state, null, now,
-            state == RunState.Queued ? null : now, null, repo, repoPath, ProceedsFrom: proceedsFrom);
+            state == RunState.Queued ? null : now, null, repo, repoPath, ProceedsFrom: proceedsFrom, AgentBackend: agentBackend,
+            HostingProvider: hostingProvider, GitHubRepository: githubRepository);
         _runs.Add(run);
         return run;
     }
 
     private AgentExecution AddExecution(long runId, string stage, string role, string model, int attempt = 1, int? task = null)
     {
+        var backend = role == "factory" ? null : _runs.FirstOrDefault(r => r.Id == runId)?.AgentBackend;
         var execution = new AgentExecution(_nextExecutionId++, runId, stage, role, model,
-            ExecutionState.Running, DateTimeOffset.UtcNow, null, 0, 0, null, attempt, task);
+            ExecutionState.Running, DateTimeOffset.UtcNow, null, 0, 0, null, attempt, task,
+            AgentBackend: backend, Provider: backend == AgentBackends.Pi ? AgentBackends.OpenAi : null);
         _executions.Add(execution);
         return execution;
     }
@@ -950,7 +958,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task? HoldAddFeedback { get; set; }
     public TaskCompletionSource FeedbackEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null, long? proceedsFrom = null) => inner.AddRunAsync(source, title, snapshot, repo, repoPath, proceedsFrom);
+    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null, long? proceedsFrom = null, string agentBackend = AgentBackends.ClaudeCode, string hostingProvider = GitHosting.AzureDevOps, string? githubRepository = null) => inner.AddRunAsync(source, title, snapshot, repo, repoPath, proceedsFrom, agentBackend, hostingProvider, githubRepository);
     /// <summary>When set, the first GetRunAsync after a task was marked Running throws once.</summary>
     public bool FailGetRunAfterTaskRunning { get; set; }
     private bool _taskRunning;

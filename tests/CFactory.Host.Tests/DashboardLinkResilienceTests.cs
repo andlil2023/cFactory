@@ -190,7 +190,7 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
         public void Release() => Released.TrySetResult();
     }
 
-    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null, long? proceedsFrom = null) => inner.AddRunAsync(source, title, snapshot, repo, repoPath, proceedsFrom);
+    public Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot, string? repo = null, string? repoPath = null, long? proceedsFrom = null, string agentBackend = AgentBackends.ClaudeCode, string hostingProvider = GitHosting.AzureDevOps, string? githubRepository = null) => inner.AddRunAsync(source, title, snapshot, repo, repoPath, proceedsFrom, agentBackend, hostingProvider, githubRepository);
 
     public async Task<Run?> GetRunAsync(long id)
     {

@@ -96,7 +96,9 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     {
         var synced = new List<PrOutcome>();
         var failures = new List<PrSyncFailure>();
-        var runs = (await store.ListRunsAsync()).Where(r => r.PullRequestId is not null).OrderBy(r => r.Id).ToList();
+        // Only Azure DevOps pull requests are read; a GitHub-hosted run is skipped, not retried forever.
+        var runs = (await store.ListRunsAsync())
+            .Where(r => r.PullRequestId is not null && r.HostingProvider == GitHosting.AzureDevOps).OrderBy(r => r.Id).ToList();
         foreach (var run in runs)
         {
             ct.ThrowIfCancellationRequested();
@@ -119,6 +121,8 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
         if (run is null) return null;
         if (run.PullRequestId is null)
             throw new PullRequestRefusedException($"Run #{id} has no pull request opened by the factory.");
+        if (run.HostingProvider != GitHosting.AzureDevOps)
+            throw new PullRequestRefusedException($"Run #{id} has a {run.HostingProvider} pull request; pr-sync reads Azure DevOps pull requests only.");
         var existing = await store.GetPrOutcomeAsync(id);
         var synced = new List<PrOutcome>();
         var failures = new List<PrSyncFailure>();

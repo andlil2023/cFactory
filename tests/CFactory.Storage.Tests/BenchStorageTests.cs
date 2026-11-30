@@ -73,6 +73,22 @@ public sealed class BenchStorageTests : IDisposable
     }
 
     [Fact]
+    public async Task Pi_benchmark_runs_and_agent_executions_carry_provenance()
+    {
+        var store = await OpenAsync();
+        var b = await store.CreateBenchAsync(null, 1, "{}",
+            [Spec("one", 1) with { AgentBackend = AgentBackends.Pi }]);
+        var run = await store.GetRunAsync(Assert.Single(await store.ListBenchItemsAsync(b.Id)).RunId);
+        Assert.Equal(AgentBackends.Pi, run!.AgentBackend);
+        var execution = await store.AddExecutionAsync(run.Id, "implement", "implement", "gpt-example");
+        Assert.Equal(AgentBackends.Pi, execution.AgentBackend);
+        Assert.Equal(AgentBackends.OpenAi, execution.Provider);
+        var factory = await store.AddExecutionAsync(run.Id, "retry", "factory", "");
+        Assert.Null(factory.AgentBackend);
+        Assert.Null(factory.Provider);
+    }
+
+    [Fact]
     public async Task Ordinary_runs_have_no_bench_and_a_failed_create_leaves_nothing()
     {
         var store = await OpenAsync();

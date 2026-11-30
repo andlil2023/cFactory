@@ -48,6 +48,22 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Retry_across_backends_does_not_reset_the_worktree_or_requeue()
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = await h.Store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("body"), "r", h.RepoPath,
+            agentBackend: AgentBackends.Pi);
+        await h.Store.SetRunWorkspaceAsync(run.Id, "test", RetryWorktree);
+        await h.Store.SetRunStateAsync(run.Id, RunState.Stopped);
+
+        var ex = await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.RetryAsync(run.Id, null));
+        Assert.Contains("requires 'pi'", ex.Message);
+        Assert.Empty(h.Workspaces.Calls);
+        Assert.Empty(await h.Store.ListExecutionsAsync(run.Id));
+        Assert.Equal(RunState.Stopped, (await h.Store.GetRunAsync(run.Id))!.State);
+    }
+
+    [Fact]
     public async Task Retry_of_a_missing_run_gives_null()
     {
         await using var h = new Harness(startLoop: false);

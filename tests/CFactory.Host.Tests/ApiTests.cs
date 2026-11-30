@@ -260,7 +260,7 @@ public class ApiTests
         Assert.Equal(HttpStatusCode.OK, status);
         var detail = await DetailAsync(factory, run.Id);
         Assert.Equal((42, PrUrl), (detail.Run.PullRequestId, detail.Run.PullRequestUrl));
-        Assert.Equal(new[] { "git remote get-url origin", $"git push origin cfactory/run-{run.Id}" }, commands.CommandLines.Take(2).ToArray());
+        Assert.Equal(new[] { "git remote get-url --push --all origin", $"git push origin cfactory/run-{run.Id}" }, commands.CommandLines.Take(2).ToArray());
         var az = commands.Requests[2];
         Assert.Contains("--draft", az.Args);
         Assert.Equal("7", az.Args[az.Args.ToList().IndexOf("--work-items") + 1]);
@@ -305,7 +305,7 @@ public class ApiTests
     [Fact]
     public async Task Pull_request_is_refused_without_origin_and_nothing_is_pushed()
     {
-        var commands = new FakeCommandRunner().On("git remote get-url origin", FakeCommand.Fail(2, "no such remote"));
+        var commands = new FakeCommandRunner().On("git remote get-url --push --all origin", FakeCommand.Fail(2, "no such remote"));
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, commands: commands);
         var run = await SeedSucceededRepoRunAsync(factory);
 
@@ -334,7 +334,9 @@ public class ApiTests
     [Fact]
     public async Task Pull_request_push_failure_returns_the_output_and_stores_nothing()
     {
-        var commands = new FakeCommandRunner().On("git push origin cfactory/run-1", FakeCommand.Fail(1, "remote: access denied"));
+        var commands = new FakeCommandRunner()
+            .On("git remote get-url --push --all origin", FakeCommand.Pass("https://dev.azure.com/o/p/_git/r"))
+            .On("git push origin cfactory/run-1", FakeCommand.Fail(1, "remote: access denied"));
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, commands: commands);
         var run = await SeedSucceededRepoRunAsync(factory);
 

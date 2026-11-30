@@ -14,9 +14,14 @@ public static class RunFormat
         NumberDecimalDigits = 0,
     };
 
-    /// <summary><c>PBI 123</c> for a source of the form <c>pbi:123</c>, otherwise <c>text</c>.</summary>
-    public static string Source(string source) =>
-        source.StartsWith("pbi:", StringComparison.Ordinal) && source.Length > 4 ? $"PBI {source[4..]}" : "text";
+    public static string Source(string source) => source switch
+    {
+        _ when source.StartsWith("pbi:", StringComparison.Ordinal) && source.Length > 4 => $"PBI {source[4..]}",
+        _ when source.StartsWith("https://github.com/", StringComparison.Ordinal) => source,
+        _ => "text",
+    };
+
+    public static string Hosting(string provider) => provider == "github" ? "GitHub" : "Azure DevOps";
 
     public static string Model(RunDto run) => string.IsNullOrEmpty(run.Model) ? None : run.Model;
 

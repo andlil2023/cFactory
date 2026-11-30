@@ -9,11 +9,11 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
-        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded, base_commit, bench_id";
+        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded, base_commit, bench_id, agent_backend, hosting_provider, github_repository";
 
     private const string ExecutionColumns =
         "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task, "
-        + "cache_creation_tokens, cache_read_tokens, cost_usd, turns, api_duration_ms";
+        + "cache_creation_tokens, cache_read_tokens, cost_usd, turns, api_duration_ms, agent_backend, provider";
 
     private const string TaskColumns =
         "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation, lines_added, lines_removed, blocked_on, blocked_reason";
@@ -77,6 +77,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 11) await ExecAsync(conn, Schema.UpgradeToV11 + "\nPRAGMA user_version = 11;");
             if (current < 12) await ExecAsync(conn, Schema.UpgradeToV12 + "\nPRAGMA user_version = 12;");
             if (current < 13) await ExecAsync(conn, Schema.UpgradeToV13 + "\nPRAGMA user_version = 13;");
+            if (current < 14) await ExecAsync(conn, Schema.UpgradeToV14 + "\nPRAGMA user_version = 14;");
+            if (current < 15) await ExecAsync(conn, Schema.UpgradeToV15 + "\nPRAGMA user_version = 15;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -87,14 +89,16 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
     }
 
     public async Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot,
-        string? repo = null, string? repoPath = null, long? proceedsFrom = null)
+        string? repo = null, string? repoPath = null, long? proceedsFrom = null,
+        string agentBackend = AgentBackends.ClaudeCode, string hostingProvider = GitHosting.AzureDevOps,
+        string? githubRepository = null)
     {
         return await WriteAsync(async conn =>
         {
             await using var cmd = Cmd(conn,
                 """
-                INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, repo, repo_path, proceeds_from, metrics_recorded)
-                VALUES ($source, $title, $text, $sha, $state, $now, $repo, $repoPath, $proceedsFrom, 1)
+                INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, repo, repo_path, proceeds_from, metrics_recorded, agent_backend, hosting_provider, github_repository)
+                VALUES ($source, $title, $text, $sha, $state, $now, $repo, $repoPath, $proceedsFrom, 1, $backend, $hosting, $github)
                 RETURNING id
                 """);
             cmd.Parameters.AddWithValue("$source", source);
@@ -106,6 +110,9 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             cmd.Parameters.AddWithValue("$repo", (object?)repo ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$repoPath", (object?)repoPath ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$proceedsFrom", (object?)proceedsFrom ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$backend", agentBackend);
+            cmd.Parameters.AddWithValue("$hosting", hostingProvider);
+            cmd.Parameters.AddWithValue("$github", (object?)githubRepository ?? DBNull.Value);
             var id = (long)(await cmd.ExecuteScalarAsync())!;
             return (await GetRunAsync(conn, id))!;
         });
@@ -244,8 +251,10 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         {
             await using var cmd = Cmd(conn,
                 """
-                INSERT INTO executions (run_id, stage, role, model, state, started_at, attempt, task)
-                VALUES ($run, $stage, $role, $model, $state, $now, $attempt, $task)
+                INSERT INTO executions (run_id, stage, role, model, state, started_at, attempt, task, agent_backend, provider)
+                VALUES ($run, $stage, $role, $model, $state, $now, $attempt, $task,
+                        (SELECT agent_backend FROM runs WHERE id = $run AND $role <> 'factory'),
+                        (SELECT 'openai' FROM runs WHERE id = $run AND $role <> 'factory' AND agent_backend = 'pi'))
                 RETURNING id
                 """);
             cmd.Parameters.AddWithValue("$run", runId);
@@ -1027,8 +1036,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 await using (var cmd = Cmd(conn,
                     """
                     INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, repo, repo_path,
-                                      metrics_recorded, base_commit, bench_id)
-                    VALUES ($source, $title, $text, $sha, 'Queued', $now, $repo, $repoPath, 1, $base, $bench)
+                                      metrics_recorded, base_commit, bench_id, agent_backend, hosting_provider, github_repository)
+                    VALUES ($source, $title, $text, $sha, 'Queued', $now, $repo, $repoPath, 1, $base, $bench, $backend, $hosting, $github)
                     RETURNING id
                     """))
                 {
@@ -1042,6 +1051,9 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                     cmd.Parameters.AddWithValue("$repoPath", spec.RepoPath);
                     cmd.Parameters.AddWithValue("$base", spec.BaseCommit);
                     cmd.Parameters.AddWithValue("$bench", benchId);
+                    cmd.Parameters.AddWithValue("$backend", spec.AgentBackend);
+                    cmd.Parameters.AddWithValue("$hosting", spec.HostingProvider);
+                    cmd.Parameters.AddWithValue("$github", (object?)spec.GitHubRepository ?? DBNull.Value);
                     runId = (long)(await cmd.ExecuteScalarAsync())!;
                 }
 
@@ -1248,7 +1260,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         r.IsDBNull(19) ? null : ParseTime(r.GetString(19)),
         r.GetInt64(20) != 0,
         Text(r, 21),
-        r.IsDBNull(22) ? null : r.GetInt64(22));
+        r.IsDBNull(22) ? null : r.GetInt64(22), r.GetString(23), r.GetString(24), Text(r, 25));
 
     private static string? Text(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 
@@ -1265,7 +1277,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         r.IsDBNull(14) ? null : r.GetInt32(14),
         r.IsDBNull(15) ? null : (decimal)r.GetDouble(15),
         r.IsDBNull(16) ? null : r.GetInt32(16),
-        r.IsDBNull(17) ? null : r.GetInt64(17));
+        r.IsDBNull(17) ? null : r.GetInt64(17), Text(r, 18), Text(r, 19));
 
     private string Now() => time.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
 

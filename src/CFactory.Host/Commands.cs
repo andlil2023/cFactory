@@ -30,14 +30,15 @@ public sealed record CliContext(
     Func<FactoryConfig, IWorkspaceProvider> CreateWorkspaces,
     TimeProvider Time)
 {
-    public static CliContext Default() => new(
-        FactoryConfig.DefaultDirectory,
-        Console.Out,
-        Console.Error,
-        new PodmanDashboardLauncher(),
-        config => new ClaudeAgentRunner(config.ClaudePath),
-        _ => new GitWorkspaceProvider(),
-        TimeProvider.System);
+    public static CliContext Default()
+    {
+        var stateDirectory = FactoryConfig.DefaultDirectory;
+        return new(stateDirectory, Console.Out, Console.Error, new PodmanDashboardLauncher(),
+            config => config.AgentBackend == AgentBackends.Pi
+                ? new PiAgentRunner(config.Pi!.NodePath, stateDirectory)
+                : new ClaudeAgentRunner(config.ClaudePath),
+            _ => new GitWorkspaceProvider(), TimeProvider.System);
+    }
 
     /// <summary>Runs the repositories' verify commands.</summary>
     public Func<FactoryConfig, ICommandRunner> CreateCommandRunner { get; init; } = _ => new ProcessCommandRunner();
@@ -132,7 +133,8 @@ public static class Commands
         var pbi = new Option<int?>("--pbi") { Description = "PBI number; use with --title and --snapshot-file." };
         var title = new Option<string?>("--title") { Description = "Run title for a PBI." };
         var snapshotFile = new Option<string?>("--snapshot-file") { Description = "UTF-8 file holding the PBI text." };
-        var text = new Option<string?>("--text") { Description = "Free text to run instead of a PBI." };
+        var text = new Option<string?>("--text") { Description = "Free text to run instead of a work item." };
+        var issue = new Option<string?>("--issue") { Description = "GitHub issue URL, or an issue number with --repo." };
         var repo = new Option<string?>("--repo") { Description = "Name of a configured repository to implement the change in." };
         var command = new Command("submit", "Queue a run.");
         command.Options.Add(repo);
@@ -140,8 +142,9 @@ public static class Commands
         command.Options.Add(title);
         command.Options.Add(snapshotFile);
         command.Options.Add(text);
+        command.Options.Add(issue);
         command.SetAction((parse, ct) => SubmitAsync(context, parse.GetValue(pbi), parse.GetValue(title),
-            parse.GetValue(snapshotFile), parse.GetValue(text), parse.GetValue(repo), ct));
+            parse.GetValue(snapshotFile), parse.GetValue(text), parse.GetValue(repo), parse.GetValue(issue), ct));
         return command;
     }
 
@@ -405,7 +408,7 @@ public static class Commands
     private static Command BuildPr(CliContext context)
     {
         var runId = new Argument<long>("run-id") { Description = "Id of the succeeded run to open a pull request for." };
-        var command = new Command("pr", "Push the branch of a succeeded run and open a draft Azure DevOps pull request with the evidence report.");
+        var command = new Command("pr", "Push the branch of a succeeded run and open a draft pull request on the configured hosting provider with the evidence report.");
         command.Arguments.Add(runId);
         command.SetAction((parse, ct) => PrAsync(context, parse.GetValue(runId), ct));
         return command;
@@ -704,8 +707,44 @@ public static class Commands
             context.Err.WriteLine($"Warning: rule file {problem.File}: {problem.Reason}");
 
         Directory.CreateDirectory(context.StateDirectory);
+        await using var stateLock = TryLockState(context.StateDirectory);
+        if (stateLock is null)
+        {
+            context.Err.WriteLine($"Cannot lock factory state at '{context.StateDirectory}'. Is another factory using it?");
+            return ExitCodes.AlreadyRunning;
+        }
         await using var store = new SqliteRunStore(Path.Combine(context.StateDirectory, "factory.db"), TimeProvider.System);
         await store.InitializeAsync();
+
+        var blocking = (await store.ListRunsAsync()).Where(r => r.AgentBackend != config.AgentBackend
+            && r.State is RunState.Queued or RunState.Running or RunState.Paused or RunState.Blocked or RunState.ReviewFailed)
+            .Select(r => $"#{r.Id} ({r.State}, {r.AgentBackend})").ToList();
+        if (blocking.Count != 0)
+        {
+            context.Err.WriteLine($"Cannot switch to '{config.AgentBackend}'. Unfinished runs: {string.Join(", ", blocking)}. "
+                + "Start with their original backend and finish or stop them before switching.");
+            return ExitCodes.Error;
+        }
+
+        var runner = context.CreateRunner(config);
+        if (runner is PiAgentRunner piRunner)
+        {
+            var piFolder = PiAgentRunner.FactoryPiDirectory(context.StateDirectory);
+            var worktrees = config.ResolveWorktreeRoot(context.StateDirectory);
+            if (ConfigLoader.IsSameOrInsideFolder(piFolder, worktrees) ||
+                ConfigLoader.IsSameOrInsideFolder(worktrees, piFolder))
+            {
+                context.Err.WriteLine("Refusing to start: the Pi profile/worker and worktree root must not overlap.");
+                return ExitCodes.Error;
+            }
+
+            var check = await piRunner.CheckAsync(config.PiModelIds(), ct);
+            if (!check.Success)
+            {
+                context.Err.WriteLine($"Pi is not ready: {check.Error}");
+                return ExitCodes.Error;
+            }
+        }
 
         // Read once by FactoryApp.Build; a notifier that is also an IHostedService is started with the app.
         List<IRunNotifier> notifiers = [];
@@ -714,7 +753,7 @@ public static class Commands
         using var logFactory = LoggerFactory.Create(b => b.AddSimpleConsole(o => o.SingleLine = true).SetMinimumLevel(LogLevel.Information));
         if (!noDashboard) notifiers.Add(new DashboardLink(new Uri($"http://127.0.0.1:{config.DashboardPort}"), store,
             logger: logFactory.CreateLogger<DashboardLink>()));
-        var app = FactoryApp.Build(config, store, context.CreateRunner(config), context.CreateWorkspaces(config),
+        var app = FactoryApp.Build(config, store, runner, context.CreateWorkspaces(config),
             context.CreateCommandRunner(config), notifiers,
             Path.Combine(context.StateDirectory, "work"), context.StateDirectory);
         await using var _ = app;
@@ -743,17 +782,38 @@ public static class Commands
             if (warning is not null) context.Err.WriteLine($"Warning: {warning}");
             banner += $"  Dashboard http://localhost:{config.DashboardPort}";
         }
-        context.Out.WriteLine(banner);
+        context.Out.WriteLine($"{banner} (backend: {config.AgentBackend})");
 
         await app.WaitForShutdownAsync(ct);
         return ExitCodes.Ok;
     }
 
-    private static async Task<int> SubmitAsync(CliContext context, int? pbi, string? title, string? snapshotFile,
-        string? text, string? repo, CancellationToken ct)
+    private static FileStream? TryLockState(string stateDirectory)
     {
-        SubmitRequest request;
-        if (text is not null && pbi is null && title is null && snapshotFile is null)
+        try
+        {
+            return new FileStream(Path.Combine(stateDirectory, "host.lock"), FileMode.OpenOrCreate,
+                FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<int> SubmitAsync(CliContext context, int? pbi, string? title, string? snapshotFile,
+        string? text, string? repo, string? issue, CancellationToken ct)
+    {
+        SubmitRequest? request = null;
+        if (issue is not null)
+        {
+            if (pbi is not null || title is not null || snapshotFile is not null || text is not null)
+            {
+                context.Err.WriteLine("--issue cannot be combined with --pbi, --title, --snapshot-file, or --text.");
+                return ExitCodes.Error;
+            }
+        }
+        else if (text is not null && pbi is null && title is null && snapshotFile is null)
         {
             if (string.IsNullOrWhiteSpace(text))
             {
@@ -774,15 +834,16 @@ public static class Commands
         }
         else
         {
-            context.Err.WriteLine("Use either --text, or --pbi with --snapshot-file (and optionally --title).");
+            context.Err.WriteLine("Use --text, --issue, or --pbi with --snapshot-file (and optionally --title).");
             return ExitCodes.Error;
         }
 
         var config = ConfigLoader.Load(context.StateDirectory);
-        using var client = context.CreateClient(config.ApiPort, null);
+        using var client = context.CreateClient(config.ApiPort, issue is null ? null : TimeSpan.FromSeconds(45));
         try
         {
-            var run = await client.SubmitAsync(request, ct);
+            var run = issue is null ? await client.SubmitAsync(request!, ct)
+                : await client.SubmitGitHubIssueAsync(new SubmitGitHubIssueRequest(issue, repo), ct);
             context.Out.WriteLine($"Queued run #{run.Id}: {run.Title}");
             return ExitCodes.Ok;
         }

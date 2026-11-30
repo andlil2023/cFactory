@@ -16,7 +16,8 @@ public sealed class DtoMapper
         tasks is null ? 0 : TaskPlan.Current(tasks).Count,
         tasks?.Count(t => t.State == TaskState.Done) ?? 0,
         run.PullRequestId, run.PullRequestUrl, run.ResumeAt,
-        !string.IsNullOrEmpty(run.WorktreePath))
+        !string.IsNullOrEmpty(run.WorktreePath), AgentBackend: run.AgentBackend,
+        HostingProvider: run.HostingProvider, GitHubRepository: run.GitHubRepository)
     {
         BlockedOn = tasks is null ? [] : [.. tasks.Where(t => t.State == TaskState.Blocked && !string.IsNullOrEmpty(t.BlockedOn))
             .Select(t => t.BlockedOn!).Distinct(StringComparer.OrdinalIgnoreCase)],
@@ -24,7 +25,7 @@ public sealed class DtoMapper
 
     public ExecutionDto ToDto(AgentExecution e) => new(
         e.Id, e.RunId, e.Stage, e.Role, e.Model, e.State.ToString(), e.StartedAt, e.FinishedAt,
-        e.InputTokens, e.OutputTokens, e.Error, e.Attempt, e.Task);
+        e.InputTokens, e.OutputTokens, e.Error, e.Attempt, e.Task, e.AgentBackend, e.Provider);
 
     /// <summary>Attempts is the highest attempt among the task's implement executions, 0 when none.</summary>
     public TaskDto ToDto(PlanTask t, IReadOnlyList<AgentExecution> executions) => new(

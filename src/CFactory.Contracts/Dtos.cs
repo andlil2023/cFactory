@@ -10,11 +10,14 @@ public sealed record RunDto(long Id, string Source, string Title, string State, 
     string? Repo = null, string? Branch = null, string? CommitSha = null, long? ProceedsFrom = null,
     int ExecutionCount = 0, int FinishedExecutionCount = 0, int TaskCount = 0, int TasksDone = 0,
     long? PullRequestId = null, string? PullRequestUrl = null, DateTimeOffset? ResumeAt = null,
-    bool HasWorktree = false, IReadOnlyList<string>? BlockedOnNames = null)
+    bool HasWorktree = false, IReadOnlyList<string>? BlockedOnNames = null, string AgentBackend = "claude-code",
+    string HostingProvider = "azure-devops", string? GitHubRepository = null)
 {
     /// <summary>The distinct dependency names of the run's Blocked tasks; empty when none.</summary>
     public IReadOnlyList<string> BlockedOn { get; init; } = BlockedOnNames ?? [];
 }
+
+public sealed record SubmitGitHubIssueRequest(string Issue, string? Repo = null);
 
 /// <summary>Result of a dashboard action. PullRequestUrl is set only by a successful OpenPullRequest.</summary>
 public sealed record RunActionResultDto(bool Success, string Message, string? PullRequestUrl = null);
@@ -30,7 +33,7 @@ public sealed record UnblockDto(string? Note, DateTimeOffset At);
 
 public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role, string Model, string State,
     DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int InputTokens, int OutputTokens, string? Error, int Attempt = 1,
-    int? Task = null);
+    int? Task = null, string? AgentBackend = null, string? Provider = null);
 
 /// <summary>State is the task state's name. Attempts is the highest implement attempt, 0 when none.</summary>
 public sealed record TaskDto(int Number, int Plan, string Title, string Description, IReadOnlyList<string> Criteria,

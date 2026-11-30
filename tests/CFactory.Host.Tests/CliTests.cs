@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using CFactory.Contracts;
 using CFactory.Core;
+using CFactory.Storage;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
@@ -87,6 +88,9 @@ public class CliTests
     [InlineData("{ \"apiPort\": \"abc\" }")]
     [InlineData("{ \"apiPort\": 0 }")]
     [InlineData("{ \"maxAttempts\": 0 }")]
+    [InlineData("{ \"agentBackend\": \"openai\" }")]
+    [InlineData("{ \"agentBackend\": \"pi\" }")]
+    [InlineData("{ \"agentBackend\": \"pi\", \"pi\": { \"defaultModel\": \"openai/gpt\" } }")]
     [InlineData("{ \"maxAttempts\": -2 }")]
     [InlineData("{ \"models\": { \"summarise\": null } }")]
     public async Task Invalid_config_exits_1_with_message_and_no_stack_trace(string json)
@@ -147,10 +151,62 @@ public class CliTests
         var start = Commands.RunAsync(["start", "--no-dashboard"], context);
         using var client = new FactoryClient(config.ApiPort);
         await Poll.UntilAsync(() => Task.FromResult(stdout.ToString()), s => s.Contains("Factory running") || start.IsCompleted);
-        Assert.Equal($"Factory running. API http://127.0.0.1:{config.ApiPort}", stdout.ToString().TrimEnd());
+        Assert.Equal($"Factory running. API http://127.0.0.1:{config.ApiPort} (backend: claude-code)", stdout.ToString().TrimEnd());
         await client.ShutdownAsync();
         Assert.Equal(0, await start.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.Equal(0, launcher.Calls);
+    }
+
+    [Theory]
+    [InlineData(AgentBackends.ClaudeCode, AgentBackends.Pi)]
+    [InlineData(AgentBackends.Pi, AgentBackends.ClaudeCode)]
+    public async Task Switching_backends_refuses_every_unfinished_run(string from, string to)
+    {
+        var directory = NewDirectory(new FactoryConfig
+        {
+            ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free(),
+            AgentBackend = to, Pi = new() { DefaultModel = "gpt-example" },
+        });
+        await using var store = new SqliteRunStore(Path.Combine(directory, "factory.db"), TimeProvider.System);
+        await store.InitializeAsync();
+        var expected = new List<Run>();
+        foreach (var state in new[] { RunState.Queued, RunState.Running, RunState.Paused, RunState.Blocked, RunState.ReviewFailed, RunState.Stopped })
+        {
+            var run = await store.AddRunAsync("text", state.ToString(), PbiSnapshot.Create("hi"), agentBackend: from);
+            if (state != RunState.Queued)
+            {
+                await store.SetRunStateAsync(run.Id, RunState.Running);
+                run = state switch
+                {
+                    RunState.Paused => await store.PauseRunAsync(run.Id, DateTimeOffset.UtcNow.AddHours(1)),
+                    RunState.Running => (await store.GetRunAsync(run.Id))!,
+                    _ => await store.SetRunStateAsync(run.Id, state),
+                };
+            }
+            if (state != RunState.Stopped) expected.Add(run);
+        }
+        var launcher = new FakeDashboardLauncher();
+        var result = await RunAsync(directory, ["start"], launcher);
+        Assert.Equal(1, result.Exit);
+        Assert.Equal(0, launcher.Calls);
+        Assert.Contains($"Cannot switch to '{to}'", result.Err);
+        foreach (var run in expected)
+        {
+            Assert.Contains($"#{run.Id} ({run.State}, {from})", result.Err);
+            Assert.Equal(run.State, (await store.GetRunAsync(run.Id))!.State);
+        }
+        Assert.DoesNotContain("Stopped", result.Err);
+    }
+
+    [Fact]
+    public async Task Start_refuses_when_state_is_locked_even_if_its_api_port_is_free()
+    {
+        var directory = NewDirectory();
+        using var stateLock = new FileStream(Path.Combine(directory, "host.lock"), FileMode.Create,
+            FileAccess.ReadWrite, FileShare.None);
+        var result = await RunAsync(directory, ["start", "--no-dashboard"]);
+        Assert.Equal(ExitCodes.AlreadyRunning, result.Exit);
+        Assert.Contains("Cannot lock factory state", result.Err);
     }
 
     private sealed class CancellingLauncher(CancellationTokenSource cts) : IDashboardLauncher
@@ -265,7 +321,7 @@ public class CliTests
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
         var result = await RunAsync(factory.Directory, ["submit", "--pbi", "1"]);
         Assert.Equal(1, result.Exit);
-        Assert.Equal("Use either --text, or --pbi with --snapshot-file (and optionally --title).", result.Err.TrimEnd());
+        Assert.Equal("Use --text, --issue, or --pbi with --snapshot-file (and optionally --title).", result.Err.TrimEnd());
     }
 
     private static readonly Dictionary<string, RepoConfig> Repos = new() { ["cfactory"] = new RepoConfig { Path = @"C:\repos\cfactory" } };
@@ -496,8 +552,8 @@ public class CliTests
     [Fact]
     public void Status_shows_no_progress_for_one_task_or_a_finished_run()
     {
-        Assert.Equal("  #1  Job  sonnet  Running  5:00", StatusLine(StatusRun("Running", 1, 0)));
-        Assert.Equal("  #1  Job  sonnet  Succeeded  0:00", StatusLine(StatusRun("Succeeded", 3, 3)));
+        Assert.Equal("  #1  Job  sonnet  Running  5:00 [claude-code]", StatusLine(StatusRun("Running", 1, 0)));
+        Assert.Equal("  #1  Job  sonnet  Succeeded  0:00 [claude-code]", StatusLine(StatusRun("Succeeded", 3, 3)));
     }
 
     [Fact]
@@ -790,11 +846,11 @@ public class CliTests
         Assert.Equal(0, result.Exit);
         var lines = result.Out.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal("Queue", lines[0]);
-        Assert.Matches(@"^  #2  Second job  -  Queued$", lines[1]);
+        Assert.Matches(@"^  #2  Second job  -  Queued \[claude-code\]$", lines[1]);
         Assert.Equal("Active", lines[2]);
-        Assert.Matches(@"^  #1  First job  haiku  Running  0:0\d$", lines[3]);
+        Assert.Matches(@"^  #1  First job  haiku  Running  0:0\d \[claude-code\]$", lines[3]);
         Assert.Equal("Finished", lines[4]);
-        Assert.Matches(@"^  #3  Third job  -  Stopped$", lines[5]);
+        Assert.Matches(@"^  #3  Third job  -  Stopped \[claude-code\]$", lines[5]);
     }
 
     [Fact]

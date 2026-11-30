@@ -1,13 +1,13 @@
 # cFactory
 
-cFactory is a local "software factory". You hand it a PBI, and it runs Claude Code agents on it in the background.
+cFactory is a local "software factory". You hand it a PBI, and it runs agents in the background using Claude Code or Pi with OpenAI models.
 A dashboard at http://localhost:8080 shows the queue, the active run, finished runs and live agent output.
-Everything runs on your machine, with your own Claude Code login. No API keys are used or stored.
+The factory and worktrees run on your machine; the chosen backend sends prompts to its model provider. Use your Claude Code login or Sign in with ChatGPT in Pi. cFactory does not accept or store API keys.
 
 **Limits.** A submitted PBI is queued, snapshotted (frozen and hashed) and *summarised* by an agent.
 If you also name a repository, an agent first investigates the PBI and restates its acceptance criteria (see "Investigation"). A run can end there as "needs clarification", with no code written.
 Otherwise an agent implements the PBI in a git worktree and the factory commits the result
-(see "Running against a repository"). The result is built and tested when the repository has verify commands, and a second agent reviews it against your rules unless review is turned off for the repository. A big PBI is split into ordered tasks, with one commit each (see "Tasks"). A successful run has an evidence report, and `cfactory pr <run-id>` opens a draft Azure DevOps pull request with it (see "Pull request").
+(see "Running against a repository"). The result is built and tested when the repository has verify commands, and a second agent reviews it against your rules unless review is turned off for the repository. A big PBI is split into ordered tasks, with one commit each (see "Tasks"). A successful run has an evidence report, and `cfactory pr <run-id>` opens a draft pull request on Azure DevOps or GitHub with it (see "Pull request").
 For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-design.md`.
 
 ## Prerequisites
@@ -16,11 +16,28 @@ For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-d
 - .NET SDK 10.
 - Git (`git` on PATH). Needed to run against a repository.
 - Podman, with a running podman machine (`podman machine start`). Needed for the dashboard.
-- Claude Code (`claude` on PATH), logged in.
-- Azure CLI with the `azure-devops` extension (`az extension add --name azure-devops`). Only the `/factory-submit` and `/factory-update-pbi` skills need it.
+- For **Claude Code** (the default): `claude` on PATH, logged in.
+- For **Pi**: Node.js 22.19 or later with npm, and a ChatGPT account with access to the selected OpenAI models. The installer provides the pinned Pi worker and CLI. Interactive Pi is optional unless you want to use the Pi submission skill.
+- For **Azure DevOps**: Azure CLI with the `azure-devops` extension (`az extension add --name azure-devops`) for work item and PR operations.
   Set your defaults once, with placeholders replaced by your own values:
   `az devops configure --defaults organization=https://dev.azure.com/<your-org> project=<your-project>`
   and sign in with `az login` (or set `AZURE_DEVOPS_EXT_PAT`).
+- For **GitHub.com**: GitHub CLI (`gh`) and `gh auth login --hostname github.com`. For HTTPS pushes, use the Git credential helper or run `gh auth setup-git --hostname github.com`; for SSH, use your normal GitHub SSH key. No hosting credentials go in cFactory config.
+
+## Continuous integration
+
+The **Windows CI** GitHub Actions workflow runs on every pull request targeting `main` and every push to `main`. Independent **.NET solution tests** and **Pi worker offline tests** jobs run on Windows Server 2022, so Actions shows which suite failed even if the other fails. The workflow uses a read-only GitHub token, does not persist checkout credentials, and needs no provider credentials.
+
+To run the same checks locally, use Windows with the .NET SDK specified in `global.json` (currently 10.0.404) and Node.js 24 with npm. From the repository root:
+
+```powershell
+dotnet test CFactory.slnx --nologo -nodeReuse:false -p:UseSharedCompilation=false
+cd src/CFactory.Agents/pi-worker
+npm ci
+npm test
+```
+
+These tests make no live model calls and need no provider sign-in, unlike running the factory with Pi below. Installing the SDK and public npm dependencies still requires network access.
 
 ## Install
 
@@ -33,7 +50,7 @@ powershell.exe -ExecutionPolicy Bypass -File install.ps1
 The script checks the prerequisites (each prints `[ok]` or `[missing]` with a fix hint), then:
 
 1. publishes `cfactory.exe` to `%LOCALAPPDATA%\cFactory\bin` and adds that folder to your user PATH,
-2. copies the skills to `~\.claude\skills\factory-submit` and `~\.claude\skills\factory-update-pbi`,
+2. installs the selected backend's skills; for Pi, it also installs the pinned worker and prints the sign-in command,
 3. writes a default `config.json` if there is none,
 4. creates the rules folder `rules` in the state folder if it does not exist (empty, see "Rules"),
 5. publishes the dashboard on the host and builds the image `cfactory-dashboard:local` with podman,
@@ -42,9 +59,46 @@ The script checks the prerequisites (each prints `[ok]` or `[missing]` with a fi
 Open a **new terminal** afterwards so the PATH change takes effect.
 
 Switches: `-CheckOnly` (check prerequisites, change nothing), `-SkipImage` (no dashboard image, no podman needed),
-`-NoPathUpdate`, `-SkillsDir <path>` (default `$HOME\.claude\skills`).
+`-NoPathUpdate`, `-Backend claude-code|pi` (defaults to the backend in the existing config or Claude Code),
+`-SkillsDir <path>` (default `$HOME\.claude\skills`) and `-PiSkillsDir <path>` (default `$HOME\.pi\agent\skills`, or `PI_CODING_AGENT_DIR\skills` when set).
+Claude installs both `factory-submit` and `factory-update-pbi`; Pi installs only `factory-submit`.
 The image is built on the host, not inside a container, because the podman machine often has no outbound internet.
 The first build pulls `mcr.microsoft.com/dotnet/aspnet:10.0`; the podman machine needs network access once for that.
+
+## Use Pi with OpenAI
+
+For a new install, choose an OpenAI model ID available to your account and replace the placeholder:
+
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File .\install.ps1 -Backend pi -PiModel '<openai-model-id>'
+```
+
+For an existing install, run the same command without `-PiModel`; the installer keeps your existing config and history. Add or merge these settings in `config.json`:
+
+```json
+{
+  "agentBackend": "pi",
+  "pi": {
+    "defaultModel": "<openai-model-id>",
+    "models": {}
+  }
+}
+```
+
+Use a model ID without the `openai/` prefix. `pi.models` can override `summarise`, `investigate`, `implement`, and `review` individually; an optional `piModel` on a panel reviewer overrides the Pi review model for that reviewer. Existing `models` and reviewer `model` values still apply to Claude only. Set `pi.nodePath` to a full Node executable path if needed.
+
+Run the installer’s printed login command in PowerShell (the following uses the installed Pi CLI):
+
+```powershell
+$state = if ($env:CFACTORY_HOME) { $env:CFACTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'cFactory' }
+& (Join-Path $state 'pi\worker\node_modules\.bin\pi.cmd') --agent-dir (Join-Path $state 'pi\agent') auth login openai
+```
+
+Choose **Sign in with ChatGPT**. The dedicated worker profile is separate from your interactive Pi profile. The OAuth file is private; don't copy it into a repository, put it in `config.json`, or share it. The worker does not use `OPENAI_API_KEY`, user settings, skills, or extensions. A readiness check verifies the local credential type and model catalog; account access is checked when the model is called. If the login is revoked or refresh fails, repeat the sign-in command.
+
+**Switch or roll back:** While the current backend is running, finish or stop its unfinished runs, then run `cfactory shutdown`. Set `agentBackend` to `pi` or `claude-code` and run `cfactory start`. If startup refuses the change, restore the previous setting, restart, and resolve the run IDs shown. `cfactory retry` needs the old run's backend; submit a new run to compare backends. No database rollback is needed.
+
+**Smoke test:** After starting Pi, use `cfactory submit --text "Reply with a short greeting"` and inspect the log and backend in the dashboard. Then submit a small PBI to a disposable configured repository with a build or test command. Check that cFactory runs verification and that the run records Pi/OpenAI on its executions. Don't use a production repository for the first test.
 
 ## Daily use
 
@@ -54,6 +108,8 @@ cfactory start --no-dashboard  # factory only, no container
 cfactory submit --text "say hello"
 cfactory submit --text "<prompt>" --repo <name>   # implement in a repository, see below
 cfactory submit --pbi <id> --snapshot-file <file> --repo <name>
+cfactory submit --issue <number> --repo <name>  # GitHub issue, implement
+cfactory submit --issue <github-issue-url>       # GitHub issue, summarise
 cfactory status                # queued, active and recent runs
 cfactory stop <run-id>         # stop a queued, running or paused run
 cfactory resume <run-id>       # resume a run paused by a usage limit at once, see "Usage limit"
@@ -69,7 +125,7 @@ To submit a PBI, in a Claude Code session type `/factory-submit 12345`. To run i
 (installed next to the skill), which fetches the PBI with `az` (read only), writes a snapshot of its title, type, description and
 acceptance criteria exactly as returned, and runs `cfactory submit --pbi 12345 --snapshot-file <file>`.
 The PBI text never passes through the model or a hand-built command line.
-You can also run the script yourself, from PowerShell: `powershell.exe -File $HOME\.claude\skills\factory-submit\submit-pbi.ps1 -Id 12345` (add `-Repo <name>` for a repository run).
+In interactive Pi, use `/skill:factory-submit 12345 cfactory` (omit the repository to summarise only). You can also run the same script from PowerShell; for example, from a checkout use `powershell.exe -File .\skills\factory-submit\submit-pbi.ps1 -Id 12345` (add `-Repo <name>` for a repository run). Pi does not install an update skill; the existing `skills\factory-update-pbi\update-pbi.ps1` script still works from the checkout. Run it without `-Apply` to preview any write-back first.
 `--title` is optional with `--pbi`: without it the run title is taken from the snapshot's first line (`# PBI <id>: <title>`), else `PBI <id>`.
 Open http://localhost:8080 to follow the run: Queue, then Active, then Finished.
 By default one run is active at a time; the rest wait in the queue.
@@ -95,13 +151,16 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `apiPort` | `5080` | Factory API port on 127.0.0.1 |
 | `dashboardPort` | `8080` | Dashboard port on 127.0.0.1 |
 | `maxActiveRuns` | `1` | Runs at the same time |
+| `agentBackend` | `"claude-code"` | Factory-wide selection: `"claude-code"` or `"pi"` |
+| `hostingProvider` | `"azure-devops"` | Default hosting provider: `"azure-devops"` or `"github"`. A repository can override it. |
+| `pi` | `null` | Pi settings: `defaultModel` (required for Pi), per-role `models`, optional `nodePath` (default `node`) |
 | `claudePath` | `"claude"` | The `claude` executable |
-| `models` | `{ "summarise": "haiku", "implement": "sonnet", "review": "sonnet", "investigate": "sonnet" }` | Model per role |
+| `models` | `{ "summarise": "haiku", "implement": "sonnet", "review": "sonnet", "investigate": "sonnet" }` | Claude Code model per role |
 | `repos` | `{}` | Repositories a run can target, below |
 | `maxAttempts` | `3` | Attempts per agent step, at least 1. For the implement step they are counted per task |
 | `maxTasks` | `8` | The most tasks a plan may hold, at least 1. See "Tasks" |
 | `maxReplans` | `1` | How many times one run may be re-planned, at least 0. `0` turns re-planning off |
-| `usageLimitWaitMinutes` | `30` | How long a run stays paused after a usage limit when `claude` gives no reset time, at least 1. See "Usage limit" |
+| `usageLimitWaitMinutes` | `30` | How long a run stays paused after a usage limit when the backend gives no reset time, at least 1. See "Usage limit" |
 | `worktreeRoot` | `null` | Where worktrees are created, below |
 | `rulesPath` | `null` | The rules folder. `null` means `rules` in the state folder. Must be an absolute path |
 | `prSyncMinutes` | `60` | Minutes between scheduled pull request syncs, at least 0. `0` turns it off. See "Pull request outcome" |
@@ -109,6 +168,35 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 
 Both ports listen on loopback only. Restart the factory after changing the file.
 The dashboard container is created with the port it was first started with: after changing `dashboardPort`, run `podman rm -f cfactory-dashboard` so the next `cfactory start` recreates it.
+
+## Configure GitHub or Azure DevOps
+
+Hosting is independent of the agent backend. Existing configs default to Azure DevOps. For a mixed installation, merge settings like these into `config.json`:
+
+```json
+{
+  "hostingProvider": "azure-devops",
+  "repos": {
+    "internal": { "path": "C:\\repos\\internal", "baseBranch": "main" },
+    "widgets": {
+      "path": "C:\\repos\\widgets",
+      "baseBranch": "main",
+      "hostingProvider": "github",
+      "githubRepository": "acme/widgets"
+    }
+  }
+}
+```
+
+Use a local Git clone. For a GitHub repository, `githubRepository` is the actual `owner/repository` on **github.com**, not its local alias. HTTPS and standard GitHub SSH remotes are supported. If most repositories use GitHub, set the top-level `hostingProvider` to `"github"` instead and set `"hostingProvider": "azure-devops"` on any Azure exceptions. Restart after editing config.
+
+```
+cfactory submit --issue 42 --repo widgets
+cfactory submit --issue https://github.com/acme/widgets/issues/42 --repo widgets
+cfactory submit --issue https://github.com/acme/widgets/issues/42
+```
+
+A number requires `--repo`. A URL alone summarises the issue without changing any repository. With `--repo`, its GitHub destination must match the issue URL before the factory reads the issue. The factory saves the title and Markdown body as a snapshot; it does not change the issue. For the submission skill, use `/skill:factory-submit --issue 42 widgets` in Pi or `/factory-submit --issue 42 widgets` in Claude Code. GitHub Enterprise Server, Projects, and issue write-back are not supported.
 
 ## Running against a repository
 
@@ -145,7 +233,7 @@ cfactory submit --text "Add a line 'hello' to README.md" --repo cfactory
 cfactory submit --pbi 12345 --snapshot-file <file> --repo cfactory
 ```
 
-Or `/factory-submit 12345 cfactory` in Claude Code. An unknown name is refused and the configured names are listed.
+Or `/factory-submit 12345 cfactory` in Claude Code or `/skill:factory-submit 12345 cfactory` in Pi. An unknown name is refused and the configured names are listed.
 Without `--repo` a run only summarises, as before. `cfactory status` shows `[<repo>]` after the run id.
 
 A repository run has these steps: `load-rules`, `prepare-workspace`, `investigate`, and then `implement` and `commit` once for each task (see "Tasks").
@@ -157,17 +245,19 @@ The `investigate` step is left out when the repository has `"investigate": false
 - The worktree is `<worktreeRoot>\run-<id>` and the branch is `cfactory/run-<id>`.
 - The branch is cut from `baseBranch` as it is in your local clone. The factory does not fetch, and it pushes and opens a pull request only when you run `cfactory pr` (see "Pull request").
   Your own checkout is not touched.
-- By default the implement agent may also run the offered verify commands with Bash (see "Self-verify"); with `selfVerify` off, or with no offered command, it has only the tools Read, Grep, Glob, Edit and Write. It uses `sonnet` by default.
+- By default Claude Code's implement agent may run the offered verify commands with Bash (see "Self-verify"). Pi has worktree file tools only; it never runs shell commands.
   It is given the coding rules that apply to the repository (see "Rules").
 - The factory makes one commit per task on the branch, with your git identity. A run with one task has one commit. The run page on the dashboard shows the repository, attempts and changed files.
 - The result is built and tested only when the repository has `verify` commands (below). Without them it is **not built or tested**. A review agent still reads it (see "Review"), but read it yourself too.
 - Commit hooks do not run on the factory's commit, and no hook of the repository ever runs on the factory's git commands.
 - A run fails with `workspace tampered: ...` if the worktree's `.git` file was changed, a nested git repository appeared, or the worktree contains a directory link (junction or symlink).
   So a repository that legitimately contains directory symlinks cannot be committed by the factory.
-- A `claude` error that is not a usage limit fails the run. It is not retried.
+- An agent error that is not a temporary usage limit fails the run. It is not retried automatically.
 - A usage limit pauses the run instead of failing it, see "Usage limit".
 
 ### Self-verify
+
+This option is for Claude Code. Pi uses cFactory-run verification only, regardless of `selfVerify`.
 
 With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may add arguments to them. A command must start with a listed command line exactly (a prefix match), so extra arguments go after the listed line: `dotnet test --nologo ... tests/My.Tests --filter "<expression>"`, not between its parts. The prompt lists the commands and tells the agent so, and tells it to rewrite a denied command rather than stop testing. The agent tests narrowly while working (one test project or a filter) and runs each full listed command once at the end. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
 
@@ -181,10 +271,10 @@ Trust note: the build and the tests run code from the worktree (MSBuild targets,
 
 ### Usage limit
 
-The factory runs on one Claude subscription, so a usage limit applies to every run. When an agent step is stopped by the limit:
+The factory uses one backend and one account at a time, so a temporary usage limit pauses queue processing for every run. When an agent step is stopped by the limit:
 
 - The execution ends `limited`, and the attempt is not counted against `maxAttempts`.
-- The run becomes `Paused` with a resume time: the reset time reported by `claude` plus 1 minute, or, when `claude` gives none, now plus `usageLimitWaitMinutes`. The log says `usage limit: paused until <local time>`.
+- The run becomes `Paused` with a resume time: the reset time reported by the backend plus 1 minute, or, when it gives none, now plus `usageLimitWaitMinutes`. The log says `usage limit: paused until <local time>`.
 - While a run is `Paused` the factory starts no agent for any run. Queued runs stay queued.
 - At the resume time the run goes back to `Running` and repeats the step that was stopped, from the same task and the same worktree, with the commits made so far. Finished steps and tasks are not redone. If the step is stopped by the limit again, the run is paused again; there is no limit on how often.
 - `cfactory resume <run-id>` resumes a paused run at once. `cfactory stop <run-id>` ends a paused run `Stopped`.
@@ -254,7 +344,7 @@ git -C <repo> branch -D cfactory/run-<id>     # when you no longer need the bran
 
 Known limits:
 
-- The agent's own tools refuse to write or edit outside the worktree, and refuse to read outside it (checked with claude 2.1.331, see `docs/claude-cli-notes.md`).
+- The agent's own tools refuse to write or edit outside the worktree, and refuse to read outside it (for Claude Code, see `docs/claude-cli-notes.md`; Pi checks paths in its worktree tools).
   That check did not cover symlinks or junctions, Windows 8.3 short names or UNC paths.
 - The repository's own `CLAUDE.md` is not given to the agent.
 - A git-lfs filter set up globally for your user still runs, and reads the `.lfsconfig` in the repository.
@@ -297,7 +387,7 @@ Never change the number of a published proto field. Add a new field with a new n
 - The review agent gets every `coding` and `review` rule that applies to the run and either has no `paths` or has a glob that matches at least one changed file.
 - Globs use forward slashes, ignore case and are anchored at the repository root: a glob must match the whole path. `*` and `?` do not cross a `/`. `**` does.
   So `*.proto` matches only `.proto` files in the root folder, and `**/*.proto` matches them at any depth. `src/Api/**` matches every file below `src/Api`.
-- The tag is the repository's name in `config.json`. A team that shares a rules folder must use the same repository names in every `config.json`. Use the Azure DevOps repository name.
+- The tag is the repository's name in `config.json`. A team that shares a rules folder must use the same configured repository aliases in each `config.json`.
 - A malformed file is never skipped. It fails every repository run at `load-rules`, and the failure names each file and the reason, for example `no front matter`, `kind is required`, `unknown key 'x'`, `unknown severity 'x'`, or `the rule text is empty`. Fix the file and submit again.
 
 Check the rules before a run with `cfactory rules [--repo <name>]`. It needs no running factory. It lists each rule (id, kind, severity, repos, paths), and with `--repo` only the rules that apply to that repository.
@@ -384,7 +474,7 @@ The run page has an Executions block, above the Specification block, with one ro
 - A run that needs clarification is a final state. Its reason is `Needs clarification: <n> blocking gaps.` (`1 blocking gap.` for one), no code was written, and the factory removes its worktree. The branch `cfactory/run-<id>` is kept.
   If the worktree cannot be removed, the run still needs clarification, a line in the output says so, and `cfactory clean <run-id>` removes it later.
 - The investigator ends with one JSON object. When it cannot be read, the investigation runs once more. A second unreadable result fails the run with `investigation produced no result`. Every `test` and `review` criterion must be covered by a task; a `manual` criterion may be left out. When the task plan is the cause, the log line `investigation: task plan not valid: <reason>` names it, for each attempt.
-  An error from `claude` or an unknown model fails the run. It is not retried. A usage limit does not fail the run: it pauses it, see "Usage limit".
+  An agent error or an unknown model fails the run. It is not retried. A usage limit does not fail the run: it pauses it, see "Usage limit".
 - A run that is stopped during the investigation ends `Stopped`.
 
 ### The specification on the run page
@@ -446,7 +536,7 @@ Type it in a Claude Code session. It needs the Azure CLI set up as for `/factory
   A comment, a state change or a move on the board does not change those four fields, so it does not cause a refusal.
 - It refuses a proposal with no criteria (`Run #<n> has no restated criteria. Nothing was written.`), so the field is never replaced by an empty list.
 - It refuses criteria too long to pass to `az` in one command line of at most 8000 characters (`The acceptance criteria are too long to write in one az call (<n> characters, limit 8000). Nothing was written.`).
-- The factory itself never writes to Azure DevOps. Only this script does, with your own `az` login.
+- The factory does not write to work items. Only this script does, with your own `az` login. Opening a draft PR is a separate explicit action.
 - Azure DevOps keeps the earlier field value in the work item's history, so a write can be undone by hand there.
 - `/factory-update-pbi` has been tested only against stand-ins for `az`. Its first real write to Azure DevOps is yours, in the manual check "Manual end-to-end check for investigation". Try it first on a PBI where a wrong Acceptance Criteria field does no harm.
 
@@ -501,7 +591,7 @@ In the reasons below, `<task>` is `Task <position> of <size> '<title>'` in the c
 With the default config a failed task, also the only one, is re-planned first. If the re-planner says it cannot be solved, the reason is `<task> failed and cannot be solved by a new plan: <reason>`.
 
 The `replan` execution writes system lines: `replan: <n> tasks` (or `replan: 1 task`) followed by one `task <number>: <title> (<criteria>)` line per new task and `replan: already met: <ids>`, or `replan: cannot be solved: <reason>`. A rejected answer writes `replan: result not valid: <reason>` (for example `criteria not covered: AC3`).
-A `claude` error, a review without a verdict, a tampered worktree and a failed commit fail the run as before. They are not a problem of the plan, so they are not re-planned.
+An agent error, a review without a verdict, a tampered worktree and a failed commit fail the run as before. They are not a problem of the plan, so they are not re-planned.
 
 With `"maxReplans": 0` there is no re-plan: a failed task fails the run at once.
 A run that is stopped ends `Stopped`, with its commits kept.
@@ -589,26 +679,21 @@ How to retry:
 
 ## Pull request
 
-`cfactory pr <run-id>` opens a draft Azure DevOps pull request for a successful run. Nothing is pushed or opened automatically; look at the run first. The factory must be running.
+`cfactory pr <run-id>` opens a draft PR for a successful run. Nothing is pushed or opened automatically. Look at the run first; the factory must be running.
 
-What it does:
+1. Checks the single `origin` **push URL** against the run's provider. For GitHub, the repository must also match the `owner/repository` saved with the run. Changing a repository's hosting configuration does not redirect old runs.
+2. Pushes the run branch `cfactory/run-<id>` and opens a draft against the repository's `baseBranch`. Azure uses `az repos pr create --draft` and links the PBI with `--work-items`. GitHub uses `gh pr create --draft` and adds a non-closing `Refs` link to the issue. Text runs have no work-item link.
+3. Stores the PR number and URL with the run and shows a link on the dashboard. They also appear in the API JSON (`pullRequestId`, `pullRequestUrl`).
 
-1. Pushes the branch `cfactory/run-<id>` to `origin` (`git push`).
-2. Runs `az repos pr create --draft` from that branch to the repository's `baseBranch`. The title is the run title. When the run source is `pbi:<id>`, the pull request is linked to that work item (`--work-items <id>`). A run submitted with `--text` gets no link. The pull request is always a draft.
-3. Stores the pull request id and URL with the run, shows the URL, and adds a link on the run page. The URL is also in the API JSON of the run (`pullRequestId`, `pullRequestUrl`).
+Both providers use the Markdown evidence report: criteria, checks, reviewer results, verification, and task commits. The report uses the Azure-compatible 4000-character limit. Longer reports shorten details first, then point back to the dashboard for omitted rows.
 
-The description is the evidence report in Markdown: a line naming the run and the PBI, the evidence table (id, text, check, status, reason, evidence), the verify results and the task list with commits.
-Azure DevOps limits a description to 4000 characters. When it is longer, the reasons and notes are shortened first, then rows are cut from the end, with a final line saying how many were left out and pointing to the run page.
-
-Prerequisites: the Azure CLI `az` with the `azure-devops` extension (`az extension add --name azure-devops`), logged in (`az login`), and a git remote `origin` on Azure DevOps. The factory never asks for or stores credentials; `az` and git use your own.
-
-The command is refused, with a message and a non-zero exit code, when the run does not exist, is not Succeeded, has no repository or branch, the repository is no longer configured or has no remote `origin`, or the run already has a pull request (the message shows its URL).
-When the push or `az repos pr create` fails (non-zero exit, `az` not installed, not logged in), the output of the failing command is printed, the exit code is non-zero and nothing is stored. Run the command again: it pushes again (a no-op if nothing changed) and retries the creation.
-Out of scope: completing or merging, reviewers, auto-complete, GitHub, and updating a pull request after it was created.
+The command refuses unfinished runs, missing repos or branches, changed destinations, benchmarks, and runs that already have a PR. A failed push or PR creation is not recorded as success. If the provider timed out or its response was unreadable, check whether it created the PR before retrying. Merging, auto-complete, and updating an existing PR are out of scope.
 
 ## Pull request outcome
 
 The factory reads what happened to each pull request it opened (runs with a pull request id). It only reads: **nothing is written to Azure DevOps** (no comments, votes, status changes or completion), and no branch, ref or working tree of your clone changes.
+
+Only Azure DevOps pull requests are read. Runs hosted on GitHub are skipped by the sync, and `cfactory pr-sync <run-id>` refuses them.
 
 ### What is read
 
@@ -646,7 +731,7 @@ The factory turns the stored data of each run into a **scorecard**, and aggregat
 
 ### Unknown values
 
-An unknown value (an older run, a field missing in the `claude` output) is never counted as `0`. It is shown as `-`, is left out of sums and averages, and every figure shows how many runs it is based on and how many were left out.
+An unknown value (an older run, a field missing in the agent output) is never counted as `0`. It is shown as `-`, is left out of sums and averages, and every figure shows how many runs it is based on and how many were left out.
 
 Cost is **notional cost**: the factory runs on a subscription, so `total_cost_usd` is not billed, but it is the one unit that compares runs across models.
 
@@ -769,7 +854,7 @@ Pull the latest changes and run `install.ps1` again. If the factory is running, 
 1. `cfactory shutdown`
 2. Remove `%LOCALAPPDATA%\cFactory\bin` from your user PATH (Settings, System, About, Advanced system settings, Environment Variables).
 3. Delete the state folder `%LOCALAPPDATA%\cFactory` (this removes run history).
-4. Delete `~\.claude\skills\factory-submit` and `~\.claude\skills\factory-update-pbi`.
+4. Remove the skills you installed: in Claude Code, `~\.claude\skills\factory-submit` and `~\.claude\skills\factory-update-pbi`; in Pi, `factory-submit` in your interactive skills folder.
 5. `podman rm -f cfactory-dashboard` and `podman rmi cfactory-dashboard:local`.
 
 ## Troubleshooting
@@ -809,7 +894,7 @@ A button is shown only when its action is allowed for the run's current state. A
 | Proceed | the run needs clarification | no, runs at once |
 | Clean | a repository run is finished (Succeeded, Failed, Stopped or needs clarification) and still has a worktree | yes: the worktree is removed, the branch is kept |
 | Retry | a repository run is Failed or Stopped and still has a worktree; it has an optional note field | no, runs at once |
-| Open pull request | a repository run is Succeeded and has no pull request yet | yes: the branch is pushed to `origin` and a draft pull request is opened in Azure DevOps |
+| Open pull request | a repository run is Succeeded and has no pull request yet | yes: the branch is pushed to `origin` and a draft pull request is opened on the run's hosting provider |
 
 Stop, Clean and Open pull request show the confirmation in the page, with Confirm and Cancel. Nothing is sent until you press Confirm.
 
