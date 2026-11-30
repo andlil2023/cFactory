@@ -22,7 +22,8 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var changed = await workspaces.ChangedFilesAsync(workspace, ct);
         var diff = await workspaces.DiffAsync(workspace, ct);
         var rules = context.Rules.ForReview(repo, changed);
-        var previous = await store.ListReviewsAsync(run.Id);
+        var history = await store.ListReviewsAsync(run.Id);
+        var previous = history;
         // Inside the task loop only the reviews of the same task are of use.
         if (context.TaskNumber is { } task) previous = [.. previous.Where(r => r.Task == task)];
         var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff, previous, context.Specification, context.Scope);
@@ -37,8 +38,9 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 ?? throw new StepFailedException(StepName, "review produced no verdict");
         }
 
+        var storedFindings = previous.Count > 0 ? ReviewFindingHistory.Annotate(verdict.Findings, history) : verdict.Findings;
         await store.AddReviewAsync(run.Id, new Review(attempt.Number, review.ExecutionId, verdict.Approved, verdict.Summary,
-            [.. rules.Select(r => r.Id)], verdict.Findings, Task: context.TaskNumber));
+            [.. rules.Select(r => r.Id)], storedFindings, Task: context.TaskNumber));
 
         var blocking = verdict.Findings.Count(f => f.Severity == RuleSeverity.Must);
         var advisory = verdict.Findings.Count - blocking;
