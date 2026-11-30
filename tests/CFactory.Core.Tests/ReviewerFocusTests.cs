@@ -46,6 +46,26 @@ public class ReviewerFocusTests
     }
 
     [Fact]
+    public void Security_prompt_file_is_used_only_when_explicitly_selected()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var defaultFocus = ReviewerFocus.Load(new ReviewerConfig { Name = "security" }, "unused");
+            const string customFocus = "Distinctive security focus.\nSecond line.";
+            File.WriteAllText(Path.Combine(dir, "security.md"), customFocus);
+
+            var overridden = ReviewerFocus.Load(new ReviewerConfig { Name = "security", PromptFile = "security.md" }, dir);
+            var withoutPromptFile = ReviewerFocus.Load(new ReviewerConfig { Name = "security" }, dir);
+
+            Assert.Equal(customFocus, overridden);
+            Assert.NotEqual(customFocus, defaultFocus);
+            Assert.Equal(defaultFocus, withoutPromptFile);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public void Missing_prompt_file_throws_naming_reviewer()
     {
         var ex = Assert.Throws<InvalidOperationException>(() =>
