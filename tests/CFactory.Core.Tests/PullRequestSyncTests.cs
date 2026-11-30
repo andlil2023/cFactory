@@ -82,7 +82,7 @@ public class PullRequestSyncTests
         Assert.Equal(DateTimeOffset.Parse("2026-11-01T00:00:00Z"), stored.CreatedAt);
         Assert.Equal(expectedClose is null ? (DateTimeOffset?)null : DateTimeOffset.Parse(expectedClose), stored.ClosedAt);
         Assert.Equal(state == "CLOSED", stored.Final);
-        Assert.Equal(1, runner.Calls);
+        Assert.Equal(state == "MERGED" ? 2 : 1, runner.Calls);
     }
 
     [Fact]
@@ -147,7 +147,7 @@ public class PullRequestSyncTests
         Assert.Equal(measured ? 0 : (int?)null, outcome.HumanCommits);
         Assert.Equal(measured ? 0 : (int?)null, outcome.HumanLinesAdded);
         Assert.Equal(measured ? 0 : (int?)null, outcome.HumanLinesRemoved);
-        Assert.Equal(1, runner.Calls);
+        Assert.Equal(state == "MERGED" ? 2 : 1, runner.Calls);
     }
 
     private sealed class GitHubViewRunner(string state, bool arrayRoot = false, string head = "abc") : ISeparatedCommandRunner
@@ -161,8 +161,9 @@ public class PullRequestSyncTests
             await onStderr("gh debug diagnostic");
             Calls++;
             Assert.Equal("gh", request.FileName);
-            Assert.Equal(new[] { "pr", "view", "7", "--repo", "github.com/owner/repo", "--json",
-                "state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" }, request.Args);
+            Assert.Equal(request.Args[1] == "view"
+                ? new[] { "pr", "view", "7", "--repo", "github.com/owner/repo", "--json", "state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" }
+                : new[] { "pr", "list", "--repo", "github.com/owner/repo", "--state", "merged", "--base", "main", "--json", "number,title,mergedAt" }, request.Args);
             Assert.Equal("C:/r", request.WorkingDirectory);
             Assert.True(request.RequireDirectExecutable);
             Assert.Same(GitHubCli.Environment, request.Env);
@@ -170,9 +171,78 @@ public class PullRequestSyncTests
                 "\"closedAt\":\"2026-11-26T00:00:00Z\",\"mergedAt\":" +
                 (state == "CLOSED" ? "null" : "\"2026-11-25T00:00:00Z\"") + "," +
                 "\"headRefOid\":\"" + head + "\",\"baseRefName\":\"main\",\"title\":\"Title\"}";
-            await onLine(arrayRoot ? "[" + response + "]" : response);
+            await onLine(request.Args[1] == "list" ? "[]" : arrayRoot ? "[" + response + "]" : response);
             return new CommandResult(0, false, TimeSpan.Zero);
         }
+    }
+
+    private sealed class GitHubRevertRunner(DateTimeOffset merged, string list, string repository = "github.com/owner/repo", string branch = "main") : ISeparatedCommandRunner
+    {
+        public List<string> Calls { get; } = [];
+        public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct) =>
+            RunSeparatedAsync(request, onLine, onLine, ct);
+        public async Task<CommandResult> RunSeparatedAsync(CommandRequest request, Func<string, Task> onLine, Func<string, Task> onStderr, CancellationToken ct)
+        {
+            Assert.Equal("gh", request.FileName);
+            Assert.True(request.RequireDirectExecutable);
+            Assert.Same(GitHubCli.Environment, request.Env);
+            var line = string.Join(' ', request.Args);
+            Assert.Equal(request.Args[1] == "view"
+                ? new[] { "pr", "view", "7", "--repo", repository, "--json", "state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" }
+                : new[] { "pr", "list", "--repo", repository, "--state", "merged", "--base", branch, "--json", "number,title,mergedAt" }, request.Args);
+            Calls.Add(line);
+            await onLine(request.Args[1] == "list" ? list : System.Text.Json.JsonSerializer.Serialize(new { state = "MERGED", createdAt = merged.AddDays(-1), mergedAt = merged, baseRefName = branch, title = "Original title" }));
+            return new CommandResult(0, false, TimeSpan.Zero);
+        }
+    }
+
+    [Fact]
+    public async Task GitHub_revert_selects_earliest_matching_different_pr_in_inclusive_window()
+    {
+        var merged = Now.AddDays(-30);
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "Title", PbiSnapshot.Create("b"), "repo", "C:/r", hostingProvider: GitHosting.GitHub, githubRepository: "owner/repo");
+        run = await store.SetRunPullRequestAsync(run.Id, 7, "https://github.com/owner/repo/pull/7");
+        string Item(long number, string title, DateTimeOffset date) => System.Text.Json.JsonSerializer.Serialize(new { number, title, mergedAt = date });
+        var list = "[" + string.Join(",", Item(7, "Revert #7", merged), Item(1, "Revert #7", merged.AddTicks(-1)),
+            Item(2, "Revert #7", merged.AddDays(30).AddTicks(1)), Item(3, "Revert PR 7", merged),
+            Item(4, "Revert #70", merged), Item(5, "Not Revert #7", merged),
+            Item(6, "revert ORIGINAL TITLE", merged.AddDays(30)), Item(8, "Revert #7", merged.AddDays(1)),
+            Item(9, "Revert original title", merged)) + "]";
+        var runner = new GitHubRevertRunner(merged, list);
+        var outcome = await Service(store, runner, new FakeTimeProvider(Now)).ReadGitHubAsync(run);
+        Assert.Equal(9, outcome.RevertPrId);
+        Assert.False(outcome.Final);
+        Assert.Equal(2, runner.Calls.Count);
+
+        var boundary = new GitHubRevertRunner(merged, "[" + Item(6, "revert ORIGINAL TITLE", merged.AddDays(30)) + "]");
+        Assert.Equal(6, (await Service(store, boundary, new FakeTimeProvider(Now)).ReadGitHubAsync(run)).RevertPrId);
+        var byId = new GitHubRevertRunner(merged, "[" + Item(8, "Revert #7", merged) + "]");
+        Assert.Equal(8, (await Service(store, byId, new FakeTimeProvider(Now)).ReadGitHubAsync(run)).RevertPrId);
+        var none = new GitHubRevertRunner(merged, "[" + Item(3, "Revert 7", merged) + "," + Item(4, "Revert #70", merged) + "]");
+        Assert.Null((await Service(store, none, new FakeTimeProvider(Now)).ReadGitHubAsync(run)).RevertPrId);
+        var outside = new GitHubRevertRunner(merged, "[" + Item(10, "Revert #7", merged.AddDays(30).AddTicks(1)) + "]");
+        Assert.Null((await Service(store, outside, new FakeTimeProvider(Now)).ReadGitHubAsync(run)).RevertPrId);
+        var aged = new GitHubRevertRunner(merged, "[]");
+        var previous = outcome with { RevertPrId = 9 };
+        var final = await Service(store, aged, new FakeTimeProvider(Now.AddTicks(1))).ReadGitHubAsync(run, previous);
+        Assert.True(final.Final);
+        Assert.Equal(9, final.RevertPrId);
+        Assert.Single(aged.Calls);
+    }
+
+    [Fact]
+    public async Task GitHub_revert_list_uses_saved_repository_and_reported_base()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "Title", PbiSnapshot.Create("b"), "repo", "C:/r",
+            hostingProvider: GitHosting.GitHub, githubRepository: "another/project");
+        run = await store.SetRunPullRequestAsync(run.Id, 7, "https://github.com/another/project/pull/7");
+        var runner = new GitHubRevertRunner(Now.AddDays(-1), "[]", "github.com/another/project", "release/next");
+        var outcome = await Service(store, runner, new FakeTimeProvider(Now)).ReadGitHubAsync(run);
+        Assert.Null(outcome.RevertPrId);
+        Assert.Equal(2, runner.Calls.Count);
+        Assert.Equal("pr list --repo github.com/another/project --state merged --base release/next --json number,title,mergedAt", runner.Calls[1]);
     }
 
     [Fact]
@@ -534,11 +604,16 @@ public class PullRequestSyncTests
         public async Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct)
         {
             var line = request.FileName + " " + string.Join(' ', request.Args);
-            Assert.True(Recorder.Allowed(line) || line == "gh pr view 9 --repo github.com/owner/repo --json state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" || line.StartsWith("git -c maintenance.auto=false -c gc.auto=0 -c fetch.bundleURI= -c fetch.writeCommitGraph=false -c fetch.pruneTags=false -c remote.origin.followRemoteHEAD=never fetch --no-tags --no-prune --no-prune-tags --no-recurse-submodules --no-auto-maintenance --refmap= origin ", StringComparison.Ordinal), "Command is not allowed: " + line);
+            Assert.True(Recorder.Allowed(line) || line == "gh pr view 9 --repo github.com/owner/repo --json state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" || line == "gh pr list --repo github.com/owner/repo --state merged --base main --json number,title,mergedAt" || line.StartsWith("git -c maintenance.auto=false -c gc.auto=0 -c fetch.bundleURI= -c fetch.writeCommitGraph=false -c fetch.pruneTags=false -c remote.origin.followRemoteHEAD=never fetch --no-tags --no-prune --no-prune-tags --no-recurse-submodules --no-auto-maintenance --refmap= origin ", StringComparison.Ordinal), "Command is not allowed: " + line);
             lines.Add(line);
             if (request.FileName is "az" or "gh")
             {
-                await onLine(IsList(line) ? "[]" : showJson);
+                if (request.FileName == "gh")
+                {
+                    Assert.True(request.RequireDirectExecutable);
+                    Assert.Same(GitHubCli.Environment, request.Env);
+                }
+                await onLine(IsList(line) || line.StartsWith("gh pr list ", StringComparison.Ordinal) ? "[]" : showJson);
                 return new CommandResult(0, false, TimeSpan.Zero);
             }
             var (exit, output) = Run(request.WorkingDirectory, request.Args.ToArray());
@@ -659,7 +734,7 @@ public class PullRequestSyncTests
             github = await store.SetRunCommitAsync(github.Id, factory, []);
             github = await store.SetRunPullRequestAsync(github.Id, 9, "https://github.com/owner/repo/pull/9");
             lines.Clear();
-            var json = "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"headRefOid\":\"" + head + "\"}";
+            var json = "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"headRefOid\":\"" + head + "\",\"baseRefName\":\"main\",\"title\":\"Title\"}";
             var ghOutcome = await Service(store, new GitRunner(json, lines), new FakeTimeProvider(Now)).ReadGitHubAsync(github);
             Assert.False(ghOutcome.MergedAsIs);
             Assert.Equal(2, ghOutcome.HumanCommits);

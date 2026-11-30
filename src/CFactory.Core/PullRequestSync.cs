@@ -149,7 +149,7 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     }
 
     // Provider selection remains separate until GitHub sync is enabled.
-    internal async Task<PrOutcome> ReadGitHubAsync(Run run, CancellationToken ct = default)
+    internal async Task<PrOutcome> ReadGitHubAsync(Run run, PrOutcome? existing = null, CancellationToken ct = default)
     {
         var repository = GitHubRepository.Parse(run.GitHubRepository)
             ?? throw new ArgumentException("Run has no valid GitHubRepository.", nameof(run));
@@ -202,8 +202,58 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
                     (humanAdded, humanRemoved) = SumNumstat(numstat);
                 }
             }
-            return new PrOutcome(run.Id, status, created, closed, mergedAsIs, humanCommits, humanAdded, humanRemoved, null,
-                status == "abandoned", time.GetUtcNow());
+            var now = time.GetUtcNow();
+            var final = status == "abandoned";
+            long? revertId = null;
+            if (status == "completed")
+            {
+                if (now - closed!.Value > RevertWindow)
+                {
+                    final = true;
+                    revertId = existing?.RevertPrId;
+                }
+                else
+                {
+                    var branch = Str(root, "baseRefName");
+                    var title = Str(root, "title");
+                    if (string.IsNullOrWhiteSpace(branch) || title is null)
+                        throw new FormatException("baseRefName or title is missing");
+                    revertId = await FindGitHubRevertAsync(dir, repository.CliTarget, branch, run.PullRequestId!.Value, title, closed.Value, ct);
+                }
+            }
+            return new PrOutcome(run.Id, status, created, closed, mergedAsIs, humanCommits, humanAdded, humanRemoved, revertId, final, now);
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
+        {
+            throw new SyncFailedException(command, $"{command} gave output the factory cannot read ({ex.Message}):\n{output}".TrimEnd());
+        }
+    }
+
+    private async Task<long?> FindGitHubRevertAsync(string dir, string repository, string branch, long prId, string title,
+        DateTimeOffset merged, CancellationToken ct)
+    {
+        var args = new[] { "pr", "list", "--repo", repository, "--state", "merged", "--base", branch,
+            "--json", "number,title,mergedAt" };
+        var command = "gh " + string.Join(' ', args);
+        var output = await RunAsync(dir, "gh", args, AzTimeout, ct);
+        try
+        {
+            using var doc = JsonDocument.Parse(output);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) throw new FormatException("not a JSON array");
+            var idPattern = new Regex($@"#{prId}(?!\d)", RegexOptions.CultureInvariant);
+            (long Id, DateTimeOffset Merged)? best = null;
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                if (!item.TryGetProperty("number", out var number) || !number.TryGetInt64(out var id) || id == prId) continue;
+                var itemTitle = Str(item, "title");
+                if (itemTitle is null || !itemTitle.StartsWith("Revert", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!(title.Length > 0 && itemTitle.Contains(title, StringComparison.OrdinalIgnoreCase)) && !idPattern.IsMatch(itemTitle)) continue;
+                var date = Date(item, "mergedAt");
+                if (date is null || date < merged || date - merged > RevertWindow) continue;
+                if (best is null || date < best.Value.Merged) best = (id, date.Value);
+            }
+            return best?.Id;
         }
         catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
         {
