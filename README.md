@@ -168,7 +168,7 @@ The `investigate` step is left out when the repository has `"investigate": false
 
 ### Self-verify
 
-With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may append arguments to them (for example `--filter <name>` on a test command). The prompt lists the commands and asks the agent to build and test before it finishes. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
+With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may add arguments to them. A command must start with a listed command line exactly (a prefix match), so extra arguments go after the listed line: `dotnet test --nologo ... tests/My.Tests --filter "<expression>"`, not between its parts. The prompt lists the commands and tells the agent so, and tells it to rewrite a denied command rather than stop testing. The agent tests narrowly while working (one test project or a filter) and runs each full listed command once at the end. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
 
 A verify command is offered when it has no `env` and neither its `command` nor any `args` entry contains a space, a quote (`"` or `'`) or one of `` ` $ ; & | < > ( ) ``. A command that is not offered is logged as `self-verify: <name> not offered: <reason>` (`has env` or `unsafe characters`) at the start of each implement execution. It is still run by the factory after the attempt.
 
