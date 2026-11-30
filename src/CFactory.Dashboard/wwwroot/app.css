@@ -709,6 +709,13 @@ table.findings tr.finding-should td:first-child { color: var(--muted); font-weig
 .output-log .line-error .text { color: var(--bad); }
 .output-log .line-empty { color: var(--muted); }
 
+.run-progress .progress-badges { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.run-progress .progress-badge { padding: 0 0.5rem; border: 1px solid currentColor; border-radius: 999px; font-size: 0.8rem; overflow-wrap: anywhere; }
+.run-progress .badge-pass, .run-progress .badge-passed-by-decision { color: var(--ok); background: var(--ok-bg); }
+.run-progress .badge-fail { color: var(--bad); background: var(--bad-bg); }
+.run-progress .badge-error { color: var(--stop); background: var(--stop-bg); }
+.run-progress .badge-running { color: var(--accent); }
+
 /* ---------- Narrow windows: one column, the page scrolls ---------- */
 
 @media (max-width: 800px) {

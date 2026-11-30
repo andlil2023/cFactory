@@ -1383,8 +1383,64 @@ public class RunDetailPageTests : BunitContext
         Assert.Empty(cut.FindAll(".progress-activity, .progress-duration"));
         _store.Append(7, Out(1, "still old output", "system"));
         cut.Render();
-        Assert.Equal(label, cut.Find(".run-progress").TextContent.Trim());
+        Assert.Equal(label, cut.Find(".progress-state").TextContent.Trim());
+        Assert.Empty(cut.FindAll(".run-progress .badge-running"));
         Assert.Empty(cut.FindAll(".progress-activity, .progress-duration"));
+    }
+
+    [Fact]
+    public void Parallel_reviewer_badges_keep_explicit_outcomes_and_update_independently()
+    {
+        var run = Run(7) with { ExecutionCount = 4, FinishedExecutionCount = 2 };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        var security = ExecOf(1, null) with { Stage = "review:security#2", State = "Succeeded", FinishedAt = T0 };
+        var acceptance = security with { Id = 2, Stage = "review:acceptance#2", State = "Running", FinishedAt = null };
+        var quality = security with { Id = 3, Stage = "review:quality#2" };
+        var unjudged = security with { Id = 4, Stage = "review:other#2" };
+        var results = new ReviewerResultDto[]
+        {
+            new("security", null, 2, "fail", "private summary", 1,
+                [new("f1", "must", "secret.cs", 1, "private finding prose", "private fix", "")], []),
+            new("quality", null, 2, "error", "private error", 3, [], []),
+            new("carried", null, 2, "passed-by-decision", "private decision", 99, [], [])
+        };
+        _source.Detail = Detail(run) with
+        {
+            Executions = [security, acceptance, quality, unjudged], Evidence = new([], [], results)
+        };
+        var cut = RenderDetail(7);
+        Expand(cut);
+
+        void AssertUnchanged()
+        {
+            var top = cut.Find("dl.meta .run-progress");
+            Assert.Contains("security · Round 2: Findings / fail", top.QuerySelector(".badge-fail")!.TextContent);
+            Assert.Contains("quality · Round 2: Error", top.QuerySelector(".badge-error")!.TextContent);
+            Assert.Contains("carried · Round 2: Passed by decision", top.QuerySelector(".badge-passed-by-decision")!.TextContent);
+            Assert.Contains("other · Round 2: Not judged", top.QuerySelector(".badge-unjudged")!.TextContent);
+            Assert.DoesNotContain("private", top.TextContent);
+            Assert.Equal(5, top.QuerySelectorAll(".progress-badge").Length);
+            Assert.Equal("true", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
+        }
+        AssertUnchanged();
+        Assert.Contains("acceptance · Round 2: Running", cut.Find(".progress-badges .badge-running").TextContent);
+        _store.Append(7, Out(1, "private finding prose", exec: 1));
+        cut.WaitForAssertion(AssertUnchanged);
+
+        var updated = run with { FinishedExecutionCount = 3 };
+        _source.Detail = _source.Detail with
+        {
+            Run = updated,
+            Executions = [security, acceptance with { State = "Succeeded", FinishedAt = T0.AddMinutes(1) }, quality, unjudged],
+            Evidence = new([], [], [.. results, new("acceptance", null, 2, "pass", "private approval", 2, [], [])])
+        };
+        _store.Apply(updated);
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("acceptance · Round 2: Passed", cut.Find(".progress-badges .badge-pass").TextContent);
+            Assert.Empty(cut.FindAll(".progress-badges .badge-running"));
+            AssertUnchanged();
+        });
     }
 
     [Fact]

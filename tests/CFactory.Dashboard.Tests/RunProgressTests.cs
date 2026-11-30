@@ -133,6 +133,63 @@ public class RunProgressTests
     }
 
     [Fact]
+    public void Panel_uses_current_round_and_matching_execution_but_retains_carried_decisions()
+    {
+        var detail = Detail(Exec(1, "review:security#1", null),
+            Exec(2, "review:security#2", null), Exec(3, "review:quality#2", null)) with
+        {
+            Evidence = new([], [], [
+                new("security", null, 1, "pass", "old", 1, [], []),
+                new("security", null, 2, "fail", "wrong execution", 99, [], []),
+                new("acceptance", null, 2, "passed-by-decision", "carried", 10, [], [])])
+        };
+        var badges = RunProgress.From(Run(), detail, T0).Badges;
+        Assert.Equal(3, badges.Count);
+        Assert.Equal("running", badges.Single(b => b.Label == "security · Round 2").Status);
+        Assert.Equal("running", badges.Single(b => b.Label == "quality · Round 2").Status);
+        Assert.Equal("passed-by-decision", badges.Single(b => b.Label == "acceptance · Round 2").Status);
+        Assert.DoesNotContain(badges, b => b.Label.Contains("Round 1"));
+    }
+
+    [Fact]
+    public void Foreign_executions_and_malformed_panel_stages_do_not_create_reviewer_badges()
+    {
+        var detail = Detail(Exec(1, "review:security#9", null) with { RunId = 8 },
+            Exec(2, "review:quality#old", null), Exec(3, "review:#1", null),
+            Exec(4, "review:acceptance#1", null));
+        var badge = Assert.Single(RunProgress.From(Run(), detail, T0).Badges);
+        Assert.Equal("acceptance · Round 1", badge.Label);
+        Assert.Equal("running", badge.Status);
+        Assert.Empty(RunProgress.From(Run(), detail with { Run = Run() with { Id = 8 } }, T0).Badges);
+    }
+
+    [Fact]
+    public void Completed_reviews_are_unjudged_without_a_verdict_and_task_verdicts_match_attempts()
+    {
+        var detail = Detail(Exec() with { State = "Succeeded", FinishedAt = T0 },
+            Exec(2, "review") with { State = "Succeeded", FinishedAt = T0 },
+            Exec(3, "review:security#1", null) with { State = "Succeeded", FinishedAt = T0 }) with
+        {
+            Reviews = [new(1, 2, "approved", "old attempt", [], [], T0, 4)]
+        };
+        var badges = RunProgress.From(Run(), detail, T0).Badges;
+        Assert.Equal(["completed", "unjudged", "unjudged"], badges.Select(b => b.Status));
+        detail = detail with { Reviews = [new(2, 2, "rejected", "findings", [], [], T0, 4)] };
+        Assert.Equal("fail", RunProgress.From(Run(), detail, T0).Badges[1].Status);
+    }
+
+    [Theory]
+    [InlineData("Paused")]
+    [InlineData("ReviewFailed")]
+    [InlineData("Succeeded")]
+    public void Non_running_panel_never_labels_unfinished_reviewers_running(string state)
+    {
+        var run = Run(state);
+        var detail = Detail(Exec(1, "review:security#1", null)) with { Run = run };
+        Assert.Equal("inactive", Assert.Single(RunProgress.From(run, detail, T0).Badges).Status);
+    }
+
+    [Fact]
     public void A_task_outside_the_current_plan_can_have_a_title_but_no_invented_position()
     {
         var activity = Assert.Single(RunProgress.From(Run(), Detail(Exec(stage: "replan", task: 2)), T0).Activities);
