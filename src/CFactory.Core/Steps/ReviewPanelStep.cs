@@ -11,7 +11,7 @@ internal sealed record PanelPlan(int Round, IReadOnlyList<string> Configured, IR
 /// <summary>
 /// After the last task: the review panel. Each selected reviewer reads the whole branch against the whole PBI as its own
 /// read-only execution with its own model; StepRunner runs them in parallel and decides the outcome from their stored
-/// reviews. The frame (PBI, criteria, rules, tasks, diff) is built once per round and shared by all reviewers.
+/// reviews. The review material (PBI, criteria, rules, tasks, diff) is shared, with acceptance-only instructions kept separate.
 /// </summary>
 public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspaces, FactoryConfig config, RepoConfig repo,
     string reviewersPath) : IStep
@@ -77,7 +77,8 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         var rules = context.Rules.ForReview(repoName, changed);
         var replanMet = replans.SelectMany(r => r.Met).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var verify = (IReadOnlyList<VerifyCommand>)[.. repo.Verify];
-        var frame = FinalReviewPrompt.Build(run, rules, verify, diff, context.Specification, tasks, replanMet);
+        var acceptanceFrame = FinalReviewPrompt.Build(run, rules, verify, diff, context.Specification, tasks, replanMet);
+        var ordinaryFrame = FinalReviewPrompt.Build(run, rules, verify, diff, context.Specification, tasks, replanMet, acceptance: false);
 
         var previousRound = reviews.Where(r => r.Round == round - 1 && r.Reviewer is not null).ToList();
         var dismissed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -93,7 +94,8 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
             var reviewer = configured.First(c => c.Name == name);
             var isAcceptance = string.Equals(name, Reviewers.Acceptance, StringComparison.OrdinalIgnoreCase);
             var focus = ReviewerFocus.Load(reviewer, reviewersPath);
-            var prompt = ReviewerPrompt.Build(focus, frame, round > 1 ? previous : null, previousRound, isAcceptance);
+            var prompt = ReviewerPrompt.Build(focus, isAcceptance ? acceptanceFrame : ordinaryFrame,
+                round > 1 ? previous : null, previousRound, isAcceptance);
             var model = config.ModelFor(reviewer);
             var step = new ReviewerStep(store, reviewer, model, round, prompt, rules,
                 isAcceptance ? dismissed : new HashSet<string>(), isAcceptance ? replanMet : null);

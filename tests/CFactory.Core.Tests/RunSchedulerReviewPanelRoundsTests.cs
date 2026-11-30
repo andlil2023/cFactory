@@ -65,6 +65,16 @@ public partial class RunSchedulerTests
         await h.Notifier.WaitForRunStateAsync(run.Id, state);
 
         var request = Assert.Single(h.Runner.Requests, r => IsPanelReviewer(r, "security"));
+        Assert.DoesNotContain("Judge, for every criterion", request.Prompt);
+        Assert.DoesNotContain("For every criterion give an evidence list", request.Prompt);
+        Assert.DoesNotContain("criteria holds exactly one entry", request.Prompt);
+        Assert.DoesNotContain("\"approved\": false", request.Prompt);
+        Assert.DoesNotContain("\"evidence\": [", request.Prompt);
+        Assert.Contains("Use the PBI and specification as context for your assigned focus. Report findings only within that focus; " +
+            "apply the following shared severity rules only to findings within your assigned focus.", request.Prompt);
+        Assert.Contains(ReviewPrompt.MustCases, request.Prompt);
+        Assert.Contains("<specification>", request.Prompt);
+        Assert.Contains("<diff>", request.Prompt);
         Assert.Equal(ToolProfile.WorktreeRead, request.Tools);
         Assert.Equal("security-model", request.Model);
         Assert.Contains(ReviewerFocus.Load(new ReviewerConfig { Name = "security" }, "unused"), request.Prompt);
