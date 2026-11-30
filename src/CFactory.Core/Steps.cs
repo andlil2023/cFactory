@@ -11,6 +11,9 @@ public sealed class RunContext(Run run, string workingDirectory)
 
     public Workspace? Workspace { get; set; }
 
+    // Only compare to the exact review whose findings we are repairing. No stale baseline after restart/replan.
+    internal (long Execution, string Tree)? LastReviewedTree { get; set; }
+
     /// <summary>Set by LoadRulesStep; empty for a run without a repository.</summary>
     public RuleSet Rules { get; set; } = RuleSet.Empty;
 

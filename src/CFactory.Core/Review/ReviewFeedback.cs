@@ -12,6 +12,8 @@ public static class ReviewFeedback
         var summary = blocking.Count == 1
             ? "Review found 1 blocking finding."
             : $"Review found {blocking.Count} blocking findings.";
+        if (blocking.Any(f => f.Origin is not null))
+            summary += " Repair blockers: " + string.Join(", ", blocking.GroupBy(f => f.Origin ?? "unknown").Select(g => $"{g.Count()} {g.Key}")) + ".";
         return AttemptFeedback.Create(attempt, Source, Reason, summary, Details(blocking), changedFiles);
     }
 
@@ -51,7 +53,7 @@ public static class ReviewFeedback
     {
         var location = (finding.File ?? "no file") + (finding.Line is { } line ? $":{line}" : "");
         var criterion = finding.Criterion is { } id ? $"\nCriterion: {Cut(id)}" : "";
-        var block = $"[{finding.Rule ?? "no rule"}] {location}{criterion}\nProblem: {Cut(finding.Problem)}";
+        var block = $"[{finding.Rule ?? "no rule"}] {location}{criterion}{(finding.Origin is null ? "" : $"\nOrigin: {finding.Origin}")}\nProblem: {Cut(finding.Problem)}";
         return string.IsNullOrWhiteSpace(finding.Fix) ? block : block + $"\nFix: {Cut(finding.Fix)}";
     }
 

@@ -185,7 +185,7 @@
                                                     <td>@finding.Rule</td>
                                                     <td>@Location(finding)</td>
                                                     @if (withCriterion) { <td>@finding.Criterion</td> }
-                                                    <td>@finding.Problem</td>
+                                                    <td>@finding.Problem @if (finding.Origin is not null) { <small>(repair: @finding.Origin)</small> }</td>
                                                     <td>@finding.Fix</td>
                                                 </tr>
                                             }
