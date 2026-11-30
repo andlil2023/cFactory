@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CFactory.Core;
 using CFactory.Core.Tests;
 using CFactory.Storage;
@@ -24,35 +25,36 @@ public sealed class AutomaticFinalReviewRepairTests
     private sealed class Harness : IAsyncDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "cf-auto-panel-" + Guid.NewGuid().ToString("N"));
-        private readonly CancellationTokenSource _stop = new();
+        private CancellationTokenSource _stop = new();
         private Task _loop = Task.CompletedTask;
-        public SqliteRunStore Store { get; }
+        public SqliteRunStore Store { get; private set; }
+        public FactoryConfig Config { get; }
+        public StartupObserver Observer { get; private set; } = new();
+        private readonly bool _repairCapability;
         public ScriptedRunner Runner { get; } = new() { AnswersInvestigation = false };
         public FakeWorkspaceProvider Workspaces { get; } = new();
         public FakeCommandRunner Commands { get; } = new();
         public RecordingNotifier Notifier { get; } = new();
-        public RunScheduler Scheduler { get; }
+        public RunScheduler Scheduler { get; private set; }
         public Func<string, int, string>? PanelResponse { get; set; }
 
         public Harness(bool? enabled = true, int maxRounds = 5, bool persistent = false,
-            string? repairFailure = null, bool secondPanelError = false, bool repairCapability = true)
+            string? repairFailure = null, bool secondPanelError = false, bool repairCapability = true,
+            bool review = true, int maxActiveRuns = 1, int maxAttempts = 1, int maxReplans = 2)
         {
             Directory.CreateDirectory(_root);
             Store = new SqliteRunStore(Path.Combine(_root, "runs.db"), TimeProvider.System);
             var config = new FactoryConfig
             {
-                MaxAttempts = 1, MaxReplans = 2, MaxReviewRounds = maxRounds,
-                Repos = new() { ["r"] = new RepoConfig { Path = Path.Combine(_root, "repo"),
+                MaxAttempts = maxAttempts, MaxReplans = maxReplans, MaxReviewRounds = maxRounds, MaxActiveRuns = maxActiveRuns,
+                Repos = new() { ["r"] = new RepoConfig { Path = Path.Combine(_root, "repo"), Review = review,
                     Verify = [new VerifyCommand { Name = "verify", Command = "check" }] } },
                 Reviewers = [new() { Name = "acceptance" }, new() { Name = "code-quality" }, new() { Name = "ui" }],
             };
             if (enabled is { } optIn) config = config with { AutoFinalReviewRepair = optIn };
-            // Delegation intentionally exposes only IRunStore, not the optional atomic capability.
-            IRunStore schedulerStore = repairCapability ? Store : new FlakyRunStore(Store);
-            var pipelines = new PipelineSelector(schedulerStore, Workspaces, config, Path.Combine(_root, "trees"), Commands,
-                new RulesLocation(Path.Combine(_root, "rules"), false));
-            Scheduler = new RunScheduler(schedulerStore, Runner, pipelines, Workspaces, config, Notifier, _root,
-                passRetryDelay: TimeSpan.Zero);
+            Config = config;
+            _repairCapability = repairCapability;
+            Scheduler = CreateScheduler();
             var qualityCalls = 0;
             var acceptanceCalls = 0;
             var panelCalls = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
@@ -88,11 +90,52 @@ public sealed class AutomaticFinalReviewRepairTests
             };
         }
 
-        public async Task<Run> ExecuteAsync(RunState expected)
+        private RunScheduler CreateScheduler()
+        {
+            // Delegation intentionally exposes only IRunStore, not the optional atomic capability.
+            IRunStore schedulerStore = _repairCapability ? Store : new FlakyRunStore(Store);
+            var pipelines = new PipelineSelector(schedulerStore, Workspaces, Config, Path.Combine(_root, "trees"), Commands,
+                new RulesLocation(Path.Combine(_root, "rules"), false));
+            return new RunScheduler(schedulerStore, Runner, pipelines, Workspaces, Config, Notifier, _root,
+                passRetryDelay: TimeSpan.Zero, grader: Observer);
+        }
+
+        public async Task<Run> BeginAsync(string? repo = "r")
         {
             await Store.InitializeAsync();
-            var run = await Scheduler.SubmitAsync("text", "title", "PBI", "r");
+            var run = await Scheduler.SubmitAsync("text", "title", "PBI", repo);
+            await StartLoopAsync();
+            return run;
+        }
+
+        public async Task StartLoopAsync()
+        {
             _loop = Scheduler.RunLoopAsync(_stop.Token);
+            // Recovery is awaited before a test resumes a paused run or retries a failed run.
+            await Observer.Recovered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public async Task StopLoopAsync()
+        {
+            _stop.Cancel();
+            await _loop.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public async Task ReopenAsync()
+        {
+            await StopLoopAsync();
+            _stop.Dispose();
+            _stop = new CancellationTokenSource();
+            await Store.DisposeAsync();
+            Store = new SqliteRunStore(Path.Combine(_root, "runs.db"), TimeProvider.System);
+            await Store.InitializeAsync();
+            Observer = new StartupObserver();
+            Scheduler = CreateScheduler();
+        }
+
+        public async Task<Run> ExecuteAsync(RunState expected)
+        {
+            var run = await BeginAsync();
             await Notifier.WaitForRunStateAsync(run.Id, expected);
             return (await Store.GetRunAsync(run.Id))!;
         }
@@ -114,6 +157,39 @@ public sealed class AutomaticFinalReviewRepairTests
             await Store.DisposeAsync();
             Directory.Delete(_root, true);
         }
+    }
+
+    private sealed class StartupObserver : IBenchGrader
+    {
+        public TaskCompletionSource Recovered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<Run> Graded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Func<Run, CancellationToken, Task> OnGrade { get; set; } = (_, _) => Task.CompletedTask;
+        public Task RecoverInterruptedAsync() { Recovered.TrySetResult(); return Task.CompletedTask; }
+        public async Task GradeAsync(Run run, CancellationToken ct)
+        {
+            await OnGrade(run, ct);
+            Graded.TrySetResult(run);
+        }
+    }
+
+    private static AgentResult Limited => new(false, "usage limit reached", 0, 0, null, true);
+
+    private static async Task EventuallyAsync(Func<Task<bool>> condition)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!await condition()) await Task.Delay(10, timeout.Token);
+    }
+
+    private static bool IsPanel(AgentRequest request) => request.Role == "review"
+        && request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal);
+
+    private static void AssertNoHosting(Harness h, Run run)
+    {
+        // These pipelines have only the configured verification command, never hosting commands.
+        Assert.All(h.Commands.CommandLines, line => Assert.Equal("check", line));
+        Assert.Null(run.PullRequestId);
+        Assert.Null(run.PullRequestUrl);
+        Assert.Empty(h.Workspaces.Removed);
     }
 
     [Theory]
@@ -470,6 +546,329 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.Equal(reviewsBefore.Count, (await h.Store.ListReviewsAsync(run.Id)).Count);
         Assert.NotNull((await h.Store.GetRunAsync(run.Id))!.WorktreePath);
         Assert.NotNull((await h.Store.GetRunAsync(run.Id))!.CommitSha);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SQLite_resume_or_restart_keeps_one_repair_and_does_not_repeat_completed_reviewers(bool pauseInPanel, bool restart)
+    {
+        await using var h = new Harness(persistent: true);
+        var answer = h.Runner.Handler!;
+        var implementations = 0;
+        var qualityPanels = 0;
+        h.Runner.Handler = async (call, index, ct) =>
+        {
+            var request = call.Request;
+            if (!pauseInPanel && request.Role == "implement" && Interlocked.Increment(ref implementations) == 2)
+                return Limited;
+            if (pauseInPanel && IsPanel(request)
+                && request.Prompt.Contains("You are the code-quality reviewer", StringComparison.Ordinal)
+                && Interlocked.Increment(ref qualityPanels) == 2)
+            {
+                // Ensure a sibling verdict is durable before this reviewer pauses the panel.
+                var runId = Assert.Single(await h.Store.ListRunsAsync()).Id;
+                await EventuallyAsync(async () => (await h.Store.ListReviewsAsync(runId))
+                    .Any(r => r.Round == 2 && r.Reviewer == "acceptance"));
+                return Limited;
+            }
+            return await answer(call, index, ct);
+        };
+        var run = await h.ExecuteAsync(RunState.Paused);
+        var allocation = await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id);
+        Assert.NotNull(allocation);
+        var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound != null);
+        Assert.Equal(pauseInPanel ? TaskState.Done : TaskState.Running, repair.State);
+        var savedReviews = (await h.Store.ListReviewsAsync(run.Id)).ToList();
+        var savedCommit = run.CommitSha;
+        var savedWorkspace = run.WorktreePath;
+
+        var queued = await h.Scheduler.SubmitAsync("text", "Wait for account limit", "summary only");
+        if (restart)
+        {
+            await h.ReopenAsync();
+            await h.StartLoopAsync();
+        }
+        Assert.Equal(RunState.Paused, (await h.Store.GetRunAsync(run.Id))!.State);
+        Assert.Equal(RunState.Queued, (await h.Store.GetRunAsync(queued.Id))!.State);
+        Assert.Empty(await h.Store.ListExecutionsAsync(queued.Id));
+        Assert.Equal(allocation, await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
+        await h.Scheduler.ResumeAsync(run.Id);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.ReviewFailed);
+
+        var final = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Equal(allocation, await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
+        Assert.Equal(2, (await h.Store.ListTasksAsync(run.Id)).Count);
+        Assert.Equal(repair.Number, Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound != null).Number);
+        Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
+        var reviews = await h.Store.ListReviewsAsync(run.Id);
+        foreach (var saved in savedReviews)
+            Assert.Equal(JsonSerializer.Serialize(saved), JsonSerializer.Serialize(Assert.Single(reviews, r => r.Id == saved.Id)));
+        Assert.Equal(3, reviews.Count(r => r.Round == 1));
+        Assert.Single(reviews, r => r.Round == 2 && r.Reviewer == "acceptance");
+        Assert.Single(reviews, r => r.Round == 2 && r.Reviewer == "code-quality");
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Single(executions, e => e.Stage == "review:acceptance#2");
+        Assert.Equal(pauseInPanel ? 2 : 1, executions.Count(e => e.Stage == "review:code-quality#2"));
+        Assert.Equal(pauseInPanel ? 2 : 3, executions.Count(e => e.Stage == "implement"));
+        Assert.Single(executions, e => e.Stage == "investigate");
+        Assert.Single(h.Workspaces.Calls, c => c == "create");
+        Assert.Equal(restart ? 1 : 0, h.Workspaces.Calls.Count(c => c == "open"));
+        Assert.Equal(savedWorkspace, final.WorktreePath);
+        Assert.Equal(savedCommit, final.CommitSha);
+        Assert.Single(await h.Store.ListPausesAsync(run.Id));
+        Assert.Empty(await h.Store.ListInterventionsAsync(run.Id));
+        Assert.DoesNotContain(RunState.Succeeded, h.Notifier.StatesOf(run.Id));
+        AssertNoHosting(h, final);
+    }
+
+    [Fact]
+    public async Task Interrupted_running_repair_is_failed_on_startup_and_explicit_retry_does_not_refund_allocation()
+    {
+        await using var h = new Harness(persistent: true);
+        var answer = h.Runner.Handler!;
+        var implementations = 0;
+        h.Runner.Handler = (call, index, ct) => call.Request.Role == "implement"
+            && Interlocked.Increment(ref implementations) == 2 ? Task.FromResult(Limited) : answer(call, index, ct);
+        var run = await h.ExecuteAsync(RunState.Paused);
+        await h.StopLoopAsync();
+        var allocation = await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id);
+        var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound != null);
+        // A crash image, not graceful shutdown: implementation and run were still Running.
+        await h.Store.SetRunStateAsync(run.Id, RunState.Running);
+        var interrupted = await h.Store.AddExecutionAsync(run.Id, "implement", "implement", "sonnet", task: repair.Number);
+        Directory.CreateDirectory(run.WorktreePath!); // Explicit retry checks that the retained worktree exists.
+        await h.ReopenAsync();
+        await h.StartLoopAsync();
+        var failed = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Equal(RunState.Failed, failed.State);
+        Assert.Equal("factory restarted", failed.FailureReason);
+        Assert.Equal(TaskState.Stopped, Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Number == repair.Number).State);
+        Assert.Equal(ExecutionState.Failed, Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Id == interrupted.Id).State);
+        Assert.Equal(run.WorktreePath, failed.WorktreePath);
+        Assert.Equal(run.CommitSha, failed.CommitSha);
+        Assert.Equal(allocation, await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
+
+        await h.Scheduler.RetryAsync(run.Id, "Retry interrupted repair");
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.ReviewFailed);
+        Assert.Equal(allocation, await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
+        Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
+        var tasks = await h.Store.ListTasksAsync(run.Id);
+        Assert.Equal(TaskState.Replaced, Assert.Single(tasks, t => t.Number == repair.Number).State);
+        Assert.Single(tasks, t => t.FixRound != null && t.State == TaskState.Done);
+        Assert.Equal(2, (await h.Store.ListReviewsAsync(run.Id)).Max(r => r.Round));
+        Assert.DoesNotContain(await h.Store.ListReviewDecisionsAsync(run.Id), d => d.Action == ReviewAction.Accept);
+        AssertNoHosting(h, (await h.Store.GetRunAsync(run.Id))!);
+    }
+
+    [Fact]
+    public async Task Parallel_read_only_panel_finishes_before_allocation_and_repair_keeps_the_run_slot()
+    {
+        await using var h = new Harness(maxActiveRuns: 1);
+        var answer = h.Runner.Handler!;
+        var allReviewers = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePanel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var repairEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRepair = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = 0;
+        var implementations = 0;
+        h.Runner.Handler = async (call, index, ct) =>
+        {
+            if (IsPanel(call.Request) && Interlocked.Increment(ref entered) <= 3)
+            {
+                Assert.Equal(ToolProfile.WorktreeRead, call.Request.Tools);
+                if (Volatile.Read(ref entered) == 3) allReviewers.TrySetResult();
+                await releasePanel.Task.WaitAsync(ct);
+            }
+            if (call.Request.Role == "implement" && Interlocked.Increment(ref implementations) == 2)
+            {
+                repairEntered.TrySetResult();
+                await releaseRepair.Task.WaitAsync(ct);
+            }
+            return await answer(call, index, ct);
+        };
+        var run = await h.BeginAsync();
+        await allReviewers.Task.WaitAsync(TimeSpan.FromSeconds(10)); // A serial panel cannot reach this barrier.
+        Assert.Null(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
+        Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        var queued = await h.Scheduler.SubmitAsync("text", "Other run", "summary only");
+        releasePanel.TrySetResult();
+        await repairEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.NotNull(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
+        Assert.Equal(3, (await h.Store.ListReviewsAsync(run.Id)).Count(r => r.Round == 1));
+        Assert.Equal(RunState.Running, (await h.Store.GetRunAsync(run.Id))!.State);
+        Assert.Equal(RunState.Queued, (await h.Store.GetRunAsync(queued.Id))!.State);
+        Assert.Empty(await h.Store.ListExecutionsAsync(queued.Id));
+        releaseRepair.TrySetResult();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        await h.Notifier.WaitForRunStateAsync(queued.Id, RunState.Succeeded);
+        var history = h.Notifier.Runs.ToList();
+        Assert.True(history.FindIndex(r => r.Id == run.Id && r.State == RunState.Succeeded)
+            < history.FindIndex(r => r.Id == queued.Id && r.State == RunState.Running),
+            "The queued run must not acquire the slot before repair and final re-review finish.");
+        Assert.All(h.Runner.Requests.Where(IsPanel), request => Assert.Equal(ToolProfile.WorktreeRead, request.Tools));
+        AssertNoHosting(h, (await h.Store.GetRunAsync(run.Id))!);
+    }
+
+    [Fact]
+    public async Task Stop_wins_when_the_last_panel_response_is_returning()
+    {
+        await using var h = new Harness();
+        var answer = h.Runner.Handler!;
+        var lastReviewer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Runner.Handler = async (call, index, ct) =>
+        {
+            var result = await answer(call, index, ct);
+            if (IsPanel(call.Request) && call.Request.Prompt.Contains("You are the ui reviewer", StringComparison.Ordinal))
+            {
+                lastReviewer.TrySetResult();
+                // Deliberately return a verdict despite cancellation, as an agent finishing concurrently can do.
+                await release.Task;
+            }
+            return result;
+        };
+        var run = await h.BeginAsync();
+        await lastReviewer.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var stopping = h.Scheduler.StopAsync(run.Id);
+        try
+        {
+            await EventuallyAsync(() => Task.FromResult(h.Runner.Calls.Any(c => c.Request.Role == "review")
+                && stopping.IsCompleted));
+        }
+        finally { release.TrySetResult(); }
+        Assert.True(await stopping);
+        await h.StopLoopAsync();
+        Assert.Equal(RunState.Stopped, (await h.Store.GetRunAsync(run.Id))!.State);
+        Assert.Null(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
+        Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        Assert.Empty(await h.Store.ListReviewDecisionsAsync(run.Id));
+        Assert.DoesNotContain(RunState.Succeeded, h.Notifier.StatesOf(run.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Opt_in_does_not_add_review_or_repair_to_summary_only_or_review_disabled_runs(bool summaryOnly)
+    {
+        await using var h = new Harness(review: false);
+        var run = await h.BeginAsync(summaryOnly ? null : "r");
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        Assert.Null(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
+        Assert.Empty(await h.Store.ListReviewsAsync(run.Id));
+        Assert.Empty(await h.Store.ListReviewDecisionsAsync(run.Id));
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        if (summaryOnly)
+        {
+            Assert.Equal("summarise", Assert.Single(executions).Stage);
+            Assert.Empty(await h.Store.ListTasksAsync(run.Id));
+            Assert.Empty(h.Workspaces.Calls);
+        }
+        else
+        {
+            Assert.Single(await h.Store.ListTasksAsync(run.Id));
+            Assert.Single(executions, e => e.Stage == "implement");
+            Assert.Single(h.Commands.Requests);
+            Assert.Single(h.Workspaces.CommitMessages);
+        }
+        AssertNoHosting(h, (await h.Store.GetRunAsync(run.Id))!);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Opt_in_preserves_task_rejection_feedback_and_attempt_budget_without_panel_repair(bool retryPasses)
+    {
+        await using var h = new Harness(maxAttempts: 2, maxReplans: 0);
+        var answer = h.Runner.Handler!;
+        var taskReviews = 0;
+        h.PanelResponse = (owner, _) => owner == "acceptance" ? Acceptance(true) : Pass;
+        h.Runner.Handler = (call, index, ct) => call.Request.Role == "review" && !IsPanel(call.Request)
+            ? Task.FromResult(new AgentResult(true, null, 1, 1,
+                Interlocked.Increment(ref taskReviews) == 1 || !retryPasses ? QualityFail : Pass)) : answer(call, index, ct);
+        var run = await h.ExecuteAsync(retryPasses ? RunState.Succeeded : RunState.Failed);
+        Assert.Null(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
+        Assert.Empty(await h.Store.ListReviewDecisionsAsync(run.Id));
+        Assert.Equal(retryPasses ? 1 : 0, h.Workspaces.CommitMessages.Count);
+        Assert.Equal(2, (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Stage == "implement"));
+        Assert.Equal(2, taskReviews);
+        var implementations = h.Runner.Requests.Where(r => r.Role == "implement").ToList();
+        Assert.Contains("First problem", implementations[1].Prompt);
+        if (!retryPasses) Assert.DoesNotContain(h.Runner.Requests, IsPanel);
+        Assert.DoesNotContain(await h.Store.ListTasksAsync(run.Id), t => t.FixRound != null);
+        Assert.Empty(await h.Store.ListReplansAsync(run.Id));
+        Assert.NotEmpty(await h.Store.ListStoredFeedbackAsync(run.Id));
+        AssertNoHosting(h, run);
+    }
+
+    [Fact]
+    public async Task Unresolved_benchmark_panel_after_one_repair_still_stops_and_grades_failed_without_cleaning_work()
+    {
+        await using var h = new Harness(persistent: true);
+        await h.Store.InitializeAsync();
+        var repoPath = h.Config.Repos["r"].Path;
+        var stateDirectory = Path.GetDirectoryName(repoPath)!;
+        var bench = await h.Store.CreateBenchAsync("automatic repair regression", 1,
+            BenchConfigSnapshot.Capture(h.Config, stateDirectory).ToJson(),
+            [new BenchRunSpec("alpha", 1, "Benchmark", PbiSnapshot.Create("PBI"), "r", repoPath, "abc1234")]);
+        var run = Assert.Single(await h.Store.ListRunsAsync());
+        h.Observer.OnGrade = async (current, ct) =>
+        {
+            Assert.Equal(RunState.Stopped, (await h.Store.GetRunAsync(current.Id))!.State);
+            await new BenchGrader(h.Store, h.Store, h.Commands, h.Workspaces, h.Config, stateDirectory).GradeAsync(current, ct);
+        };
+        await h.StartLoopAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Stopped);
+        await h.Observer.Graded.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var item = Assert.Single(await h.Store.ListBenchItemsAsync(bench.Id));
+        Assert.Equal(BenchResults.Failed, item.Result);
+        Assert.Null(item.GradeJson);
+        Assert.Equal(new[] { RunState.ReviewFailed, RunState.Stopped }, h.Notifier.StatesOf(run.Id).TakeLast(2));
+        Assert.NotNull(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
+        Assert.Equal(2, (await h.Store.ListTasksAsync(run.Id)).Count);
+        Assert.Equal(2, (await h.Store.ListReviewsAsync(run.Id)).Max(r => r.Round));
+        var decision = Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
+        Assert.Equal(ReviewAction.SendBack, decision.Action);
+        Assert.Empty(decision.Dismissed);
+        var retained = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.NotNull(retained.CommitSha);
+        Assert.NotNull(retained.WorktreePath);
+        Assert.Empty(await h.Store.ListInterventionsAsync(run.Id));
+        Assert.DoesNotContain(RunState.Succeeded, h.Notifier.StatesOf(run.Id));
+        AssertNoHosting(h, retained);
+    }
+
+    [Fact]
+    public async Task No_change_repair_keeps_explanation_and_commit_but_still_requires_panel_judgment()
+    {
+        await using var h = new Harness(persistent: true);
+        var answer = h.Runner.Handler!;
+        var implementations = 0;
+        h.Runner.Handler = async (call, index, ct) =>
+        {
+            if (call.Request.Role == "implement" && Interlocked.Increment(ref implementations) == 2)
+            {
+                h.Workspaces.ChangedFiles = [[]];
+                await call.OnOutput(new AgentOutput("text", "The finding is incorrect; no change needed."));
+            }
+            return await answer(call, index, ct);
+        };
+        var run = await h.ExecuteAsync(RunState.ReviewFailed);
+        var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound != null);
+        Assert.Equal(TaskState.Done, repair.State);
+        Assert.Contains("The finding is incorrect", repair.Explanation);
+        Assert.Empty(repair.ChangedFiles!);
+        Assert.Equal(run.CommitSha, repair.CommitSha);
+        Assert.Single(h.Workspaces.CommitMessages);
+        Assert.Equal(2, h.Commands.Requests.Count);
+        Assert.Equal(2, (await h.Store.ListReviewsAsync(run.Id)).Count(r => r.Task != null));
+        Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 2 && r.Status == ReviewStatus.Fail);
+        Assert.Equal(ReviewAction.SendBack, Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id)).Action);
+        Assert.Empty(await h.Store.ListInterventionsAsync(run.Id));
+        AssertNoHosting(h, run);
     }
 
     [Fact]
