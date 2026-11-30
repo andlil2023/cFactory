@@ -153,6 +153,98 @@ public class PullRequestSyncTests
         Assert.Equal(state == "MERGED" ? 2 : 1, runner.Calls);
     }
 
+    [Theory]
+    [InlineData("view", "exit", false)]
+    [InlineData("view", "exit", true)]
+    [InlineData("view", "timeout", false)]
+    [InlineData("view", "timeout", true)]
+    [InlineData("view", "start", false)]
+    [InlineData("view", "start", true)]
+    [InlineData("list", "exit", false)]
+    [InlineData("list", "exit", true)]
+    [InlineData("list", "timeout", false)]
+    [InlineData("list", "timeout", true)]
+    [InlineData("list", "start", false)]
+    [InlineData("list", "start", true)]
+    public async Task GitHub_execution_failure_preserves_row_continues_and_retries(string command, string failure, bool existing)
+    {
+        var store = new InMemoryRunStore();
+        async Task<Run> AddGitHub(string repository, long id)
+        {
+            var run = await store.AddRunAsync("text", "Title", PbiSnapshot.Create("b"), "repo", "C:/r",
+                hostingProvider: GitHosting.GitHub, githubRepository: repository);
+            return await store.SetRunPullRequestAsync(run.Id, id, "https://github.com/" + repository + "/pull/" + id);
+        }
+        var failed = await AddGitHub("owner/first", 7);
+        var later = await AddGitHub("owner/later", 8);
+        var previous = new PrOutcome(failed.Id, "active", Now.AddDays(-5), null, null, null, null, null, null, false, Now.AddDays(-1));
+        if (existing) await store.UpsertPrOutcomeAsync(previous);
+        var runner = new GitHubFailureRunner(command, failure);
+        var log = new List<string>();
+        var service = Service(store, runner, new FakeTimeProvider(Now), log);
+
+        var result = await service.SyncAllAsync();
+
+        var reported = Assert.Single(result.Failures);
+        Assert.Equal(failed.Id, reported.RunId);
+        var expectedCommand = command == "view"
+            ? "gh pr view 7 --repo github.com/owner/first --json state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title"
+            : "gh pr list --repo github.com/owner/first --state merged --base main --json number,title,mergedAt";
+        Assert.Equal(expectedCommand, reported.Command);
+        var reason = failure switch { "exit" => "exit code 17", "timeout" => "timed out", _ => "could not be started" };
+        var diagnostic = failure == "start" ? "start diagnostic" : "stderr diagnostic";
+        Assert.Contains(expectedCommand, reported.Message);
+        Assert.Contains(reason, reported.Message);
+        Assert.Contains(diagnostic, reported.Message);
+        if (failure != "start") Assert.Contains("stdout diagnostic", reported.Message);
+        var entry = Assert.Single(log);
+        Assert.DoesNotContain('\n', entry);
+        Assert.DoesNotContain('\r', entry);
+        Assert.Contains(expectedCommand, entry);
+        Assert.Contains(reason, entry);
+        Assert.Contains(diagnostic, entry);
+        if (failure != "start") Assert.Contains("stdout diagnostic", entry);
+        Assert.Equal(existing ? previous : null, await store.GetPrOutcomeAsync(failed.Id));
+        Assert.Equal(later.Id, Assert.Single(result.Synced).RunId);
+        Assert.NotNull(await store.GetPrOutcomeAsync(later.Id));
+        Assert.Contains(runner.Calls, c => c.Contains("github.com/owner/later"));
+
+        runner.Fail = false;
+        runner.Calls.Clear();
+        var retry = await service.SyncAllAsync();
+        Assert.Empty(retry.Failures);
+        Assert.Equal(new[] { failed.Id, later.Id }, retry.Synced.Select(o => o.RunId).ToArray());
+        Assert.Equal("completed", (await store.GetPrOutcomeAsync(failed.Id))!.Status);
+        Assert.Contains(expectedCommand, runner.Calls);
+        Assert.Single(log);
+    }
+
+    private sealed class GitHubFailureRunner(string failingCommand, string failure) : ISeparatedCommandRunner
+    {
+        public bool Fail { get; set; } = true;
+        public List<string> Calls { get; } = [];
+        public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct) =>
+            throw new InvalidOperationException("GitHub must use separated streams");
+
+        public async Task<CommandResult> RunSeparatedAsync(CommandRequest request, Func<string, Task> onLine, Func<string, Task> onStderr, CancellationToken ct)
+        {
+            var line = request.FileName + " " + string.Join(' ', request.Args);
+            Assert.True(Recorder.Allowed(line), "Command is not allowed: " + line);
+            Assert.Same(GitHubCli.Environment, request.Env);
+            Calls.Add(line);
+            if (Fail && request.Args[1] == failingCommand && line.Contains("github.com/owner/first"))
+            {
+                if (failure == "start") throw new CommandStartException("start diagnostic");
+                await onLine("stdout diagnostic");
+                await onStderr("stderr diagnostic");
+                return new CommandResult(failure == "timeout" ? null : 17, failure == "timeout", TimeSpan.Zero);
+            }
+            await onLine(request.Args[1] == "list" ? "[]" :
+                "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"baseRefName\":\"main\",\"title\":\"Title\"}");
+            return new CommandResult(0, false, TimeSpan.Zero);
+        }
+    }
+
     private sealed class GitHubViewRunner(string state, bool arrayRoot = false, string head = "abc") : ISeparatedCommandRunner
     {
         public int Calls { get; private set; }
