@@ -36,7 +36,9 @@ public sealed class PrSyncScheduler(IRunStore store, PullRequestSyncService sync
     /// <summary>One scheduled pass. Returns the number of pull requests it synced.</summary>
     public async Task<int> TickAsync(CancellationToken ct = default)
     {
-        var ids = (await store.ListRunsAsync()).Where(r => r.PullRequestId is not null).Select(r => r.Id).Order().ToList();
+        var ids = (await store.ListRunsAsync())
+            .Where(r => r.PullRequestId is not null && PullRequestSyncService.EligibilityError(r) is null)
+            .Select(r => r.Id).Order().ToList();
         var count = 0;
         foreach (var id in ids)
         {
