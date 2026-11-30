@@ -262,11 +262,13 @@ End your answer with that JSON object and write nothing after it.
         []);
 
     [Fact]
-    public void Without_a_specification_the_review_prompt_is_unchanged()
+    public void Without_a_specification_the_prompt_has_the_expected_shape_and_null_is_equivalent()
     {
         var prompt = ReviewPrompt.Build(NewRun(), [], [], ["a.cs"], "diff --git a/a.cs b/a.cs\n+x\n", []);
 
-        Assert.Equal(PromptBefore, prompt.ReplaceLineEndings());
+        const string guidance = "On the first review, report every blocking problem you can find. Each rejection costs the implementer a full attempt from a limited budget.\n" +
+            "A must finding must trace to an acceptance criterion, a rule you were given, a recorded specification assumption, or a concrete defect with evidence. A recorded assumption is a standard to check, not itself a defect. Hardening against threats or loads the PBI does not state is should.\n";
+        Assert.Equal(PromptBefore.Replace("Finish with your verdict", guidance.ReplaceLineEndings() + Environment.NewLine + Environment.NewLine + "Finish with your verdict", StringComparison.Ordinal), prompt.ReplaceLineEndings());
         Assert.Equal(prompt, ReviewPrompt.Build(NewRun(), [], [], ["a.cs"], "diff --git a/a.cs b/a.cs\n+x\n", [], null));
     }
 

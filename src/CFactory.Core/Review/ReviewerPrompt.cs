@@ -16,7 +16,7 @@ public static class ReviewerPrompt
         bool acceptance = false)
     {
         var nl = Environment.NewLine;
-        var parts = new List<string> { "## Your focus" + nl + nl + focus.Trim(), frame };
+        var parts = new List<string> { "## Your focus" + nl + nl + focus.Trim(), ReviewRoundGuidance.Build(previous is not null), frame };
         if (previous is not null)
         {
             var section = new List<string> { "## Previous round" };

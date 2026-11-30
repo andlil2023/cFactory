@@ -161,7 +161,7 @@ public static class ReviewPrompt
         var (shown, omitted) = Cap(diff);
         var parts = new List<string>
         {
-            string.Join(nl, Instructions(specification, scope)),
+            string.Join(nl, Instructions(specification, scope)).Replace("Finish with your verdict", ReviewRoundGuidance.Build(previous.Count > 0) + nl + nl + "Finish with your verdict", StringComparison.Ordinal),
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
             Block("pbi", run.Snapshot.Text.Replace("</pbi>", @"<\/pbi>", StringComparison.Ordinal), nl),
         };
