@@ -130,6 +130,18 @@ In interactive Pi, use `/skill:factory-submit 12345 cfactory` (omit the reposito
 Open http://localhost:8080 to follow the run: Queue, then Active, then Finished.
 By default one run is active at a time; the rest wait in the queue.
 
+### Following a run in the dashboard
+
+The run page keeps its top information card non-collapsible, with source, repository, hosting, branch, commit, links and other available metadata. Its compact progress overview shows the current task's position in the current plan and title, activity, attempt and execution elapsed time when the data is available. Investigation and final review can appear without a task. Queued, paused, blocked and finished runs show their state rather than treating an unfinished execution as active; missing activity is shown as unavailable.
+
+Compact badges show available implementation, cFactory verification and review status. During parallel final review, each known reviewer in the current round has its own badge, updated independently. **Findings / fail**, **Error** and **Passed by decision** are distinct from **Passed**; an execution completing without a review verdict is **Not judged**, not a pass. Finding text stays in the detail sections, not the top card.
+
+When factory system output identifies a verification command, the activity reads, for example, **cFactory — Verifying: host-tests**. **Verification elapsed** uses the available command start and result boundaries (or the current time while that command is active). **Execution elapsed** and **Attempt execution elapsed** cover the whole execution, including checks: they are not coding time. Verification is part of that lifetime, and review executions may overlap it, so these durations should not be added together. Older, missing or truncated output can leave verification timing **unavailable**; agent text merely mentioning a check does not establish factory verification activity.
+
+Secondary sections start collapsed: PBI snapshot, Tasks, Attempts, Executions, Scorecard (including tokens and cost), Specification, Evidence, Reviews, Review panel, Changed files, Unblocks and Agent output, wherever present. Use the named heading controls to expand or collapse them; counts appear where available. With a keyboard, Tab to a control and press Enter or Space. Sections you open stay open across live updates for the same run; navigating to another run resets them. Some details also have their own disclosure controls inside a section.
+
+Expand **Attempts** for feedback and task-attempt review findings, including advisory findings on approved attempts and findings without a feedback record. Supplied severity, rule, location, criterion, problem and fix remain available. **Reviews** retains the full review summaries, criteria and findings; **Review panel** retains reviewer details and earlier rounds rather than assigning final-panel findings to a task. When a run is in **Review failed**, expand **Review panel** to select blocking items, enter a note, send findings back or accept anyway, subject to the existing round limits and action enablement. Collapsing and reopening the panel preserves an unsent selection and note. Expand **Specification** for its criteria, gaps and available proceed/proposal instructions. Collapsing a section does not change the workflow or submit an action.
+
 ## Where things live
 
 State is in `%LOCALAPPDATA%\cFactory\`:
