@@ -53,6 +53,8 @@ public class PullRequestSyncTests
         public static bool Allowed(string line) =>
             line.StartsWith("az repos pr show --id ", StringComparison.Ordinal) && line.EndsWith(" --output json", StringComparison.Ordinal)
             || line.StartsWith("az repos pr list --status completed --target-branch ", StringComparison.Ordinal)
+            || System.Text.RegularExpressions.Regex.IsMatch(line, @"\Agh pr view [0-9]+ --repo github\.com/[a-z0-9-]+/[a-z0-9._-]+ --json state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title\z")
+            || System.Text.RegularExpressions.Regex.IsMatch(line, @"\Agh pr list --repo github\.com/[a-z0-9-]+/[a-z0-9._-]+ --state merged --base \S+ --json number,title,mergedAt\z")
             || line.StartsWith("git fetch --no-tags origin ", StringComparison.Ordinal)
             || line.StartsWith("git rev-list --count ", StringComparison.Ordinal)
             || line.StartsWith("git diff --numstat ", StringComparison.Ordinal);
@@ -74,8 +76,9 @@ public class PullRequestSyncTests
             hostingProvider: GitHosting.GitHub, githubRepository: "Owner/Repo");
         run = await store.SetRunPullRequestAsync(run.Id, 7, "https://github.com/owner/repo/pull/7");
         var runner = new GitHubViewRunner(state);
-        var outcome = await Service(store, runner, new FakeTimeProvider(Now)).ReadGitHubAsync(run);
-        await store.UpsertPrOutcomeAsync(outcome);
+        var result = await Service(store, runner, new FakeTimeProvider(Now)).SyncRunAsync(run.Id);
+        Assert.Empty(result!.Failures);
+        Assert.Single(result.Synced);
         var stored = await store.GetPrOutcomeAsync(run.Id);
         Assert.NotNull(stored);
         Assert.Equal(status, stored.Status);
@@ -758,23 +761,106 @@ public class PullRequestSyncTests
     }
 
     [Fact]
-    public async Task GitHub_hosted_runs_are_skipped_by_the_sync_and_refused_by_a_single_sync()
+    public async Task Bulk_skips_invalid_targets_and_routes_saved_providers_in_order()
     {
         var store = new InMemoryRunStore();
-        var github = await store.AddRunAsync("pbi:7", "On GitHub", PbiSnapshot.Create("b"), "repo", "C:/r",
-            hostingProvider: GitHosting.GitHub, githubRepository: "acme/widgets");
-        await store.SetRunCommitAsync(github.Id, Sha, []);
-        await store.SetRunPullRequestAsync(github.Id, 5, "https://github.com/acme/widgets/pull/5");
-        var recorder = new Recorder(_ => (0, ""));
-        var sync = new PullRequestSyncService(store, recorder, Config(), new FakeTimeProvider(Now), null);
+        var invalid = new List<Run>();
+        foreach (var repository in new string?[] { null, "bad", "https://enterprise.example/owner/repo" })
+        {
+            var run = await store.AddRunAsync("text", "Title", PbiSnapshot.Create("b"), "repo", "C:/r", hostingProvider: GitHosting.GitHub, githubRepository: repository);
+            invalid.Add(await store.SetRunPullRequestAsync(run.Id, 10, "https://github.com/fallback/project/pull/10"));
+        }
+        var unknown = await store.AddRunAsync("text", "Title", PbiSnapshot.Create("b"), "repo", "C:/r", hostingProvider: "other");
+        invalid.Add(await store.SetRunPullRequestAsync(unknown.Id, 11, "https://example.com"));
+        var azure = await AddRunAsync(store, 12);
+        var github = await store.AddRunAsync("text", "Title", PbiSnapshot.Create("b"), "repo", "C:/r", hostingProvider: GitHosting.GitHub, githubRepository: "Owner/Repo");
+        github = await store.SetRunPullRequestAsync(github.Id, 7, "https://github.com/different/project/pull/7");
+        var runner = new MixedRunner();
+        var service = Service(store, runner, new FakeTimeProvider(Now));
 
-        var result = await sync.SyncAllAsync();
-
-        Assert.Empty(result.Synced);
+        var result = await service.SyncAllAsync();
         Assert.Empty(result.Failures);
-        Assert.Empty(recorder.Lines);
-        var refused = await Assert.ThrowsAsync<PullRequestRefusedException>(() => sync.SyncRunAsync(github.Id));
-        Assert.Contains("Azure DevOps pull requests only", refused.Message);
-        Assert.Empty(recorder.Lines);
+        Assert.Equal(new[] { azure.Id, github.Id }, result.Synced.Select(x => x.RunId));
+        Assert.Equal(new[] { "az repos pr show --id 12 --output json", "gh pr view 7 --repo github.com/owner/repo --json state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" }, runner.Lines);
+        foreach (var run in invalid)
+        {
+            var error = await Assert.ThrowsAsync<PullRequestRefusedException>(() => service.SyncRunAsync(run.Id));
+            Assert.Contains(run.Id == unknown.Id ? "provider" : "GitHubRepository", error.Message);
+        }
+        Assert.Equal(2, runner.Lines.Count);
+        Assert.Single((await service.SyncRunAsync(github.Id))!.Synced);
+        Assert.Equal(3, runner.Lines.Count);
+    }
+
+    private sealed class MixedRunner : ISeparatedCommandRunner
+    {
+        public List<string> Lines { get; } = [];
+        public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct) => RunSeparatedAsync(request, onLine, onLine, ct);
+        public async Task<CommandResult> RunSeparatedAsync(CommandRequest request, Func<string, Task> onLine, Func<string, Task> onStderr, CancellationToken ct)
+        {
+            var line = request.FileName + " " + string.Join(' ', request.Args);
+            Assert.True(Recorder.Allowed(line), "Command is not allowed: " + line);
+            Lines.Add(line);
+            if (request.FileName == "gh")
+            {
+                Assert.Same(GitHubCli.Environment, request.Env);
+                Assert.True(request.RequireDirectExecutable);
+                Assert.Equal(new[] { "pr", "view", "7", "--repo", "github.com/owner/repo", "--json", "state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" }, request.Args);
+                await onLine("{\"state\":\"OPEN\",\"createdAt\":\"2026-11-01T00:00:00Z\"}");
+            }
+            else
+            {
+                Assert.Equal("az", request.FileName);
+                Assert.Null(request.Env);
+                Assert.Equal(new[] { "repos", "pr", "show", "--id", "12", "--output", "json" }, request.Args);
+                await onLine(Show("active", null, Sha));
+            }
+            return new CommandResult(0, false, TimeSpan.Zero);
+        }
+    }
+
+    [Fact]
+    public async Task GitHub_aging_preserves_revert_at_finality_boundary()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "Title", PbiSnapshot.Create("b"), "repo", "C:/r", hostingProvider: GitHosting.GitHub, githubRepository: "owner/repo");
+        run = await store.SetRunPullRequestAsync(run.Id, 7, "https://github.com/owner/repo/pull/7");
+        var merged = Now.AddDays(-30);
+        var runner = new GitHubRevertRunner(merged, "[{\"number\":8,\"title\":\"Revert #7\",\"mergedAt\":\"2026-11-01T12:00:00Z\"}]");
+        var clock = new FakeTimeProvider(Now);
+        var service = Service(store, runner, clock);
+        var boundary = Assert.Single((await service.SyncRunAsync(run.Id))!.Synced);
+        Assert.False(boundary.Final);
+        Assert.Equal(8, boundary.RevertPrId);
+        Assert.Equal(2, runner.Calls.Count);
+        clock.Advance(TimeSpan.FromTicks(1));
+        var final = Assert.Single((await service.SyncRunAsync(run.Id))!.Synced);
+        Assert.True(final.Final);
+        Assert.Equal(8, final.RevertPrId);
+        Assert.Equal(3, runner.Calls.Count);
+        var persisted = await store.GetPrOutcomeAsync(run.Id);
+        Assert.Equal(final, persisted);
+        clock.Advance(TimeSpan.FromDays(1));
+        Assert.Empty((await service.SyncAllAsync()).Synced);
+        Assert.Equal(persisted, await store.GetPrOutcomeAsync(run.Id));
+        Assert.Equal(3, runner.Calls.Count);
+        Assert.Equal(final, Assert.Single((await service.SyncRunAsync(run.Id))!.Synced));
+        Assert.Equal(persisted, await store.GetPrOutcomeAsync(run.Id));
+        Assert.Equal(3, runner.Calls.Count);
+    }
+
+    [Fact]
+    public async Task GitHub_final_outcome_is_skipped_in_bulk_and_returned_unchanged_explicitly()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "Title", PbiSnapshot.Create("b"), "repo", "C:/r", hostingProvider: GitHosting.GitHub, githubRepository: "owner/repo");
+        run = await store.SetRunPullRequestAsync(run.Id, 7, "https://github.com/owner/repo/pull/7");
+        var runner = new GitHubViewRunner("CLOSED");
+        var service = Service(store, runner, new FakeTimeProvider(Now));
+        var saved = Assert.Single((await service.SyncRunAsync(run.Id))!.Synced);
+        Assert.True(saved.Final);
+        Assert.Empty((await service.SyncAllAsync()).Synced);
+        Assert.Equal(saved, Assert.Single((await service.SyncRunAsync(run.Id))!.Synced));
+        Assert.Equal(1, runner.Calls);
     }
 }

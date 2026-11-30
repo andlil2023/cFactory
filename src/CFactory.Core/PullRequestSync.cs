@@ -75,9 +75,8 @@ public sealed record PrSyncFailure(long RunId, string Command, string Message);
 public sealed record PrSyncResult(IReadOnlyList<PrOutcome> Synced, IReadOnlyList<PrSyncFailure> Failures);
 
 /// <summary>
-/// Reads the outcome of factory pull requests from Azure DevOps and stores it. Read only: it runs only
-/// `az repos pr show`, `az repos pr list`, `git fetch --no-tags origin &lt;sha&gt;`, `git rev-list --count` and
-/// `git diff --numstat`. A failed or unreadable command stores nothing for that run.
+/// Reads and stores factory pull request outcomes from Azure DevOps and GitHub. Commands are read-only;
+/// a failed or unreadable command stores nothing for that run.
 /// </summary>
 public sealed class PullRequestSyncService(IRunStore store, ICommandRunner commands, FactoryConfig config, TimeProvider time,
     Action<string>? log = null, PullRequestGate? gate = null)
@@ -96,9 +95,9 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     {
         var synced = new List<PrOutcome>();
         var failures = new List<PrSyncFailure>();
-        // Only Azure DevOps pull requests are read; a GitHub-hosted run is skipped, not retried forever.
+        // Skip unsupported or misconfigured providers without preventing later runs from syncing.
         var runs = (await store.ListRunsAsync())
-            .Where(r => r.PullRequestId is not null && r.HostingProvider == GitHosting.AzureDevOps).OrderBy(r => r.Id).ToList();
+            .Where(r => r.PullRequestId is not null && EligibilityError(r) is null).OrderBy(r => r.Id).ToList();
         foreach (var run in runs)
         {
             ct.ThrowIfCancellationRequested();
@@ -121,8 +120,8 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
         if (run is null) return null;
         if (run.PullRequestId is null)
             throw new PullRequestRefusedException($"Run #{id} has no pull request opened by the factory.");
-        if (run.HostingProvider != GitHosting.AzureDevOps)
-            throw new PullRequestRefusedException($"Run #{id} has a {run.HostingProvider} pull request; pr-sync reads Azure DevOps pull requests only.");
+        if (EligibilityError(run) is { } error)
+            throw new PullRequestRefusedException($"Run #{id}: {error}");
         var existing = await store.GetPrOutcomeAsync(id);
         var synced = new List<PrOutcome>();
         var failures = new List<PrSyncFailure>();
@@ -133,11 +132,22 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
         return new PrSyncResult(synced, failures);
     }
 
+    /// <summary>Returns the reason a saved run cannot be synced, or null when its provider is supported.</summary>
+    public static string? EligibilityError(Run run) => run.HostingProvider switch
+    {
+        GitHosting.AzureDevOps => null,
+        GitHosting.GitHub when GitHubRepository.Parse(run.GitHubRepository) is not null => null,
+        GitHosting.GitHub => "GitHubRepository is missing or invalid; expected a github.com owner/name.",
+        _ => $"Unsupported hosting provider '{run.HostingProvider}'.",
+    };
+
     private async Task SyncOneAsync(Run run, PrOutcome? existing, List<PrOutcome> synced, List<PrSyncFailure> failures, CancellationToken ct)
     {
         try
         {
-            var outcome = await ReadAsync(run, existing, ct);
+            var outcome = run.HostingProvider == GitHosting.GitHub
+                ? await ReadGitHubAsync(run, existing, ct)
+                : await ReadAsync(run, existing, ct);
             await store.UpsertPrOutcomeAsync(outcome);
             synced.Add(outcome);
         }
@@ -148,12 +158,12 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
         }
     }
 
-    // Provider selection remains separate until GitHub sync is enabled.
+    // GitHub and Azure share the successful-read upsert but keep their readers separate.
     internal async Task<PrOutcome> ReadGitHubAsync(Run run, PrOutcome? existing = null, CancellationToken ct = default)
     {
         var repository = GitHubRepository.Parse(run.GitHubRepository)
             ?? throw new ArgumentException("Run has no valid GitHubRepository.", nameof(run));
-        var dir = run.RepoPath ?? throw new ArgumentException("Run has no repository path.", nameof(run));
+        var dir = run.RepoPath ?? throw new SyncFailedException("gh pr view", $"Run #{run.Id} has no repository.");
         var args = new[] { "pr", "view", run.PullRequestId!.Value.ToString(CultureInfo.InvariantCulture),
             "--repo", repository.CliTarget, "--json", "state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" };
         var command = "gh " + string.Join(' ', args);
