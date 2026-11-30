@@ -21,6 +21,64 @@ public class RunDetailPageTests : BunitContext
         Services.AddSingleton<IRunActionSource>(_actions);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Factory_verification_is_loaded_and_updated_independently_of_agent_output(bool initiallyLoaded)
+    {
+        var run = Run(7);
+        var execution = new ExecutionDto(1, 7, "implement", "agent", "model", "Running", T0, null, 0, 0, null);
+        var start = new OutputEventDto(1, 2, T0.AddMinutes(2), "system", "verify host-tests: dotnet test");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { Executions = [execution], Output = initiallyLoaded ? [start] : [] };
+        var cut = RenderDetail(7);
+        if (!initiallyLoaded)
+        {
+            _store.Append(7, Out(0, "verify host-tests: dotnet test"));
+            _store.Append(7, Out(1, "verify host-tests: dotnet test", "system", exec: 99));
+            Assert.DoesNotContain("Verifying:", cut.Find(".run-progress").TextContent);
+            _store.Append(7, start);
+        }
+        cut.WaitForAssertion(() => Assert.Contains("cFactory — Verifying: host-tests", cut.Find(".run-progress").TextContent));
+        Expand(cut);
+        _store.Append(7, new(1, 3, T0.AddMinutes(3), "system", "verify host-tests: passed in 1:00"));
+        cut.WaitForAssertion(() =>
+        {
+            var overview = cut.Find(".run-progress").TextContent;
+            Assert.DoesNotContain("Verifying:", overview);
+            Assert.Contains("Verification elapsed: 1:00", overview);
+            Assert.Contains("cFactory verification · host-tests: Passed", overview);
+            Assert.Contains("Attempt execution elapsed:", overview);
+            Assert.DoesNotContain("coding", overview);
+            Assert.Equal("true", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
+        });
+    }
+
+    [Fact]
+    public void Verification_start_survives_capped_log_and_resets_on_run_navigation()
+    {
+        var run = Run(7);
+        var execution = new ExecutionDto(1, 7, "implement", "agent", "model", "Running", T0, null, 0, 0, null);
+        var output = new List<OutputEventDto> { new(1, 0, T0.AddMinutes(2), "system", "verify host-tests: dotnet test") };
+        output.AddRange(Enumerable.Range(1, 2100).Select(n => Out(n, "command output", "verify")));
+        _source.Details[7] = Detail(run) with { Executions = [execution], Output = output };
+        _source.Details[8] = Detail(Run(8)) with { Executions = [execution with { RunId = 8 }] };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run, Run(8)]));
+        var cut = RenderDetail(7);
+        Assert.Contains("cFactory — Verifying: host-tests", cut.Find(".run-progress").TextContent);
+        Assert.Equal(2000, Lines(cut).Length);
+        Assert.DoesNotContain("verify host-tests: dotnet test", Lines(cut));
+        _store.Append(7, new(1, 2101, T0.AddMinutes(3), "system", "verify host-tests: timed out after 1 min"));
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("Verification elapsed: 1:00", cut.Find(".run-progress").TextContent);
+            Assert.Contains("Findings / fail", cut.Find(".run-progress").TextContent);
+        });
+        cut.Render(p => p.Add(c => c.Id, 8));
+        Assert.Empty(cut.FindAll(".progress-verification"));
+        Assert.DoesNotContain("Verifying:", cut.Find(".run-progress").TextContent);
+    }
+
     private readonly FakeActionSource _actions = new();
 
     private static RunDto Run(long id, string state = "Running", string? failure = null, string sha = "0123456789abcdef0123") =>

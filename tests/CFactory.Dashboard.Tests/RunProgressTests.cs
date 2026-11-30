@@ -6,6 +6,145 @@ namespace CFactory.Dashboard.Tests;
 public class RunProgressTests
 {
     private static readonly DateTimeOffset T0 = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+    [Fact]
+    public void Verification_interval_is_separate_from_enclosing_attempt_and_overlapping_review()
+    {
+        var implement = Exec() with { State = "Succeeded", FinishedAt = T0.AddMinutes(4) };
+        var review = Exec(2, "review") with { StartedAt = T0.AddMinutes(3), State = "Succeeded", FinishedAt = T0.AddMinutes(4) };
+        var detail = Detail(implement, review) with
+        {
+            Output = [new(1, 1, T0.AddMinutes(2), "system", "verify host-tests: dotnet test tests.csproj"),
+                new(1, 2, T0.AddMinutes(3), "system", "verify host-tests: passed in 1:00")]
+        };
+        var progress = RunProgress.From(Run(), detail, T0.AddMinutes(9));
+        var verification = Assert.Single(progress.Verifications);
+        Assert.Equal("1:00", verification.Elapsed);
+        Assert.Equal("4:00", verification.ExecutionElapsed);
+        Assert.Equal("pass", verification.Status);
+        Assert.Contains(progress.Badges, b => b.Label == "cFactory verification · host-tests" && b.Status == "pass");
+        Assert.Empty(progress.Activities);
+    }
+
+    [Theory]
+    [InlineData("assistant", 1, "implement")]
+    [InlineData("verify", 1, "implement")]
+    [InlineData("system", 2, "implement")]
+    [InlineData("system", 1, "review")]
+    public void Only_system_messages_on_the_relevant_implement_execution_establish_verification(string kind, long id, string stage)
+    {
+        var detail = Detail(Exec(stage: stage)) with
+        { Output = [new(id, 1, T0, kind, "verify host-tests: dotnet test")] };
+        var progress = RunProgress.From(Run(), detail, T0.AddMinutes(1));
+        Assert.Empty(progress.Verifications);
+        Assert.DoesNotContain(progress.Activities, a => a.Activity.Contains("Verifying"));
+    }
+
+    [Fact]
+    public void System_start_identifies_cFactory_and_ticks_only_verification_interval()
+    {
+        var detail = Detail(Exec()) with
+        { Output = [new(1, 1, T0.AddMinutes(2), "system", "verify host-tests: dotnet test")] };
+        var progress = RunProgress.From(Run(), detail, T0.AddMinutes(3));
+        Assert.Equal("cFactory — Verifying: host-tests", Assert.Single(progress.Activities).Activity);
+        var verification = Assert.Single(progress.Verifications);
+        Assert.Equal("1:00", verification.Elapsed);
+        Assert.Equal("3:00", verification.ExecutionElapsed);
+        Assert.Equal("running", verification.Status);
+    }
+
+    [Theory]
+    [InlineData("passed in 1:00", "pass")]
+    [InlineData("failed with exit code 1 after 1:00", "fail")]
+    [InlineData("timed out after 1 min", "fail")]
+    public void Result_ends_activity_and_missing_start_does_not_invent_timing(string message, string status)
+    {
+        var detail = Detail(Exec()) with
+        { Output = [new(1, 2, T0.AddMinutes(3), "system", $"verify host-tests: {message}")] };
+        var progress = RunProgress.From(Run(), detail, T0.AddMinutes(5));
+        Assert.DoesNotContain(progress.Activities, a => a.Activity.Contains("Verifying"));
+        var verification = Assert.Single(progress.Verifications);
+        Assert.Null(verification.Elapsed);
+        Assert.Equal(status, verification.Status);
+        detail = detail with { Output = [new(1, 1, T0.AddMinutes(2), "system", "verify host-tests: dotnet test"), .. detail.Output] };
+        Assert.Equal("1:00", Assert.Single(RunProgress.From(Run(), detail, T0.AddMinutes(5)).Verifications).Elapsed);
+    }
+
+    [Theory]
+    [InlineData("Paused", "Running", "inactive")]
+    [InlineData("Succeeded", "Running", "inactive")]
+    [InlineData("Running", "Failed", "error")]
+    [InlineData("Running", "Succeeded", "inactive")]
+    public void Run_or_execution_end_without_result_stops_verification_without_fabricating_end_boundary(string state, string executionState, string status)
+    {
+        var run = Run(state);
+        var detail = Detail(Exec() with { State = executionState }) with
+        { Run = run, Output = [new(1, 1, T0, "system", "verify host-tests: dotnet test")] };
+        var first = Assert.Single(RunProgress.From(run, detail, T0.AddMinutes(2)).Verifications);
+        var later = Assert.Single(RunProgress.From(run, detail, T0.AddMinutes(9)).Verifications);
+        Assert.Equal(status, first.Status);
+        Assert.Null(first.Elapsed);
+        Assert.Null(first.ExecutionElapsed);
+        Assert.Equal(first, later);
+    }
+
+    [Fact]
+    public void Backfill_deduplication_and_log_truncation_do_not_lose_or_reactivate_verification()
+    {
+        var tracker = new VerificationProgress();
+        var start = new OutputEventDto(1, 1, T0.AddMinutes(2), "system", "verify host-tests: dotnet test");
+        var end = new OutputEventDto(1, 3002, T0.AddMinutes(3), "system", "verify host-tests: passed in 1:00");
+        tracker.Observe(end);
+        tracker.Observe(start); // reconnect backfill can arrive after live output
+        tracker.Observe(start);
+        tracker.Observe(new(1, 3001, T0.AddMinutes(3), "system", "verify host-tests: 500 more lines not shown"));
+        var progress = RunProgress.From(Run(), Detail(Exec()), T0.AddMinutes(4), tracker);
+        Assert.Equal("1:00", Assert.Single(progress.Verifications).Elapsed);
+        Assert.Equal("pass", Assert.Single(progress.Verifications).Status);
+        Assert.DoesNotContain(progress.Activities, a => a.Activity.Contains("Verifying"));
+        Assert.Empty(RunProgress.From(Run(), Detail(Exec(2)), T0, tracker).Verifications);
+    }
+
+    [Fact]
+    public void Truncated_or_invalid_boundaries_do_not_manufacture_elapsed_time()
+    {
+        var detail = Detail(Exec()) with { Output = [
+            new(1, 1, T0, "system", "verify truncated: dotnet … [truncated]"),
+            new(1, 2, T0.AddMinutes(4), "system", "verify host-tests: dotnet test"),
+            new(1, 3, T0.AddMinutes(3), "system", "verify host-tests: passed in 1:00")] };
+        Assert.Null(Assert.Single(RunProgress.From(Run(), detail, T0.AddMinutes(5)).Verifications).Elapsed);
+    }
+
+    [Fact]
+    public void Next_command_does_not_turn_missing_previous_result_into_success_or_overlapping_verification()
+    {
+        var detail = Detail(Exec()) with { Output = [
+            new(1, 1, T0.AddMinutes(1), "system", "verify build: dotnet build"),
+            new(1, 2, T0.AddMinutes(2), "system", "verify host-tests: dotnet test")] };
+        var progress = RunProgress.From(Run(), detail, T0.AddMinutes(3));
+        var build = progress.Verifications.Single(v => v.Name == "build");
+        Assert.Equal("inactive", build.Status);
+        Assert.Null(build.Elapsed);
+        Assert.Equal("1:00", progress.Verifications.Single(v => v.Name == "host-tests").Elapsed);
+        Assert.Equal("cFactory — Verifying: host-tests", Assert.Single(progress.Activities).Activity);
+    }
+
+    [Fact]
+    public void Concurrent_verification_is_attributed_by_execution_and_old_attempt_is_not_reused()
+    {
+        var detail = Detail(Exec(), Exec(2, task: 5), Exec(3, "review")) with { Output = [
+            new(1, 1, T0.AddMinutes(2), "system", "verify host-tests: dotnet test"),
+            new(2, 1, T0.AddMinutes(1), "system", "verify host-tests: dotnet test"),
+            new(2, 2, T0.AddMinutes(2), "system", "verify host-tests: failed with exit code 1 after 1:00"),
+            new(3, 1, T0.AddMinutes(2), "system", "verify reviewer-only: dotnet test")] };
+        var progress = RunProgress.From(Run(), detail, T0.AddMinutes(3));
+        Assert.Equal(2, progress.Verifications.Count);
+        Assert.Equal("running", progress.Verifications.Single(v => v.ExecutionId == 1).Status);
+        Assert.Equal("fail", progress.Verifications.Single(v => v.ExecutionId == 2).Status);
+        Assert.Contains(progress.Activities, a => a.ExecutionId == 1 && a.Activity == "cFactory — Verifying: host-tests");
+        detail = detail with { Executions = [.. detail.Executions, Exec(4) with { Attempt = 3 }] };
+        Assert.DoesNotContain(RunProgress.From(Run(), detail, T0.AddMinutes(3)).Verifications, v => v.ExecutionId == 1);
+    }
+
     private static RunDto Run(string state = "Running") =>
         new(7, "pbi:42", "run", state, null, "sha", T0, T0, null, null, 0, 0);
     private static TaskDto Task(int n, int plan, string state) =>

@@ -37,7 +37,7 @@
             <p class="proceeds"><a class="proceeds-from" href="@($"/runs/{from}")">Proceeds from run #@from</a></p>
         }
         <dl class="meta">
-            <div class="meta-progress"><dt>Progress</dt><dd><RunProgressOverview Progress="RunProgress.From(_run, _detail, _now)" /></dd></div>
+            <div class="meta-progress"><dt>Progress</dt><dd><RunProgressOverview Progress="RunProgress.From(_run, _detail, _now, _verification)" /></dd></div>
             <div><dt>Source</dt><dd>@RunFormat.Source(_run.Source)</dd></div>
             @if (_run.Repo is not null)
             {
@@ -273,6 +273,7 @@
     private bool _disposed;
     private Timer? _ticker;
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
+    private VerificationProgress _verification = new();
 
     protected override void OnInitialized()
     {
@@ -286,6 +287,7 @@
         _currentId = Id;
         _detail = null;
         _scorecard = null;
+        _verification = new();
         _output.Clear();
         _seen.Clear();
         _hiddenUpTo.Clear();
@@ -381,6 +383,7 @@
 
     private bool AddOutput(OutputEventDto line)
     {
+        _verification.Observe(line);
         if (_hiddenUpTo.TryGetValue(line.ExecutionId, out var hiddenUpTo) && line.Seq <= hiddenUpTo) return false;
         if (!_seen.Add((line.ExecutionId, line.Seq))) return false;
         _output.Add(line);
@@ -435,7 +438,7 @@
         if (runId != Id) return;
         _ = InvokeAsync(() =>
         {
-            if (_disposed || !AddOutput(line)) return;
+            if (_disposed || runId != Id || !AddOutput(line)) return;
             Trim();
             ScheduleRender();
         });

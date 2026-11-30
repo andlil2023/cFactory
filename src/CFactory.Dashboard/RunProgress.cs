@@ -5,15 +5,22 @@ namespace CFactory.Dashboard;
 /// <summary>A presentation-only view of current work. No activity is inferred from historical output.</summary>
 public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity> Activities)
 {
-    public static RunProgress From(RunDto run, RunDetailDto? detail, DateTimeOffset now)
+    public static RunProgress From(RunDto run, RunDetailDto? detail, DateTimeOffset now, VerificationProgress? verification = null)
     {
         var state = run.State == "Running" ? "Current activity unavailable" : RunFormat.StateLabel(run.State);
         if (detail is null || detail.Run.Id != run.Id || detail.Run.State != run.State
             || detail.Run.ExecutionCount != run.ExecutionCount
             || detail.Run.FinishedExecutionCount != run.FinishedExecutionCount)
             return new(state, []);
-        var badges = BuildBadges(run, detail);
-        if (run.State != "Running") return new(state, []) { Badges = badges };
+        if (verification is null)
+        {
+            verification = new VerificationProgress();
+            foreach (var line in detail.Output) verification.Observe(line);
+        }
+        var checks = verification.Project(run, detail, now);
+        var badges = BuildBadges(run, detail).Concat(checks.Select(v =>
+            new RunProgressBadge($"cFactory verification · {v.Name}", v.Status))).ToList();
+        if (run.State != "Running") return new(state, []) { Badges = badges, Verifications = checks };
 
         var tasks = detail.Tasks ?? [];
         // Match TaskPlan.Current without coupling the dashboard to the pipeline implementation.
@@ -25,20 +32,23 @@ public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity
             .OrderBy(e => e.StartedAt).ThenBy(e => e.Id).ToList();
         var activities = active
             // A review check is a separate execution inside the still-open implement execution.
-            .Where(e => e.Stage != "implement" || !active.Any(r => r.Stage == "review"
+            .Where(e => e.Stage != "implement" || checks.Any(v => v.ExecutionId == e.Id && v.Status == "running")
+                || !active.Any(r => r.Stage == "review"
                 && r.Task == e.Task && r.Attempt == e.Attempt && r.StartedAt >= e.StartedAt))
             .Select(e =>
             {
                 var index = e.Task is { } number ? plan.FindIndex(t => t.Number == number) : -1;
                 var task = e.Task is { } n ? tasks.FirstOrDefault(t => t.Number == n) : null;
-                return new RunProgressActivity(e.Id, Activity(e), task?.Title,
+                var check = checks.LastOrDefault(v => v.ExecutionId == e.Id && v.Status == "running");
+                return new RunProgressActivity(e.Id, check is null ? Activity(e) : $"cFactory — Verifying: {check.Name}", task?.Title,
                     index >= 0 ? index + 1 : null, index >= 0 ? plan.Count : null,
                     e.Attempt, e.StartedAt == default || e.StartedAt > now ? null : RunFormat.Duration(e, now));
             }).ToList();
-        return new(activities.Count == 0 ? "Current activity unavailable" : "Running", activities) { Badges = badges };
+        return new(activities.Count == 0 ? "Current activity unavailable" : "Running", activities) { Badges = badges, Verifications = checks };
     }
 
     public IReadOnlyList<RunProgressBadge> Badges { get; init; } = [];
+    public IReadOnlyList<RunVerification> Verifications { get; init; } = [];
 
     private static IReadOnlyList<RunProgressBadge> BuildBadges(RunDto run, RunDetailDto detail)
     {

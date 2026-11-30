@@ -24,9 +24,17 @@
             </div>
         }
     }
+    @foreach (var verification in Progress.Verifications)
+    {
+        <div class="progress-verification progress-activity">
+            <span>cFactory verification · @verification.Name</span>
+            <span>Verification elapsed: @(verification.Elapsed ?? "unavailable")</span>
+            <span>Attempt execution elapsed: @(verification.ExecutionElapsed ?? "unavailable")</span>
+        </div>
+    }
     @if (Progress.Badges.Count > 0)
     {
-        <div class="progress-badges" aria-label="Implementation and review status">
+        <div class="progress-badges" aria-label="Implementation, verification and review status">
             @foreach (var badge in Progress.Badges)
             {
                 <span class="progress-badge badge-@badge.Status">@badge.Label: @badge.StatusLabel</span>
