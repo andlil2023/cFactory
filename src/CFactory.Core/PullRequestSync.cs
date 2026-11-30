@@ -167,7 +167,8 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
         var args = new[] { "pr", "view", run.PullRequestId!.Value.ToString(CultureInfo.InvariantCulture),
             "--repo", repository.CliTarget, "--json", "state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" };
         var command = "gh " + string.Join(' ', args);
-        var output = await RunAsync(dir, "gh", args, AzTimeout, ct);
+        var diagnostics = "";
+        var output = await RunAsync(dir, "gh", args, AzTimeout, ct, value => diagnostics = value);
         try
         {
             using var doc = JsonDocument.Parse(output);
@@ -180,11 +181,11 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
                 "CLOSED" => "abandoned",
                 _ => throw new FormatException("unknown state"),
             };
-            var created = Date(root, "createdAt") ?? throw new FormatException("createdAt is missing");
+            var created = GitHubDate(root, "createdAt");
             DateTimeOffset? closed = status switch
             {
-                "completed" => Date(root, "mergedAt") ?? throw new FormatException("mergedAt is missing"),
-                "abandoned" => Date(root, "closedAt") ?? throw new FormatException("closedAt is missing"),
+                "completed" => GitHubDate(root, "mergedAt"),
+                "abandoned" => GitHubDate(root, "closedAt"),
                 _ => null,
             };
             bool? mergedAsIs = null;
@@ -226,7 +227,7 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
                 {
                     var branch = Str(root, "baseRefName");
                     var title = Str(root, "title");
-                    if (string.IsNullOrWhiteSpace(branch) || title is null)
+                    if (string.IsNullOrWhiteSpace(branch) || string.IsNullOrWhiteSpace(title))
                         throw new FormatException("baseRefName or title is missing");
                     revertId = await FindGitHubRevertAsync(dir, repository.CliTarget, branch, run.PullRequestId!.Value, title, closed.Value, ct);
                 }
@@ -235,7 +236,7 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
         }
         catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
         {
-            throw new SyncFailedException(command, $"{command} gave output the factory cannot read ({ex.Message}):\n{output}".TrimEnd());
+            throw new SyncFailedException(command, $"{command} gave output the factory cannot read ({ex.Message}):\n{diagnostics}".TrimEnd());
         }
     }
 
@@ -245,7 +246,8 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
         var args = new[] { "pr", "list", "--repo", repository, "--state", "merged", "--base", branch,
             "--json", "number,title,mergedAt" };
         var command = "gh " + string.Join(' ', args);
-        var output = await RunAsync(dir, "gh", args, AzTimeout, ct);
+        var diagnostics = "";
+        var output = await RunAsync(dir, "gh", args, AzTimeout, ct, value => diagnostics = value);
         try
         {
             using var doc = JsonDocument.Parse(output);
@@ -254,20 +256,22 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
             (long Id, DateTimeOffset Merged)? best = null;
             foreach (var item in doc.RootElement.EnumerateArray())
             {
-                if (item.ValueKind != JsonValueKind.Object) continue;
-                if (!item.TryGetProperty("number", out var number) || !number.TryGetInt64(out var id) || id == prId) continue;
+                if (item.ValueKind != JsonValueKind.Object) throw new FormatException("list item is not a JSON object");
+                if (!item.TryGetProperty("number", out var number) || number.ValueKind != JsonValueKind.Number || !number.TryGetInt64(out var id) || id <= 0)
+                    throw new FormatException("number is missing or invalid");
                 var itemTitle = Str(item, "title");
-                if (itemTitle is null || !itemTitle.StartsWith("Revert", StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.IsNullOrWhiteSpace(itemTitle)) throw new FormatException("title is missing or invalid");
+                var date = GitHubDate(item, "mergedAt");
+                if (id == prId || !itemTitle.StartsWith("Revert", StringComparison.OrdinalIgnoreCase)) continue;
                 if (!(title.Length > 0 && itemTitle.Contains(title, StringComparison.OrdinalIgnoreCase)) && !idPattern.IsMatch(itemTitle)) continue;
-                var date = Date(item, "mergedAt");
-                if (date is null || date < merged || date - merged > RevertWindow) continue;
-                if (best is null || date < best.Value.Merged) best = (id, date.Value);
+                if (date < merged || date - merged > RevertWindow) continue;
+                if (best is null || date < best.Value.Merged) best = (id, date);
             }
             return best?.Id;
         }
         catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
         {
-            throw new SyncFailedException(command, $"{command} gave output the factory cannot read ({ex.Message}):\n{output}".TrimEnd());
+            throw new SyncFailedException(command, $"{command} gave output the factory cannot read ({ex.Message}):\n{diagnostics}".TrimEnd());
         }
     }
 
@@ -416,6 +420,16 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     private static string? Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
+    // GitHub returns ISO 8601 timestamps; do not invent a date for partial values.
+    private static DateTimeOffset GitHubDate(JsonElement e, string name)
+    {
+        if (!e.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String ||
+            !Regex.IsMatch(value.GetString()!, @"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\z", RegexOptions.CultureInvariant) ||
+            !value.TryGetDateTimeOffset(out var date))
+            throw new FormatException($"{name} is missing or invalid");
+        return date;
+    }
+
     private static DateTimeOffset? Date(JsonElement e, string name)
     {
         var s = Str(e, name);
@@ -426,7 +440,7 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     }
 
     /// <summary>Runs one command and returns its output; throws <see cref="SyncFailedException"/> when it fails.</summary>
-    private async Task<string> RunAsync(string dir, string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
+    private async Task<string> RunAsync(string dir, string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct, Action<string>? captureDiagnostics = null)
     {
         var name = file + " " + string.Join(' ', args);
         var lines = new List<string>();
@@ -449,6 +463,7 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
             throw new SyncFailedException(name, $"{name} could not be started: {ex.Message}");
         }
         var output = string.Join("\n", lines);
+        captureDiagnostics?.Invoke(output);
         if (result.ExitCode is null)
             throw new SyncFailedException(name, $"{name} timed out.\n{output}".TrimEnd());
         if (result.ExitCode != 0)
