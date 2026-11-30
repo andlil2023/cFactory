@@ -7,7 +7,7 @@
 
 <PageTitle>@(_run is null ? $"Run #{Id}" : $"#{_run.Id} {_run.Title}") - cFactory</PageTitle>
 
-<div class="run-view">
+<div class="run-view" @key="Id">
     @if (_run is null)
     {
         <h1>Run #@Id</h1>
@@ -67,13 +67,13 @@
         }
         else
         {
-            <details class="snapshot">
-                <summary>PBI snapshot</summary>
-                <pre>@_detail.SnapshotText</pre>
-            </details>
+            <RunDetailSection SectionId="snapshot" Title="PBI snapshot" @bind-Expanded='Sections["snapshot"]'>
+                <pre class="snapshot">@_detail.SnapshotText</pre>
+            </RunDetailSection>
 
             @if (_detail.Feedback is { Count: > 0 } feedback)
             {
+                <RunDetailSection SectionId="attempts" Title="Attempts" Count="feedback.Count" @bind-Expanded='Sections["attempts"]'>
                 <section class="attempts" data-section="attempts">
                     <h2>Attempts</h2>
                     @foreach (var item in feedback)
@@ -91,15 +91,20 @@
                         </article>
                     }
                 </section>
+                </RunDetailSection>
             }
 
-            @if (ShowTasks && _detail.Tasks is { } tasks)
+            @if (_tasksMounted)
             {
-                <TasksBlock Tasks="tasks" Replans="_detail.Replans" />
+                @* Retain disclosure state through incomplete same-run snapshots. *@
+                <div class="run-tasks-slot" hidden="@(!ShowTasks || _detail.Tasks is null)">
+                    <TasksBlock Tasks="@(_detail.Tasks ?? [])" Replans="_detail.Replans" InitiallyCollapsed="true" />
+                </div>
             }
 
             @if (_detail.Unblocks is { Count: > 0 } unblocks)
             {
+                <RunDetailSection SectionId="unblocks" Title="Unblocks" Count="unblocks.Count" @bind-Expanded='Sections["unblocks"]'>
                 <section class="unblocks" data-section="unblocks">
                     <h2>Unblocks</h2>
                     <ul class="unblock-list">
@@ -109,31 +114,50 @@
                         }
                     </ul>
                 </section>
+                </RunDetailSection>
             }
 
             @if (_detail.Executions is { Count: > 0 } executions)
             {
-                <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" />
+                <RunDetailSection SectionId="executions" Title="Executions" Count="executions.Count" @bind-Expanded='Sections["executions"]'>
+                    <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" />
+                </RunDetailSection>
             }
 
             @if (_scorecard is { } scorecard && _run.Repo is not null)
             {
-                <ScorecardBlock Scorecard="scorecard" />
+                <RunDetailSection SectionId="scorecard" Title="Scorecard · tokens and cost" @bind-Expanded='Sections["scorecard"]'>
+                    <ScorecardBlock Scorecard="scorecard" />
+                </RunDetailSection>
             }
 
             @if (_detail.Specification is { } specification)
             {
-                <SpecificationBlock Specification="specification" RunId="_run.Id" State="@_run.State" />
+                <RunDetailSection SectionId="specification" Title="Specification" @bind-Expanded='Sections["specification"]'>
+                    <SpecificationBlock Specification="specification" RunId="_run.Id" State="@_run.State" />
+                </RunDetailSection>
             }
 
             @if (_detail.Evidence is { } evidence)
             {
-                <EvidenceBlock Evidence="evidence" />
-                <ReviewPanelBlock Evidence="evidence" RunId="_run.Id" State="@_run.State" />
+                <RunDetailSection SectionId="evidence" Title="Evidence" @bind-Expanded='Sections["evidence"]'>
+                    <EvidenceBlock Evidence="evidence" />
+                </RunDetailSection>
+            }
+            @if (_panelEvidence is { } panelEvidence)
+            {
+                @* Hiding, rather than removing, preserves the unsent selection and note.
+                   Retained data is never displayed when the current snapshot has no panel. *@
+                <div class="run-panel-slot" hidden="@(_detail.Evidence?.Reviewers.Count is not > 0)">
+                    <RunDetailSection SectionId="review-panel" Title="Review panel" Count="panelEvidence.Reviewers.Count" @bind-Expanded='Sections["review-panel"]'>
+                        <ReviewPanelBlock Evidence="panelEvidence" RunId="_run.Id" State="@_run.State" />
+                    </RunDetailSection>
+                </div>
             }
 
             @if (_detail.Reviews is { Count: > 0 } reviews)
             {
+                <RunDetailSection SectionId="reviews" Title="Reviews" Count="reviews.Count" @bind-Expanded='Sections["reviews"]'>
                 <section class="reviews" data-section="reviews">
                     <h2>Reviews</h2>
                     @foreach (var review in reviews.OrderBy(r => IsFinal(r) ? 1 : 0).ThenBy(r => r.Attempt).ThenBy(r => r.At))
@@ -197,10 +221,12 @@
                         </article>
                     }
                 </section>
+                </RunDetailSection>
             }
 
             @if (_detail.ChangedFiles is { Count: > 0 } changedFiles)
             {
+                <RunDetailSection SectionId="changed-files" Title="Changed files" Count="changedFiles.Count" @bind-Expanded='Sections["changed-files"]'>
                 <section class="changed-files" data-section="changed-files">
                     <h2>Changed files (@changedFiles.Count)</h2>
                     <ul class="file-list">
@@ -210,16 +236,18 @@
                         }
                     </ul>
                 </section>
+                </RunDetailSection>
             }
 
             <section class="output-section @(_outputOpen ? "open" : "collapsed")">
                 <h2 class="output-header">
-                    <button type="button" class="output-toggle" aria-expanded="@(_outputOpen ? "true" : "false")" @onclick="ToggleOutput">
+                    <button type="button" class="output-toggle" aria-controls="run-agent-output" aria-expanded="@(_outputOpen ? "true" : "false")" @onclick="ToggleOutput">
                         <span class="output-chevron" aria-hidden="true">@(_outputOpen ? "▾" : "▸")</span>
                         <span class="output-title">Agent output</span>
                         <span class="output-count">@_output.Count @(_output.Count == 1 ? "line" : "lines")</span>
                     </button>
                 </h2>
+                <div id="run-agent-output" hidden="@(!_outputOpen)">
                 @if (_outputOpen)
                 {
                     @if (_hidden > 0)
@@ -241,6 +269,7 @@
                         }
                     </div>
                 }
+                </div>
             </section>
         }
     }
@@ -252,6 +281,8 @@
     private RunDto? _run;
     private RunDetailDto? _detail;
     private ScorecardDto? _scorecard;
+    private bool _tasksMounted;
+    private EvidenceDto? _panelEvidence;
     private const int MaxLines = 2000;
     private static readonly TimeSpan RenderInterval = TimeSpan.FromMilliseconds(100);
 
@@ -262,6 +293,14 @@
     private readonly Dictionary<long, int> _hiddenUpTo = [];
     private int _hidden;
     private bool _outputOpen;
+    private static Dictionary<string, bool> NewSections() => new()
+    {
+        ["snapshot"] = false, ["attempts"] = false, ["unblocks"] = false,
+        ["executions"] = false, ["scorecard"] = false, ["specification"] = false,
+        ["evidence"] = false, ["review-panel"] = false, ["reviews"] = false,
+        ["changed-files"] = false
+    };
+    private Dictionary<string, bool> Sections = NewSections();
     private int _version;
     private int _followedVersion = -1;
     private bool _renderPending;
@@ -285,6 +324,9 @@
     {
         if (_currentId == Id) return;
         _currentId = Id;
+        Sections = NewSections();
+        _tasksMounted = false;
+        _panelEvidence = null;
         _detail = null;
         _scorecard = null;
         _verification = new();
@@ -352,6 +394,9 @@
                 if (detail is not null)
                 {
                     _detail = detail;
+                    _tasksMounted |= ShowTasks && detail.Tasks is not null;
+                    if (detail.Evidence is { Reviewers.Count: > 0 } panelEvidence)
+                        _panelEvidence = panelEvidence;
                     foreach (var line in detail.Output) AddOutput(line);
                     _output.Sort((x, y) => x.ExecutionId != y.ExecutionId
                         ? x.ExecutionId.CompareTo(y.ExecutionId)

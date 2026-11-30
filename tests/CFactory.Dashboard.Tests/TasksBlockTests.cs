@@ -114,6 +114,23 @@ public class TasksBlockTests : BunitContext
     }
 
     [Fact]
+    public void Collapsed_opt_in_is_initialized_once_and_preserves_user_choice_on_replan()
+    {
+        var cut = Render<TasksBlock>(p => p.Add(c => c.Tasks, new[] { Task(1, "Failed") })
+            .Add(c => c.InitiallyCollapsed, true));
+        Assert.Equal("false", cut.Find("button").GetAttribute("aria-expanded"));
+        Assert.Empty(cut.FindAll("table"));
+        cut.Find("button").Click();
+        cut.Render(p => p.Add(c => c.Tasks, new[] { Task(1, "Failed"), Task(3, "Pending", plan: 2) })
+            .Add(c => c.Replans, new[] { Replan(1, reason: "split") }).Add(c => c.InitiallyCollapsed, true));
+        Assert.Equal("true", cut.Find("button").GetAttribute("aria-expanded"));
+        Assert.Equal(2, Rows(cut).Length);
+        Assert.Contains("split", cut.Find(".task-replan").TextContent);
+        cut.Find("button").Click();
+        Assert.Empty(cut.FindAll("table"));
+    }
+
+    [Fact]
     public void Text_from_the_agents_is_shown_as_text()
     {
         var long500 = new string('x', 500);

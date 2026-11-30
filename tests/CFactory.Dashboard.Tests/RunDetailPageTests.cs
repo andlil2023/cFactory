@@ -94,8 +94,8 @@ public class RunDetailPageTests : BunitContext
 
     private static void Expand(IRenderedComponent<RunDetail> cut)
     {
-        if (cut.Find(".output-toggle").GetAttribute("aria-expanded") != "true")
-            cut.Find(".output-toggle").Click();
+        if (cut.Find(".output-section .output-toggle").GetAttribute("aria-expanded") != "true")
+            cut.Find(".output-section .output-toggle").Click();
     }
 
     // Reads the output lines, expanding the section first when it is collapsed.
@@ -323,7 +323,19 @@ public class RunDetailPageTests : BunitContext
 
         Assert.Contains("&lt;script&gt;", cut.Markup);
         Assert.DoesNotContain("<script>alert", cut.Markup);
-        Assert.Contains("PBI snapshot", cut.Find("details summary").TextContent);
+        var toggle = Disclosure(cut, "snapshot");
+        Assert.Contains("PBI snapshot", toggle.TextContent);
+        Assert.Equal("false", toggle.GetAttribute("aria-expanded"));
+        var contentId = toggle.GetAttribute("aria-controls");
+        Assert.True(cut.Find($"#{contentId}").HasAttribute("hidden"));
+
+        toggle.Click();
+
+        Assert.Equal("true", Disclosure(cut, "snapshot").GetAttribute("aria-expanded"));
+        Assert.False(cut.Find($"#{contentId}").HasAttribute("hidden"));
+        Assert.Equal("<script>alert(1)</script>", cut.Find("pre.snapshot").TextContent);
+        Assert.Contains("&lt;script&gt;", cut.Markup);
+        Assert.Empty(cut.FindAll("script"));
     }
 
     [Fact]
@@ -1600,6 +1612,248 @@ public class RunDetailPageTests : BunitContext
         _store.Apply(Run(7, "Failed"));
     }
 
+    private static AngleSharp.Dom.IElement Disclosure(IRenderedComponent<RunDetail> cut, string id) =>
+        cut.Find($"[data-detail-section='{id}'] .detail-section-toggle");
+
+    [Fact]
+    public void Secondary_sections_start_collapsed_with_named_controls_and_retained_content()
+    {
+        Services.AddSingleton<IMetricsSource>(new FakeMetricsSource(SomeScorecard()));
+        var run = RepoRun(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with
+        {
+            Tasks = [TaskOf(1), TaskOf(2)], Executions = [SomeExecution()], Specification = Spec(),
+            Feedback = [new AttemptFeedbackDto("build", 1, "verify", "exit-code", "feedback", "details", [])],
+            Reviews = [Review(1, "approved", "review summary")], ChangedFiles = ["a.cs"],
+            Unblocks = [new UnblockDto("ready", T0)],
+            Evidence = new([], [], [new ReviewerResultDto("security", null, 1, "pass", "panel summary", 1, [], [])])
+        };
+        var cut = RenderDetail(7);
+        var sections = new[] { "snapshot", "attempts", "unblocks", "executions", "scorecard", "specification", "evidence", "review-panel", "reviews", "changed-files" };
+        Assert.Equal(sections.Length, cut.FindAll(".detail-section-toggle").Count);
+        foreach (var id in sections)
+        {
+            var button = Disclosure(cut, id);
+            Assert.False(string.IsNullOrWhiteSpace(button.TextContent));
+            Assert.Equal("H2", button.ParentElement!.TagName);
+            Assert.Equal("false", button.GetAttribute("aria-expanded"));
+            var contentId = button.GetAttribute("aria-controls");
+            Assert.True(cut.Find($"#{contentId}").HasAttribute("hidden"));
+            button.Click();
+            Assert.Equal("true", Disclosure(cut, id).GetAttribute("aria-expanded"));
+            Assert.False(cut.Find($"#{contentId}").HasAttribute("hidden"));
+            Assert.NotEmpty(cut.Find($"#{contentId}").TextContent.Trim());
+            Disclosure(cut, id).Click();
+            Assert.True(cut.Find($"#{contentId}").HasAttribute("hidden"));
+        }
+        Assert.Contains("(1)", Disclosure(cut, "executions").TextContent);
+        Assert.Equal("false", cut.Find(".tasks button").GetAttribute("aria-expanded"));
+        cut.Find(".tasks button").Click();
+        Assert.Equal(2, cut.FindAll(".tasks tbody tr").Count);
+        cut.Find(".tasks button").Click();
+        Assert.Empty(cut.FindAll(".tasks table"));
+        Assert.False(cut.Find("dl.meta").HasAttribute("hidden"));
+        Assert.Null(cut.Find("dl.meta").Closest(".run-detail-section"));
+    }
+
+    [Fact]
+    public void Open_sections_and_unsent_panel_work_survive_hide_refresh_reconnect_and_replan()
+    {
+        var run = RepoRun(7) with { State = "ReviewFailed", ExecutionCount = 1 };
+        var reviewer = new ReviewerResultDto("security", null, 1, "fail", "summary", 1,
+            [new("security:1:f1", "must", "a.cs", 1, "problem", "fix", "")], []);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with
+        {
+            Executions = [SomeExecution()], Tasks = [TaskOf(1), TaskOf(2)],
+            Evidence = new([], [], [reviewer])
+        };
+        var cut = RenderDetail(7);
+        Disclosure(cut, "executions").Click();
+        Disclosure(cut, "review-panel").Click();
+        cut.Find(".tasks button").Click();
+        var panel = cut.FindComponent<CFactory.Dashboard.Components.ReviewPanelBlock>().Instance;
+        cut.Find(".panel-check").Change(true);
+        cut.Find(".panel-note").Input("  keep my note  ");
+        Disclosure(cut, "review-panel").Click();
+        Disclosure(cut, "review-panel").Click();
+
+        void AssertPreserved()
+        {
+            Assert.Equal("true", Disclosure(cut, "executions").GetAttribute("aria-expanded"));
+            Assert.Equal("true", Disclosure(cut, "review-panel").GetAttribute("aria-expanded"));
+            Assert.Equal("true", cut.Find(".tasks button").GetAttribute("aria-expanded"));
+            Assert.Same(panel, cut.FindComponent<CFactory.Dashboard.Components.ReviewPanelBlock>().Instance);
+            Assert.True(cut.Find(".panel-check").HasAttribute("checked"));
+            Assert.Equal("  keep my note  ", cut.Find(".panel-note").GetAttribute("value"));
+        }
+        _store.Append(7, Out(0, "live"));
+        cut.WaitForAssertion(AssertPreserved);
+        cut.Render(); // clock/ordinary parent render
+        AssertPreserved();
+        var updated = run with { FinishedExecutionCount = 1, TaskCount = 3 };
+        _source.Detail = _source.Detail with
+        {
+            Run = updated, Tasks = [TaskOf(1), TaskOf(2), TaskOf(4, plan: 2)],
+            Replans = [new ReplanDto(2, 2, true, "split", [], T0)],
+            Evidence = new([], [], [reviewer, new ReviewerResultDto("quality", null, 1, "pass", "done", 2, [], [])])
+        };
+        _store.Apply(updated);
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal(2, cut.FindAll(".panel-reviewer").Count);
+            Assert.Contains("split", cut.Find(".task-replan").TextContent);
+            AssertPreserved();
+        });
+        _store.SetDisconnected("c1");
+        _source.Detail = _source.Detail with { Output = [Out(0, "live"), Out(1, "backfill")] };
+        _store.SetConnected("c2", new FactoryStateDto("BOX", [updated]));
+        cut.WaitForAssertion(() => { Assert.Contains("2 lines", cut.Find(".output-section .output-count").TextContent); AssertPreserved(); });
+        cut.Find(".panel-send-selected").Click();
+        cut.WaitForAssertion(() => Assert.Single(_actions.Fixes));
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(new FixRequest(["security:1:f1"], "keep my note", false)),
+            System.Text.Json.JsonSerializer.Serialize(_actions.Fixes[0]));
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("empty")]
+    [InlineData("single-task")]
+    public void Tasks_and_panel_drafts_survive_temporarily_unavailable_optional_data(string unavailable)
+    {
+        var run = Run(7, "ReviewFailed");
+        var reviewer = new ReviewerResultDto("security", null, 1, "fail", "summary", 1,
+            [new("security:1:f1", "must", "a.cs", 1, "problem", "fix", "")], []);
+        var original = Detail(run) with
+        {
+            Tasks = [TaskOf(1), TaskOf(2)], Evidence = new([], [], [reviewer])
+        };
+        _source.Detail = original;
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        var cut = RenderDetail(7);
+        cut.Find(".tasks button").Click();
+        Disclosure(cut, "review-panel").Click();
+        var tasks = cut.FindComponent<CFactory.Dashboard.Components.TasksBlock>().Instance;
+        var panel = cut.FindComponent<CFactory.Dashboard.Components.ReviewPanelBlock>().Instance;
+        cut.Find(".panel-check").Change(true);
+        cut.Find(".panel-note").Input("  original note  ");
+
+        var changed = run with { ExecutionCount = 1 };
+        _source.Detail = original with
+        {
+            Run = changed,
+            Tasks = unavailable == "missing" ? null : unavailable == "empty" ? [] : [TaskOf(1)],
+            Evidence = unavailable == "missing" ? null : new([], [], [])
+        };
+        _store.Apply(changed);
+        cut.WaitForAssertion(() =>
+        {
+            Assert.True(cut.Find(".run-tasks-slot").HasAttribute("hidden"));
+            Assert.True(cut.Find(".run-panel-slot").HasAttribute("hidden"));
+            Assert.Same(tasks, cut.FindComponent<CFactory.Dashboard.Components.TasksBlock>().Instance);
+            Assert.Same(panel, cut.FindComponent<CFactory.Dashboard.Components.ReviewPanelBlock>().Instance);
+        });
+
+        // A reconnect backfill restores the optional data, without recreating either child.
+        _store.SetDisconnected("c1");
+        _source.Detail = original with { Run = changed };
+        _store.SetConnected("c2", new FactoryStateDto("BOX", [changed]));
+        cut.WaitForAssertion(() =>
+        {
+            Assert.False(cut.Find(".run-tasks-slot").HasAttribute("hidden"));
+            Assert.False(cut.Find(".run-panel-slot").HasAttribute("hidden"));
+            Assert.Equal("true", cut.Find(".tasks button").GetAttribute("aria-expanded"));
+            Assert.Equal(2, cut.FindAll(".tasks tbody tr").Count);
+            Assert.Equal("true", Disclosure(cut, "review-panel").GetAttribute("aria-expanded"));
+            Assert.True(cut.Find(".panel-check").HasAttribute("checked"));
+            Assert.Equal("  original note  ", cut.Find(".panel-note").GetAttribute("value"));
+        });
+        Disclosure(cut, "review-panel").Click();
+        Disclosure(cut, "review-panel").Click();
+        cut.Find(".panel-send-selected").Click();
+        cut.WaitForAssertion(() => Assert.Single(_actions.Fixes));
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(new FixRequest(["security:1:f1"], "original note", false)),
+            System.Text.Json.JsonSerializer.Serialize(_actions.Fixes[0]));
+
+        // The lifetime is this run, not the page instance.
+        var other = Run(8, "ReviewFailed");
+        _source.Details[8] = original with { Run = other };
+        _store.Apply(other);
+        cut.Render(p => p.Add(c => c.Id, 8));
+        cut.WaitForAssertion(() =>
+        {
+            Assert.NotSame(tasks, cut.FindComponent<CFactory.Dashboard.Components.TasksBlock>().Instance);
+            Assert.NotSame(panel, cut.FindComponent<CFactory.Dashboard.Components.ReviewPanelBlock>().Instance);
+            Assert.Equal("false", cut.Find(".tasks button").GetAttribute("aria-expanded"));
+            Assert.Equal("false", Disclosure(cut, "review-panel").GetAttribute("aria-expanded"));
+            Assert.False(cut.Find(".panel-check").HasAttribute("checked"));
+            Assert.Equal("", cut.Find(".panel-note").GetAttribute("value"));
+        });
+    }
+
+    [Theory]
+    [InlineData("NeedsClarification", true)]
+    [InlineData("Stopped", false)]
+    public void Specification_hints_remain_accessible_with_original_state_gating(string state, bool canProceed)
+    {
+        var run = Run(7, state);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { Specification = Spec("needs-clarification") with { HasProposal = true } };
+        var cut = RenderDetail(7);
+        Assert.Equal("false", Disclosure(cut, "specification").GetAttribute("aria-expanded"));
+        Disclosure(cut, "specification").Click();
+        var hints = cut.Find(".spec-hints").TextContent;
+        Assert.Contains("/factory-update-pbi 7", hints);
+        Assert.Equal(canProceed, hints.Contains("cfactory proceed 7"));
+        Disclosure(cut, "specification").Click();
+        Disclosure(cut, "specification").Click();
+        Assert.Equal(hints, cut.Find(".spec-hints").TextContent);
+    }
+
+    [Fact]
+    public void Disclosure_state_survives_temporary_section_absence_but_resets_for_another_run()
+    {
+        var run = Run(7);
+        var other = Run(8);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run, other]));
+        _source.Details[7] = Detail(run) with { Executions = [SomeExecution()] };
+        _source.Details[8] = Detail(other) with { Executions = [SomeExecution() with { RunId = 8 }] };
+        var cut = RenderDetail(7);
+        Disclosure(cut, "executions").Click();
+        var changed = run with { ExecutionCount = 2 };
+        _source.Details[7] = Detail(changed);
+        _store.Apply(changed);
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-detail-section='executions']")));
+        changed = changed with { ExecutionCount = 3 };
+        _source.Details[7] = Detail(changed) with { Executions = [SomeExecution()] };
+        _store.Apply(changed);
+        cut.WaitForAssertion(() => Assert.Equal("true", Disclosure(cut, "executions").GetAttribute("aria-expanded")));
+        cut.Render(p => p.Add(c => c.Id, 8));
+        cut.WaitForAssertion(() => Assert.Equal("false", Disclosure(cut, "executions").GetAttribute("aria-expanded")));
+    }
+
+    [Fact]
+    public void Last_round_decision_controls_keep_their_gating_after_expansion()
+    {
+        var run = Run(7, "ReviewFailed");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with
+        {
+            Evidence = new([], [], [new ReviewerResultDto("security", null, 3, "fail", "summary", 1,
+                [new("f1", "must", null, null, "problem", null, "")], [])])
+        };
+        var cut = RenderDetail(7);
+        Disclosure(cut, "review-panel").Click();
+        cut.Find(".panel-check").Change(true);
+        Assert.True(cut.Find(".panel-send-selected").HasAttribute("disabled"));
+        Assert.True(cut.Find(".panel-send-all").HasAttribute("disabled"));
+        Assert.False(cut.Find(".panel-accept").HasAttribute("disabled"));
+        cut.Find(".panel-accept").Click();
+        cut.WaitForAssertion(() => Assert.Equal(["accept:7"], _actions.Calls));
+        Assert.Empty(cut.FindAll(".action-confirm"));
+    }
+
     private sealed class FakeMetricsSource(ScorecardDto? scorecard) : IMetricsSource
     {
         public Task<ScorecardDto?> GetScorecardAsync(long runId) => Task.FromResult(scorecard);
@@ -1658,7 +1912,8 @@ public class RunDetailPageTests : BunitContext
 
         public Task<RunActionResultDto> StopRunAsync(long runId) => Do("stop", runId);
         public Task<RunActionResultDto> ResumeRunAsync(long runId) => Do("resume", runId);
-        public Task<RunActionResultDto> FixRunAsync(long runId, FixRequest request) => Do("fix", runId);
+        public List<FixRequest> Fixes { get; } = [];
+        public Task<RunActionResultDto> FixRunAsync(long runId, FixRequest request) { Fixes.Add(request); return Do("fix", runId); }
         public Task<RunActionResultDto> AcceptRunAsync(long runId, AcceptRequest request) => Do("accept", runId);
         public List<RetryRequest> Retries { get; } = [];
         public Task<RunActionResultDto> RetryRunAsync(long runId, RetryRequest request) { Retries.Add(request); return Do("retry", runId); }

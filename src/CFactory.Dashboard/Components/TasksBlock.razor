@@ -1,11 +1,12 @@
 <section class="tasks @(_open ? "open" : "collapsed")" data-section="tasks">
     <h2 class="output-header">
-        <button type="button" class="output-toggle" aria-expanded="@(_open ? "true" : "false")" @onclick="Toggle">
+        <button type="button" class="output-toggle" aria-controls="@_contentId" aria-expanded="@(_open ? "true" : "false")" @onclick="Toggle">
             <span class="output-chevron" aria-hidden="true">@(_open ? "▾" : "▸")</span>
             <span class="output-title">Tasks</span>
             <span class="output-count">@Done of @Size done</span>
         </button>
     </h2>
+    <div id="@_contentId" hidden="@(!_open)">
     @if (_open)
     {
         <div class="table-scroll">
@@ -44,6 +45,7 @@
             </div>
         }
     }
+    </div>
 </section>
 
 @code {
@@ -51,7 +53,11 @@
 
     [Parameter] public IReadOnlyList<ReplanDto>? Replans { get; set; }
 
+    [Parameter] public bool InitiallyCollapsed { get; set; }
+
+    private readonly string _contentId = $"tasks-{Guid.NewGuid():N}";
     private bool _open = true;
+    protected override void OnInitialized() => _open = !InitiallyCollapsed;
 
     private void Toggle() => _open = !_open;
 

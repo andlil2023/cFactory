@@ -1,5 +1,16 @@
 /* cFactory dashboard: one dark theme, full-window layout. */
 
+/* Run-local disclosures retain their children (including unsent decision state). */
+.run-view .run-detail-section { margin: 0.6rem 0; border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
+.run-view .detail-section-heading { margin: 0; font-size: 1rem; }
+.run-view .detail-section-toggle { display: flex; align-items: center; gap: 0.5rem; width: 100%; padding: 0.7rem; border: 0; border-radius: var(--radius); background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; flex-wrap: wrap; }
+.run-view .detail-section-toggle:hover { background: var(--hover); }
+.run-view .detail-section-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.run-view .run-detail-section > div:not([hidden]) { padding: 0.7rem; min-width: 0; }
+.run-view .run-detail-section > div[hidden] { display: none; }
+.run-view .run-detail-section > div > section { margin-top: 0; }
+
+
 :root {
     color-scheme: dark;
 

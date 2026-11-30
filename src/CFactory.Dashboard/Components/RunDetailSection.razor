@@ -1,0 +1,23 @@
+<section class="run-detail-section @(Expanded ? "open" : "collapsed")" data-detail-section="@SectionId">
+    <h2 class="detail-section-heading">
+        <button type="button" class="detail-section-toggle" aria-expanded="@(Expanded ? "true" : "false")"
+                aria-controls="@ContentId" @onclick="() => ExpandedChanged.InvokeAsync(!Expanded)">
+            <span aria-hidden="true">@(Expanded ? "▾" : "▸")</span>
+            <span>@Title</span>
+            @if (Count is { } count) { <span class="output-count">(@count)</span> }
+        </button>
+    </h2>
+    <div id="@ContentId" hidden="@(!Expanded)">
+        @ChildContent
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string SectionId { get; set; } = "";
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter] public int? Count { get; set; }
+    [Parameter] public bool Expanded { get; set; }
+    [Parameter] public EventCallback<bool> ExpandedChanged { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    private string ContentId => $"run-detail-{SectionId}";
+}
