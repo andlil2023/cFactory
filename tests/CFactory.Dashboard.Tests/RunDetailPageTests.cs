@@ -420,6 +420,28 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public void Reviews_show_history_on_the_corresponding_findings_only()
+    {
+        var cut = RenderWith(d => d with
+        {
+            Reviews = [new ReviewDto(2, 1, "rejected", "summary", [],
+            [
+                new ReviewFindingDto("must", null, "a.cs", 1, "first", null, History: "new"),
+                new ReviewFindingDto("should", null, "b.cs", 2, "second", null, History: "repeat"),
+                new ReviewFindingDto("must", null, "c.cs", 3, "legacy", null),
+            ], T0)],
+        });
+        var rows = cut.FindAll("table.findings tbody tr");
+        Assert.Equal(3, rows.Count);
+        Assert.Equal("new", rows[0].QuerySelector(".finding-history")!.TextContent);
+        Assert.Contains("first", rows[0].TextContent);
+        Assert.Equal("repeat", rows[1].QuerySelector(".finding-history")!.TextContent);
+        Assert.Contains("second", rows[1].TextContent);
+        Assert.Null(rows[2].QuerySelector(".finding-history"));
+        Assert.Contains("legacy", rows[2].TextContent);
+    }
+
+    [Fact]
     public void A_review_heading_without_a_task_reads_attempt_and_outcome()
     {
         var cut = RenderWithReviews(Review(1, "approved", "ok"));
@@ -793,8 +815,8 @@ public class RunDetailPageTests : BunitContext
             new ReviewFindingDto("must", null, null, null, "Wrong status.", null, "AC2"),
             new ReviewFindingDto("should", null, null, null, "Other.", null)));
 
-        Assert.Equal(["Severity", "Rule", "Location", "Criterion", "Problem", "Fix"], cut.FindAll(".findings th").Select(h => h.TextContent));
-        Assert.Equal("AC2", cut.Find("tr.finding-must td:nth-child(4)").TextContent.Trim());
+        Assert.Equal(["Severity", "History", "Rule", "Location", "Criterion", "Problem", "Fix"], cut.FindAll(".findings th").Select(h => h.TextContent));
+        Assert.Equal("AC2", cut.Find("tr.finding-must td:nth-child(5)").TextContent.Trim());
 
         var without = RenderWithReviews(Review(1, "rejected", "s", new ReviewFindingDto("must", null, null, null, "p", null)));
         Assert.DoesNotContain("Criterion", without.FindAll(".findings th").Select(h => h.TextContent));
@@ -843,9 +865,9 @@ public class RunDetailPageTests : BunitContext
         var cut = RenderWithReviews(Review(1, "rejected", "s",
             new ReviewFindingDto("must", "server/grpc", "src/Api/orders.proto", 42, "Field 7 was renumbered.", "Restore 7.")));
 
-        Assert.Equal(["Severity", "Rule", "Location", "Problem", "Fix"], cut.FindAll(".findings th").Select(h => h.TextContent));
+        Assert.Equal(["Severity", "History", "Rule", "Location", "Problem", "Fix"], cut.FindAll(".findings th").Select(h => h.TextContent));
         var row = cut.Find("tr.finding-must");
-        Assert.Equal(["must", "server/grpc", "src/Api/orders.proto:42", "Field 7 was renumbered.", "Restore 7."],
+        Assert.Equal(["must", "", "server/grpc", "src/Api/orders.proto:42", "Field 7 was renumbered.", "Restore 7."],
             row.QuerySelectorAll("td").Select(c => c.TextContent.Trim()));
     }
 
@@ -857,7 +879,7 @@ public class RunDetailPageTests : BunitContext
 
         var row = cut.Find("tr.finding-should");
         var cells = row.QuerySelectorAll("td").Select(c => c.TextContent.Trim()).ToArray();
-        Assert.Equal(["should", "", "", "Consider a test.", ""], cells);
+        Assert.Equal(["should", "", "", "", "Consider a test.", ""], cells);
         Assert.DoesNotContain("null", row.TextContent);
         Assert.DoesNotContain(":", row.TextContent);
     }
@@ -868,7 +890,7 @@ public class RunDetailPageTests : BunitContext
         var cut = RenderWithReviews(Review(1, "approved", "s",
             new ReviewFindingDto("should", null, "src/a.cs", null, "p", null)));
 
-        Assert.Equal("src/a.cs", cut.Find("tr.finding-should td:nth-child(3)").TextContent.Trim());
+        Assert.Equal("src/a.cs", cut.Find("tr.finding-should td:nth-child(4)").TextContent.Trim());
     }
 
     [Fact]
