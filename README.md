@@ -422,6 +422,7 @@ A repository without `verify` commands is reviewed too, right after the check th
 - `must` is a problem that has to be fixed before the change can be accepted. `should` is advice.
 - The factory decides the outcome, not the reviewer. An attempt is rejected when at least one finding is `must`. A finding that cites a rule the reviewer was given takes that rule's severity, whatever the reviewer wrote.
 - A rejected attempt counts against `maxAttempts`. The `must` findings go to the next attempt as feedback, with the problem and the fix. The feedback is limited to 8 000 characters, and no finding is cut in half: findings that do not fit are left out and counted. `should` findings are only stored and shown.
+- Each task-review blocker has a checklist ID (e.g. `R71-B2`: the second blocker in review execution 71). On repair the implementer is asked to cite the test/assertion or other evidence per ID. The reviewer gets the same IDs and the implementer's bounded final summary, verifies those claims against the code, and reports the disposition per ID. This is not an extra agent call or a formatting gate.
 - The review is stored with the attempt. The run page shows a Reviews block after Attempts: the outcome, the summary and a table of the findings.
 - When the verdict cannot be read, the review runs once more. A second unreadable verdict fails the run with `review produced no verdict`.
 

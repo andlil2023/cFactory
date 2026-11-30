@@ -250,11 +250,11 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             RunQuickCheck = checks?.Bind(context.Workspace ?? throw new InvalidOperationException("No implementation worktree.")),
                         };
                     },
-                    async (execution, _, output) =>
+                    async (execution, agent, output) =>
                     {
                         context.VerifyResults.Clear();
                         var services = new AttemptServices(this, context, execution.Id, current, maxAttempts);
-                        var (rejection, isFinal) = await CheckAsync(step, context, new AttemptInfo(current, output), services, ct);
+                        var (rejection, isFinal) = await CheckAsync(step, context, new AttemptInfo(current, output, agent.FinalText), services, ct);
                         ct.ThrowIfCancellationRequested();
 
                         if (rejection is null) return ((null, false), ExecutionState.Succeeded, null);

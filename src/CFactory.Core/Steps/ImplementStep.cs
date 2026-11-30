@@ -59,6 +59,11 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
 
         if (previousAttempts.Count == 0) return prompt;
 
+        if (previousAttempts.Any(a => a.Reason == ReviewFeedback.Reason))
+            prompt += nl + nl + "Use the review blockers below as a repair checklist. Before handoff, check each open item. " +
+                "Start your final answer with one short line per blocker: blocker ID → requested behavior → test name and assertion, or other concrete evidence. " +
+                "If an item remains unresolved or you dispute it, say why. For older feedback without IDs, identify it by file and problem.";
+
         return prompt + nl + nl +
             "Earlier attempts at this PBI were rejected; the feedback below says why. Address it in this attempt." +
             nl + nl +
