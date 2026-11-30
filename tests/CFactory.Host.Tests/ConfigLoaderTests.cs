@@ -8,6 +8,27 @@ public sealed class ConfigLoaderTests : IDisposable
 
     public void Dispose() => Directory.Delete(_directory, true);
 
+    [Fact]
+    public void Automatic_final_review_repair_defaults_off_when_config_is_missing()
+    {
+        Assert.False(ConfigLoader.Load(_directory).AutoFinalReviewRepair);
+    }
+
+    [Theory]
+    [InlineData("{}", false)]
+    [InlineData("{\"maxReviewRounds\":4}", false)]
+    [InlineData("{\"autoFinalReviewRepair\":false}", false)]
+    [InlineData("{\"autoFinalReviewRepair\":true}", true)]
+    public void Automatic_final_review_repair_requires_explicit_true_and_round_trips(string json, bool enabled)
+    {
+        var path = ConfigLoader.ConfigPath(_directory);
+        File.WriteAllText(path, json);
+        var config = ConfigLoader.Load(_directory);
+        Assert.Equal(enabled, config.AutoFinalReviewRepair);
+        config.Save(path);
+        Assert.Equal(enabled, ConfigLoader.Load(_directory).AutoFinalReviewRepair);
+    }
+
     private ConfigInvalidException LoadInvalid(string json)
     {
         File.WriteAllText(ConfigLoader.ConfigPath(_directory), json);

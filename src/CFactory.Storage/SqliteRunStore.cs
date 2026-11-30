@@ -5,7 +5,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAsyncDisposable
+public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
@@ -79,6 +79,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 13) await ExecAsync(conn, Schema.UpgradeToV13 + "\nPRAGMA user_version = 13;");
             if (current < 14) await ExecAsync(conn, Schema.UpgradeToV14 + "\nPRAGMA user_version = 14;");
             if (current < 15) await ExecAsync(conn, Schema.UpgradeToV15 + "\nPRAGMA user_version = 15;");
+            if (current < 16) await ExecAsync(conn, Schema.UpgradeToV16 + "\nPRAGMA user_version = 16;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -805,6 +806,101 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (await cmd.ExecuteNonQueryAsync() == 0)
                 throw new KeyNotFoundException($"Task {number} of run {runId} not found.");
             return (await GetTaskAsync(conn, runId, number))!;
+        });
+    }
+
+    public async Task<AutomaticFinalReviewRepairAllocation?> GetAutomaticFinalReviewRepairAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn,
+            "SELECT round, task_number, decision_id, created_at FROM automatic_final_review_repairs WHERE run_id = $run");
+        cmd.Parameters.AddWithValue("$run", runId);
+        await using var r = await cmd.ExecuteReaderAsync();
+        return await r.ReadAsync()
+            ? new AutomaticFinalReviewRepairAllocation(runId, r.GetInt32(0), r.GetInt32(1), r.GetInt64(2), ParseTime(r.GetString(3)))
+            : null;
+    }
+
+    public Task<bool> TryAllocateAutomaticFinalReviewRepairAsync(long runId, int round, int maxReviewRounds,
+        IReadOnlyList<string> selected, TaskDraft repair, string note)
+    {
+        if (selected.Count == 0) throw new ArgumentException("Automatic repair requires selected findings.", nameof(selected));
+        if (repair.BlockedOn is not null) throw new ArgumentException("Automatic repair must be Pending.", nameof(repair));
+        return WriteAsync(async conn =>
+        {
+            // Serialize validation and allocation across store instances/processes as well as local callers.
+            await ExecAsync(conn, "BEGIN IMMEDIATE");
+            try
+            {
+                await using var eligible = Cmd(conn, """
+                    SELECT COUNT(*) FROM runs WHERE id = $run AND state = 'Running'
+                    AND NOT EXISTS (SELECT 1 FROM automatic_final_review_repairs WHERE run_id = $run)
+                    AND $round = 1 + (SELECT COUNT(*) FROM review_decisions WHERE run_id = $run AND action = 'SendBack')
+                    """);
+                eligible.Parameters.AddWithValue("$run", runId);
+                eligible.Parameters.AddWithValue("$round", round);
+                if (round < 1 || round >= maxReviewRounds || (long)(await eligible.ExecuteScalarAsync())! != 1)
+                {
+                    await ExecAsync(conn, "ROLLBACK");
+                    return false;
+                }
+
+                // Keep earlier human criterion dismissals effective in the next panel. No automatic
+                // decision may create a new dismissal; finding references remain round-specific.
+                await using var previous = Cmd(conn, """
+                    SELECT dismissed FROM review_decisions WHERE run_id = $run AND action = 'SendBack'
+                    ORDER BY id DESC LIMIT 1
+                    """);
+                previous.Parameters.AddWithValue("$run", runId);
+                var prior = await previous.ExecuteScalarAsync() as string;
+                var dismissed = (prior is null ? [] : JsonSerializer.Deserialize<List<string>>(prior) ?? [])
+                    .Where(r => ReviewItemRef.Parse(r)?.Kind == ReviewItemKind.Criterion).ToList();
+                var now = Now();
+                await using var decision = Cmd(conn, """
+                    INSERT INTO review_decisions (run_id, round, action, selected, dismissed, note, created_at)
+                    VALUES ($run, $round, 'SendBack', $selected, $dismissed, $note, $now) RETURNING id
+                    """);
+                decision.Parameters.AddWithValue("$dismissed", JsonSerializer.Serialize(dismissed));
+                decision.Parameters.AddWithValue("$run", runId);
+                decision.Parameters.AddWithValue("$round", round);
+                decision.Parameters.AddWithValue("$selected", JsonSerializer.Serialize(selected));
+                decision.Parameters.AddWithValue("$note", note);
+                decision.Parameters.AddWithValue("$now", now);
+                var decisionId = (long)(await decision.ExecuteScalarAsync())!;
+
+                await using var task = Cmd(conn, """
+                    INSERT INTO tasks (run_id, number, plan, title, description, criteria, areas, state, created_at, fix_round)
+                    VALUES ($run, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE run_id = $run),
+                        (SELECT COALESCE(MAX(plan), 1) FROM tasks WHERE run_id = $run),
+                        $title, $description, $criteria, $areas, 'Pending', $now, $round) RETURNING number
+                    """);
+                task.Parameters.AddWithValue("$run", runId);
+                task.Parameters.AddWithValue("$round", round);
+                task.Parameters.AddWithValue("$title", repair.Title);
+                task.Parameters.AddWithValue("$description", repair.Description);
+                task.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(repair.Criteria, FindingJson));
+                task.Parameters.AddWithValue("$areas", JsonSerializer.Serialize(repair.Areas, FindingJson));
+                task.Parameters.AddWithValue("$now", now);
+                var number = Convert.ToInt32(await task.ExecuteScalarAsync());
+
+                await using var marker = Cmd(conn, """
+                    INSERT INTO automatic_final_review_repairs (run_id, round, task_number, decision_id, created_at)
+                    VALUES ($run, $round, $task, $decision, $now)
+                    """);
+                marker.Parameters.AddWithValue("$run", runId);
+                marker.Parameters.AddWithValue("$round", round);
+                marker.Parameters.AddWithValue("$task", number);
+                marker.Parameters.AddWithValue("$decision", decisionId);
+                marker.Parameters.AddWithValue("$now", now);
+                await marker.ExecuteNonQueryAsync();
+                await ExecAsync(conn, "COMMIT");
+                return true;
+            }
+            catch
+            {
+                await ExecAsync(conn, "ROLLBACK");
+                throw;
+            }
         });
     }
 
