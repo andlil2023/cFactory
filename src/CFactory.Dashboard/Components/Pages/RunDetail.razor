@@ -37,6 +37,7 @@
             <p class="proceeds"><a class="proceeds-from" href="@($"/runs/{from}")">Proceeds from run #@from</a></p>
         }
         <dl class="meta">
+            <div class="meta-progress"><dt>Progress</dt><dd><RunProgressOverview Progress="RunProgress.From(_run, _detail, _now)" /></dd></div>
             <div><dt>Source</dt><dd>@RunFormat.Source(_run.Source)</dd></div>
             @if (_run.Repo is not null)
             {
@@ -417,6 +418,9 @@
     {
         if (_disposed) return;
         _run = FindRun() ?? _detail?.Run;
+        _now = DateTimeOffset.UtcNow;
+        // State is authoritative even while a detail refresh is awaiting the factory.
+        StateHasChanged();
         // Load when detail is missing, and again under every new connection generation (a reconnect or a
         // replacement connection) to back-fill what was produced during the gap. Also load when the run gained
         // a branch or commit or changed state (the changed files and attempt feedback belong to those), or when one

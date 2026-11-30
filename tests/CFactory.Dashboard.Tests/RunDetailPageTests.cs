@@ -1287,6 +1287,205 @@ public class RunDetailPageTests : BunitContext
         Assert.Empty(_actions.Calls);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Metadata_and_progress_remain_outside_disclosures_before_and_after_updates(bool repository)
+    {
+        var run = Run(7) with
+        {
+            Repo = repository ? "repo" : null, HostingProvider = "github",
+            Branch = "branch", CommitSha = "abcdef0123456789", PullRequestId = 12,
+            PullRequestUrl = "https://github.com/o/r/pull/12"
+        };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { WorktreePath = "worktree" };
+        var cut = RenderDetail(7);
+
+        void AssertMetadata()
+        {
+            var meta = cut.Find("dl.meta");
+            Assert.Null(meta.Closest("details"));
+            Assert.Empty(meta.QuerySelectorAll("button, summary"));
+            foreach (var label in new[] { "Source", "Snapshot", "Backend", "Model", "Tokens", "Time", "Worktree", "Progress" })
+                Assert.Contains(label, meta.TextContent);
+            Assert.Equal("https://github.com/o/r/pull/12", meta.QuerySelector("a.pull-request-link")!.GetAttribute("href"));
+            if (repository)
+            {
+                foreach (var value in new[] { "Repository", "repo", "Hosting", "GitHub", "Branch", "branch", "Commit", "abcdef012345" })
+                    Assert.Contains(value, meta.TextContent);
+            }
+            else Assert.DoesNotContain("Repository", meta.TextContent);
+        }
+
+        AssertMetadata();
+        _store.Apply(run with { State = "Paused" });
+        cut.WaitForAssertion(() => Assert.Equal("Paused", cut.Find(".progress-state").TextContent));
+        AssertMetadata();
+    }
+
+    [Fact]
+    public void Top_card_shows_current_plan_position_title_attempt_and_execution_elapsed()
+    {
+        var cut = RenderWith(d => d with
+        {
+            Tasks = [TaskOf(1), TaskOf(2, "Replaced"), TaskOf(4, "Running", 2), TaskOf(5, "Pending", 2)],
+            Executions = [ExecOf(1, 4) with { State = "Running", FinishedAt = null, Attempt = 2 }]
+        });
+        var overview = cut.Find("dl.meta .run-progress");
+        Assert.Contains("Task 2 of 3", overview.TextContent);
+        Assert.Contains("task 4", overview.TextContent);
+        Assert.Contains("Implementation / checks", overview.TextContent);
+        Assert.Contains("Attempt 2", overview.TextContent);
+        Assert.Contains("Execution elapsed:", overview.TextContent);
+        Assert.DoesNotContain("coding", overview.TextContent, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Task 4 of", overview.TextContent);
+    }
+
+    [Theory]
+    [InlineData("investigate", "Investigation")]
+    [InlineData("final-review", "Final review")]
+    [InlineData("review:security#1", "Final review")]
+    [InlineData("review", "Task review")]
+    public void Top_card_renders_supported_task_and_non_task_activity(string stage, string label)
+    {
+        var task = stage == "review" ? 4 : (int?)null;
+        var cut = RenderWith(d => d with
+        {
+            Tasks = [TaskOf(4, "Running")],
+            Executions = [ExecOf(1, task) with { Stage = stage, State = "Running", FinishedAt = null }]
+        });
+        Assert.Equal(label, cut.Find(".progress-stage").TextContent);
+        if (task is null) Assert.Empty(cut.FindAll(".progress-task"));
+        else Assert.Contains("task 4", cut.Find(".progress-task").TextContent);
+    }
+
+    [Theory]
+    [InlineData("Queued", "Queued")]
+    [InlineData("Paused", "Paused")]
+    [InlineData("Blocked", "Blocked")]
+    [InlineData("ReviewFailed", "Review failed")]
+    [InlineData("NeedsClarification", "Needs clarification")]
+    [InlineData("Succeeded", "Succeeded")]
+    [InlineData("Failed", "Failed")]
+    [InlineData("Stopped", "Stopped")]
+    public void Waiting_and_terminal_overviews_ignore_unfinished_executions_and_old_output(string state, string label)
+    {
+        var run = Run(7, state);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "s", Out(0, "implement", "system")) with
+        {
+            Tasks = [TaskOf(4, "Running")],
+            Executions = [ExecOf(1, 4) with { State = "Running", FinishedAt = null }]
+        };
+        var cut = RenderDetail(7);
+        Assert.Equal(label, cut.Find(".progress-state").TextContent);
+        Assert.Empty(cut.FindAll(".progress-activity, .progress-duration"));
+        _store.Append(7, Out(1, "still old output", "system"));
+        cut.Render();
+        Assert.Equal(label, cut.Find(".run-progress").TextContent.Trim());
+        Assert.Empty(cut.FindAll(".progress-activity, .progress-duration"));
+    }
+
+    [Fact]
+    public void Progress_follows_execution_refresh_and_suppresses_activity_as_soon_as_run_pauses()
+    {
+        var before = Run(7) with { ExecutionCount = 1 };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [before]));
+        var implement = ExecOf(1, 4) with { State = "Running", FinishedAt = null };
+        _source.Detail = Detail(before) with { Tasks = [TaskOf(4, "Running")], Executions = [implement] };
+        var cut = RenderDetail(7);
+        Expand(cut);
+        Assert.Equal("Implementation / checks", cut.Find(".progress-stage").TextContent);
+
+        var reviewing = before with { ExecutionCount = 2 };
+        _source.Detail = _source.Detail with
+        {
+            Run = reviewing,
+            Executions = [implement, implement with { Id = 2, Stage = "review", StartedAt = T0.AddSeconds(1) }]
+        };
+        _store.Apply(reviewing);
+        cut.WaitForAssertion(() => Assert.Equal("Task review", cut.Find(".progress-stage").TextContent));
+        Assert.Single(cut.FindAll(".progress-activity"));
+        Assert.Equal("true", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
+
+        // The outstanding detail request must not keep an old execution active after a state notification.
+        var gate = new TaskCompletionSource();
+        _source.Gate = gate.Task;
+        _store.Apply(reviewing with { State = "Paused" });
+        cut.WaitForAssertion(() => Assert.Equal("Paused", cut.Find(".progress-state").TextContent));
+        Assert.Empty(cut.FindAll(".progress-duration"));
+        gate.SetResult();
+    }
+
+    [Fact]
+    public void Missing_activity_data_is_explicit_and_progress_text_is_encoded()
+    {
+        var cut = RenderWith(d => d with { Tasks = null });
+        Assert.Equal("Current activity unavailable", cut.Find(".progress-state").TextContent);
+        var active = RenderWith(d => d with
+        {
+            Tasks = [TaskOf(4, "Running") with { Title = "<script>title</script>" }],
+            Executions = [ExecOf(1, 4) with { State = "Running", FinishedAt = null }]
+        });
+        Assert.Empty(active.FindAll(".run-progress script"));
+        Assert.Contains("<script>title</script>", active.Find(".progress-task").TextContent);
+    }
+
+    [Fact]
+    public async Task Background_notifications_are_rendered_and_output_remains_encoded_and_followed()
+    {
+        var cut = RenderWith(d => d);
+        Expand(cut);
+        var follows = JSInterop.Invocations.Count(i => i.Identifier == "cfactoryLog.follow");
+        Assert.True(follows > 0);
+
+        await System.Threading.Tasks.Task.Run(() => _store.Append(7, Out(0, "<script>output</script>")));
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal("<script>output</script>", cut.Find(".output-log .text").TextContent);
+            Assert.Empty(cut.FindAll(".output-log script"));
+        });
+        // WaitForAssertion observes render notifications, which precede OnAfterRenderAsync.
+        // Drain the renderer before checking the post-render JS call: no further render is
+        // required (or guaranteed) merely because that call has completed.
+        await cut.InvokeAsync(() => { });
+        Assert.True(JSInterop.Invocations.Count(i => i.Identifier == "cfactoryLog.follow") > follows);
+        await System.Threading.Tasks.Task.Run(() => _store.Apply(Run(7, "Paused")));
+        cut.WaitForAssertion(() => Assert.Equal("Paused", cut.Find(".progress-state").TextContent));
+        Assert.Equal("true", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
+    }
+
+    [Fact]
+    public async Task Disposed_page_unsubscribes_and_does_not_consume_later_notifications()
+    {
+        var cut = RenderWith(d => d);
+        var page = cut.Instance;
+
+        // The store deliberately catches subscriber exceptions, so merely sending a
+        // notification without an exception would not prove that disposal unsubscribed.
+        Delegate[] Subscribers(string eventName) =>
+            ((MulticastDelegate?)typeof(FactoryStateStore)
+                .GetField(eventName, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .GetValue(_store))?.GetInvocationList() ?? [];
+
+        foreach (var eventName in new[] { "Changed", "OutputAppended" })
+            Assert.Contains(Subscribers(eventName), handler => ReferenceEquals(handler.Target, page));
+
+        // bUnit's synchronous component disposal can return before the renderer has
+        // completed removal. Await context disposal so this checks the actual Blazor
+        // lifecycle cleanup, not a race with its queued disposal work.
+        await DisposeAsync();
+
+        foreach (var eventName in new[] { "Changed", "OutputAppended" })
+            Assert.DoesNotContain(Subscribers(eventName), handler => ReferenceEquals(handler.Target, page));
+
+        // Do not inspect cut.Markup after disposal: bUnit correctly rejects inspection
+        // of a component which is no longer in its render tree.
+        _store.Append(7, Out(0, "after disposal"));
+        _store.Apply(Run(7, "Failed"));
+    }
+
     private sealed class FakeMetricsSource(ScorecardDto? scorecard) : IMetricsSource
     {
         public Task<ScorecardDto?> GetScorecardAsync(long runId) => Task.FromResult(scorecard);

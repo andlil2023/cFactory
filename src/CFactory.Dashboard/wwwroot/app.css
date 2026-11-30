@@ -504,6 +504,14 @@ dl.meta dt {
 }
 dl.meta dd { margin: 0.1rem 0 0; font-variant-numeric: tabular-nums; }
 
+/* The overview stays inside the non-collapsible metadata card. */
+dl.meta .meta-progress { flex-basis: 100%; min-width: 0; }
+.run-progress { overflow-wrap: anywhere; }
+.progress-activity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.8rem; }
+.progress-activity + .progress-activity { margin-top: 0.35rem; }
+.progress-stage { color: var(--run); }
+.progress-attempt, .progress-duration { color: var(--muted); font-size: 0.85rem; }
+
 details.snapshot {
     margin-top: 1rem;
     background: var(--surface);
