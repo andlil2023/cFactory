@@ -54,6 +54,15 @@ test("traversal, absolute paths, metadata, alternate streams, special names and 
     assert.throws(() => createWorkspace(path.dirname(agentDirectory), path.dirname(agentDirectory)), /Invalid/);
 });
 
+test("factory_check exists only for edit with a host callback and returns its diagnostic", async t => {
+    const { cwd } = fixture(t);
+    const check = async name => `result for ${name}`;
+    for (const [profile, callback] of [["read", check], ["none", check], ["edit", undefined]])
+        assert.ok(!workspaceTools(profile, cwd, undefined, callback).some(t => t.name === "factory_check"));
+    const tool = workspaceTools("edit", cwd, undefined, check).find(t => t.name === "factory_check");
+    assert.equal((await tool.execute("id", { name: "unit" })).content[0].text, "result for unit");
+});
+
 test("SDK loads exactly the allowed tools and does not discover resources", async t => {
     const { cwd, agentDirectory } = fixture(t);
     const inert = { type: "oauth", access: "not-a-token", refresh: "not-a-token", expires: Date.now() + 60 * 60 * 1000 };

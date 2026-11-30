@@ -217,7 +217,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
 ```
 
 - `repos`: name, local clone path and base branch. Empty by default. Each repository can also set `verify` (below), `review` (`true` by default, see "Review") and `investigate` (`true` by default, see "Investigation").
-- `selfVerify` (per repository, `true` by default): whether the implement agent may run the repository's verify commands itself. It has no effect on a repository without verify commands. See "Self-verify" below.
+- `selfVerify` (per repository, `true` by default): whether the implement agent may run the repository's verify commands itself. Pi uses only explicitly named `piQuickChecks`; these do not replace verify commands. See "Self-verify" below.
 - `maxTasks`: the most tasks a plan may hold (default 8, at least 1). A plan with more tasks is not accepted, the log says why (`investigation: task plan not valid: ...`), and the investigation runs once more.
 - `maxReplans`: how many times one run may be re-planned after a failed task (default 1, at least 0). `0` turns re-planning off. See "Tasks".
 - `maxAttempts`: how many times the implement step may run for one task (default 3, at least 1). Attempts are counted again for every task. Another attempt follows when a verify command (below) failed or the review rejected the change. An attempt that changed no file is not repeated: the run fails with `Step 'implement' stopped after attempt <n>: The agent finished without changing any file.`, and the agent's explanation is in the Attempts block of the run page. Asking again would push the agent towards a change it had no reason to make.
@@ -245,7 +245,7 @@ The `investigate` step is left out when the repository has `"investigate": false
 - The worktree is `<worktreeRoot>\run-<id>` and the branch is `cfactory/run-<id>`.
 - The branch is cut from `baseBranch` as it is in your local clone. The factory does not fetch, and it pushes and opens a pull request only when you run `cfactory pr` (see "Pull request").
   Your own checkout is not touched.
-- By default Claude Code's implement agent may run the offered verify commands with Bash (see "Self-verify"). Pi has worktree file tools only; it never runs shell commands.
+- By default Claude Code's implement agent may run the offered verify commands with Bash (see "Self-verify"). Pi has worktree file tools and, when explicitly configured, named factory checks; it never gets a shell.
   It is given the coding rules that apply to the repository (see "Rules").
 - The factory makes one commit per task on the branch, with your git identity. A run with one task has one commit. The run page on the dashboard shows the repository, attempts and changed files.
 - The result is built and tested only when the repository has `verify` commands (below). Without them it is **not built or tested**. A review agent still reads it (see "Review"), but read it yourself too.
@@ -257,7 +257,18 @@ The `investigate` step is left out when the repository has `"investigate": false
 
 ### Self-verify
 
-This option is for Claude Code. Pi uses cFactory-run verification only, regardless of `selfVerify`.
+For Pi, `selfVerify` permits an optional `factory_check` tool **only** when the repository has named `piQuickChecks`. Pi never gets a shell. Example repository settings:
+
+```json
+"piQuickChecks": {
+  "host-build": { "project": "tests/CFactory.Host.Tests/CFactory.Host.Tests.csproj", "operation": "build" },
+  "pr-sync": { "project": "tests/CFactory.Host.Tests/CFactory.Host.Tests.csproj", "operation": "test", "filter": "FullyQualifiedName~PrSync" }
+}
+```
+
+The implementer selects a name, not a command or arguments. The factory verifies the worktree, runs `dotnet` directly and returns bounded diagnostics. At most two invocations per implementation attempt, 90 seconds each. The execution log records the result of each invocation. These checks execute repository build/test code under the factory account, just like verification: enable only on trusted repositories. Omit the mapping (default) or set `selfVerify` false to disable. The full configured verification still runs independently after handoff.
+
+For Claude Code:
 
 With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may add arguments to them. A command must start with a listed command line exactly (a prefix match), so extra arguments go after the listed line: `dotnet test --nologo ... tests/My.Tests --filter "<expression>"`, not between its parts. The prompt lists the commands and tells the agent so, and tells it to rewrite a denied command rather than stop testing. The agent tests narrowly while working (one test project or a filter) and runs each full listed command once at the end. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
 

@@ -71,6 +71,8 @@ public static class ConfigLoader
                 return $"repos.{name}.hostingProvider must be \"azure-devops\" or \"github\".";
             if (config.HostingFor(repo) == GitHosting.GitHub && GitHubRepository.Parse(repo.GitHubRepository) is null)
                 return $"repos.{name}.githubRepository must be a GitHub owner/repository.";
+            if (repo.PiQuickChecks is null || repo.PiQuickChecks.Count > 32 || repo.PiQuickChecks.Any(p => p.Value is null || !PiQuickChecks.Valid(p.Key, p.Value)))
+                return $"repos.{name}.piQuickChecks must contain at most 32 named build or filtered test checks with relative .csproj paths.";
             if (ValidateVerify(name, repo.Verify) is { } problem) return problem;
             if (ValidateDependencies(name, repo.ExternalDependencies) is { } depProblem) return depProblem;
         }

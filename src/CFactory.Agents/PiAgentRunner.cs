@@ -45,11 +45,14 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
         if (tools is null || request.AllowedCommands.Count != 0 || request.CommandTimeoutMinutes is not null)
             return Failure("Pi does not run shell commands. cFactory runs verification instead.");
 
+        var check = request.RunQuickCheck;
+        if (check is not null && (request.Role != "implement" || tools != "edit" || request.QuickCheckNames.Count == 0))
+            return Failure("Quick checks require the implementation worktree.");
         var result = await InvokeAsync(new
         {
             command = "run", agentDirectory = AgentDirectory, request.Model, request.Prompt,
-            workingDirectory = Path.GetFullPath(request.WorkingDirectory), tools,
-        }, onOutput, ct);
+            workingDirectory = Path.GetFullPath(request.WorkingDirectory), tools, checks = request.QuickCheckNames,
+        }, onOutput, ct, check);
         return result.Success && string.IsNullOrWhiteSpace(result.FinalText)
             ? result with { Success = false, Error = "Pi stopped without a complete final answer." }
             : result;
@@ -91,7 +94,8 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
         return info;
     }
 
-    private async Task<AgentResult> InvokeAsync(object request, Func<AgentOutput, Task> onOutput, CancellationToken ct)
+    private async Task<AgentResult> InvokeAsync(object request, Func<AgentOutput, Task> onOutput, CancellationToken ct,
+        Func<string, CancellationToken, Task<string>>? check = null)
     {
         ct.ThrowIfCancellationRequested();
         var info = StartInfo(out var error);
@@ -105,14 +109,14 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
 
         // Never display SDK stderr: diagnostics can contain provider data. The worker emits safe error codes on stdout.
         var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
-        var stdout = PumpAsync(process, onOutput, ct);
+        var stdout = PumpAsync(process, onOutput, check, ct);
         try
         {
             try
             {
-                await process.StandardInput.WriteAsync(JsonSerializer.Serialize(request, Json).AsMemory(), ct);
+                await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request, Json).AsMemory(), ct);
                 await process.StandardInput.FlushAsync(ct);
-                process.StandardInput.Close();
+                if (check is null) process.StandardInput.Close();
             }
             catch (IOException) { /* The worker stopped before reading the full request. */ }
 
@@ -133,7 +137,8 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
         }
     }
 
-    private static async Task<AgentResult?> PumpAsync(Process process, Func<AgentOutput, Task> onOutput, CancellationToken ct)
+    private static async Task<AgentResult?> PumpAsync(Process process, Func<AgentOutput, Task> onOutput,
+        Func<string, CancellationToken, Task<string>>? check, CancellationToken ct)
     {
         try
         {
@@ -144,6 +149,14 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
                 if (message is null || result is not null) throw new JsonException();
                 if (message is { Type: "output", Kind: "text" or "tool" or "error" or "system", Text: not null })
                     await onOutput(new AgentOutput(message.Kind, message.Text));
+                else if (message is { Type: "check", Text: { Length: > 0 and <= 64 } name } && check is not null)
+                {
+                    var reply = await check(name, ct);
+                    // Only the status is logged; the bounded diagnostic goes back to the current session.
+                    await onOutput(new AgentOutput("system", "quick check: " + reply.Split('\n')[0]));
+                    await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new { diagnostic = reply }, Json).AsMemory(), ct);
+                    await process.StandardInput.FlushAsync(ct);
+                }
                 else if (message is { Type: "result", Success: not null })
                     result = ToResult(message);
                 else throw new JsonException();
