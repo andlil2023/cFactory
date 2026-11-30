@@ -160,6 +160,8 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `maxAttempts` | `3` | Attempts per agent step, at least 1. For the implement step they are counted per task |
 | `maxTasks` | `8` | The most tasks a plan may hold, at least 1. See "Tasks" |
 | `maxReplans` | `1` | How many times one run may be re-planned, at least 0. `0` turns re-planning off |
+| `maxReviewRounds` | `3` | Maximum final review-panel rounds, at least 1; includes manual and automatic send-backs |
+| `autoFinalReviewRepair` | `false` | Factory-wide opt-in to one automatic final-panel repair per run. See "Automatic final-review repair" |
 | `usageLimitWaitMinutes` | `30` | How long a run stays paused after a usage limit when the backend gives no reset time, at least 1. See "Usage limit" |
 | `worktreeRoot` | `null` | Where worktrees are created, below |
 | `rulesPath` | `null` | The rules folder. `null` means `rules` in the state folder. Must be an absolute path |
@@ -439,9 +441,34 @@ Without a `reviewers` list in `config.json` the panel is the single reviewer `ac
 - The reviewers folder is `reviewersPath` in `config.json` when set (an absolute path), else `reviewers` in the state directory, next to `rules`. A file there is the focus text of the reviewer with that file name in `promptFile`, and overrides the built-in text.
 - Each reviewer runs as its own execution, named `review:<name>#<round>`.
 
+### Automatic final-review repair
+
+Automatic repair is **off by default**. Missing configuration, including older config files, and `false` keep the manual behavior below. To enable it, merge these top-level keys into `config.json` and restart the factory:
+
+```json
+{
+  "autoFinalReviewRepair": true,
+  "maxReviewRounds": 3
+}
+```
+
+This is factory-wide, not a repository override or a reviewer `mode`. It applies only to final review panels: task-level retry feedback, replanning, repositories with review disabled and summary-only runs keep their existing paths.
+
+- After the entire parallel panel completes without errors, actionable `must` findings or non-dismissed unmet acceptance criteria can produce **one combined automatic repair task**. Its description includes selected references, finding locations/problems/fixes, criterion details and reviewer feedback. Advice (`should`) and human-dismissed items are not selected. A missing suggested fix does not exclude a blocking finding.
+- Any panel error, including an exhausted unreadable verdict, leaves human action required—even if another reviewer found actionable problems. Automation never accepts or dismisses findings.
+- The repair uses normal implementation attempts, configured verification, task review and commit handling in the same run slot. A no-change fix with an implementer explanation is still judged by the final panel; the explanation is not an acceptance or dismissal.
+- After successful task checks, the selected finding owners rerun, together with configured acceptance review when criteria exist. Unrelated reviewers are not rerun. Required checks must pass before the run succeeds.
+- There is **at most one automatic opportunity per run**, permanently consumed when allocated, even if the repair fails or you later retry manually. It can be used after a manual send-back if still available. It also respects `maxReviewRounds`: at the last round, no automatic or manual send-back is available. Raising the maximum does not grant another automatic opportunity.
+- Implementation or check failure ends in `Failed`. Remaining findings, panel errors, an exhausted opportunity or unavailable atomic repair storage leave `ReviewFailed` for human action (benchmark runs retain their existing stop/grading behavior). Repair is an attempt, not a guarantee of success. Worktrees, commits, original findings and review history are retained.
+- SQLite records the allocation, send-back decision and task atomically before implementation. Pause/resume or restart cannot allocate a duplicate task. Paused runs are adopted and resume existing work. Restart does **not** automatically continue an interrupted `Running` run: existing recovery marks it failed and its running tasks stopped; inspect it and use the normal retry flow. Retry does not refund the automatic opportunity. Stores without the atomic capability fall back to manual behavior.
+
+In the dashboard Tasks block, look for **Automatic repair of review findings (round N)**. Its task number links to implementation attempts in Executions; Evidence shows verification and the Review panel keeps original findings, the automatic send-back note in the earlier round and subsequent reviewer outcomes. Expand the earlier round to inspect the origin. No new automatic dashboard action is added, and allocation is not recorded as a human intervention.
+
+If review still fails, inspect the evidence, then use manual `fix` (while rounds remain), explicit `accept` if you deliberately overrule findings, or `stop`. For implementation/check failure or an interrupted run, inspect the retained work and use `cfactory retry <run-id> [--note "..."]` under its existing eligibility rules. Existing manual stop/resume/clean actions remain available. Automatic repair **never creates or merges a pull request**; opening one still requires explicit `cfactory pr <run-id>`.
+
 ### Review failed
 
-When any reviewer fails or errors, the run ends in the state **review failed**. The branch, the commits and the worktree are kept. A run in review failed does not count against `maxActiveRuns`, does not block queued runs, and survives a restart. Stop works on it.
+When any reviewer fails or errors and no automatic repair is allocated (or the re-review still fails), the run ends in the state **review failed**. The branch, the commits and the worktree are kept. A run in review failed does not count against `maxActiveRuns`, does not block queued runs, and survives a restart. Stop works on it.
 
 Then you decide:
 

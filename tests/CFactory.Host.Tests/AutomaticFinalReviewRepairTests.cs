@@ -22,7 +22,7 @@ public sealed class AutomaticFinalReviewRepairTests
         ? """{"summary":"Acceptance passed","criteria":[{"id":"AC2","met":true,"reason":"proved"}],"findings":[]}"""
         : """{"summary":"Acceptance feedback","criteria":[{"id":"AC2","met":false,"reason":"Missing evidence"}],"findings":[]}""";
 
-    private sealed class Harness : IAsyncDisposable
+    internal sealed class Harness : IAsyncDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "cf-auto-panel-" + Guid.NewGuid().ToString("N"));
         private CancellationTokenSource _stop = new();
@@ -159,7 +159,7 @@ public sealed class AutomaticFinalReviewRepairTests
         }
     }
 
-    private sealed class StartupObserver : IBenchGrader
+    internal sealed class StartupObserver : IBenchGrader
     {
         public TaskCompletionSource Recovered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<Run> Graded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
