@@ -46,6 +46,53 @@ public partial class RunSchedulerTests
             (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Reviewer is not null).Select(r => r.Reviewer!).Order());
     }
 
+    [Theory]
+    [InlineData("should", ReviewStatus.Pass, RunState.Succeeded)]
+    [InlineData("must", ReviewStatus.Fail, RunState.ReviewFailed)]
+    public async Task Security_reviewer_uses_read_only_panel_and_verdict_rules(
+        string severity, ReviewStatus status, RunState state)
+    {
+        await using var h = new Harness(review: true, reviewers: Panel(("security", "security-model")));
+        var verdict = new AgentResult(true, null, 4, 2,
+            "{\"summary\":\"security review\",\"findings\":[{\"severity\":\"" + severity + "\",\"problem\":\"P\"}]}");
+        Answer(h, Investigation("Only task"), (call, _, _) =>
+        {
+            if (call.Request.Role != "review") return Task.FromResult(Ok);
+            return Task.FromResult(IsPanelReviewer(call.Request, "security") ? verdict : Approve);
+        });
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, state);
+
+        var request = Assert.Single(h.Runner.Requests, r => IsPanelReviewer(r, "security"));
+        Assert.Equal(ToolProfile.WorktreeRead, request.Tools);
+        Assert.Equal("security-model", request.Model);
+        Assert.Contains(ReviewerFocus.Load(new ReviewerConfig { Name = "security" }, "unused"), request.Prompt);
+        Assert.EndsWith(
+            "Finish with your verdict: one JSON object in this form: " +
+            "{\"summary\": \"...\", \"findings\": [{\"severity\": \"must\", \"rule\": null, \"file\": \"src/A.cs\", " +
+            "\"line\": 1, \"problem\": \"...\", \"fix\": \"...\"}]}. severity is \"must\" for a problem that has to be " +
+            "fixed, \"should\" for advice. rule is the id of the rule the finding breaks, or null. line may be null. " +
+            "End your answer with that JSON object and write nothing after it.", request.Prompt);
+
+        var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "review:security#1");
+        Assert.Null(execution.Task);
+        Assert.Equal("security-model", execution.Model);
+        Assert.Equal(ExecutionState.Succeeded, execution.State);
+        var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Reviewer is not null);
+        Assert.Equal("security", review.Reviewer);
+        Assert.Equal("security-model", review.Model);
+        Assert.Equal(1, review.Round);
+        Assert.Equal(execution.Id, review.ExecutionId);
+        Assert.Equal(status, review.Status);
+        Assert.Empty(review.Criteria);
+        Assert.Single(review.Findings);
+        var storedRun = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Equal(state, storedRun.State);
+        if (state == RunState.ReviewFailed)
+            Assert.Equal("review panel round 1: security failed", storedRun.FailureReason);
+    }
+
     [Fact]
     public async Task One_failing_reviewer_ends_run_ReviewFailed_and_keeps_worktree()
     {
