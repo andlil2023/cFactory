@@ -27,7 +27,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var baseline = context.LastReviewedTree is { } last && previous.LastOrDefault()?.ExecutionId == last.Execution
             ? last.Tree : null;
         var diff = await workspaces.ReviewDiffAsync(workspace, baseline, ct);
-        var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff.Full, previous, context.Specification, context.Scope, diff.Repair);
+        var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff.Full, previous, context.Specification, context.Scope, diff.Repair, attempt.FinalText);
 
         var review = await ReviewAsync(services, prompt, rules, ct);
         ReviewVerdict? Parse(CheckAgentRun result) => ReviewVerdict.Parse(result.FinalText, rules, previous.Count > 0, diff.Repair is not null);
@@ -48,7 +48,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var advisory = verdict.Findings.Count - blocking;
         var outcome = verdict.Approved ? "approved" : "rejected";
         await services.WriteAsync("system", $"review: {outcome} ({blocking} blocking, {advisory} advisory)");
-        return verdict.Approved ? null : ReviewFeedback.Create(attempt.Number, verdict, changed);
+        return verdict.Approved ? null : ReviewFeedback.Create(attempt.Number, verdict, changed, review.ExecutionId);
     }
 
     private static Task<CheckAgentRun> ReviewAsync(IAttemptServices services, string prompt, IReadOnlyList<Rule> rules,

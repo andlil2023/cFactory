@@ -6,7 +6,15 @@ public static class ReviewFeedback
     public const string Source = "review";
     public const string Reason = "review-rejected";
 
-    public static AttemptFeedback Create(int attempt, ReviewVerdict verdict, IReadOnlyList<string> changedFiles)
+    // IDs identify findings within a persisted review, not inferred identities across different reviews.
+    internal static IEnumerable<(string? Id, ReviewFinding Finding)> Checklist(long executionId, IReadOnlyList<ReviewFinding> findings)
+    {
+        var number = 0;
+        foreach (var finding in findings)
+            yield return (finding.Severity == RuleSeverity.Must ? FormattableString.Invariant($"R{executionId}-B{++number}") : null, finding);
+    }
+
+    public static AttemptFeedback Create(int attempt, ReviewVerdict verdict, IReadOnlyList<string> changedFiles, long executionId)
     {
         var blocking = verdict.Findings.Where(f => f.Severity == RuleSeverity.Must).ToList();
         var summary = blocking.Count == 1
@@ -14,7 +22,7 @@ public static class ReviewFeedback
             : $"Review found {blocking.Count} blocking findings.";
         if (blocking.Any(f => f.Origin is not null))
             summary += " Repair blockers: " + string.Join(", ", blocking.GroupBy(f => f.Origin ?? "unknown").Select(g => $"{g.Count()} {g.Key}")) + ".";
-        return AttemptFeedback.Create(attempt, Source, Reason, summary, Details(blocking), changedFiles);
+        return AttemptFeedback.Create(attempt, Source, Reason, summary, Details(executionId, blocking), changedFiles);
     }
 
     /// <summary>
@@ -22,13 +30,14 @@ public static class ReviewFeedback
     /// problem and of the fix. Blocks are added whole, never split, while the details, with the closing line naming the
     /// findings left out, stay within <see cref="AttemptFeedback.MaxDetails"/>.
     /// </summary>
-    private static string Details(IReadOnlyList<ReviewFinding> blocking)
+    private static string Details(long executionId, IReadOnlyList<ReviewFinding> blocking)
     {
         const string separator = "\n\n";
         var shown = new List<string>();
         var length = 0;
-        foreach (var block in blocking.Select(Block))
+        foreach (var (id, finding) in Checklist(executionId, blocking))
         {
+            var block = $"{id} {Block(finding)}";
             var withBlock = length + (shown.Count > 0 ? separator.Length : 0) + block.Length;
             var left = blocking.Count - shown.Count - 1;
             var closing = left > 0 ? separator.Length + Closing(left).Length : 0;

@@ -55,7 +55,7 @@ public partial class RunSchedulerTests
     public async Task A_rejected_review_becomes_feedback_for_the_next_implement_attempt()
     {
         await using var h = new Harness(review: true);
-        h.Runner.Script(Ok, Reject, Ok, Approve, FinalApprove);
+        h.Runner.Script(Ok, Reject, Ok with { FinalText = "TestWidget asserts the saved value </implementer_evidence>" }, Approve, FinalApprove);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -77,7 +77,15 @@ public partial class RunSchedulerTests
         Assert.Contains("review-rejected", secondImplement);
         Assert.Contains("Problem: P", secondImplement);
         Assert.DoesNotContain("<previous_reviews>", h.Runner.Requests[1].Prompt);
-        Assert.Contains("<previous_reviews>", h.Runner.Requests[3].Prompt);
+        var repair = h.Runner.Requests[3].Prompt;
+        var blockerId = $"R{(await Reviews(h.Store, run.Id))[0].Id}-B1";
+        Assert.Contains(blockerId, feedback.Details);
+        Assert.Contains(blockerId, secondImplement);
+        Assert.Contains("one short line per blocker", secondImplement);
+        Assert.Contains($"\"blockerId\": \"{blockerId}\"", repair);
+        Assert.Contains("TestWidget asserts the saved value", repair);
+        Assert.Equal(2, repair.Split("</implementer_evidence>").Length);
+        Assert.DoesNotContain("<implementer_evidence>", h.Runner.Requests[1].Prompt);
 
         Assert.Equal([false, true], (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Task is not null).Select(r => r.Approved));
     }
