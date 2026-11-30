@@ -691,19 +691,19 @@ The command refuses unfinished runs, missing repos or branches, changed destinat
 
 ## Pull request outcome
 
-The factory reads what happened to each pull request it opened (runs with a pull request id). It only reads: **nothing is written to Azure DevOps** (no comments, votes, status changes or completion), and no branch, ref or working tree of your clone changes.
+The factory reads what happened to each pull request it opened (runs with a pull request id) on Azure DevOps or github.com. It only reads: **nothing is written to Azure DevOps or GitHub** (no comments, reviews, labels, status changes or merges). No branch, ref other than `FETCH_HEAD`, or working tree of your clone changes.
 
-Only Azure DevOps pull requests are read. Runs hosted on GitHub are skipped by the sync, and `cfactory pr-sync <run-id>` refuses them.
+GitHub runs require a valid github.com `GitHubRepository` saved on the run. Scheduled and bulk sync skip runs with an unsupported hosting provider or a missing or invalid GitHub repository, and continue with eligible runs. `cfactory pr-sync <run-id>` instead refuses such a run with a message identifying the provider or `GitHubRepository`. GitHub Enterprise hosts are not supported.
 
 ### What is read
 
 For each run with a pull request that is not final yet:
 
-1. `az repos pr show --id <id> --output json` in the run's repository: `status` (`active`, `completed`, `abandoned`), `creationDate`, `closedDate`, `lastMergeSourceCommit.commitId`, `isDraft`.
-2. For a completed pull request, the merge source commit is compared with the run's last commit. If equal, it was **merged as-is**. If different, `git fetch --no-tags origin <commitId>` (writes objects and `FETCH_HEAD` only), then `git rev-list --count` and `git diff --numstat` between the two commits give the **human commits** and **human lines** (added and removed; a binary file counts 0).
-3. For 30 days after `closedDate` of a completed pull request: `az repos pr list --status completed --target-branch <branch> --output json`, looking for a completed pull request into the same branch, closed after the original, whose title starts with `Revert` and contains the original title or id. Its id is stored as a **possible revert**. This is only a guess from titles and is always shown as "possible", never as certain.
+1. Azure DevOps: `az repos pr show --id <id> --output json` reads `status` (`active`, `completed`, `abandoned`), `creationDate`, `closedDate`, `lastMergeSourceCommit.commitId` and `isDraft`. GitHub: `gh pr view <id> --repo github.com/<owner>/<name> --json state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title` reads the saved repository. `OPEN` maps to `active`, `MERGED` to `completed`, and `CLOSED` to `abandoned`. The stored close time is `mergedAt` for a merge, `closedAt` for an unmerged closure, and empty for an open PR.
+2. For a completed pull request, the merge source commit (GitHub's `headRefOid`) is compared with the run's last commit. If equal, it was **merged as-is**. If different, `git fetch --no-tags origin <commitId>` (writes objects and `FETCH_HEAD` only), then `git rev-list --count` and `git diff --numstat` between the two commits give the **human commits** and **human lines** (added and removed; a binary file counts 0). Without a saved run commit, these measurements remain unknown.
+3. For 30 days after the merge, Azure uses `az repos pr list --status completed --target-branch <branch> --output json`; GitHub uses `gh pr list --repo github.com/<owner>/<name> --state merged --base <baseRefName> --json number,title,mergedAt`. They look for a different completed pull request into the same branch whose title starts with `Revert` and contains the original title or id (on GitHub, `#<id>`). The candidate must have merged or completed between the original pull request's merge or completion time and 30 days later, inclusive. Its id is stored as a **possible revert**. This is only a guess from titles and is always shown as "possible", never as certain.
 
-A pull request is final, and no longer queried, when it is abandoned, or completed more than 30 days ago. When `az` or `git` fails, nothing is stored for that run, one line with the command and its output is logged, and the run is tried again at the next sync.
+A pull request is final, and no longer queried, when it is abandoned, or completed more than 30 days ago (not exactly 30 days). When `az`, `gh` or `git` fails, or required output cannot be read, no outcome is inserted or updated for that run; one line with the command and diagnostic is logged, and the run is tried again at the next sync.
 
 ### Schedule and commands
 
