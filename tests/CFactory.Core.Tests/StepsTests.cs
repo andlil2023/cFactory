@@ -62,13 +62,15 @@ public class StepsTests
             [new Gap(GapSeverity.Blocking, null, "Contradiction.", null, outcome == SpecificationOutcome.Proceeded)],
             [new ExpectedArea("src/a.txt", "Why.")]);
 
+    private const string SharedReviewGuidance = " Before editing, identify the behavior this task owns, which test or observation proves it, and what belongs to later tasks. Check your change against the same blocking rubric as review: " + ReviewPrompt.MustCases;
+
     [Fact]
-    public void Without_a_specification_the_implement_prompt_is_unchanged()
+    public void Without_a_specification_the_implementer_still_gets_the_review_rubric()
     {
         var nl = Environment.NewLine;
         var expected =
             "Implement the PBI below in the current directory. Change only files in this directory. " +
-            "Do not run git or any other command. When you are done, finish with a short summary of what you changed." +
+            "Do not run git or any other command. When you are done, finish with a short summary of what you changed." + SharedReviewGuidance +
             nl + nl + "<pbi>" + nl + "the PBI body" + nl + "</pbi>";
         var feedback = AttemptFeedback.Create(1, "implement", "no-changes", "The agent finished without changing any file.", "", []);
 
@@ -534,7 +536,7 @@ public class StepsTests
         const string expectedStart =
             "Implement the PBI below in the current directory. " +
             "Change only files in this directory. Do not run git or any other command. " +
-            "When you are done, finish with a short summary of what you changed.";
+            "When you are done, finish with a short summary of what you changed." + SharedReviewGuidance;
 
         var prompt = new ImplementStep([]).BuildPrompt(Context(NewRun(repo: "r"), RuleSet.Empty), []);
 

@@ -16,7 +16,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
     /// allowed, after it only white space and one closing code fence. A finding naming a rule in
     /// <paramref name="given"/> (ignoring case) takes that rule's severity and its id as written in the rule file.
     /// </summary>
-    public static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given)
+    public static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given, bool repair = false, bool hasBaseline = false)
     {
         using var document = FinalJson.LastObject(finalText);
         if (document is null) return null;
@@ -27,6 +27,17 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         foreach (var item in items.EnumerateArray())
         {
             if (ReadFinding(item, given) is not { } finding) return null;
+            if (repair && finding.Severity == RuleSeverity.Must)
+            {
+                var origin = Text(item, "origin") switch
+                {
+                    "unresolved" => "unresolved",
+                    "regression" when hasBaseline => "regression",
+                    "late" when hasBaseline => "late",
+                    _ => "unknown",
+                };
+                finding = finding with { Origin = origin };
+            }
             findings.Add(finding);
         }
         return new ReviewVerdict(Text(root, "summary") ?? "", findings);

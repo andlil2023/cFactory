@@ -59,7 +59,7 @@ public sealed class DtoMapper
         var reviews = (await store.ListReviewsAsync(runId))
             .Select(r => new ReviewDto(r.Attempt, r.ExecutionId, r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
                 [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
-                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion))],
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.Origin))],
                 r.At, r.Task, [.. r.Criteria.Select(c => new ReviewCriterionDto(c.Id, c.Met, c.Reason))]))
             .ToList();
 

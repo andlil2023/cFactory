@@ -29,7 +29,8 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         var prompt =
             "Implement the PBI below in the current directory. " +
             "Change only files in this directory. " + CommandSentence(nl) +
-            "When you are done, finish with a short summary of what you changed." +
+            "When you are done, finish with a short summary of what you changed. Before editing, identify the behavior this task owns, " +
+            "which test or observation proves it, and what belongs to later tasks. Check your change against the same blocking rubric as review: " + ReviewPrompt.MustCases +
             nl + nl +
             VerifySection(nl) + RunVerifySection(nl) +
             RulesSection(Rules(context), nl) +

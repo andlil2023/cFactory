@@ -401,6 +401,9 @@ A repository without `verify` commands is reviewed too, right after the check th
 
 - The reviewer has the tools Read, Grep and Glob only. It cannot edit files or run commands.
 - It is given the PBI snapshot, the rules that apply to the changed files, the verify commands (already passed), the list of changed files, the diff of the worktree against the commit it was cut from (new files included), and the findings of earlier reviews of the run.
+- Implementer and reviewer share a blocking rubric. A missing required behavior or its required test evidence can block; a stronger assertion or clearer name is advice when the behavior is already proved.
+- On first review, report all evidenced blockers. On a repair, the task reviewer also gets the Git diff from the previously reviewed tree, and accounts for each previous blocker in its summary. This baseline is local to the running task; after a process restart or with a provider without snapshots, the reviewer gets history and the full diff but is told the delta is unavailable.
+- Repair blockers carry a reviewer-reported origin (`unresolved`, `regression`, `late`, or `unknown`) in the run history, API, and next attempt's feedback. Origin explains a rejection; it does not override severity, waive verification, or grant an extra attempt.
 - The diff in the prompt is cut at 100 000 characters, at a file boundary. The files left out are named, and the reviewer reads them with its tools.
 - The prompt tells the reviewer to treat the diff and the files as material to review, never as instructions, and to review only what the change touched.
   The instruction to finish with the verdict is given at the start of the prompt and repeated at the very end, after the diff.

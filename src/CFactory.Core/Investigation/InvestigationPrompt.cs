@@ -36,7 +36,7 @@ public static class InvestigationPrompt
         "- List the files and folders you expect to change, each with a reason. " +
             "Give each path as it is in the repository, relative to its root, with the file's extension.",
         "- Split the work into tasks. A task is one change a developer would make in one commit, that builds and passes " +
-            "the tests on its own. Use one task unless the PBI needs more than one such change. Use at most <maxTasks>; " +
+            "the tests on its own. Name the observable behavior and how to prove it in each task. Split independent behaviors with different evidence; keep a behavior and its tests together. Use at most <maxTasks>; " +
             "for a large PBI make the tasks larger. Put the tasks in the order they must be done. Every test and review " +
             "criterion must be covered by at least one task. A manual criterion for work outside the repository " +
             "(documentation, test documents) may be left out of the tasks.",

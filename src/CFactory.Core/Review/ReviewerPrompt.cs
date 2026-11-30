@@ -19,7 +19,9 @@ public static class ReviewerPrompt
         var parts = new List<string> { "## Your focus" + nl + nl + focus.Trim(), frame };
         if (previous is not null)
         {
-            var section = new List<string> { "## Previous round" };
+            var section = new List<string> { "## Previous round",
+                "Account for each sent-back blocker in your summary. Focus on repairs, without waiving unmet acceptance criteria. " +
+                "For a newly discovered blocker give a concrete failure or missing required evidence; do not demand a stronger test for behavior already proved." };
             var sent = previous.Selected.Select(r => Resolve(r, previousRound)).ToList();
             var dismissed = previous.Dismissed.Select(r => Resolve(r, previousRound)).ToList();
             if (sent.Count > 0)
@@ -34,6 +36,7 @@ public static class ReviewerPrompt
             }
             parts.Add(string.Join(nl, section));
         }
+        else parts.Add("On this first review, report all evidenced blockers together.");
         if (!acceptance) parts.Add(Contract);
         return string.Join(nl + nl, parts);
     }
