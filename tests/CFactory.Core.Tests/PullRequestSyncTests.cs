@@ -63,6 +63,97 @@ public class PullRequestSyncTests
 
     private static bool IsList(string line) => line.StartsWith("az repos pr list", StringComparison.Ordinal);
 
+    [Theory]
+    [InlineData("OPEN", "active", null)]
+    [InlineData("MERGED", "completed", "2026-11-25T00:00:00Z")]
+    [InlineData("CLOSED", "abandoned", "2026-11-26T00:00:00Z")]
+    public async Task GitHub_reader_maps_state_and_dates(string state, string status, string? expectedClose)
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("pbi:7", "Title", PbiSnapshot.Create("b"), "repo", "C:/r",
+            hostingProvider: GitHosting.GitHub, githubRepository: "Owner/Repo");
+        run = await store.SetRunPullRequestAsync(run.Id, 7, "https://github.com/owner/repo/pull/7");
+        var runner = new GitHubViewRunner(state);
+        var outcome = await Service(store, runner, new FakeTimeProvider(Now)).ReadGitHubAsync(run);
+        await store.UpsertPrOutcomeAsync(outcome);
+        var stored = await store.GetPrOutcomeAsync(run.Id);
+        Assert.NotNull(stored);
+        Assert.Equal(status, stored.Status);
+        Assert.Equal(DateTimeOffset.Parse("2026-11-01T00:00:00Z"), stored.CreatedAt);
+        Assert.Equal(expectedClose is null ? (DateTimeOffset?)null : DateTimeOffset.Parse(expectedClose), stored.ClosedAt);
+        Assert.Equal(state == "CLOSED", stored.Final);
+        Assert.Equal(1, runner.Calls);
+    }
+
+    [Fact]
+    public async Task GitHub_reader_rejects_array_root()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("pbi:7", "Title", PbiSnapshot.Create("b"), "repo", "C:/r",
+            hostingProvider: GitHosting.GitHub, githubRepository: "Owner/Repo");
+        run = await store.SetRunPullRequestAsync(run.Id, 7, "https://github.com/owner/repo/pull/7");
+        var runner = new GitHubViewRunner("OPEN", arrayRoot: true);
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => Service(store, runner, new FakeTimeProvider(Now)).ReadGitHubAsync(run));
+
+        Assert.Contains("not a JSON object", error.Message);
+        Assert.Null(await store.GetPrOutcomeAsync(run.Id));
+        Assert.Equal(1, runner.Calls);
+    }
+
+    [Fact]
+    public async Task GitHub_reader_ignores_stderr_on_success()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("pbi:7", "Title", PbiSnapshot.Create("b"), "repo", "C:/r",
+            hostingProvider: GitHosting.GitHub, githubRepository: "Owner/Repo");
+        run = await store.SetRunPullRequestAsync(run.Id, 7, "https://github.com/owner/repo/pull/7");
+        var outcome = await Service(store, new GitHubViewRunner("OPEN"), new FakeTimeProvider(Now)).ReadGitHubAsync(run);
+        Assert.Equal("active", outcome.Status);
+    }
+
+    [Fact]
+    public async Task GitHub_reader_refuses_runner_without_stream_separation()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "Title", PbiSnapshot.Create("b"), "repo", "C:/r",
+            hostingProvider: GitHosting.GitHub, githubRepository: "Owner/Repo");
+        run = await store.SetRunPullRequestAsync(run.Id, 7, "https://github.com/owner/repo/pull/7");
+        var runner = new Recorder(_ => throw new InvalidOperationException("Combined runner must not be invoked."));
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() =>
+            Service(store, runner, new FakeTimeProvider(Now)).ReadGitHubAsync(run));
+
+        Assert.Contains("requires a runner with separate stdout and stderr support", error.Message);
+        Assert.Empty(runner.Lines);
+        Assert.Null(await store.GetPrOutcomeAsync(run.Id));
+    }
+
+    private sealed class GitHubViewRunner(string state, bool arrayRoot = false) : ISeparatedCommandRunner
+    {
+        public int Calls { get; private set; }
+        public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct) =>
+            RunSeparatedAsync(request, onLine, onLine, ct);
+
+        public async Task<CommandResult> RunSeparatedAsync(CommandRequest request, Func<string, Task> onLine, Func<string, Task> onStderr, CancellationToken ct)
+        {
+            await onStderr("gh debug diagnostic");
+            Calls++;
+            Assert.Equal("gh", request.FileName);
+            Assert.Equal(new[] { "pr", "view", "7", "--repo", "github.com/owner/repo", "--json",
+                "state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" }, request.Args);
+            Assert.Equal("C:/r", request.WorkingDirectory);
+            Assert.True(request.RequireDirectExecutable);
+            Assert.Same(GitHubCli.Environment, request.Env);
+            var response = "{\"state\":\"" + state + "\",\"createdAt\":\"2026-11-01T00:00:00Z\"," +
+                "\"closedAt\":\"2026-11-26T00:00:00Z\",\"mergedAt\":" +
+                (state == "CLOSED" ? "null" : "\"2026-11-25T00:00:00Z\"") + "," +
+                "\"headRefOid\":\"abc\",\"baseRefName\":\"main\",\"title\":\"Title\"}";
+            await onLine(arrayRoot ? "[" + response + "]" : response);
+            return new CommandResult(0, false, TimeSpan.Zero);
+        }
+    }
+
     [Fact]
     public async Task Merged_as_is_stores_zero_human_figures_and_runs_no_git()
     {

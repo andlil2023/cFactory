@@ -148,6 +148,44 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
         }
     }
 
+    // Provider selection remains separate until GitHub sync is enabled.
+    internal async Task<PrOutcome> ReadGitHubAsync(Run run, CancellationToken ct = default)
+    {
+        var repository = GitHubRepository.Parse(run.GitHubRepository)
+            ?? throw new ArgumentException("Run has no valid GitHubRepository.", nameof(run));
+        var dir = run.RepoPath ?? throw new ArgumentException("Run has no repository path.", nameof(run));
+        var args = new[] { "pr", "view", run.PullRequestId!.Value.ToString(CultureInfo.InvariantCulture),
+            "--repo", repository.CliTarget, "--json", "state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" };
+        var command = "gh " + string.Join(' ', args);
+        var output = await RunAsync(dir, "gh", args, AzTimeout, ct);
+        try
+        {
+            using var doc = JsonDocument.Parse(output);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) throw new FormatException("not a JSON object");
+            var status = Str(root, "state") switch
+            {
+                "OPEN" => "active",
+                "MERGED" => "completed",
+                "CLOSED" => "abandoned",
+                _ => throw new FormatException("unknown state"),
+            };
+            var created = Date(root, "createdAt") ?? throw new FormatException("createdAt is missing");
+            DateTimeOffset? closed = status switch
+            {
+                "completed" => Date(root, "mergedAt") ?? throw new FormatException("mergedAt is missing"),
+                "abandoned" => Date(root, "closedAt") ?? throw new FormatException("closedAt is missing"),
+                _ => null,
+            };
+            return new PrOutcome(run.Id, status, created, closed, null, null, null, null, null,
+                status == "abandoned", time.GetUtcNow());
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
+        {
+            throw new SyncFailedException(command, $"{command} gave output the factory cannot read ({ex.Message}):\n{output}".TrimEnd());
+        }
+    }
+
     private async Task<PrOutcome> ReadAsync(Run run, PrOutcome? existing, CancellationToken ct)
     {
         var prId = run.PullRequestId!.Value;
@@ -307,14 +345,19 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     {
         var name = file + " " + string.Join(' ', args);
         var lines = new List<string>();
+        var stdout = new List<string>();
         CommandResult result;
         try
         {
-            result = await commands.RunAsync(new CommandRequest(file, args, dir, timeout), line =>
-            {
-                lines.Add(line);
-                return Task.CompletedTask;
-            }, ct);
+            var request = new CommandRequest(file, args, dir, timeout,
+                file == "gh" ? GitHubCli.Environment : null, RequireDirectExecutable: file == "gh");
+            Task Record(string line) { lines.Add(line); return Task.CompletedTask; }
+            Task RecordStdout(string line) { stdout.Add(line); return Record(line); }
+            result = file == "gh"
+                ? await (commands as ISeparatedCommandRunner
+                    ?? throw new CommandStartException("GitHub sync requires a runner with separate stdout and stderr support."))
+                    .RunSeparatedAsync(request, RecordStdout, Record, ct)
+                : await commands.RunAsync(request, Record, ct);
         }
         catch (CommandStartException ex)
         {
@@ -325,6 +368,6 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
             throw new SyncFailedException(name, $"{name} timed out.\n{output}".TrimEnd());
         if (result.ExitCode != 0)
             throw new SyncFailedException(name, $"{name} failed (exit code {result.ExitCode}).\n{output}".TrimEnd());
-        return output;
+        return file == "gh" ? string.Join("\n", stdout) : output;
     }
 }
