@@ -434,7 +434,7 @@ Without a `reviewers` list in `config.json` the panel is the single reviewer `ac
 ```
 
 - `name` is unique (ignoring case) and matches `[a-z0-9-]+`. `model` is optional and falls back to `models.review`. `enabled` defaults to `true`. `mode` defaults to `manual`, the only accepted value.
-- The built-in reviewers are `acceptance`, `code-quality`, `test-coverage`, `edge-cases` and `ui`. Each has a default focus prompt. A custom reviewer needs a `promptFile`.
+- The built-in reviewers are `acceptance`, `code-quality`, `test-coverage`, `edge-cases`, `ui` and `security`. Each has a default focus prompt. A custom reviewer needs a `promptFile`.
 - A repository can pick reviewers with `"reviewers": ["acceptance", "code-quality"]`. A disabled reviewer stays off.
 - Reviewers have the tools Read, Grep and Glob only. The factory decides the result, not the reviewer: a reviewer fails when it reports a `must` finding. `acceptance` also fails when a criterion that was not dismissed is not met. A reviewer whose verdict is unreadable twice, or whose agent errors, is shown as `error`.
 - The reviewers folder is `reviewersPath` in `config.json` when set (an absolute path), else `reviewers` in the state directory, next to `rules`. A file there is the focus text of the reviewer with that file name in `promptFile`, and overrides the built-in text.
