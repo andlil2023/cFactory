@@ -15,7 +15,11 @@ public sealed record MetricsFiguresDto(
     FigureDto InterventionsPerRun, FigureDto RunsWithoutIntervention,
     FigureDto CostPerSucceededRun, FigureDto TokensPerSucceededRun, FigureDto CostPer100ChangedLines,
     FigureDto ActiveTimeMedianSeconds, FigureDto ActiveTimeP90Seconds,
-    IReadOnlyList<CauseCountDto> TopRejectionCauses);
+    IReadOnlyList<CauseCountDto> TopRejectionCauses,
+    int PrCompleted = 0, int PrAbandoned = 0, int PrActive = 0,
+    FigureDto? PrYield = null, FigureDto? MergedAsIsRate = null, FigureDto? HumanLinesShare = null,
+    FigureDto? TimeToMergeMedianSeconds = null, FigureDto? TimeToMergeP90Seconds = null,
+    FigureDto? PossibleRevertRate = null);
 
 public sealed record WeekMetricsDto(int IsoYear, int IsoWeek, string Label, MetricsFiguresDto Figures);
 
@@ -38,4 +42,7 @@ public sealed record ScorecardDto(
     SpecificationFiguresDto? Specification,
     int ChangedFiles, int? LinesAdded, int? LinesRemoved,
     IReadOnlyList<RoleUsageDto> UsageByRole, RoleUsageDto TotalUsage,
-    double? WallClockSeconds, double? PausedSeconds, double? ActiveSeconds, double VerifySeconds);
+    double? WallClockSeconds, double? PausedSeconds, double? ActiveSeconds, double VerifySeconds,
+    string? PrStatus = null, double? TimeToMergeSeconds = null, bool? MergedAsIs = null,
+    int? HumanCommits = null, int? HumanLinesAdded = null, int? HumanLinesRemoved = null,
+    long? RevertPrId = null);

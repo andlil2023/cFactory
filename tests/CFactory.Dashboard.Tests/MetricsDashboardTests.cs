@@ -49,6 +49,74 @@ public class MetricsDashboardTests : BunitContext
     }
 
     [Fact]
+    public void Scorecard_block_shows_dashes_without_an_outcome()
+    {
+        var cut = Render<ScorecardBlock>(p => p.Add(c => c.Scorecard, Scorecard(1m)));
+
+        foreach (var cls in new[] { "sc-pr-status", "sc-pr-merge", "sc-pr-asis", "sc-pr-commits", "sc-pr-lines", "sc-pr-revert" })
+            Assert.Equal("-", cut.Find("td." + cls).TextContent);
+    }
+
+    [Fact]
+    public void Scorecard_block_shows_the_pull_request_and_marks_the_revert_possible()
+    {
+        var card = Scorecard(1m) with
+        {
+            PrStatus = "completed", TimeToMergeSeconds = 3600, MergedAsIs = false, HumanCommits = 2,
+            HumanLinesAdded = 7, HumanLinesRemoved = 3, RevertPrId = 99,
+        };
+        var cut = Render<ScorecardBlock>(p => p.Add(c => c.Scorecard, card));
+
+        Assert.Equal("completed", cut.Find("td.sc-pr-status").TextContent);
+        Assert.Equal("1h 0m", cut.Find("td.sc-pr-merge").TextContent);
+        Assert.Equal("no", cut.Find("td.sc-pr-asis").TextContent);
+        Assert.Equal("2", cut.Find("td.sc-pr-commits").TextContent);
+        Assert.Equal("+7 / -3", cut.Find("td.sc-pr-lines").TextContent);
+        Assert.Contains("possible", cut.Find("td.sc-pr-revert").TextContent);
+        Assert.Contains("99", cut.Find("td.sc-pr-revert").TextContent);
+    }
+
+    [Fact]
+    public void Metrics_page_shows_the_pull_request_figures()
+    {
+        var figures = Figures() with
+        {
+            PrCompleted = 3, PrAbandoned = 1, PrActive = 2, PrYield = new FigureDto(0.75, 4, 0),
+            MergedAsIsRate = new FigureDto(0.5, 2, 0), PossibleRevertRate = new FigureDto(0.25, 4, 0),
+        };
+        var dto = new MetricsDto(new MetricsQuery(), figures, []);
+        Services.AddSingleton<IMetricsSource>(new FakeMetrics(dto));
+
+        var cut = Render<Metrics>();
+        var text = cut.Find("table.totals-table").TextContent;
+        Assert.Contains("Pull request yield", text);
+        Assert.Contains("75", text);
+        Assert.Contains("3 / 1 / 2", text);
+        Assert.Contains("Possible revert rate", text);
+        Assert.Contains("Time to merge median", text);
+    }
+
+    [Fact]
+    public void Metrics_page_shows_the_pull_request_figures_per_week()
+    {
+        var figures = Figures() with
+        {
+            PrYield = new FigureDto(0.75, 4, 0), MergedAsIsRate = new FigureDto(0.5, 2, 0),
+            TimeToMergeMedianSeconds = new FigureDto(3600, 2, 0), PossibleRevertRate = new FigureDto(0.25, 4, 0),
+        };
+        var weeks = new[] { new WeekMetricsDto(2026, 48, "2026-W48", figures) };
+        Services.AddSingleton<IMetricsSource>(new FakeMetrics(new MetricsDto(new MetricsQuery(), figures, weeks)));
+
+        var cut = Render<Metrics>();
+        var row = cut.Find("table.weeks-table tbody tr");
+
+        Assert.Contains("75", row.QuerySelector("td.pr-yield")!.TextContent);
+        Assert.Contains("50", row.QuerySelector("td.pr-as-is")!.TextContent);
+        Assert.Contains("1h", row.QuerySelector("td.pr-ttm")!.TextContent);
+        Assert.Contains("25", row.QuerySelector("td.pr-revert")!.TextContent);
+    }
+
+    [Fact]
     public void Scorecard_block_shows_known_cost()
     {
         var cut = Render<ScorecardBlock>(p => p.Add(c => c.Scorecard, Scorecard(1.5m)));

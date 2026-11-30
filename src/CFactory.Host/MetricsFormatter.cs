@@ -47,12 +47,19 @@ public static class MetricsFormatter
         Line(output, "Notional cost per 100 changed lines", Cost(t.CostPer100ChangedLines), t.CostPer100ChangedLines);
         Line(output, "Active time median", Duration(t.ActiveTimeMedianSeconds), t.ActiveTimeMedianSeconds);
         Line(output, "Active time p90", Duration(t.ActiveTimeP90Seconds), t.ActiveTimeP90Seconds);
+        output.WriteLine($"Pull requests: completed {t.PrCompleted}, abandoned {t.PrAbandoned}, active {t.PrActive}");
+        PrLine(output, "Pull request yield", Percent, t.PrYield);
+        PrLine(output, "Merged-as-is rate", Percent, t.MergedAsIsRate);
+        PrLine(output, "Human lines share", Percent, t.HumanLinesShare);
+        PrLine(output, "Time to merge median", Duration, t.TimeToMergeMedianSeconds);
+        PrLine(output, "Time to merge p90", Duration, t.TimeToMergeP90Seconds);
+        PrLine(output, "Possible revert rate", Percent, t.PossibleRevertRate);
         output.WriteLine("Top rejection causes: " + (t.TopRejectionCauses.Count == 0
             ? "-" : string.Join(", ", t.TopRejectionCauses.Select(c => $"{c.Cause} {c.Count}"))));
 
         output.WriteLine();
         output.WriteLine("Per ISO week (a value shown as - is unknown; notional cost):");
-        string[] headers = ["Week", "Runs", "OK", "Fail", "Stop", "Clar", "Success", "1st pass", "Att/task", "Int/run", "No int", "Notional cost/OK", "Tokens/OK", "Active p50"];
+        string[] headers = ["Week", "Runs", "OK", "Fail", "Stop", "Clar", "Success", "1st pass", "Att/task", "Int/run", "No int", "Notional cost/OK", "Tokens/OK", "Active p50", "PR yield", "As-is", "Merge p50", "Revert"];
         var rows = metrics.Weeks.Select(w => new[]
         {
             w.Label, w.Figures.Runs.ToString(CultureInfo.InvariantCulture), w.Figures.Succeeded.ToString(CultureInfo.InvariantCulture),
@@ -65,6 +72,8 @@ public static class MetricsFormatter
             Cell(Cost(w.Figures.CostPerSucceededRun), w.Figures.CostPerSucceededRun),
             Cell(Tokens(w.Figures.TokensPerSucceededRun), w.Figures.TokensPerSucceededRun),
             Cell(Duration(w.Figures.ActiveTimeMedianSeconds), w.Figures.ActiveTimeMedianSeconds),
+            PrCell(Percent, w.Figures.PrYield), PrCell(Percent, w.Figures.MergedAsIsRate),
+            PrCell(Duration, w.Figures.TimeToMergeMedianSeconds), PrCell(Percent, w.Figures.PossibleRevertRate),
         }).ToList();
         var widths = headers.Select((h, i) => Math.Max(h.Length, rows.Count == 0 ? 0 : rows.Max(r => r[i].Length))).ToArray();
         output.WriteLine(string.Join("  ", headers.Select((h, i) => h.PadRight(widths[i]))).TrimEnd());
@@ -74,6 +83,18 @@ public static class MetricsFormatter
 
     // In the table a figure with left-out runs carries the count: "12.5 (-2)".
     private static string Cell(string text, FigureDto f) => f.LeftOut > 0 ? $"{text} (-{f.LeftOut})" : text;
+
+    private static string PrCell(Func<FigureDto, string> format, FigureDto? f)
+    {
+        f ??= new FigureDto(null, 0, 0);
+        return Cell(format(f), f);
+    }
+
+    private static void PrLine(TextWriter output, string label, Func<FigureDto, string> format, FigureDto? f)
+    {
+        f ??= new FigureDto(null, 0, 0);
+        Line(output, label, format(f), f);
+    }
 
     private static void Line(TextWriter output, string label, string text, FigureDto f) =>
         output.WriteLine($"{label}: {text} ({Basis(f)})");
