@@ -8,6 +8,8 @@ public class NotifierTests
     private sealed class RecordingNotifier : IRunNotifier
     {
         public List<string> Calls { get; } = [];
+        /// <summary>A copy taken under the lock the writers hold: the factory keeps notifying while a test reads.</summary>
+        public string[] Snapshot() { lock (Calls) return [.. Calls]; }
         public Task RunChangedAsync(Run run) { lock (Calls) Calls.Add("run"); return Task.CompletedTask; }
         public Task ExecutionChangedAsync(AgentExecution execution) { lock (Calls) Calls.Add("execution"); return Task.CompletedTask; }
         public Task OutputAppendedAsync(long runId, OutputEvent output) { lock (Calls) Calls.Add("output"); return Task.CompletedTask; }
@@ -30,7 +32,7 @@ public class NotifierTests
     private abstract class RecordingNotifierBase : IRunNotifier
     {
         private readonly RecordingNotifier _inner = new();
-        public List<string> Calls => _inner.Calls;
+        public string[] Snapshot() => _inner.Snapshot();
         public Task RunChangedAsync(Run run) => _inner.RunChangedAsync(run);
         public Task ExecutionChangedAsync(AgentExecution execution) => _inner.ExecutionChangedAsync(execution);
         public Task OutputAppendedAsync(long runId, OutputEvent output) => _inner.OutputAppendedAsync(runId, output);
@@ -74,10 +76,10 @@ public class NotifierTests
             var response = await System.Net.Http.Json.HttpClientJsonExtensions.PostAsJsonAsync(http, "/api/runs",
                 new CFactory.Contracts.SubmitRequest("text", "t", "text"));
             response.EnsureSuccessStatusCode();
-            await Poll.UntilAsync(() => Task.FromResult(notifier.Calls.ToArray()), c => c.Contains("output"));
-            Assert.Contains("run", notifier.Calls);
-            Assert.Contains("execution", notifier.Calls);
-            Assert.Contains("output", notifier.Calls);
+            var calls = await Poll.UntilAsync(() => Task.FromResult(notifier.Snapshot()), c => c.Contains("output"));
+            Assert.Contains("run", calls);
+            Assert.Contains("execution", calls);
+            Assert.Contains("output", calls);
         }
         finally
         {

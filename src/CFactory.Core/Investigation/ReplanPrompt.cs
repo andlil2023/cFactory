@@ -30,6 +30,7 @@ public static class ReplanPrompt
         "- Split a task that was too large, put a missing step first, or drop a task that is not needed. A task is one " +
             "change a developer would make in one commit, that builds and passes the tests on its own. " +
             "Use at most <limit>. Put the tasks in the order they must be done.",
+        InvestigationPrompt.EvidenceExample,
         "- Every criterion must be covered: by a finished task, by one of your tasks, or by met.",
         "- List a criterion in met only when you have read the code that already meets it, as committed, " +
             "and name that code in reason.",
@@ -50,7 +51,8 @@ public static class ReplanPrompt
         "      \"title\": \"Filter old orders out of ListOrders\",",
         "      \"description\": \"Add the age limit to the query and a unit test with orders on both sides of it.\",",
         "      \"criteria\": [\"AC1\"],",
-        "      \"areas\": [\"src/orders/order_query\"]",
+        "      \"areas\": [\"src/orders/order_query\"],",
+        "      \"evidence\": { \"criterion\": \"AC1\", \"condition\": \"An order exactly 90 days old\", \"expected\": \"ListOrders returns it; only older orders are excluded.\" }", 
         "    }",
         "  ],",
         "  \"met\": [\"AC2\"]",

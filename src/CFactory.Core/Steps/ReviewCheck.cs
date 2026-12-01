@@ -20,21 +20,24 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var repo = run.Repo ?? throw new InvalidOperationException("The run has no repository to review.");
 
         var changed = await workspaces.ChangedFilesAsync(workspace, ct);
-        var diff = await workspaces.DiffAsync(workspace, ct);
         var rules = context.Rules.ForReview(repo, changed);
         var history = await store.ListReviewsAsync(run.Id);
         var previous = history;
         // Inside the task loop only the reviews of the same task are of use.
-        if (context.TaskNumber is { } task) previous = [.. previous.Where(r => r.Task == task)];
-        var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff, previous, context.Specification, context.Scope);
+        previous = [.. previous.Where(r => r.Task == context.TaskNumber && r.Round is null && r.Reviewer is null)];
+        var baseline = context.LastReviewedTree is { } last && previous.LastOrDefault()?.ExecutionId == last.Execution
+            ? last.Tree : null;
+        var diff = await workspaces.ReviewDiffAsync(workspace, baseline, ct);
+        var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff.Full, previous, context.Specification, context.Scope, diff.Repair, attempt.FinalText);
 
         var review = await ReviewAsync(services, prompt, rules, ct);
-        var verdict = ReviewVerdict.Parse(review.FinalText, rules);
+        ReviewVerdict? Parse(CheckAgentRun result) => ReviewVerdict.Parse(result.FinalText, rules, previous.Count > 0, diff.Repair is not null);
+        var verdict = Parse(review);
         if (verdict is null)
         {
             await services.WriteAsync("system", "review: verdict unreadable, running the review once more");
             review = await ReviewAsync(services, prompt, rules, ct);
-            verdict = ReviewVerdict.Parse(review.FinalText, rules)
+            verdict = Parse(review)
                 ?? throw new StepFailedException(StepName, "review produced no verdict");
         }
 
@@ -42,11 +45,12 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         await store.AddReviewAsync(run.Id, new Review(attempt.Number, review.ExecutionId, verdict.Approved, verdict.Summary,
             [.. rules.Select(r => r.Id)], storedFindings, Task: context.TaskNumber));
 
+        context.LastReviewedTree = diff.Tree is { } tree ? (review.ExecutionId, tree) : null;
         var blocking = verdict.Findings.Count(f => f.Severity == RuleSeverity.Must);
         var advisory = verdict.Findings.Count - blocking;
         var outcome = verdict.Approved ? "approved" : "rejected";
         await services.WriteAsync("system", $"review: {outcome} ({blocking} blocking, {advisory} advisory)");
-        return verdict.Approved ? null : ReviewFeedback.Create(attempt.Number, verdict, changed);
+        return verdict.Approved ? null : ReviewFeedback.Create(attempt.Number, verdict, changed, review.ExecutionId);
     }
 
     private static Task<CheckAgentRun> ReviewAsync(IAttemptServices services, string prompt, IReadOnlyList<Rule> rules,

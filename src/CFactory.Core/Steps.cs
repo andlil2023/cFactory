@@ -11,6 +11,12 @@ public sealed class RunContext(Run run, string workingDirectory)
 
     public Workspace? Workspace { get; set; }
 
+    // Only compare to the exact review whose findings we are repairing. No stale baseline after restart/replan.
+    internal (long Execution, string Tree)? LastReviewedTree { get; set; }
+
+    // The worktree as the last checked implement attempt left it. In memory only: no stale baseline after a restart.
+    internal (int? Task, int Attempt, string Tree)? LastAttemptTree { get; set; }
+
     /// <summary>Set by LoadRulesStep; empty for a run without a repository.</summary>
     public RuleSet Rules { get; set; } = RuleSet.Empty;
 
@@ -59,7 +65,7 @@ public interface IFactoryStep : IStep
 }
 
 /// <summary>One finished attempt of an agent step: its number and every output line the runner produced, in order.</summary>
-public sealed record AttemptInfo(int Number, IReadOnlyList<AgentOutput> Output);
+public sealed record AttemptInfo(int Number, IReadOnlyList<AgentOutput> Output, string? FinalText = null);
 
 /// <summary>An agent a check ran as its own execution: that execution's id, the agent's final text and its output lines.</summary>
 public sealed record CheckAgentRun(long ExecutionId, string? FinalText, IReadOnlyList<AgentOutput> Output);

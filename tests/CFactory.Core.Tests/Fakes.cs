@@ -64,7 +64,7 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public sealed class InMemoryRunStore : IRunStore
+public class InMemoryRunStore : IRunStore
 {
     private readonly object _lock = new();
     private readonly List<Run> _runs = [];
@@ -388,7 +388,7 @@ public sealed class InMemoryRunStore : IRunStore
         var next = _tasks.Where(t => t.RunId == runId).Select(t => t.Task.Number).DefaultIfEmpty(0).Max() + 1;
         var added = drafts.Select((d, i) => new PlanTask(next + i, plan, d.Title, d.Description, [.. d.Criteria], [.. d.Areas],
                 d.BlockedOn is null ? TaskState.Pending : TaskState.Blocked, FixRound: d.FixRound,
-                BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason))
+                BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason, Evidence: d.Evidence))
             .ToList();
         _tasks.AddRange(added.Select(t => (runId, t)));
         return added;
@@ -472,7 +472,7 @@ public sealed class InMemoryRunStore : IRunStore
 
     private readonly Dictionary<long, PrOutcome> _prOutcomes = [];
 
-    public Task<PrOutcome?> GetPrOutcomeAsync(long runId)
+    public virtual Task<PrOutcome?> GetPrOutcomeAsync(long runId)
     {
         lock (_lock) return Task.FromResult(_prOutcomes.GetValueOrDefault(runId));
     }
@@ -752,6 +752,16 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         return BaseDiff;
     }
 
+    /// <summary>Returned by SnapshotAsync: Snapshots[i] on call i, repeating the last entry. Empty means the provider cannot tell (null).</summary>
+    public List<string?> Snapshots { get; set; } = [];
+    private int _snapshotCalls;
+
+    public Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct)
+    {
+        lock (_lock)
+            return Task.FromResult(Snapshots.Count == 0 ? null : Snapshots[Math.Min(_snapshotCalls++, Snapshots.Count - 1)]);
+    }
+
     public Task ResetAsync(Workspace workspace, CancellationToken ct) => EnterAsync("reset", ct);
 
     public async Task RemoveAsync(string repoPath, string worktreePath, string? branch, CancellationToken ct)
@@ -892,7 +902,7 @@ public sealed class FakeAttemptServices : IAttemptServices
 
 public sealed class RecordingNotifier : IRunNotifier
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+    public TimeSpan WaitTimeout { get; init; } = TimeSpan.FromSeconds(5);
     private readonly object _lock = new();
     private readonly List<Run> _runs = [];
     private readonly List<AgentExecution> _executions = [];
@@ -937,7 +947,7 @@ public sealed class RecordingNotifier : IRunNotifier
             if (condition()) return Task.CompletedTask;
             var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _waiters.Add((condition, signal));
-            return signal.Task.WaitAsync(Timeout);
+            return signal.Task.WaitAsync(WaitTimeout);
         }
     }
 }

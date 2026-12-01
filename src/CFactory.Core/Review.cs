@@ -1,7 +1,7 @@
 namespace CFactory.Core;
 
 public sealed record ReviewFinding(RuleSeverity Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
-    string? Criterion = null)
+    string? Criterion = null, string? Origin = null)
 {
     /// <summary>Factory-owned history annotation, when this is a later review.</summary>
     public string? History { get; init; }

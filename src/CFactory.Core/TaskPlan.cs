@@ -145,6 +145,28 @@ public static class TaskPlan
             }
         }
 
+        TaskEvidence? evidence = null;
+        if (TryEvidenceProperty(item, "evidence", out var example) && example.ValueKind != JsonValueKind.Null)
+        {
+            if (example.ValueKind != JsonValueKind.Object ||
+                EvidenceText(example, "criterion") is not { } criterion || string.IsNullOrWhiteSpace(criterion) ||
+                EvidenceText(example, "condition") is not { } condition || string.IsNullOrWhiteSpace(condition) ||
+                EvidenceText(example, "expected") is not { } expected || string.IsNullOrWhiteSpace(expected))
+            {
+                reason = $"task {number} has malformed evidence (criterion, condition and expected must be nonblank text)";
+                return null;
+            }
+            var mapped = map(criterion.Trim());
+            var known = mapped is null ? null : criteriaIds.FirstOrDefault(c =>
+                string.Equals(c.Trim(), mapped.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (known is null || !criteria.Contains(known))
+            {
+                reason = $"task {number} evidence names criterion {criterion.Trim()} not assigned to that task";
+                return null;
+            }
+            evidence = new TaskEvidence(known, condition, expected);
+        }
+
         var areas = new List<string>();
         if (item.TryGetProperty("areas", out var paths) && paths.ValueKind == JsonValueKind.Array)
         {
@@ -172,7 +194,36 @@ public static class TaskPlan
         }
 
         return new TaskDraft(title, Text(item, "description") ?? "", criteria, areas,
-            BlockedOn: blockedOn, BlockedReason: blockedReason);
+            BlockedOn: blockedOn, BlockedReason: blockedReason, Evidence: evidence);
+    }
+
+    // Skip undecodable unknown property names, preserving the usual last-property-wins behavior.
+    private static bool TryEvidenceProperty(JsonElement element, string name, out JsonElement value)
+    {
+        value = default;
+        var found = false;
+        foreach (var property in element.EnumerateObject())
+        {
+            try
+            {
+                if (!property.NameEquals(name)) continue;
+                value = property.Value;
+                found = true;
+            }
+            catch (InvalidOperationException) { /* An unknown, undecodable name. */ }
+        }
+        return found;
+    }
+
+    // A JSON string can contain an unpaired surrogate, which GetString cannot decode.
+    private static string? EvidenceText(JsonElement element, string name)
+    {
+        try
+        {
+            return TryEvidenceProperty(element, name, out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString() : null;
+        }
+        catch (InvalidOperationException) { return null; }
     }
 
     /// <summary>The member when it is a JSON string; null when it is missing or of another type.</summary>

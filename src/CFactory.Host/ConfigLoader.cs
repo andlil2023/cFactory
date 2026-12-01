@@ -40,6 +40,7 @@ public static class ConfigLoader
         if (config.DashboardPort is < 1 or > 65535) return "dashboardPort must be between 1 and 65535.";
         if (config.MaxActiveRuns < 1) return "maxActiveRuns must be at least 1.";
         if (config.MaxAttempts < 1) return "maxAttempts must be at least 1.";
+        if (config.MaxVerifyRepairs < 0) return "maxVerifyRepairs must be at least 0.";
         if (config.PrSyncMinutes < 0) return "prSyncMinutes must be at least 0.";
         if (config.AgentBackend == AgentBackends.Pi)
         {
@@ -71,6 +72,8 @@ public static class ConfigLoader
                 return $"repos.{name}.hostingProvider must be \"azure-devops\" or \"github\".";
             if (config.HostingFor(repo) == GitHosting.GitHub && GitHubRepository.Parse(repo.GitHubRepository) is null)
                 return $"repos.{name}.githubRepository must be a GitHub owner/repository.";
+            if (repo.PiQuickChecks is null || repo.PiQuickChecks.Count > 32 || repo.PiQuickChecks.Any(p => p.Value is null || !PiQuickChecks.Valid(p.Key, p.Value)))
+                return $"repos.{name}.piQuickChecks must contain at most 32 named build or filtered test checks with relative .csproj paths.";
             if (ValidateVerify(name, repo.Verify) is { } problem) return problem;
             if (ValidateDependencies(name, repo.ExternalDependencies) is { } depProblem) return depProblem;
         }

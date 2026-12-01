@@ -42,6 +42,10 @@
             var decision = Evidence.Decisions.FirstOrDefault(d => d.Round == round);
             <details class="earlier-round">
                 <summary>@RoundSummary(round, rows, decision)</summary>
+                @if (!string.IsNullOrWhiteSpace(decision?.Note))
+                {
+                    <p class="panel-decision-note">@decision.Note</p>
+                }
                 @foreach (var reviewer in rows)
                 {
                     @Row(reviewer, false)

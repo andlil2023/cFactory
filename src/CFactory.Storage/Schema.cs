@@ -2,6 +2,21 @@ namespace CFactory.Storage;
 
 internal static class Schema
 {
+    /// <summary>User_version 16 to 17: optional task-local planned evidence.</summary>
+    public const string UpgradeToV17 = "ALTER TABLE tasks ADD COLUMN evidence TEXT NULL;";
+
+    /// <summary>User_version 15 to 16: one durable automatic final-review repair allocation per run.</summary>
+    public const string UpgradeToV16 = """
+        CREATE TABLE automatic_final_review_repairs (
+            run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+            round INTEGER NOT NULL,
+            task_number INTEGER NOT NULL,
+            decision_id INTEGER NOT NULL REFERENCES review_decisions(id),
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (run_id, task_number) REFERENCES tasks(run_id, number)
+        );
+        """;
+
     public const string Create = """
         CREATE TABLE IF NOT EXISTS runs (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,

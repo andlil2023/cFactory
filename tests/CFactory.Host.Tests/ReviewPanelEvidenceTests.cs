@@ -152,6 +152,21 @@ public class ReviewPanelEvidenceTests
             evidence.Reviewers.Select(r => (r.Name, r.Round, r.Status)).OrderBy(x => x.Item2).ThenBy(x => x.Item1 == "acceptance" ? 0 : 1));
     }
 
+    [Fact]
+    public async Task An_errored_review_that_a_later_review_of_the_same_round_replaced_is_not_listed()
+    {
+        var (store, run) = await SeedAsync();
+        await store.AddReviewAsync(run.Id, Panel("code-quality", 1, ReviewStatus.Error));
+        await store.AddReviewAsync(run.Id, Panel("edge-cases", 1, ReviewStatus.Error));
+        await store.AddReviewAsync(run.Id, Panel("code-quality", 1, ReviewStatus.Pass));
+
+        var evidence = (await new DtoMapper().BuildDetailAsync(store, run.Id))!.Evidence!;
+
+        // The retried reviewer shows its verdict only; the reviewer that was not retried keeps its error.
+        Assert.Equal([("code-quality", "pass"), ("edge-cases", "error")],
+            evidence.Reviewers.Select(r => (r.Name, r.Status)).Order());
+    }
+
     private static RunDetailDto Detail(EvidenceDto evidence, string state = "Succeeded")
     {
         var run = new RunDto(7, "pbi:42", "My title", state, null, "x", DateTimeOffset.UnixEpoch, null, null, null, 0, 0);

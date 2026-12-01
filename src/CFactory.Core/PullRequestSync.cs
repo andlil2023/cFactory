@@ -17,6 +17,16 @@ public sealed class PullRequestGate
 
     public bool IsBusy { get { lock (_lock) return _held; } }
 
+    public IDisposable? TryEnter()
+    {
+        lock (_lock)
+        {
+            if (_held) return null;
+            _held = true;
+            return new Releaser(this);
+        }
+    }
+
     public async Task<IDisposable> EnterAsync(CancellationToken ct = default)
     {
         LinkedListNode<TaskCompletionSource> node;
@@ -75,9 +85,8 @@ public sealed record PrSyncFailure(long RunId, string Command, string Message);
 public sealed record PrSyncResult(IReadOnlyList<PrOutcome> Synced, IReadOnlyList<PrSyncFailure> Failures);
 
 /// <summary>
-/// Reads the outcome of factory pull requests from Azure DevOps and stores it. Read only: it runs only
-/// `az repos pr show`, `az repos pr list`, `git fetch --no-tags origin &lt;sha&gt;`, `git rev-list --count` and
-/// `git diff --numstat`. A failed or unreadable command stores nothing for that run.
+/// Reads and stores factory pull request outcomes from Azure DevOps and GitHub. Commands are read-only;
+/// a failed or unreadable command stores nothing for that run.
 /// </summary>
 public sealed class PullRequestSyncService(IRunStore store, ICommandRunner commands, FactoryConfig config, TimeProvider time,
     Action<string>? log = null, PullRequestGate? gate = null)
@@ -96,9 +105,9 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     {
         var synced = new List<PrOutcome>();
         var failures = new List<PrSyncFailure>();
-        // Only Azure DevOps pull requests are read; a GitHub-hosted run is skipped, not retried forever.
+        // Skip unsupported or misconfigured providers without preventing later runs from syncing.
         var runs = (await store.ListRunsAsync())
-            .Where(r => r.PullRequestId is not null && r.HostingProvider == GitHosting.AzureDevOps).OrderBy(r => r.Id).ToList();
+            .Where(r => r.PullRequestId is not null && EligibilityError(r) is null).OrderBy(r => r.Id).ToList();
         foreach (var run in runs)
         {
             ct.ThrowIfCancellationRequested();
@@ -117,12 +126,18 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     public async Task<PrSyncResult?> SyncRunAsync(long id, CancellationToken ct = default)
     {
         using var held = gate is null ? null : await gate.EnterAsync(ct);
+        return await SyncRunUnderGateAsync(id, ct);
+    }
+
+    /// <summary>Syncs a run while the caller owns the shared gate.</summary>
+    public async Task<PrSyncResult?> SyncRunUnderGateAsync(long id, CancellationToken ct = default)
+    {
         var run = await store.GetRunAsync(id);
         if (run is null) return null;
         if (run.PullRequestId is null)
             throw new PullRequestRefusedException($"Run #{id} has no pull request opened by the factory.");
-        if (run.HostingProvider != GitHosting.AzureDevOps)
-            throw new PullRequestRefusedException($"Run #{id} has a {run.HostingProvider} pull request; pr-sync reads Azure DevOps pull requests only.");
+        if (EligibilityError(run) is { } error)
+            throw new PullRequestRefusedException($"Run #{id}: {error}");
         var existing = await store.GetPrOutcomeAsync(id);
         var synced = new List<PrOutcome>();
         var failures = new List<PrSyncFailure>();
@@ -133,11 +148,22 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
         return new PrSyncResult(synced, failures);
     }
 
+    /// <summary>Returns the reason a saved run cannot be synced, or null when its provider is supported.</summary>
+    public static string? EligibilityError(Run run) => run.HostingProvider switch
+    {
+        GitHosting.AzureDevOps => null,
+        GitHosting.GitHub when GitHubRepository.Parse(run.GitHubRepository) is not null => null,
+        GitHosting.GitHub => "GitHubRepository is missing or invalid; expected a github.com owner/name.",
+        _ => $"Unsupported hosting provider '{run.HostingProvider}'.",
+    };
+
     private async Task SyncOneAsync(Run run, PrOutcome? existing, List<PrOutcome> synced, List<PrSyncFailure> failures, CancellationToken ct)
     {
         try
         {
-            var outcome = await ReadAsync(run, existing, ct);
+            var outcome = run.HostingProvider == GitHosting.GitHub
+                ? await ReadGitHubAsync(run, existing, ct)
+                : await ReadAsync(run, existing, ct);
             await store.UpsertPrOutcomeAsync(outcome);
             synced.Add(outcome);
         }
@@ -145,6 +171,125 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
         {
             failures.Add(new PrSyncFailure(run.Id, ex.Command, ex.Message));
             log?.Invoke($"Pull request sync of run #{run.Id} failed: {ex.Message}".ReplaceLineEndings(" "));
+        }
+    }
+
+    // GitHub and Azure share the successful-read upsert but keep their readers separate.
+    internal async Task<PrOutcome> ReadGitHubAsync(Run run, PrOutcome? existing = null, CancellationToken ct = default)
+    {
+        var repository = GitHubRepository.Parse(run.GitHubRepository)
+            ?? throw new ArgumentException("Run has no valid GitHubRepository.", nameof(run));
+        var dir = run.RepoPath ?? throw new SyncFailedException("gh pr view", $"Run #{run.Id} has no repository.");
+        var args = new[] { "pr", "view", run.PullRequestId!.Value.ToString(CultureInfo.InvariantCulture),
+            "--repo", repository.CliTarget, "--json", "state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" };
+        var command = "gh " + string.Join(' ', args);
+        var diagnostics = "";
+        var output = await RunAsync(dir, "gh", args, AzTimeout, ct, value => diagnostics = value);
+        try
+        {
+            using var doc = JsonDocument.Parse(output);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) throw new FormatException("not a JSON object");
+            var status = Str(root, "state") switch
+            {
+                "OPEN" => "active",
+                "MERGED" => "completed",
+                "CLOSED" => "abandoned",
+                _ => throw new FormatException("unknown state"),
+            };
+            var created = GitHubDate(root, "createdAt");
+            DateTimeOffset? closed = status switch
+            {
+                "completed" => GitHubDate(root, "mergedAt"),
+                "abandoned" => GitHubDate(root, "closedAt"),
+                _ => null,
+            };
+            bool? mergedAsIs = null;
+            int? humanCommits = null, humanAdded = null, humanRemoved = null;
+            if (status == "completed" && run.CommitSha is not null)
+            {
+                var head = Str(root, "headRefOid");
+                if (head is null || !Regex.IsMatch(head, @"\A[0-9a-fA-F]{40}\z", RegexOptions.CultureInvariant))
+                    throw new FormatException("headRefOid is missing or invalid");
+                if (string.Equals(head, run.CommitSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    mergedAsIs = true;
+                    humanCommits = humanAdded = humanRemoved = 0;
+                }
+                else
+                {
+                    mergedAsIs = false;
+                    await RunAsync(dir, "git", ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "fetch.bundleURI=", "-c", "fetch.writeCommitGraph=false", "-c", "fetch.pruneTags=false", "-c", "remote.origin.followRemoteHEAD=never", "fetch", "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", "origin", head], GitTimeout, ct);
+                    var count = await RunAsync(dir, "git", ["rev-list", "--count", $"{run.CommitSha}..{head}"], GitTimeout, ct);
+                    if (!int.TryParse(count.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var commitCount))
+                        throw new SyncFailedException($"git rev-list --count {run.CommitSha}..{head}",
+                            $"git rev-list --count gave output the factory cannot read:\n{count}".TrimEnd());
+                    humanCommits = commitCount;
+                    var numstat = await RunAsync(dir, "git", ["diff", "--numstat", run.CommitSha, head], GitTimeout, ct);
+                    (humanAdded, humanRemoved) = SumNumstat(numstat);
+                }
+            }
+            var now = time.GetUtcNow();
+            var final = status == "abandoned";
+            long? revertId = null;
+            if (status == "completed")
+            {
+                if (now - closed!.Value > RevertWindow)
+                {
+                    final = true;
+                    revertId = existing?.RevertPrId;
+                }
+                else
+                {
+                    var branch = Str(root, "baseRefName");
+                    var title = Str(root, "title");
+                    if (string.IsNullOrWhiteSpace(branch) || string.IsNullOrWhiteSpace(title))
+                        throw new FormatException("baseRefName or title is missing");
+                    revertId = await FindGitHubRevertAsync(dir, repository.CliTarget, branch, run.PullRequestId!.Value, title, closed.Value, existing?.RevertPrId, ct);
+                }
+            }
+            return new PrOutcome(run.Id, status, created, closed, mergedAsIs, humanCommits, humanAdded, humanRemoved, revertId, final, now);
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
+        {
+            throw new SyncFailedException(command, $"{command} gave output the factory cannot read ({ex.Message}):\n{diagnostics}".TrimEnd());
+        }
+    }
+
+    private async Task<long?> FindGitHubRevertAsync(string dir, string repository, string branch, long prId, string title,
+        DateTimeOffset merged, long? previousRevert, CancellationToken ct)
+    {
+        var args = new[] { "pr", "list", "--repo", repository, "--state", "merged", "--base", branch,
+            "--json", "number,title,mergedAt" };
+        var command = "gh " + string.Join(' ', args);
+        var diagnostics = "";
+        var output = await RunAsync(dir, "gh", args, AzTimeout, ct, value => diagnostics = value);
+        try
+        {
+            using var doc = JsonDocument.Parse(output);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) throw new FormatException("not a JSON array");
+            var idPattern = new Regex($@"#{prId}(?!\d)", RegexOptions.CultureInvariant);
+            (long Id, DateTimeOffset Merged)? best = null;
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) throw new FormatException("list item is not a JSON object");
+                if (!item.TryGetProperty("number", out var number) || number.ValueKind != JsonValueKind.Number || !number.TryGetInt64(out var id) || id <= 0)
+                    throw new FormatException("number is missing or invalid");
+                if (id == previousRevert) previousRevert = null; // Re-evaluate the visible candidate below.
+                var itemTitle = Str(item, "title");
+                if (string.IsNullOrWhiteSpace(itemTitle)) throw new FormatException("title is missing or invalid");
+                var date = GitHubDate(item, "mergedAt");
+                if (id == prId || !itemTitle.StartsWith("Revert", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!(title.Length > 0 && itemTitle.Contains(title, StringComparison.OrdinalIgnoreCase)) && !idPattern.IsMatch(itemTitle)) continue;
+                if (date < merged || date - merged > RevertWindow) continue;
+                if (best is null || date < best.Value.Merged) best = (id, date);
+            }
+            // gh pr list defaults to 30 rows. An unseen, previously matched PR may simply be off the page.
+            return best?.Id ?? (doc.RootElement.GetArrayLength() >= 30 ? previousRevert : null);
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
+        {
+            throw new SyncFailedException(command, $"{command} gave output the factory cannot read ({ex.Message}):\n{diagnostics}".TrimEnd());
         }
     }
 
@@ -203,7 +348,7 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
                 else
                 {
                     mergedAsIs = false;
-                    await RunAsync(dir, "git", ["fetch", "--no-tags", "origin", mergeCommit], GitTimeout, ct);
+                    await RunAsync(dir, "git", ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "fetch.bundleURI=", "-c", "fetch.writeCommitGraph=false", "-c", "fetch.pruneTags=false", "-c", "remote.origin.followRemoteHEAD=never", "fetch", "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", "origin", mergeCommit], GitTimeout, ct);
                     var count = await RunAsync(dir, "git", ["rev-list", "--count", $"{run.CommitSha}..{mergeCommit}"], GitTimeout, ct);
                     if (!int.TryParse(count.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var commitCount))
                         throw new SyncFailedException($"git rev-list --count {run.CommitSha}..{mergeCommit}",
@@ -293,6 +438,16 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     private static string? Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
+    // GitHub returns ISO 8601 timestamps; do not invent a date for partial values.
+    private static DateTimeOffset GitHubDate(JsonElement e, string name)
+    {
+        if (!e.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String ||
+            !Regex.IsMatch(value.GetString()!, @"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\z", RegexOptions.CultureInvariant) ||
+            !value.TryGetDateTimeOffset(out var date))
+            throw new FormatException($"{name} is missing or invalid");
+        return date;
+    }
+
     private static DateTimeOffset? Date(JsonElement e, string name)
     {
         var s = Str(e, name);
@@ -303,28 +458,34 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     }
 
     /// <summary>Runs one command and returns its output; throws <see cref="SyncFailedException"/> when it fails.</summary>
-    private async Task<string> RunAsync(string dir, string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
+    private async Task<string> RunAsync(string dir, string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct, Action<string>? captureDiagnostics = null)
     {
         var name = file + " " + string.Join(' ', args);
         var lines = new List<string>();
+        var stdout = new List<string>();
         CommandResult result;
         try
         {
-            result = await commands.RunAsync(new CommandRequest(file, args, dir, timeout), line =>
-            {
-                lines.Add(line);
-                return Task.CompletedTask;
-            }, ct);
+            var request = new CommandRequest(file, args, dir, timeout,
+                file == "gh" ? GitHubCli.Environment : null, RequireDirectExecutable: file == "gh");
+            Task Record(string line) { lines.Add(line); return Task.CompletedTask; }
+            Task RecordStdout(string line) { stdout.Add(line); return Record(line); }
+            result = file == "gh"
+                ? await (commands as ISeparatedCommandRunner
+                    ?? throw new CommandStartException("GitHub sync requires a runner with separate stdout and stderr support."))
+                    .RunSeparatedAsync(request, RecordStdout, Record, ct)
+                : await commands.RunAsync(request, Record, ct);
         }
         catch (CommandStartException ex)
         {
             throw new SyncFailedException(name, $"{name} could not be started: {ex.Message}");
         }
         var output = string.Join("\n", lines);
+        captureDiagnostics?.Invoke(output);
         if (result.ExitCode is null)
             throw new SyncFailedException(name, $"{name} timed out.\n{output}".TrimEnd());
         if (result.ExitCode != 0)
             throw new SyncFailedException(name, $"{name} failed (exit code {result.ExitCode}).\n{output}".TrimEnd());
-        return output;
+        return file == "gh" ? string.Join("\n", stdout) : output;
     }
 }

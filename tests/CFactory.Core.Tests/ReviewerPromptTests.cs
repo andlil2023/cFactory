@@ -24,6 +24,7 @@ public class ReviewerPromptTests
         var section = prompt.Split(nl + nl).Single(s => s.StartsWith("## Previous round", StringComparison.Ordinal));
         Assert.Equal(string.Join(nl,
             "## Previous round",
+            "Account for each sent-back blocker in your summary. Focus on repairs, without waiving unmet acceptance criteria. For a newly discovered blocker give a concrete failure or missing required evidence; do not demand a stronger test for behavior already proved.",
             "Sent back to the implementer:",
             "- 7:0: Same problem (a.cs:1)",
             "Dismissed by the developer (do not raise again unless the fix made them worse):",
@@ -43,6 +44,7 @@ public class ReviewerPromptTests
         var section = prompt.Split(nl + nl).Single(s => s.StartsWith("## Previous round", StringComparison.Ordinal));
         Assert.Equal(string.Join(nl,
             "## Previous round",
+            "Account for each sent-back blocker in your summary. Focus on repairs, without waiving unmet acceptance criteria. For a newly discovered blocker give a concrete failure or missing required evidence; do not demand a stronger test for behavior already proved.",
             "Sent back to the implementer:",
             "- 7:0: File only (a.cs)",
             "- 7:1: Line only (line 3)",

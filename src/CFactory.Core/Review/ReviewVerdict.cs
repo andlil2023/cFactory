@@ -15,8 +15,9 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
     /// Null when the text is unreadable. The verdict is one JSON object at the end of the text: text before it is
     /// allowed, after it only white space and one closing code fence. A finding naming a rule in
     /// <paramref name="given"/> (ignoring case) takes that rule's severity and its id as written in the rule file.
+    /// In a repair review with a baseline, a "must" finding of origin "late" that names no given rule becomes "should".
     /// </summary>
-    public static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given)
+    public static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given, bool repair = false, bool hasBaseline = false)
     {
         using var document = FinalJson.LastObject(finalText);
         if (document is null) return null;
@@ -27,6 +28,22 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         foreach (var item in items.EnumerateArray())
         {
             if (ReadFinding(item, given) is not { } finding) return null;
+            if (repair && finding.Severity == RuleSeverity.Must)
+            {
+                var origin = Text(item, "origin") switch
+                {
+                    "unresolved" => "unresolved",
+                    "regression" when hasBaseline => "regression",
+                    "late" when hasBaseline => "late",
+                    _ => "unknown",
+                };
+                finding = finding with { Origin = origin };
+                // A defect that was already there when the earlier review passed over it does not cost another attempt:
+                // it is kept as advice, and the final review still sees the whole change. A rule the reviewer was given
+                // keeps its own severity. Run 57 showed why: each repair was answered with one more corner case.
+                if (origin == "late" && !given.Any(r => r.Id == finding.Rule))
+                    finding = finding with { Severity = RuleSeverity.Should };
+            }
             findings.Add(finding);
         }
         return new ReviewVerdict(Text(root, "summary") ?? "", findings);

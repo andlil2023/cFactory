@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { classifyFailure, observeSession } from "./events.mjs";
+import { classifyFailure, observeSession, providerFailure } from "./events.mjs";
 import { createFactorySession, openModels } from "./session.mjs";
 import { createWorkspace, workspaceTools } from "./workspace.mjs";
 
@@ -52,6 +52,15 @@ test("traversal, absolute paths, metadata, alternate streams, special names and 
     assert.equal(workspace.search("secret"), "");
     assert.doesNotMatch(workspace.list(".", "", true), /escape|hardlink|\.git|\.env/);
     assert.throws(() => createWorkspace(path.dirname(agentDirectory), path.dirname(agentDirectory)), /Invalid/);
+});
+
+test("factory_check exists only for edit with a host callback and returns its diagnostic", async t => {
+    const { cwd } = fixture(t);
+    const check = async name => `result for ${name}`;
+    for (const [profile, callback] of [["read", check], ["none", check], ["edit", undefined]])
+        assert.ok(!workspaceTools(profile, cwd, undefined, callback).some(t => t.name === "factory_check"));
+    const tool = workspaceTools("edit", cwd, undefined, check).find(t => t.name === "factory_check");
+    assert.equal((await tool.execute("id", { name: "unit" })).content[0].text, "result for unit");
 });
 
 test("SDK loads exactly the allowed tools and does not discover resources", async t => {
@@ -172,6 +181,107 @@ test("only the final completed message is returned, and usage includes cache exa
     assert.equal(observer.result([first]).error, "incomplete");
     assert.equal(observer.result([{ ...last, stopReason: "length" }]).error, "incomplete");
     assert.deepEqual(output.map(e => e.text), ["live", "workspace_read"]);
+});
+
+test("a failed tool logs the reason the tool gave, on one bounded line", () => {
+    const output = [];
+    const observer = observeSession(ev => output.push(ev));
+    const failed = text => observer.event({ type: "tool_execution_end", toolName: "workspace_edit", isError: true,
+        result: { content: [{ type: "text", text }], details: {} } });
+    failed("oldText must occur exactly once. Read the file and include enough surrounding text.");
+    failed("first line\n  second line " + "x".repeat(600));
+    observer.event({ type: "tool_execution_end", toolName: "workspace_read", isError: true, result: undefined });
+    observer.event({ type: "tool_execution_end", toolName: "workspace_read", isError: false,
+        result: { content: [{ type: "text", text: "not logged" }], details: {} } });
+    assert.deepEqual(output.map(e => e.kind), ["error", "error", "error"]);
+    assert.equal(output[0].text,
+        "Tool could not complete the request: workspace_edit: oldText must occur exactly once. Read the file and include enough surrounding text.");
+    assert.match(output[1].text, /^Tool could not complete the request: workspace_edit: first line second line x+…$/);
+    assert.equal(output[1].text.length, "Tool could not complete the request: workspace_edit: ".length + 301);
+    assert.equal(output[2].text, "Tool could not complete the request: workspace_read");
+});
+
+// A provider stream stub at the SDK boundary: fails `failures` times with `errorMessage`, then answers "done".
+function flakyProvider(modelRuntime, model, failures, errorMessage) {
+    const state = { calls: 0 };
+    modelRuntime.checkAuth = async () => ({ type: "oauth" });
+    modelRuntime.streamSimple = () => {
+        const failed = ++state.calls <= failures;
+        const message = {
+            role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
+            ...(failed ? { stopReason: "error", errorMessage, content: [] }
+                : { responseId: String(state.calls), stopReason: "stop", content: [{ type: "text", text: "done" }] }),
+            usage: { input: failed ? 0 : 4, output: failed ? 0 : 2, cacheRead: 0, cacheWrite: 0, totalTokens: failed ? 0 : 6,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        };
+        return {
+            async *[Symbol.asyncIterator]() {
+                yield { type: "start", partial: message };
+                yield failed ? { type: "error", reason: "error", error: message } : { type: "done", reason: "stop", message };
+            },
+            async result() { return message; },
+        };
+    };
+    return state;
+}
+
+async function runFlaky(t, failures, errorMessage) {
+    const { cwd, agentDirectory } = fixture(t);
+    fs.writeFileSync(path.join(agentDirectory, "auth.json"), JSON.stringify({
+        openai: { type: "oauth", access: "inert", refresh: "inert", expires: Date.now() + 3600_000 },
+    }));
+    const modelRuntime = await openModels(agentDirectory);
+    const model = modelRuntime.getModels("openai")[0];
+    const state = flakyProvider(modelRuntime, model, failures, errorMessage);
+    const session = await createFactorySession({ modelRuntime, model, cwd, agentDirectory, profile: "none", retryBaseDelayMs: 1 });
+    const output = [];
+    const observer = observeSession(ev => output.push(ev));
+    const unsubscribe = session.subscribe(observer.event);
+    try {
+        await session.prompt("Answer");
+        await session.waitForIdle();
+        return { calls: state.calls, result: observer.result(session.messages), errors: output.filter(e => e.kind === "error").map(e => e.text) };
+    } finally {
+        unsubscribe();
+        session.dispose();
+    }
+}
+
+test("a provider request that fails for a passing reason is run again, and each failure is logged", async t => {
+    const run = await runFlaky(t, 2, "OpenAI API error (502): Bad Gateway");
+    assert.equal(run.calls, 3);
+    assert.deepEqual(run.result, { success: true, finalText: "done", inputTokens: 4, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 1 });
+    assert.deepEqual(run.errors, [
+        "OpenAI request failed, retry 1 of 3 in 0 s: OpenAI API error (502): Bad Gateway",
+        "OpenAI request failed, retry 2 of 3 in 0 s: OpenAI API error (502): Bad Gateway",
+    ]);
+});
+
+test("a provider request that keeps failing ends the step after three retries with the reason logged once", async t => {
+    const run = await runFlaky(t, 99, "read ECONNRESET");
+    assert.equal(run.calls, 4);
+    assert.equal(run.result.error, "provider");
+    assert.equal(run.errors.length, 4);
+    assert.equal(run.errors.at(-1), "OpenAI request failed: read ECONNRESET");
+});
+
+test("a failure that a retry cannot cure is not run again", async t => {
+    const run = await runFlaky(t, 99, "OpenAI API error (401): token_expired");
+    assert.equal(run.calls, 1);
+    assert.equal(run.result.error, "auth");
+    assert.deepEqual(run.errors, ["OpenAI request failed: OpenAI API error (401): token_expired"]);
+});
+
+test("the logged provider reason is one bounded line without credentials, e-mail addresses or local paths", () => {
+    assert.equal(providerFailure("OpenAI API error (502):\n  Bad Gateway"), "OpenAI API error (502): Bad Gateway");
+    assert.equal(providerFailure("401 Authorization: Bearer abc.def-123 rejected"), "401 Authorization: Bearer <redacted> rejected");
+    assert.equal(providerFailure("bad key sk-proj-abcdefgh12345678 for someone@example.com"), "bad key <redacted> for <email>");
+    assert.equal(providerFailure("token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl expired"), "token <redacted> expired");
+    assert.equal(providerFailure("ENOENT: C:\\Users\\someone\\auth.json and /home/someone/.pi/auth.json"), "ENOENT: <path> and <path>");
+    assert.equal(providerFailure("opaque " + "a".repeat(64)), "opaque <redacted>");
+    assert.equal(providerFailure("request req_0123456789abcdef failed"), "request req_0123456789abcdef failed");
+    assert.equal(providerFailure("x".repeat(20) + " " + "y ".repeat(400)).length, 301);
+    assert.equal(providerFailure(undefined), "");
 });
 
 test("rate limits are distinct from authentication and exhausted quota", () => {

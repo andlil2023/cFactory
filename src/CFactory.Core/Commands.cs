@@ -21,4 +21,12 @@ public interface ICommandRunner
     /// command cannot be started and OperationCanceledException on <paramref name="ct"/> (after killing the tree).
     /// </summary>
     Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct);
+
+}
+
+/// <summary>Explicit capability for callers that must parse stdout without stderr diagnostics.</summary>
+public interface ISeparatedCommandRunner : ICommandRunner
+{
+    /// <summary>Runs a command with genuine, separate stdout and stderr callbacks; never merges streams.</summary>
+    Task<CommandResult> RunSeparatedAsync(CommandRequest request, Func<string, Task> onStdout, Func<string, Task> onStderr, CancellationToken ct);
 }

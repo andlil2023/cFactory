@@ -90,7 +90,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 if (tasks.Count > 0)
                     await store.AddTasksAsync(proceeded.Id, 1,
                         [.. tasks.OrderBy(t => t.Number).Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas,
-                            BlockedOn: t.BlockedOn, BlockedReason: t.BlockedReason))]);
+                            BlockedOn: t.BlockedOn, BlockedReason: t.BlockedReason, Evidence: t.Evidence))]);
             }
             catch (Exception)
             {
@@ -313,16 +313,16 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     {
                         if (t.State == TaskState.Pending)
                         {
-                            drafts.Add(new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound));
+                            drafts.Add(new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, Evidence: t.Evidence));
                             continue;
                         }
                         replaceNumbers.Add(t.Number);
                         var description = $"{t.Description}\n\nAn earlier try of this task ended: {why}." +
                             (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
-                        drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound));
+                        drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound, Evidence: t.Evidence));
                     }
                     drafts.AddRange(latest.Where(t => t.State == TaskState.Blocked)
-                        .Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason)));
+                        .Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason, t.Evidence)));
                     await store.ReplaceTasksAsync(runId, latestPlan, replaceNumbers, drafts);
                 }
                 execution = await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
@@ -792,8 +792,10 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         }
         var steps = new StepRunner(store, runner, workspaces, config, NotifyAsync);
 
-        foreach (var step in pipelines.For(run))
+        var pipeline = pipelines.For(run);
+        for (var index = 0; index < pipeline.Count; index++)
         {
+            var step = pipeline[index];
             ct.ThrowIfCancellationRequested();
 
             var end = await steps.RunAsync(step, context, ct);
@@ -801,6 +803,14 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             {
                 // Stop wins over a failure or a needs clarification recorded while the stop was landing.
                 ct.ThrowIfCancellationRequested();
+                // Repeat only the ordinary task/panel suffix, in this run's existing slot and context.
+                if (end.State == RunState.ReviewFailed && step is ReviewPanelStep
+                    && index > 0 && pipeline[index - 1] is TaskLoopStep
+                    && await TryAutomaticFinalReviewRepairAsync(context, ct))
+                {
+                    index -= 2;
+                    continue;
+                }
                 // A blocked run has no failure reason: its dependencies come from its Blocked tasks.
                 await SetStateAsync(run.Id, end.State, end.State == RunState.Blocked && end.Reason.Length == 0 ? null : end.Reason);
                 // Nobody decides on a benchmark run: Review failed counts as not passed and the run is stopped.
@@ -844,6 +854,25 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         {
             Report($"could not grade run {run.Id}", ex);
         }
+    }
+
+    private async Task<bool> TryAutomaticFinalReviewRepairAsync(RunContext context, CancellationToken ct)
+    {
+        if (!config.AutoFinalReviewRepair || store is not IAutomaticFinalReviewRepairStore repairs) return false;
+        var runId = context.Run.Id;
+        var decisions = await store.ListReviewDecisionsAsync(runId);
+        var round = ReviewPanelStep.CurrentRound(decisions);
+        if (round >= config.EffectiveMaxReviewRounds) return false;
+        var reviews = await store.ListReviewsAsync(runId);
+        var items = BlockingItems(reviews, decisions, round);
+        // A mixed panel with an error is not a completed, actionable verdict either.
+        if (items.Count == 0 || items.Any(i => i.Kind == ReviewItemKind.Error)) return false;
+        var selected = items.Select(i => i.Ref).ToList();
+        var repair = AutomaticFinalReviewRepair.BuildTask(round, selected, items.Select(Describe),
+            reviews, context.Specification);
+        ct.ThrowIfCancellationRequested();
+        return await repairs.TryAllocateAutomaticFinalReviewRepairAsync(runId, round, config.EffectiveMaxReviewRounds,
+            selected, repair, $"Automatic final-review repair: send actionable findings from round {round} through normal task checks and final re-review.");
     }
 
     private static bool WorkspaceChanged(Run before, Run after) =>

@@ -588,6 +588,23 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Proceed_copies_task_evidence_into_plan_one()
+    {
+        await using var h = Investigating();
+        var original = await NeedingClarificationAsync(h);
+        var evidence = new TaskEvidence("AC1", "condition", "result");
+        await h.Store.AddTasksAsync(original.Id, 2,
+            [new TaskDraft("Evidence task", "description", ["AC1"], [], Evidence: evidence)]);
+
+        var proceeded = (await h.Scheduler.ProceedAsync(original.Id))!;
+
+        var tasks = await h.Store.ListTasksAsync(proceeded.Id);
+        Assert.All(tasks, t => Assert.Equal(1, t.Plan));
+        Assert.Equal(evidence, Assert.Single(tasks, t => t.Title == "Evidence task").Evidence);
+        Assert.Null(Assert.Single(tasks, t => t.Title != "Evidence task").Evidence);
+    }
+
+    [Fact]
     public async Task The_new_run_gets_the_specification_with_its_blocking_gaps_accepted()
     {
         await using var h = Investigating();
