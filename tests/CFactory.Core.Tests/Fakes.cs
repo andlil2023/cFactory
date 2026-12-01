@@ -64,7 +64,7 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public sealed class InMemoryRunStore : IRunStore
+public class InMemoryRunStore : IRunStore
 {
     private readonly object _lock = new();
     private readonly List<Run> _runs = [];
@@ -472,7 +472,7 @@ public sealed class InMemoryRunStore : IRunStore
 
     private readonly Dictionary<long, PrOutcome> _prOutcomes = [];
 
-    public Task<PrOutcome?> GetPrOutcomeAsync(long runId)
+    public virtual Task<PrOutcome?> GetPrOutcomeAsync(long runId)
     {
         lock (_lock) return Task.FromResult(_prOutcomes.GetValueOrDefault(runId));
     }
@@ -892,7 +892,7 @@ public sealed class FakeAttemptServices : IAttemptServices
 
 public sealed class RecordingNotifier : IRunNotifier
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+    public TimeSpan WaitTimeout { get; init; } = TimeSpan.FromSeconds(5);
     private readonly object _lock = new();
     private readonly List<Run> _runs = [];
     private readonly List<AgentExecution> _executions = [];
@@ -937,7 +937,7 @@ public sealed class RecordingNotifier : IRunNotifier
             if (condition()) return Task.CompletedTask;
             var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _waiters.Add((condition, signal));
-            return signal.Task.WaitAsync(Timeout);
+            return signal.Task.WaitAsync(WaitTimeout);
         }
     }
 }
