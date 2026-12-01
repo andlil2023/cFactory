@@ -5,7 +5,8 @@ import { classifyFailure, observeSession } from "./events.mjs";
 // First stdin line is the request; optional subsequent lines are host-owned quick-check replies.
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const lines = input[Symbol.asyncIterator]();
-// Never forward exception bodies, provider errors, tool arguments, or credential data.
+// Never forward exception bodies, tool arguments, or credential data. A provider error is logged as one bounded
+// line with credentials and local paths removed (see providerFailure in events.mjs).
 const emit = message => process.stdout.write(JSON.stringify(message) + "\n");
 const result = fields => emit({ type: "result", ...fields });
 const reject = (error, extra) => result({ success: false, error, ...extra });
@@ -58,7 +59,9 @@ async function main() {
         await session.waitForIdle();
         result({ model: request.model, ...observer.result(session.messages) });
     } catch (error) {
-        const failure = classifyFailure(error instanceof Error ? error.message : undefined);
+        const message = error instanceof Error ? error.message : undefined;
+        observer.logFailure(message);
+        const failure = classifyFailure(message);
         reject(failure.error, { model: request.model, limitResetsAt: failure.limitResetsAt });
     } finally {
         unsubscribe();

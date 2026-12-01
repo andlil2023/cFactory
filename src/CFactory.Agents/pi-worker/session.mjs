@@ -42,7 +42,7 @@ export async function openModels(agentDirectory) {
     return ModelRuntime.create({ credentials, modelsPath: null, refreshOnCreate: false });
 }
 
-export async function createFactorySession({ modelRuntime, model, cwd, agentDirectory, profile, check }) {
+export async function createFactorySession({ modelRuntime, model, cwd, agentDirectory, profile, check, retryBaseDelayMs = 2000 }) {
     const customTools = workspaceTools(profile, cwd, path.dirname(agentDirectory), check);
     const resourceLoader = {
         getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
@@ -68,7 +68,9 @@ export async function createFactorySession({ modelRuntime, model, cwd, agentDire
         resourceLoader, customTools, tools: names, noTools: "builtin",
         sessionManager: SessionManager.inMemory(cwd),
         settingsManager: SettingsManager.inMemory({
-            retry: { enabled: false, provider: { maxRetries: 0 } },
+            // Pi runs a request that failed for a passing reason (overload, 5xx, dropped connection, short rate limit)
+            // again itself, as it does in a terminal. Every other failure, and the last retry, still ends the step.
+            retry: { enabled: true, maxRetries: 3, baseDelayMs: retryBaseDelayMs, maxAgentDelayMs: 30_000, provider: { maxRetries: 0 } },
             cacheWarming: "off", compaction: { enabled: false },
         }),
     });
