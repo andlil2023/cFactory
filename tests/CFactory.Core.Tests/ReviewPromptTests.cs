@@ -352,17 +352,48 @@ End your answer with that JSON object and write nothing after it.
     }
 
     [Theory]
-    [InlineData(true, true, "regression", "regression")]
-    [InlineData(true, false, "regression", "unknown")]
-    [InlineData(true, true, "unresolved", "unresolved")]
-    [InlineData(true, true, "late", "late")]
-    [InlineData(true, true, "invalid", "unknown")]
-    [InlineData(false, true, "late", null)]
-    public void Repair_origin_does_not_decide_whether_a_finding_blocks(bool repair, bool baseline, string origin, string? expected)
+    [InlineData(true, true, "regression", "regression", false)]
+    [InlineData(true, false, "regression", "unknown", false)]
+    [InlineData(true, true, "unresolved", "unresolved", false)]
+    [InlineData(true, true, "late", "late", true)]
+    // Without a baseline the reviewer cannot know the defect was already there: it stays a blocker.
+    [InlineData(true, false, "late", "unknown", false)]
+    [InlineData(true, true, "invalid", "unknown", false)]
+    // A first review has no earlier review to be late against.
+    [InlineData(false, true, "late", null, false)]
+    public void Only_a_late_repair_origin_stops_a_finding_from_blocking(bool repair, bool baseline, string origin, string? expected, bool approved)
     {
         var verdict = ReviewVerdict.Parse($$"""{"findings":[{"severity":"must","problem":"broken","origin":"{{origin}}"}]}""", [], repair, baseline)!;
+        Assert.Equal(approved, verdict.Approved);
+        var finding = Assert.Single(verdict.Findings);
+        Assert.Equal(expected, finding.Origin);
+        Assert.Equal(approved ? RuleSeverity.Should : RuleSeverity.Must, finding.Severity);
+    }
+
+    [Fact]
+    public void A_late_finding_that_names_a_given_must_rule_still_blocks()
+    {
+        IReadOnlyList<Rule> given = [new("server/grpc", RuleKind.Review, RuleSeverity.Must, [], [], "Never renumber fields.")];
+        var verdict = ReviewVerdict.Parse(
+            """{"findings":[{"severity":"must","rule":"SERVER/grpc","problem":"renumbered","origin":"late"},{"severity":"must","rule":"not-a-rule","problem":"corner case","origin":"late"}]}""",
+            given, repair: true, hasBaseline: true)!;
+
         Assert.False(verdict.Approved);
-        Assert.Equal(expected, Assert.Single(verdict.Findings).Origin);
+        Assert.Equal([RuleSeverity.Must, RuleSeverity.Should], verdict.Findings.Select(f => f.Severity));
+        Assert.Equal(["late", "late"], verdict.Findings.Select(f => f.Origin));
+    }
+
+    [Fact]
+    public void A_late_finding_beside_an_unresolved_one_leaves_only_the_unresolved_one_blocking()
+    {
+        var verdict = ReviewVerdict.Parse(
+            """{"findings":[{"severity":"must","problem":"still broken","origin":"unresolved"},{"severity":"must","problem":"corner case","origin":"late"}]}""",
+            [], repair: true, hasBaseline: true)!;
+
+        Assert.False(verdict.Approved);
+        var feedback = ReviewFeedback.Create(2, verdict, [], 7);
+        Assert.Equal("Review found 1 blocking finding. Repair blockers: 1 unresolved.", feedback.Summary);
+        Assert.DoesNotContain("corner case", feedback.Details);
     }
 
     [Fact]
