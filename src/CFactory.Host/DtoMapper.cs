@@ -112,6 +112,10 @@ public sealed class DtoMapper
                 entries.Add(new Entry(r, AcceptanceName, 1, r.Approved ? "pass" : "fail"));
         }
 
+        // A retry runs an errored reviewer again in the same round: its later review replaces the error.
+        entries.RemoveAll(e => e.Status == "error" && entries.Any(x => x.Round == e.Round && x.Review.Id > e.Review.Id
+            && string.Equals(x.Name, e.Name, StringComparison.OrdinalIgnoreCase)));
+
         var reviewers = new List<ReviewerResultDto>();
         foreach (var e in entries.OrderBy(x => x.Round).ThenBy(x => order.TryGetValue(x.Name, out var i) ? i : int.MaxValue)
                      .ThenBy(x => x.Review.Id))
