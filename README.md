@@ -184,6 +184,30 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 Both ports listen on loopback only. Restart the factory after changing the file.
 The dashboard container is created with the port it was first started with: after changing `dashboardPort`, run `podman rm -f cfactory-dashboard` so the next `cfactory start` recreates it.
 
+## Interactive repository configuration
+
+From this checkout, run the PowerShell 5.1+ wizard in an interactive terminal:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Configure-Factory.ps1
+```
+
+It adds or edits a named repository, suggests hosting and base branch from Git, and prompts for investigation, review, self-verification, build/test presets or custom commands, panel members and external dependencies. Existing values are the defaults; declining an optional section preserves its settings. Custom verification arguments use a JSON array, not a shell command line. Presets are only configuration: inspect them for your project; they do not install dependencies or run commands.
+
+An optional, clearly labelled **factory-wide** section selects Claude Code or Pi and models for summarise, investigate, implement and review. Claude offers its standard aliases; Pi reads the installed worker's local OpenAI catalog and includes configured IDs. Custom IDs are accepted, but model/account availability is not verified. Existing per-reviewer model overrides remain in effect.
+
+The wizard respects `CFACTORY_HOME`, or uses `%LOCALAPPDATA%\cFactory\config.json`. Use `-ConfigPath <path>` for a different configuration. It previews the changes, asks before saving, preserves unrelated settings, rejects edits made concurrently during the prompts, and creates a timestamped backup before replacing an existing file. The preview may contain private configuration: do not share it.
+
+Nothing is installed, authenticated or restarted. Restart the factory when safe after saving; existing runs keep their original backend and hosting. Backend changes still require finishing or stopping unfinished runs on their original backend.
+
+The optional `skills/factory-configure` skill explains how to launch the wizard. It is not installed automatically: copy it into your Pi or Claude skills directory and provide the cFactory checkout path when requested.
+
+Run its dependency-free smoke tests with:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\tests\Configure-Factory.Tests.ps1
+```
+
 ## Configure GitHub or Azure DevOps
 
 Hosting is independent of the agent backend. Existing configs default to Azure DevOps. For a mixed installation, merge settings like these into `config.json`:
