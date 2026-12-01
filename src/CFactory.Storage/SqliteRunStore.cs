@@ -16,7 +16,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         + "cache_creation_tokens, cache_read_tokens, cost_usd, turns, api_duration_ms, agent_backend, provider";
 
     private const string TaskColumns =
-        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation, lines_added, lines_removed, blocked_on, blocked_reason";
+        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation, lines_added, lines_removed, blocked_on, blocked_reason, evidence";
 
     private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
 
@@ -80,6 +80,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 14) await ExecAsync(conn, Schema.UpgradeToV14 + "\nPRAGMA user_version = 14;");
             if (current < 15) await ExecAsync(conn, Schema.UpgradeToV15 + "\nPRAGMA user_version = 15;");
             if (current < 16) await ExecAsync(conn, Schema.UpgradeToV16 + "\nPRAGMA user_version = 16;");
+            if (current < 17) await ExecAsync(conn, Schema.UpgradeToV17 + "\nPRAGMA user_version = 17;");
+
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -600,10 +602,10 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 await using var cmd = Cmd(conn,
                     """
                     INSERT INTO tasks (run_id, number, plan, title, description, criteria, areas, state, created_at, fix_round,
-                                       blocked_on, blocked_reason)
+                                       blocked_on, blocked_reason, evidence)
                     VALUES ($run, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE run_id = $run),
                             $plan, $title, $description, $criteria, $areas, $state, $now, $fixRound,
-                            $blockedOn, $blockedReason)
+                            $blockedOn, $blockedReason, $evidence)
                     RETURNING number
                     """);
                 cmd.Transaction = tx;
@@ -618,6 +620,9 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 cmd.Parameters.AddWithValue("$fixRound", (object?)draft.FixRound ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$blockedOn", (object?)draft.BlockedOn ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$blockedReason", draft.BlockedOn is null ? DBNull.Value : (object?)draft.BlockedReason ?? DBNull.Value);
+
+                cmd.Parameters.AddWithValue("$evidence", draft.Evidence is null ? DBNull.Value : JsonSerializer.Serialize(draft.Evidence, FindingJson));
+
                 try { numbers.Add(Convert.ToInt32(await cmd.ExecuteScalarAsync())); }
                 catch (SqliteException e) when (e.SqliteErrorCode == 19)
                 {
@@ -1339,7 +1344,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         Text(r, 10),
         r.IsDBNull(11) ? null : r.GetInt32(11),
         r.IsDBNull(12) ? null : r.GetInt32(12),
-        Text(r, 13), Text(r, 14));
+        Text(r, 13), Text(r, 14),
+        r.IsDBNull(15) ? null : JsonSerializer.Deserialize<TaskEvidence>(r.GetString(15), FindingJson));
 
     private static Run ReadRun(SqliteDataReader r) => new(
         r.GetInt64(0), r.GetString(1), r.GetString(2),
