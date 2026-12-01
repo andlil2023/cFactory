@@ -201,6 +201,7 @@
                             @if (review.Findings.Count > 0)
                             {
                                 var withCriterion = review.Findings.Any(f => f.Criterion is not null);
+                                var blockingNumber = 0;
                                 <div class="table-scroll">
                                     <table class="findings">
                                         <thead>
@@ -213,12 +214,14 @@
                                         <tbody>
                                             @foreach (var finding in review.Findings)
                                             {
+                                                var findingId = review.Task is not null && finding.Severity == "must"
+                                                    ? FormattableString.Invariant($"R{review.ExecutionId}-B{++blockingNumber}") : null;
                                                 <tr class="finding-@finding.Severity">
                                                     <td>@finding.Severity</td>
                                                     <td>@finding.Rule</td>
                                                     <td>@Location(finding)</td>
                                                     @if (withCriterion) { <td>@finding.Criterion</td> }
-                                                    <td>@finding.Problem @if (finding.Origin is not null) { <small>(repair: @finding.Origin)</small> }</td>
+                                                    <td>@if (findingId is not null) { <span>@findingId</span> } @finding.Problem @if (finding.Origin is not null) { <small>(repair: @finding.Origin)</small> }</td>
                                                     <td>@finding.Fix</td>
                                                 </tr>
                                             }

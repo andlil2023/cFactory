@@ -79,6 +79,55 @@ public class RunDetailPageTests : BunitContext
         Assert.DoesNotContain("Verifying:", cut.Find(".run-progress").TextContent);
     }
 
+    [Fact]
+    public void Task_review_blocker_ids_count_only_blockers_and_restart_per_execution()
+    {
+        var run = Run(7);
+        var blocker = new ReviewFindingDto("must", "rule", "file.cs", 12, "first problem <unsafe>", "fix", "AC1", "regression");
+        var advisory = new ReviewFindingDto("should", null, null, null, "advice", null);
+        var second = blocker with { Problem = "second problem", Origin = null };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with
+        {
+            Reviews = [
+                new ReviewDto(2, 47, "rejected", "task one", [], [blocker, advisory, second], T0, 1),
+                new ReviewDto(3, 83, "approved", "task two", [], [advisory, second], T0, 2),
+                new ReviewDto(2, 99, "rejected", "older taskless", [], [blocker], T0),
+                new ReviewDto(4, 100, "rejected", "final", [], [blocker], T0, CriteriaResults: [new ReviewCriterionDto("AC1", false, "reason")])
+            ]
+        };
+
+        var cut = RenderDetail(7);
+        var articles = cut.FindAll(".reviews article.review");
+        var first = articles.Single(a => a.TextContent.Contains("task one"));
+        var rows = first.QuerySelectorAll("table.findings tbody tr");
+        Assert.Contains("R47-B1", rows[0].TextContent);
+        Assert.Contains("first problem <unsafe>", rows[0].TextContent);
+        Assert.Contains("&lt;unsafe&gt;", rows[0].InnerHtml);
+        Assert.Equal("rejected", first.QuerySelector(".review-outcome")!.TextContent);
+        Assert.Contains("repair: regression", rows[0].TextContent);
+        Assert.Contains("file.cs:12", rows[0].TextContent);
+        Assert.Contains("AC1", rows[0].TextContent);
+        Assert.Contains("fix", rows[0].TextContent);
+        Assert.DoesNotContain("R47-B", rows[1].TextContent);
+        Assert.Contains("R47-B2", rows[2].TextContent);
+        var next = articles.Single(a => a.TextContent.Contains("task two")).QuerySelectorAll("table.findings tbody tr");
+        Assert.DoesNotContain("R83-B", next[0].TextContent);
+        Assert.Contains("R83-B1", next[1].TextContent);
+        foreach (var summary in new[] { "older taskless", "final" })
+        {
+            var article = articles.Single(a => a.TextContent.Contains(summary));
+            Assert.Null(article.GetAttribute("id"));
+            Assert.DoesNotContain("-B1", article.TextContent);
+            Assert.Contains("repair: regression", article.TextContent);
+        }
+        var final = articles.Single(a => a.TextContent.Contains("final"));
+        Assert.Equal("Final review", final.QuerySelector(".review-head strong")!.TextContent);
+        var criterion = Assert.Single(final.QuerySelectorAll("table.review-criteria tbody tr"));
+        Assert.Equal(new[] { "AC1", "not met", "reason" },
+            criterion.QuerySelectorAll("td").Select(cell => cell.TextContent).ToArray());
+    }
+
     private readonly FakeActionSource _actions = new();
 
     private static RunDto Run(long id, string state = "Running", string? failure = null, string sha = "0123456789abcdef0123") =>
