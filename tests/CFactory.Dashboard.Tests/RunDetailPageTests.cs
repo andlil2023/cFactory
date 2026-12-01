@@ -530,6 +530,44 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public void Numbered_reviews_are_sorted_by_task_attempt_and_stable_timestamp()
+    {
+        var cut = RenderWith(d => d with
+        {
+            Tasks = [TaskOf(1), TaskOf(2)],
+            Reviews =
+            [
+                Review(1, "approved", "task 2 attempt 1") with { Task = 2, At = T0 },
+                Review(2, "approved", "task 1 attempt 2") with { Task = 1, At = T0.AddMinutes(2) },
+                Review(1, "approved", "newer") with { Task = 1, At = T0.AddMinutes(3) },
+                Review(1, "approved", "old first") with { Task = 1, At = T0 },
+                Review(1, "approved", "old second") with { Task = 1, At = T0 },
+            ],
+        });
+
+        var articles = cut.FindAll("section.reviews article.review");
+        Assert.Equal(new[] { "old first", "old second", "newer", "task 1 attempt 2", "task 2 attempt 1" },
+            articles.Select(a => a.QuerySelector(".review-summary")!.TextContent.Trim()));
+        Assert.Equal(new[] { "Task 1 · Attempt 1 approved", "Task 1 · Attempt 1 approved", "Task 1 · Attempt 1 approved", "Task 1 · Attempt 2 approved", "Task 2 · Attempt 1 approved" },
+            articles.Select(a => a.QuerySelector(".review-head")!.TextContent.Trim()));
+    }
+
+    [Fact]
+    public void Legacy_taskless_slot_is_preserved_when_numbered_reviews_change_order()
+    {
+        var cut = RenderWithReviews(
+            Review(1, "approved", "task two") with { Task = 2 },
+            Review(2, "approved", "ordinary"),
+            Review(3, "approved", "task one") with { Task = 1 });
+
+        var articles = cut.FindAll("section.reviews article.review");
+        Assert.Equal(new[] { "task one", "ordinary", "task two" },
+            articles.Select(a => a.QuerySelector(".review-summary")!.TextContent.Trim()));
+        Assert.Equal(new[] { "Attempt 3 approved", "Attempt 2 approved", "Attempt 1 approved" },
+            articles.Select(a => a.QuerySelector(".review-head")!.TextContent.Trim()));
+    }
+
+    [Fact]
     public void Multi_task_reviews_put_taskless_finals_last_in_attempt_and_time_order()
     {
         var cut = RenderWith(d => d with

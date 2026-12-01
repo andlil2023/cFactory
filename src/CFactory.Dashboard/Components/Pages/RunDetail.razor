@@ -197,10 +197,16 @@
 
             @if (_detail.Reviews is { Count: > 0 } reviews)
             {
+                // Keep taskless reviews in their legacy slots; reorder only numbered reviews.
+                var numberedReviews = reviews.Where(r => r.Task is not null)
+                    .OrderBy(r => r.Task).ThenBy(r => r.Attempt).ThenBy(r => r.At).ToArray();
+                var numberedIndex = 0;
+                var displayReviews = reviews.OrderBy(r => IsFinal(r) ? 1 : 0).ThenBy(r => r.Attempt).ThenBy(r => r.At)
+                    .Select(r => r.Task is null ? r : numberedReviews[numberedIndex++]).ToArray();
                 <RunDetailSection SectionId="reviews" Title="Reviews" Count="reviews.Count" @bind-Expanded='Sections["reviews"]'>
                 <section class="reviews" data-section="reviews">
                     <h2>Reviews</h2>
-                    @foreach (var review in reviews.OrderBy(r => IsFinal(r) ? 1 : 0).ThenBy(r => r.Attempt).ThenBy(r => r.At))
+                    @foreach (var review in displayReviews)
                     {
                         <article class="review @(IsFinal(review) ? "final-review" : "")">
                             @if (IsFinal(review))
