@@ -16,6 +16,18 @@ export function classifyFailure(message, now = Date.now()) {
     return { error: "provider" };
 }
 
+// Why a provider request failed, as one line of at most 300 characters. Credentials, long opaque values, e-mail
+// addresses and local paths are replaced, so the line is safe in the run log.
+export function providerFailure(message) {
+    const text = (typeof message === "string" ? message : "").replace(/\s+/g, " ").trim()
+        .replace(/\bBearer\s+\S+/gi, "Bearer <redacted>")
+        .replace(/\b(?:eyJ|sk-)[\w.-]{8,}/g, "<redacted>")
+        .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<email>")
+        .replace(/(?:[A-Za-z]:\\|\\\\|\/(?:Users|home)\/)[^\s"'<>]+/g, "<path>")
+        .replace(/[\w+/=-]{40,}/g, "<redacted>");
+    return (text.length <= 300 ? text : text.slice(0, 300) + "…").toWellFormed();
+}
+
 // Why a tool failed, as one line of at most 300 characters; "" when the result carries no text.
 function toolFailure(result) {
     const content = Array.isArray(result?.content) ? result.content : [];
@@ -29,6 +41,7 @@ export function observeSession(emit) {
     let lastLogAt = -Infinity;
     const seen = new Set();
     const usage = { inputTokens: 0, outputTokens: 0, turns: 0 };
+    let failureLogged = false;
     function flush() {
         if (!pending) return;
         emit({ type: "output", kind: "text", text: pending.toWellFormed() });
@@ -47,6 +60,11 @@ export function observeSession(emit) {
             // The tools already keep native errors and absolute paths out of their messages (see workspace.mjs).
             const reason = toolFailure(ev.result);
             emit({ type: "output", kind: "error", text: "Tool could not complete the request: " + ev.toolName + (reason ? ": " + reason : "") });
+        } else if (ev.type === "auto_retry_start") {
+            flush();
+            const reason = providerFailure(ev.errorMessage);
+            emit({ type: "output", kind: "error", text: `OpenAI request failed, retry ${ev.attempt} of ${ev.maxAttempts} in `
+                + `${Math.round(ev.delayMs / 1000)} s` + (reason ? ": " + reason : "") });
         } else if (ev.type === "message_end" && ev.message.role === "assistant") {
             flush();
             const { usage: u, stopReason, responseId } = ev.message;
@@ -64,10 +82,20 @@ export function observeSession(emit) {
     function result(messages) {
         flush();
         const last = messages.findLast(m => m.role === "assistant");
-        if (last?.stopReason === "error") return { success: false, ...usage, ...classifyFailure(last.errorMessage) };
+        if (last?.stopReason === "error") {
+            logFailure(last.errorMessage);
+            return { success: false, ...usage, ...classifyFailure(last.errorMessage) };
+        }
         if (last?.stopReason !== "stop") return { success: false, ...usage, error: "incomplete" };
         const finalText = last.content.filter(c => c.type === "text").map(c => c.text).join("\n").toWellFormed();
         return finalText.trim() ? { success: true, ...usage, finalText } : { success: false, ...usage, error: "incomplete" };
     }
-    return { event, result };
+    // The reason the run ends on, once: the host only gets the failure class.
+    function logFailure(message) {
+        if (failureLogged) return;
+        failureLogged = true;
+        const reason = providerFailure(message);
+        if (reason) emit({ type: "output", kind: "error", text: "OpenAI request failed: " + reason });
+    }
+    return { event, result, logFailure };
 }

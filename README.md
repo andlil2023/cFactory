@@ -292,6 +292,7 @@ The `investigate` step is left out when the repository has `"investigate": false
 - A run fails with `workspace tampered: ...` if the worktree's `.git` file was changed, a nested git repository appeared, or the worktree contains a directory link (junction or symlink).
   So a repository that legitimately contains directory symlinks cannot be committed by the factory.
 - An agent error that is not a temporary usage limit fails the run. It is not retried automatically.
+- With **Pi**, a single OpenAI request that fails for a passing reason (overload, a 5xx answer, a dropped connection, a short rate limit) is run again inside the step: up to 3 times, after 2, 4 and 8 seconds. The run log shows `OpenAI request failed, retry <n> of 3 in <s> s: <reason>`. When the request still fails, or the reason is one a retry cannot cure, the step fails as before and the log shows `OpenAI request failed: <reason>`. The reason is one line of at most 300 characters; credentials, e-mail addresses and local paths are removed from it.
 - A usage limit pauses the run instead of failing it, see "Usage limit".
 
 ### Self-verify
