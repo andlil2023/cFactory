@@ -6,19 +6,22 @@ namespace CFactory.Core;
 /// </summary>
 public enum TaskState { Pending, Running, Done, Failed, Replaced, Stopped, Blocked }
 
+/// <summary>A task-local example of a criterion's observable behavior.</summary>
+public sealed record TaskEvidence(string Criterion, string Condition, string Expected);
+
 /// <summary>
 /// A task as a plan proposes it, before the store gives it a number. BlockedOn: the name of the external dependency the
 /// task waits for (it is stored as a Blocked task), BlockedReason why.
 /// </summary>
 public sealed record TaskDraft(string Title, string Description, IReadOnlyList<string> Criteria, IReadOnlyList<string> Areas,
-    int? FixRound = null, string? BlockedOn = null, string? BlockedReason = null);
+    int? FixRound = null, string? BlockedOn = null, string? BlockedReason = null, TaskEvidence? Evidence = null);
 
 /// <summary>Number: 1, 2, 3, ... per run, never reused. Plan: 1 for the investigator's plan, 2 for the first re-plan, and so on.</summary>
 public sealed record PlanTask(int Number, int Plan, string Title, string Description, IReadOnlyList<string> Criteria,
     IReadOnlyList<string> Areas, TaskState State = TaskState.Pending, string? CommitSha = null,
     IReadOnlyList<string>? ChangedFiles = null, int? FixRound = null, string? Explanation = null,
     int? LinesAdded = null, int? LinesRemoved = null,
-    string? BlockedOn = null, string? BlockedReason = null);
+    string? BlockedOn = null, string? BlockedReason = null, TaskEvidence? Evidence = null);
 
 /// <summary>Plan: the plan it produced, or would have produced. Met: ids of the criteria already met. At is set by the store.</summary>
 public sealed record Replan(int Plan, int FailedTask, long ExecutionId, bool Solvable, string Reason,
