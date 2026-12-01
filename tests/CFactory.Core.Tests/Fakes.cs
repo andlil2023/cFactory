@@ -664,8 +664,11 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
     private readonly List<string> _calls = [];
     private readonly Dictionary<string, TaskCompletionSource> _entered = [];
     private int _changedCalls;
+    private int _changedFromBaseCalls;
 
     public List<IReadOnlyList<string>> ChangedFiles { get; set; } = [["a.cs"]];
+    /// <summary>Independent routing responses (call key "changed-base"); repeats the last entry, or null if not scripted.</summary>
+    public List<IReadOnlyList<string>?> BaseChangedFiles { get; set; } = [];
     /// <summary>Thrown by the named method once it is called.</summary>
     public Dictionary<string, Exception> Throws { get; } = [];
     /// <summary>Thrown by the named method on its Call-th call (1-based) only.</summary>
@@ -721,6 +724,17 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         {
             var index = Math.Min(_changedCalls++, ChangedFiles.Count - 1);
             return [.. ChangedFiles[index]];
+        }
+    }
+
+    public async Task<IReadOnlyList<string>?> ChangedFilesFromBaseAsync(Workspace workspace, CancellationToken ct)
+    {
+        await EnterAsync("changed-base", ct);
+        lock (_lock)
+        {
+            if (BaseChangedFiles.Count == 0) return null;
+            var index = Math.Min(_changedFromBaseCalls++, BaseChangedFiles.Count - 1);
+            return BaseChangedFiles[index] is { } files ? [.. files] : null;
         }
     }
 

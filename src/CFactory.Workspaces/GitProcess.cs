@@ -11,6 +11,7 @@ internal sealed record GitResult(int ExitCode, string Stdout, string Stderr);
 internal sealed class GitProcess(string gitPath)
 {
     private static readonly UTF8Encoding Utf8NoBom = new(false);
+    private static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
 
     /// <summary>
     /// Variables that tell git where the repository, work tree or index is. Inherited from the factory's own
@@ -33,10 +34,12 @@ internal sealed class GitProcess(string gitPath)
     /// <paramref name="environment"/> sets variables for this one command only (after the location variables were
     /// cleared), for example <c>GIT_INDEX_FILE</c>.
     /// On cancellation the whole process tree is killed and <see cref="OperationCanceledException"/> is thrown.
+    /// <paramref name="input"/> is optional UTF-8 stdin data for commands that take path lists.
+    /// <paramref name="strictUtf8Stdout"/> decodes stdout without BOM detection or invalid-byte replacement.
     /// </summary>
     public async Task<GitResult> RunAsync(
         string? workingDirectory, IReadOnlyList<string> options, IReadOnlyList<string> command, CancellationToken ct,
-        IReadOnlyDictionary<string, string>? environment = null)
+        IReadOnlyDictionary<string, string>? environment = null, string? input = null, bool strictUtf8Stdout = false)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -52,27 +55,40 @@ internal sealed class GitProcess(string gitPath)
 
         try
         {
-            // Nothing is ever sent on stdin: closing it makes any attempt to prompt fail at once.
-            process.StandardInput.Close();
-            // Both pipes are drained concurrently so that neither can fill up and block the child.
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
+            // Drain both output pipes even while writing input so a full pipe cannot block the child.
+            var stdoutTask = strictUtf8Stdout
+                ? ReadStrictUtf8Async(process.StandardOutput.BaseStream, ct)
+                : process.StandardOutput.ReadToEndAsync(ct);
             var stderrTask = process.StandardError.ReadToEndAsync(ct);
+            if (input is not null)
+                await process.StandardInput.WriteAsync(input.AsMemory(), ct);
+            // No interactive input: closing stdin makes any attempt to prompt fail at once.
+            process.StandardInput.Close();
             await process.WaitForExitAsync(ct);
             return new GitResult(process.ExitCode, await stdoutTask, await stderrTask);
         }
         finally
         {
-            // Covers cancellation and every exception: no git process may outlive the call.
+            // Kill is asynchronous. Wait for git to release index handles before callers remove temporary files.
             KillTree(process);
+            if (!process.HasExited) await process.WaitForExitAsync(CancellationToken.None);
         }
+    }
+
+    private static async Task<string> ReadStrictUtf8Async(Stream source, CancellationToken ct)
+    {
+        // The first bytes may be part of a Git pathname, not a byte-order mark.
+        using var buffer = new MemoryStream();
+        await source.CopyToAsync(buffer, ct);
+        return StrictUtf8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
     /// <summary>Like <see cref="RunAsync"/>, but a non-zero exit becomes a <see cref="WorkspaceException"/>.</summary>
     public async Task<string> RunCheckedAsync(
         string? workingDirectory, IReadOnlyList<string> options, IReadOnlyList<string> command, CancellationToken ct,
-        IReadOnlyDictionary<string, string>? environment = null)
+        IReadOnlyDictionary<string, string>? environment = null, string? input = null, bool strictUtf8Stdout = false)
     {
-        var result = await RunAsync(workingDirectory, options, command, ct, environment);
+        var result = await RunAsync(workingDirectory, options, command, ct, environment, input, strictUtf8Stdout);
         if (result.ExitCode != 0) throw Failure(command, result);
         return result.Stdout;
     }
