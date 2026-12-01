@@ -47,7 +47,7 @@ public partial class RunSchedulerTests
             bool investigate = true, int? maxReplans = 0, int? maxTasks = null, string? reviewModel = null,
             TimeProvider? time = null, Action<string>? log = null, int? usageLimitWaitMinutes = null,
             List<ReviewerConfig>? reviewers = null, int? maxReviewRounds = null, IBenchGrader? grader = null,
-            List<ExternalDependency>? dependencies = null, bool selfVerify = true, PiConfig? pi = null)
+            List<ExternalDependency>? dependencies = null, bool selfVerify = true, PiConfig? pi = null, int maxVerifyRepairs = 0)
         {
             seed?.Invoke(Store);
             var config = new FactoryConfig
@@ -56,6 +56,8 @@ public partial class RunSchedulerTests
                 Pi = pi,
                 MaxActiveRuns = maxActiveRuns,
                 MaxAttempts = maxAttempts,
+                // Existing attempt/replan tests exercise exhausted verification without inner repair passes.
+                MaxVerifyRepairs = maxVerifyRepairs,
                 Models = new() { ["summarise"] = "haiku", ["implement"] = "sonnet" },
                 Repos = new()
                 {

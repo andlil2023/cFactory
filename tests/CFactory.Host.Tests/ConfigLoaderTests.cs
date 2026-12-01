@@ -39,6 +39,26 @@ public sealed class ConfigLoaderTests : IDisposable
         LoadInvalid(json).Message[$"Config file is invalid: {ConfigLoader.ConfigPath(_directory)}: ".Length..];
 
     [Fact]
+    public void Verification_repairs_default_to_three()
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), "{ }");
+        Assert.Equal(3, ConfigLoader.Load(_directory).MaxVerifyRepairs);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    public void Verification_repair_limit_is_read(int repairs)
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), $$"""{ "maxVerifyRepairs": {{repairs}} }""");
+        Assert.Equal(repairs, ConfigLoader.Load(_directory).MaxVerifyRepairs);
+    }
+
+    [Fact]
+    public void Negative_verification_repairs_are_refused() =>
+        Assert.Equal("maxVerifyRepairs must be at least 0.", Reason("""{ "maxVerifyRepairs": -1 }"""));
+
+    [Fact]
     public void PrSyncMinutes_defaults_to_60_when_missing()
     {
         File.WriteAllText(ConfigLoader.ConfigPath(_directory), "{ }");

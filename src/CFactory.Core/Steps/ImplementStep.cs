@@ -30,6 +30,9 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         var prompt =
             "Implement the PBI below in the current directory. " +
             "Change only files in this directory. " + CommandSentence(nl) +
+            "Do not consider the implementation complete while compiler, build or test failures remain. " +
+            "Fix failures caused by your changes; do not disable checks or weaken tests to hide them. " +
+            "If you cannot run commands, the factory will verify your edits and return failures for repair. " +
             "When you are done, finish with a short summary of what you changed. Before editing, identify the behavior this task owns, " +
             "which test or observation proves it, and what belongs to later tasks. Check your change against the same blocking rubric as review: " + ReviewPrompt.MustCases +
             nl + nl +
@@ -133,7 +136,8 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
     private string RunVerifySection(string nl) => selection.Offered.Count == 0
         ? ""
         : "While you work, run only what your change affects (one test project or a filter). " +
-          "Run each listed command once in full, unchanged, as the last step before you finish, and fix what fails. " +
+          "Before you finish, run each listed command in full, unchanged. If any fails, fix the cause and rerun " +
+          "all listed commands; repeat until all pass after your final edit. " +
           "The factory runs the commands again after you finish and judges the attempt by that run." + nl + nl;
 
     /// <summary>Empty without rules; else the sentence, a blank line, the rules block and a blank line.</summary>

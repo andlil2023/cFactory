@@ -170,6 +170,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `models` | `{ "summarise": "haiku", "implement": "sonnet", "review": "sonnet", "investigate": "sonnet" }` | Claude Code model per role |
 | `repos` | `{}` | Repositories a run can target, below |
 | `maxAttempts` | `3` | Attempts per agent step, at least 1. For the implement step they are counted per task |
+| `maxVerifyRepairs` | `3` | File-editing repair passes for failed verification within each implementation attempt; 0 disables them |
 | `maxTasks` | `8` | The most tasks a plan may hold, at least 1. See "Tasks" |
 | `maxReplans` | `1` | How many times one run may be re-planned, at least 0. `0` turns re-planning off |
 | `maxReviewRounds` | `3` | Maximum final review-panel rounds, at least 1; includes manual and automatic send-backs |
@@ -284,11 +285,11 @@ The implementer selects a name, not a command or arguments. The factory verifies
 
 For Claude Code:
 
-With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may add arguments to them. A command must start with a listed command line exactly (a prefix match), so extra arguments go after the listed line: `dotnet test --nologo ... tests/My.Tests --filter "<expression>"`, not between its parts. The prompt lists the commands and tells the agent so, and tells it to rewrite a denied command rather than stop testing. The agent tests narrowly while working (one test project or a filter) and runs each full listed command once at the end. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
+With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may add arguments to them. A command must start with a listed command line exactly (a prefix match), so extra arguments go after the listed line: `dotnet test --nologo ... tests/My.Tests --filter "<expression>"`, not between its parts. The prompt lists the commands and tells the agent so, and tells it to rewrite a denied command rather than stop testing. The agent tests narrowly while working (one test project or a filter), then runs every full listed command, fixes failures and reruns all commands until they pass after its final edit. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
 
 A verify command is offered when it has no `env` and neither its `command` nor any `args` entry contains a space, a quote (`"` or `'`) or one of `` ` $ ; & | < > ( ) ``. A command that is not offered is logged as `self-verify: <name> not offered: <reason>` (`has env` or `unsafe characters`) at the start of each implement execution. It is still run by the factory after the attempt.
 
-The factory runs every verify command after each attempt, offered or not, and judges the attempt by that run. Number of attempts and the review do not change.
+The factory runs every verify command after implementation, offered or not. If a command fails or times out, it sends the diagnostics to an `implement-repair` file-editing pass and reruns all checks from the beginning. This applies to both Pi and Claude Code, including repositories with `selfVerify` off. Review and commit are reached only after all configured verification commands pass. Repair passes stay within the current attempt and use the implement model, rules and task scope. `maxVerifyRepairs` defaults to 3 per attempt; after that, the normal attempt/replan limits apply. Missing executables and agent errors remain blockers, not successful implementations. Repositories need configured verify commands for this gate.
 
 To turn it off, set `"selfVerify": false` on the repository in `config.json`; the agent then has file tools only.
 
@@ -344,12 +345,12 @@ After each attempt the factory checks, in this order:
 3. Each verify command, in the order listed, must exit with code 0.
 4. The review agent finds nothing that must be fixed (see "Review"). It runs only when the repository has `review` on, and only after checks 1 to 3 passed.
 
-The first check that fails ends the attempt. `maxAttempts` counts every rejected attempt of the task, whichever check rejected it. Its result becomes the feedback for the next attempt, and the remaining commands do not run.
+A failed verify command stops that verification pass and enters the repair loop described above. Other rejected checks, or verification that still fails after the repair limit, end the attempt. `maxAttempts` counts every rejected attempt of the task, whichever check rejected it. Its result becomes the feedback for the next attempt.
 The factory commits only after every check passed. When the last attempt fails, the run fails with, for example, `Step 'implement' did not succeed after 3 attempts: build failed with exit code 1.`
 
 - The commands' output streams to the dashboard as `verify` lines. At most 5 000 lines per command are stored, and a line longer than 2 000 characters is cut.
 - A failed .NET build or test gives the next attempt the build errors and failing tests: each error once, failing tests with their messages and worktree stack frames, and the summary lines, limited to 8 000 characters with left-out items counted. Other commands, and timeouts, give the last 8 000 characters of the output.
-- A command that runs longer than `timeoutMinutes` is killed with all its child processes. That counts as a failed attempt.
+- A command that runs longer than `timeoutMinutes` is killed with all its child processes. That triggers verification repair, or a failed attempt when repairs are exhausted.
 - A command that cannot be started (for example, the program is not installed) fails the run at once. It is not retried, because the agent cannot fix it.
 - `cfactory stop <id>` and Ctrl+C kill a running command and its child processes. The run ends `Stopped`.
 - For `dotnet` commands, pass `-nodeReuse:false` and `-p:UseSharedCompilation=false` as in the example. Without them MSBuild and the compiler leave background processes running after the command ends. Those keep the command's output open (the factory then waits up to 10 seconds more per command) and can keep files in the worktree locked, which makes `cfactory clean` fail until they exit.

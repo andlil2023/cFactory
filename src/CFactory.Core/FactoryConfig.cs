@@ -74,6 +74,8 @@ public sealed record FactoryConfig
 
     public Dictionary<string, RepoConfig> Repos { get; init; } = [];
     public int MaxAttempts { get; init; } = 3;
+    /// <summary>Verification repair passes within each implementation attempt; 0 disables repairs.</summary>
+    public int MaxVerifyRepairs { get; init; } = 3;
     /// <summary>The most tasks a plan may hold.</summary>
     public int MaxTasks { get; init; } = 8;
     /// <summary>How many times one run may be re-planned; 0 turns re-planning off.</summary>

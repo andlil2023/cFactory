@@ -12,7 +12,8 @@ public sealed record BenchConfigSnapshot(
     IReadOnlyDictionary<string, string> Models,
     IReadOnlyList<BenchReviewerSnapshot> Reviewers,
     int MaxAttempts, int MaxTasks, int MaxReplans,
-    string RulesHash, string Version, string AgentBackend = AgentBackends.ClaudeCode, string? Provider = null)
+    string RulesHash, string Version, string AgentBackend = AgentBackends.ClaudeCode, string? Provider = null,
+    int MaxVerifyRepairs = 0)
 {
     public const string UnknownVersion = "unknown";
 
@@ -48,7 +49,8 @@ public sealed record BenchConfigSnapshot(
         var hash = HashFiles(config.ResolveRules(stateDirectory).Path, config.ResolveReviewersPath(stateDirectory),
             reviewers.Select(r => r.PromptFile).Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!));
         return new BenchConfigSnapshot(models, reviewers, config.MaxAttempts, config.EffectiveMaxTasks,
-            config.EffectiveMaxReplans, hash, version ?? CurrentVersion(), config.AgentBackend, ProviderFor(config));
+            config.EffectiveMaxReplans, hash, version ?? CurrentVersion(), config.AgentBackend, ProviderFor(config),
+            Math.Max(0, config.MaxVerifyRepairs));
     }
 
     /// <summary>SHA-256 (hex) over the rule files and the reviewer prompt files: relative path and content, in ordinal order.</summary>
