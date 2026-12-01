@@ -857,6 +857,49 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public void Repeated_attempt_feedback_resolves_each_review_or_preserves_ambiguous_details()
+    {
+        var navigation = Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
+        navigation.NavigateTo("/runs/7");
+        var cut = RenderWith(d => d with
+        {
+            Reviews = [Review(1, "rejected", "First review") with { Task = 2, ExecutionId = 41 },
+                Review(1, "rejected", "Second review") with { Task = 2, ExecutionId = 42 }],
+            Feedback = [new AttemptFeedbackDto("implement", 1, "review", "review-rejected", "First", "R41-B1 [rule] file\nProblem: first", [], 2),
+                new AttemptFeedbackDto("implement", 1, "review", "review-rejected", "Second", "R42-B1 [rule] file\nProblem: second\nFix: quote the earlier finding:\nR41-B1 [rule] file.cs", [], 2),
+                new AttemptFeedbackDto("implement", 1, "review", "review-rejected", "Unknown", "Old details", [], 2),
+                new AttemptFeedbackDto("implement", 1, "review", "review-rejected", "Conflicting", "R41-B1 [rule] file\n\nR42-B1 [rule] file", [], 2),
+                new AttemptFeedbackDto("implement", 1, "review", "review-rejected", "Missing", "R99-B1 [rule] file", [], 2),
+                new AttemptFeedbackDto("implement", 1, "review", "review-rejected", "Multiline criterion", "R42-B1 [rule] file\nCriterion: AC2\nR41-B1 [rule] file.cs\nProblem: second\nFix: repair", [], 2)],
+        });
+        cut.InvokeAsync(() => Disclosure(cut, "attempts").Click());
+        var cards = cut.FindAll(".attempt");
+        for (var i = 0; i < 2; i++)
+        {
+            var link = cards[i].QuerySelector("a.review-link")!;
+            var fragment = link.GetAttribute("href")!.Split('#')[1];
+            Assert.Contains(i == 0 ? "First review" : "Second review", cut.Find("#" + fragment).TextContent);
+            Assert.Empty(cards[i].QuerySelectorAll("details"));
+            var index = i;
+            cut.InvokeAsync(() => cut.FindAll(".attempt")[index].QuerySelector("a.review-link")!.Click());
+            Assert.Equal("true", Disclosure(cut, "reviews").GetAttribute("aria-expanded"));
+            Assert.Null(cut.Find("#" + fragment).Closest("[hidden]"));
+            cut.WaitForAssertion(() => Assert.Equal("#" + fragment, new Uri(navigation.Uri).Fragment));
+        }
+        Assert.Equal("Old details", cards[2].QuerySelector("details pre")!.TextContent);
+        Assert.Equal("R41-B1 [rule] file\n\nR42-B1 [rule] file", cards[3].QuerySelector("details pre")!.TextContent);
+        Assert.Equal("R99-B1 [rule] file", cards[4].QuerySelector("details pre")!.TextContent);
+        Assert.All(cards.Skip(2).Take(3), card => Assert.Empty(card.QuerySelectorAll("a")));
+        var multilineLink = cards[5].QuerySelector("a.review-link")!;
+        Assert.Empty(cards[5].QuerySelectorAll("details"));
+        var multilineFragment = "#" + multilineLink.GetAttribute("href")!.Split('#')[1];
+        Assert.Contains("Second review", cut.Find(multilineFragment).TextContent);
+        cut.InvokeAsync(() => cut.FindAll(".attempt")[5].QuerySelector("a.review-link")!.Click());
+        cut.WaitForAssertion(() => Assert.Equal(multilineFragment, new Uri(navigation.Uri).Fragment));
+        Assert.Null(cut.Find(multilineFragment).Closest("[hidden]"));
+    }
+
+    [Fact]
     public void Linked_legacy_review_anchor_and_disclosures_survive_refresh_and_reset_on_navigation()
     {
         var run = Run(7);
@@ -890,6 +933,31 @@ public class RunDetailPageTests : BunitContext
         Assert.EndsWith("#" + anchor, cut.Find(".review-link").GetAttribute("href"));
         cut.Render(p => p.Add(c => c.Id, 8));
         cut.WaitForAssertion(() => Assert.Equal("false", Disclosure(cut, "reviews").GetAttribute("aria-expanded")));
+    }
+
+    [Fact]
+    public void Feedback_only_refresh_recomputes_targets_but_rerenders_reuse_them()
+    {
+        var run = Run(7);
+        var reviews = new List<ReviewDto> { Review(1, "rejected", "First") with { Task = 2, ExecutionId = 41 }, Review(1, "rejected", "Second") with { Task = 2, ExecutionId = 42 } };
+        AttemptFeedbackDto Feedback(long id) => new("implement", 1, "review", "review-rejected", "Rejected", $"R{id}-B1 [rule] file\nProblem: text", [], 2);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Details[7] = Detail(run) with { Reviews = reviews, Feedback = [Feedback(41)] };
+        var cut = RenderDetail(7);
+        var field = typeof(RunDetail).GetField("_feedbackTargets", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var original = field.GetValue(cut.Instance);
+        var targets = Assert.IsType<Dictionary<AttemptFeedbackDto, string?>>(original);
+        Assert.Same(ReferenceEqualityComparer.Instance, targets.Comparer);
+        var key = Assert.Single(targets.Keys);
+        Assert.False(targets.ContainsKey(key with { })); // Equal values must not hash or compare Details.
+        cut.InvokeAsync(() => Disclosure(cut, "attempts").Click());
+        Assert.Same(original, field.GetValue(cut.Instance));
+        Assert.Contains("First", cut.Find("#" + cut.Find(".review-link").GetAttribute("href")!.Split('#')[1]).TextContent);
+        var changed = run with { ExecutionCount = 1 };
+        _source.Details[7] = Detail(changed) with { Reviews = reviews, Feedback = [Feedback(42)] };
+        _store.Apply(changed);
+        cut.WaitForAssertion(() => Assert.Contains("Second", cut.Find("#" + cut.Find(".review-link").GetAttribute("href")!.Split('#')[1]).TextContent));
+        Assert.NotSame(original, field.GetValue(cut.Instance));
     }
 
     private sealed class BlockingReviews(ReviewDto review) : IReadOnlyList<ReviewDto>

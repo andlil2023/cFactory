@@ -84,7 +84,7 @@
                         <article class="attempt">
                             <p class="attempt-head">@Prefix(item.Task)Attempt @item.Attempt · @item.Step · @item.Reason</p>
                             <p class="attempt-summary">@item.Summary</p>
-                            @if (item.Reason == "review-rejected" && item.Task is { } task && _reviewTargets.TryGetValue((task, item.Attempt), out var target))
+                            @if (item.Reason == "review-rejected" && _feedbackTargets.GetValueOrDefault(item) is { } target)
                             {
                                 <a class="review-link" href="@($"/runs/{Id}#{target}")" @onclick="() => OpenReview(target)" @onclick:preventDefault>View review</a>
                             }
@@ -292,15 +292,17 @@
     private RunDto? _run;
     private RunDetailDto? _detail;
     private List<(ReviewDto Review, string? Anchor)> _reviewArticles = [];
-    private Dictionary<(int Task, int Attempt), string> _reviewTargets = [];
+    private Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor)>> _reviewTargets = [];
+    private Dictionary<AttemptFeedbackDto, string?> _feedbackTargets = new(ReferenceEqualityComparer.Instance);
+    private IReadOnlyList<AttemptFeedbackDto>? _indexedFeedback;
     private string? _pendingReview;
     private IReadOnlyList<ReviewDto>? _indexedReviews;
     private bool _indexedShowTasks;
 
-    private static (List<(ReviewDto Review, string? Anchor)> Articles, Dictionary<(int Task, int Attempt), string> Targets) PrepareReviews(RunDetailDto detail, bool showTasks)
+    private static (List<(ReviewDto Review, string? Anchor)> Articles, Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor)>> Targets) PrepareReviews(RunDetailDto detail, bool showTasks)
     {
         List<(ReviewDto Review, string? Anchor)> articles = [];
-        Dictionary<(int Task, int Attempt), string> targets = [];
+        Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor)>> targets = [];
         var used = new Dictionary<string, int>();
         foreach (var review in (detail.Reviews ?? []).OrderBy(r => r.Task is null && (r.Criteria.Count > 0 || showTasks) ? 1 : 0).ThenBy(r => r.Attempt).ThenBy(r => r.At))
         {
@@ -314,11 +316,36 @@
                 used.TryGetValue(basis, out var occurrence);
                 used[basis] = occurrence + 1;
                 anchor = occurrence == 0 ? basis : $"{basis}-{occurrence}";
-                targets.TryAdd((task, review.Attempt), anchor);
+                if (!targets.TryGetValue((task, review.Attempt), out var candidates))
+                    targets[(task, review.Attempt)] = candidates = [];
+                candidates.Add((review.ExecutionId, anchor));
             }
             articles.Add((review, anchor));
         }
         return (articles, targets);
+    }
+
+    private static Dictionary<AttemptFeedbackDto, string?> PrepareFeedback(RunDetailDto detail, Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor)>> targets)
+    {
+        var result = new Dictionary<AttemptFeedbackDto, string?>(ReferenceEqualityComparer.Instance);
+        foreach (var item in detail.Feedback ?? [])
+        {
+            if (item.Reason != "review-rejected" || item.Task is not { } task ||
+                !targets.TryGetValue((task, item.Attempt), out var candidates)) continue;
+            if (candidates.Count == 1) { result[item] = candidates[0].Anchor; continue; }
+
+            // The formatter starts with B1. Later lines may be arbitrary quoted problem or fix text.
+            var text = item.Details ?? "";
+            var header = System.Text.RegularExpressions.Regex.Match(text, @"\AR([0-9]+)-B1 \[[^\r\n]*\][^\r\n]*\r?\n");
+            if (!header.Success || !long.TryParse(header.Groups[1].Value, out var id) || id == 0) continue;
+            var problem = text.IndexOf("\nProblem:", StringComparison.Ordinal);
+            // Criterion, problem and fix are unescaped multiline fields. Only the leading
+            // formatter header identifies the review; later header-shaped lines may be quotes.
+            if (problem < 0) continue;
+            var resolved = candidates.Where(c => c.ExecutionId == id).ToList();
+            if (resolved.Count == 1) result[item] = resolved[0].Anchor;
+        }
+        return result;
     }
 
     private void OpenReview(string target)
@@ -373,6 +400,8 @@
         Sections = NewSections();
         _reviewArticles = [];
         _reviewTargets = [];
+        _feedbackTargets = new(ReferenceEqualityComparer.Instance);
+        _indexedFeedback = null;
         _indexedReviews = null;
         _pendingReview = null;
         _tasksMounted = false;
@@ -450,13 +479,21 @@
                 if (detail is not null)
                 {
                     var showTasks = detail.Tasks?.Count > 1 || detail.Replans?.Count > 0;
-                    if (!ReferenceEquals(_indexedReviews, detail.Reviews) || _indexedShowTasks != showTasks)
+                    var reviewsChanged = !ReferenceEquals(_indexedReviews, detail.Reviews) || _indexedShowTasks != showTasks;
+                    if (reviewsChanged || !ReferenceEquals(_indexedFeedback, detail.Feedback))
                     {
-                        var index = await Task.Run(() => PrepareReviews(detail, showTasks));
+                        var oldArticles = _reviewArticles;
+                        var oldTargets = _reviewTargets;
+                        var prepared = await Task.Run(() =>
+                        {
+                            var (articles, targets) = reviewsChanged ? PrepareReviews(detail, showTasks) : (oldArticles, oldTargets);
+                            return (articles, targets, feedback: PrepareFeedback(detail, targets));
+                        });
                         if (_disposed) return;
                         if (id != Id) { _reload = true; continue; }
-                        (_reviewArticles, _reviewTargets) = index;
+                        (_reviewArticles, _reviewTargets, _feedbackTargets) = prepared;
                         _indexedReviews = detail.Reviews;
+                        _indexedFeedback = detail.Feedback;
                         _indexedShowTasks = showTasks;
                     }
                     _detail = detail;
