@@ -656,40 +656,40 @@ public class RunDetailPageTests : BunitContext
         Assert.Empty(attempts[1].QuerySelectorAll("details"));
     }
 
-    [Fact]
-    public void Attempts_exposes_approved_advisory_findings_without_feedback_and_keeps_reviews()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Review_only_advisory_findings_remain_in_reviews_without_attempts(bool nullFeedback)
     {
         var finding = new ReviewFindingDto("should", "rule<a>", "src/<b>.cs", 42,
             "<script>advice</script>", "Use <safe> text.", "AC10");
         var review = Review(1, "approved", "Advisory <summary>", finding) with { Task = 2 };
-        var cut = RenderWith(d => d with { Reviews = [review] });
+        var cut = RenderWith(d => d with { Reviews = [review], Feedback = nullFeedback ? null : [] });
 
-        Assert.Equal("false", Disclosure(cut, "attempts").GetAttribute("aria-expanded"));
-        Disclosure(cut, "attempts").Click();
+        Assert.Empty(cut.FindAll("[data-section='attempts']"));
+        Assert.Empty(cut.FindAll("[data-detail-section='attempts']"));
         Disclosure(cut, "reviews").Click();
-        var attempt = cut.Find(".attempt-review");
-        Assert.Equal("Task 2 · Attempt 1 · Review approved", attempt.QuerySelector(".attempt-review-head")!.TextContent.Trim());
-        Assert.Contains("Advisory <summary>", attempt.TextContent);
+        var reviewArticle = cut.Find(".reviews .review");
         var expected = new[] { "should", "rule<a>", "src/<b>.cs:42", "AC10", "<script>advice</script>", "Use <safe> text." };
-        Assert.Equal(expected, attempt.QuerySelectorAll("tbody td").Select(c => c.TextContent));
-        Assert.Equal(expected, cut.FindAll(".reviews .findings tbody td").Select(c => c.TextContent));
-        Assert.Contains("Advisory <summary>", cut.Find(".reviews").TextContent);
-        Assert.Contains("&lt;script&gt;advice&lt;/script&gt;", attempt.InnerHtml);
-        Assert.Empty(attempt.QuerySelectorAll("script, safe, b, a"));
+        Assert.Equal(expected, reviewArticle.QuerySelectorAll(".findings tbody td").Select(c => c.TextContent));
+        Assert.Contains("Advisory <summary>", reviewArticle.TextContent);
+        Assert.Contains("&lt;script&gt;advice&lt;/script&gt;", reviewArticle.InnerHtml);
+        Assert.Empty(reviewArticle.QuerySelectorAll("script, safe, b, a"));
         Assert.Empty(cut.FindAll("script"));
         Assert.DoesNotContain("advice", cut.Find("dl.meta").TextContent);
-
-        Disclosure(cut, "attempts").Click();
-        Disclosure(cut, "attempts").Click();
-        Assert.Equal(expected, cut.FindAll(".attempt-review tbody td").Select(c => c.TextContent));
     }
 
     [Fact]
-    public void Attempts_keeps_rejected_findings_and_feedback_separate_from_other_tasks_and_attempts()
+    public void Attempts_counts_distinct_feedback_pairs_and_keeps_each_entry_in_order()
     {
         var cut = RenderWith(d => d with
         {
-            Feedback = [new AttemptFeedbackDto("review", 1, "review", "rejected", "Feedback summary", "Feedback details", [], 2)],
+            Feedback =
+            [
+                new AttemptFeedbackDto("review", 1, "review", "rejected", "Feedback summary", "Feedback details", [], 2),
+                new AttemptFeedbackDto("implement", 1, "implement", "timeout", "Second entry", "", [], 2),
+                new AttemptFeedbackDto("implement", 1, "implement", "exit-code", "Third entry", "", [], 3),
+            ],
             Reviews =
             [
                 Review(1, "rejected", "Task two", new ReviewFindingDto("must", "rule", "two.cs", 3, "Two problem", "Two fix")) with { Task = 2 },
@@ -704,21 +704,25 @@ public class RunDetailPageTests : BunitContext
         var attempts = cut.Find("section.attempts");
         Assert.Contains("Feedback summary", attempts.TextContent);
         Assert.Contains("Feedback details", attempts.QuerySelector("details pre")!.TextContent);
-        Assert.Equal(3, attempts.QuerySelectorAll(".attempt-review").Length);
-        var taskTwo = attempts.QuerySelector(".attempt-review[data-task='2'][data-attempt='1']")!;
-        Assert.Equal(new[] { "must", "rule", "two.cs:3", "Two problem", "Two fix" },
-            taskTwo.QuerySelectorAll("tbody td").Select(c => c.TextContent));
-        Assert.DoesNotContain("Three advice", taskTwo.TextContent);
-        Assert.DoesNotContain("Later advice", taskTwo.TextContent);
-        Assert.Contains("Three advice", attempts.QuerySelector("[data-task='3'][data-attempt='1']")!.TextContent);
-        Assert.Contains("Later advice", attempts.QuerySelector("[data-task='2'][data-attempt='2']")!.TextContent);
+        Assert.Contains("(2)", Disclosure(cut, "attempts").TextContent);
+        Assert.Equal(new[] { "Feedback summary", "Second entry", "Third entry" },
+            attempts.QuerySelectorAll(".attempt-summary").Select(c => c.TextContent.Trim()));
+        Assert.Equal(3, attempts.QuerySelectorAll("article.attempt").Length);
+        Assert.Empty(attempts.QuerySelectorAll("table"));
+        Assert.DoesNotContain("Two problem", attempts.TextContent);
+        Assert.DoesNotContain("Three advice", attempts.TextContent);
+        Assert.DoesNotContain("Later advice", attempts.TextContent);
         Assert.DoesNotContain("Final problem", attempts.TextContent);
-        Assert.Contains("Final problem", cut.Find("section.reviews").TextContent);
+        var reviews = cut.Find("section.reviews");
+        Assert.Contains("Two problem", reviews.TextContent);
+        Assert.Contains("Three advice", reviews.TextContent);
+        Assert.Contains("Later advice", reviews.TextContent);
+        Assert.Contains("Final problem", reviews.TextContent);
         Assert.Equal(4, cut.FindAll(".reviews .review").Count);
     }
 
     [Fact]
-    public void Attempts_preserves_optional_finding_fields_without_inventing_values()
+    public void Reviews_preserves_optional_finding_fields_without_inventing_values()
     {
         var cut = RenderWith(d => d with
         {
@@ -726,12 +730,12 @@ public class RunDetailPageTests : BunitContext
                 new ReviewFindingDto("should", null, null, null, "Consider tests", null),
                 new ReviewFindingDto("should", null, "file.cs", null, "File advice", null)) with { Task = 2 }],
         });
-        Disclosure(cut, "attempts").Click();
-        var rows = cut.FindAll(".attempt-review tbody tr");
+        Disclosure(cut, "reviews").Click();
+        var rows = cut.FindAll(".reviews .findings tbody tr");
         Assert.Equal(new[] { "should", "", "", "Consider tests", "" }, rows[0].QuerySelectorAll("td").Select(c => c.TextContent));
         Assert.Equal(new[] { "should", "", "file.cs", "File advice", "" }, rows[1].QuerySelectorAll("td").Select(c => c.TextContent));
-        Assert.DoesNotContain("Criterion", cut.FindAll(".attempt-review th").Select(c => c.TextContent));
-        Assert.DoesNotContain("null", cut.Find(".attempt-review").TextContent);
+        Assert.DoesNotContain("Criterion", cut.FindAll(".reviews .findings th").Select(c => c.TextContent));
+        Assert.DoesNotContain("null", cut.Find(".reviews .review").TextContent);
     }
 
     [Fact]

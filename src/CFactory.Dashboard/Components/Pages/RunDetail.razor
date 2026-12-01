@@ -72,13 +72,7 @@
             </RunDetailSection>
 
             var feedback = _detail.Feedback ?? [];
-            // Only an explicit task identifies a task-attempt review. Never infer one
-            // from the attempt number: final reviews can share that number.
-            var attemptReviews = (_detail.Reviews ?? [])
-                .Where(r => r.Task is not null && r.Findings.Count > 0)
-                .OrderBy(r => r.Task).ThenBy(r => r.Attempt).ThenBy(r => r.At).ToArray();
-            var attemptCount = feedback.Select(f => (f.Task, f.Attempt))
-                .Concat(attemptReviews.Select(r => (r.Task, r.Attempt))).Distinct().Count();
+            var attemptCount = feedback.Select(f => (f.Task, f.Attempt)).Distinct().Count();
             if (attemptCount > 0)
             {
                 <RunDetailSection SectionId="attempts" Title="Attempts" Count="attemptCount" @bind-Expanded='Sections["attempts"]'>
@@ -96,38 +90,6 @@
                                     <pre>@item.Details</pre>
                                 </details>
                             }
-                        </article>
-                    }
-                    @foreach (var review in attemptReviews)
-                    {
-                        var withCriterion = review.Findings.Any(f => f.Criterion is not null);
-                        <article class="attempt attempt-review" data-task="@review.Task" data-attempt="@review.Attempt">
-                            <p class="attempt-review-head">Task @review.Task · Attempt @review.Attempt · Review <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
-                            <p class="attempt-summary">@review.Summary</p>
-                            <div class="table-scroll">
-                                <table class="findings">
-                                    <thead>
-                                        <tr>
-                                            <th>Severity</th><th>Rule</th><th>Location</th>
-                                            @if (withCriterion) { <th>Criterion</th> }
-                                            <th>Problem</th><th>Fix</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        @foreach (var finding in review.Findings)
-                                        {
-                                            <tr class="finding-@finding.Severity">
-                                                <td>@finding.Severity</td>
-                                                <td>@finding.Rule</td>
-                                                <td>@Location(finding)</td>
-                                                @if (withCriterion) { <td>@finding.Criterion</td> }
-                                                <td>@finding.Problem</td>
-                                                <td>@finding.Fix</td>
-                                            </tr>
-                                        }
-                                    </tbody>
-                                </table>
-                            </div>
                         </article>
                     }
                 </section>
