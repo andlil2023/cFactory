@@ -1,9 +1,36 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace CFactory.Core;
 
 /// <summary>A routing decision, distinct from a review verdict.</summary>
 public sealed record ReviewerRoutingDecision(string Name, bool Selected, string Reason);
+
+/// <summary>One final-panel round's routing snapshot, stored as JSON in factory execution output.</summary>
+public sealed record ReviewerRoutingRound(int Round, IReadOnlyList<ReviewerRoutingDecision> Decisions)
+{
+    public const string Stage = "review-routing";
+    public const string OutputKind = "review-routing";
+
+    public static bool IsRoutingExecution(AgentExecution execution) =>
+        execution.Stage == Stage && execution.Role == "factory";
+
+    /// <summary>Only a succeeded factory execution commits a snapshot. Ignore drafts from failed or interrupted writes.</summary>
+    public static async Task<IReadOnlyList<ReviewerRoutingRound>> ListCommittedAsync(IRunStore store, long runId)
+    {
+        var rounds = new List<ReviewerRoutingRound>();
+        foreach (var execution in await store.ListExecutionsAsync(runId))
+        {
+            if (!IsRoutingExecution(execution) || execution.State != ExecutionState.Succeeded)
+                continue;
+
+            var payload = (await store.ListOutputAsync(execution.Id)).Single(o => o.Kind == OutputKind);
+            rounds.Add(JsonSerializer.Deserialize<ReviewerRoutingRound>(payload.Text)
+                ?? throw new InvalidOperationException($"Missing routing snapshot for execution {execution.Id}."));
+        }
+        return rounds;
+    }
+}
 
 /// <summary>Deterministic changed-file policy. Call with the repository's enabled reviewers in config order.</summary>
 public static class ReviewerRouting

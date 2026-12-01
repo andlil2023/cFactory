@@ -6,7 +6,8 @@ namespace CFactory.Core;
 internal sealed record PanelEntry(ReviewerConfig Reviewer, string Model, ReviewerStep Step);
 
 /// <summary>The round the panel runs: its number, the reviewers of the repo in config order, and the entries still to run.</summary>
-internal sealed record PanelPlan(int Round, IReadOnlyList<string> Configured, IReadOnlyList<PanelEntry> Entries);
+internal sealed record PanelPlan(int Round, IReadOnlyList<string> Configured, IReadOnlyList<PanelEntry> Entries,
+    ReviewerRoutingRound? Routing, bool RecordRouting);
 
 /// <summary>
 /// After the last task: the review panel. Each selected reviewer reads the whole branch against the whole PBI as its own
@@ -61,9 +62,31 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         var previous = decisions.LastOrDefault(d => d.Action == ReviewAction.SendBack);
         var reviews = await store.ListReviewsAsync(run.Id);
         var hasCriteria = context.Specification is { Criteria.Count: > 0 };
-        var names = Selected(round, configured, previous, reviews, hasCriteria);
         var all = configured.Select(c => c.Name).ToList();
-        if (names.Count == 0) return new PanelPlan(round, all, []);
+        ReviewerRoutingRound? routing = null;
+        var recordRouting = false;
+        IReadOnlyList<string> names;
+        if (config.ReviewRoutingFor(repo) == "changed-files")
+        {
+            var routingWorkspace = context.Workspace ?? throw new InvalidOperationException("The run has no workspace to review.");
+            // Even a plan that skips everyone must not finish successfully in an unsafe worktree.
+            await workspaces.VerifyAsync(routingWorkspace, ct);
+            routing = (await ReviewerRoutingRound.ListCommittedAsync(store, run.Id)).SingleOrDefault(r => r.Round == round);
+            if (routing is null)
+            {
+                var paths = await ReadRoutingPathsAsync(routingWorkspace, ct);
+                routing = new ReviewerRoutingRound(round, ReviewerRouting.Select(configured, paths, context.Specification, hasCriteria));
+                recordRouting = true;
+            }
+            names = routing.Decisions.Where(d => d.Selected && !reviews.Any(r => r.Round == round
+                    && string.Equals(r.Reviewer, d.Name, StringComparison.OrdinalIgnoreCase)))
+                .Select(d => d.Name).ToList();
+        }
+        else
+        {
+            names = Selected(round, configured, previous, reviews, hasCriteria);
+        }
+        if (names.Count == 0) return new PanelPlan(round, all, [], routing, recordRouting);
 
         var workspace = context.Workspace ?? throw new InvalidOperationException("The run has no workspace to review.");
         var repoName = run.Repo ?? throw new InvalidOperationException("The run has no repository to review.");
@@ -90,7 +113,9 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         var entries = new List<PanelEntry>();
         foreach (var name in names)
         {
-            var reviewer = configured.First(c => c.Name == name);
+            var reviewer = routing is null ? configured.First(c => c.Name == name)
+                : configured.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new InvalidOperationException($"Selected reviewer '{name}' is no longer configured for this round.");
             var isAcceptance = string.Equals(name, Reviewers.Acceptance, StringComparison.OrdinalIgnoreCase);
             var focus = ReviewerFocus.Load(reviewer, reviewersPath);
             var prompt = ReviewerPrompt.Build(focus, frame, round > 1 ? previous : null, previousRound, isAcceptance);
@@ -99,6 +124,23 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
                 isAcceptance ? dismissed : new HashSet<string>(), isAcceptance ? replanMet : null);
             entries.Add(new PanelEntry(reviewer, model, step));
         }
-        return new PanelPlan(round, all, entries);
+        return new PanelPlan(round, all, entries, routing, recordRouting);
+    }
+
+    private async Task<IReadOnlyList<string>?> ReadRoutingPathsAsync(Workspace workspace, CancellationToken ct)
+    {
+        try
+        {
+            var paths = await workspaces.ChangedFilesFromBaseAsync(workspace, ct);
+            ct.ThrowIfCancellationRequested();
+            return paths;
+        }
+        // Only this optional query fails open. WorkspaceException from it signals an unsafe workspace,
+        // not an ordinary name-read failure. Required status and diff operations are outside this catch.
+        catch (Exception ex) when (ex is not (WorkspaceException or OperationCanceledException))
+        {
+            ct.ThrowIfCancellationRequested();
+            return null;
+        }
     }
 }

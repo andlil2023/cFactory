@@ -1007,6 +1007,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     /// <summary>The stage of every execution added, by id; AppendOutputAsync throws for the stage in FailAppendForStage.</summary>
     private readonly Dictionary<long, string> _stages = [];
     public string? FailAppendForStage { get; set; }
+    public string? FailAppendTextPrefix { get; set; }
 
     public async Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null)
     {
@@ -1030,7 +1031,8 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     {
         if (Interlocked.Decrement(ref _appendFailures) >= 0) throw new InvalidOperationException("cannot append output");
         lock (_stages)
-            if (FailAppendForStage is { } stage && _stages.TryGetValue(executionId, out var s) && s == stage)
+            if (FailAppendForStage is { } stage && _stages.TryGetValue(executionId, out var s) && s == stage
+                && (FailAppendTextPrefix is null || text.StartsWith(FailAppendTextPrefix, StringComparison.Ordinal)))
                 throw new InvalidOperationException("cannot append output");
         return inner.AppendOutputAsync(executionId, kind, text);
     }

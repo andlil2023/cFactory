@@ -105,6 +105,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             return StepEnd.FailedWith(Failed(panel, ex.Message));
         }
 
+        if (plan.Routing is { } routing && plan.RecordRouting)
+        {
+            var end = await RecordRoutingAsync(context, routing, ct);
+            if (end is not null) return end;
+        }
+        if (plan.Routing is not null) ct.ThrowIfCancellationRequested();
+
         var results = await Task.WhenAll(plan.Entries.Select(async entry =>
         {
             try
@@ -142,10 +149,49 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             .Where(r => r.Round == plan.Round && r.Reviewer is not null)
             .GroupBy(r => r.Reviewer!, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.MaxBy(r => r.Id)!, StringComparer.OrdinalIgnoreCase);
-        var failed = plan.Configured.Where(n => reviews.TryGetValue(n, out var r) && r.Status != ReviewStatus.Pass).ToList();
+        var failed = plan.Routing is { } snapshot
+            ? snapshot.Decisions.Where(d => d.Selected && (!reviews.TryGetValue(d.Name, out var r) || r.Status != ReviewStatus.Pass))
+                .Select(d => d.Name).ToList()
+            : plan.Configured.Where(n => reviews.TryGetValue(n, out var r) && r.Status != ReviewStatus.Pass).ToList();
         return failed.Count == 0
             ? null
             : new StepEnd(RunState.ReviewFailed, $"review panel round {plan.Round}: {string.Join(", ", failed)} failed");
+    }
+
+    private async Task<StepEnd?> RecordRoutingAsync(RunContext context, ReviewerRoutingRound routing, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var runId = context.Run.Id;
+        const string stage = ReviewerRoutingRound.Stage;
+        var execution = await StartExecutionAsync(runId, stage, FactoryRole, "", 1, context.TaskNumber);
+        OutputEvent payload;
+        OutputEvent log;
+        try
+        {
+            payload = await store.AppendOutputAsync(execution.Id, ReviewerRoutingRound.OutputKind,
+                System.Text.Json.JsonSerializer.Serialize(routing));
+            var details = routing.Decisions.Count == 0 ? "no enabled reviewers" : string.Join("; ",
+                routing.Decisions.Select(d => $"{d.Name}: {(d.Selected ? "selected" : "not run")} — {d.Reason}"));
+            log = await store.AppendOutputAsync(execution.Id, "system", $"Review panel round {routing.Round} routing: {details}");
+            ct.ThrowIfCancellationRequested();
+            await FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
+        }
+        catch (Exception) when (ct.IsCancellationRequested)
+        {
+            await FinishOrRetryAsync(execution.Id, ExecutionState.Stopped, 0, 0, null);
+            ct.ThrowIfCancellationRequested();
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
+            return StepEnd.FailedWith($"Step '{stage}' failed: {ex.Message}");
+        }
+
+        // Execution success is the commit boundary. Don't announce a draft if either append failed.
+        await notify(n => n.OutputAppendedAsync(runId, payload));
+        await notify(n => n.OutputAppendedAsync(runId, log));
+        return null;
     }
 
     /// <summary>

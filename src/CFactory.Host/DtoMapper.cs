@@ -37,7 +37,7 @@ public sealed class DtoMapper
 
     public OutputEventDto ToDto(OutputEvent o) => new(o.ExecutionId, o.Seq, o.At, o.Kind, o.Text);
 
-    /// <summary>Run, snapshot text, executions and all their output; null when the run does not exist.</summary>
+    /// <summary>Run, snapshot text, executions and their published output; null when the run does not exist.</summary>
     public async Task<RunDetailDto?> BuildDetailAsync(IRunStore store, long runId)
     {
         var run = await store.GetRunAsync(runId);
@@ -46,7 +46,12 @@ public sealed class DtoMapper
         var executions = await store.ListExecutionsAsync(runId);
         var output = new List<OutputEventDto>();
         foreach (var execution in executions.OrderBy(e => e.Id))
+        {
+            // Keep the failed execution and its error visible, but never publish its uncommitted routing plan.
+            if (ReviewerRoutingRound.IsRoutingExecution(execution) && execution.State != ExecutionState.Succeeded)
+                continue;
             output.AddRange((await store.ListOutputAsync(execution.Id)).OrderBy(o => o.Seq).Select(ToDto));
+        }
 
         var tasks = await store.ListTasksAsync(runId);
         var replans = await store.ListReplansAsync(runId);
