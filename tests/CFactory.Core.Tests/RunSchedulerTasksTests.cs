@@ -57,6 +57,45 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Case_free_singleton_keeps_implement_and_task_review_unscoped()
+    {
+        await using var h = new Harness(review: true);
+        Answer(h, Investigation("Only task"),
+            (call, _, _) => Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        Assert.DoesNotContain("<task>", Assert.Single(RequestsOf(h, "implement")).Prompt);
+        var taskReview = Assert.Single(RequestsOf(h, "review"), r => !IsFinalReview(r));
+        Assert.DoesNotContain("<task>", taskReview.Prompt);
+        Assert.Equal("cfactory run 1: title\n\nSource: pbi:42", Assert.Single(h.Workspaces.CommitMessages));
+    }
+
+    [Fact]
+    public async Task Singleton_evidence_reaches_both_roles_without_changing_commit_scope()
+    {
+        await using var h = new Harness(review: true);
+        Answer(h, new AgentResult(true, null, 5, 3,
+            """{"summary":"S","criteria":[{"id":"AC1","text":"Boundary","check":"review"}],"gaps":[],"tasks":[{"title":"Only","description":"Check","criteria":["AC1"],"evidence":{"criterion":"AC1","condition":"before","expected":"excluded"}}]}"""),
+            (call, _, _) => Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve));
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        var implement = Assert.Single(RequestsOf(h, "implement")).Prompt;
+        var review = Assert.Single(RequestsOf(h, "review"), r => !IsFinalReview(r)).Prompt;
+        foreach (var prompt in new[] { implement, review })
+        {
+            var block = TaskBlockOf(prompt)["<task>".Length..];
+            using var json = JsonDocument.Parse(block);
+            var evidence = json.RootElement.GetProperty("evidence");
+            Assert.Equal("AC1", evidence.GetProperty("criterion").GetString());
+            Assert.Equal("before", evidence.GetProperty("condition").GetString());
+            Assert.Equal("excluded", evidence.GetProperty("expected").GetString());
+        }
+        Assert.Equal("cfactory run 1: title\n\nSource: pbi:42", Assert.Single(h.Workspaces.CommitMessages));
+    }
+
+    [Fact]
     public async Task Three_tasks_are_implemented_and_committed_in_order()
     {
         await using var h = new Harness();

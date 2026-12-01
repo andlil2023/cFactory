@@ -80,7 +80,9 @@ public class FactoryClientTests
     public async Task Closed_connection_throws_lost_connection()
     {
         using var server = new SilentServer(close: true);
-        using var client = new FactoryClient(server.Port, ShortTimeout);
+        // This test checks a dropped connection, not the timeout. Allow the loopback
+        // server time to accept and close the request even under a loaded test run.
+        using var client = new FactoryClient(server.Port, TimeSpan.FromSeconds(30));
         var ex = await Assert.ThrowsAsync<FactoryConnectionLostException>(() => client.ListRunsAsync());
         Assert.StartsWith("Lost the connection to the factory:", ex.Message);
         Assert.IsAssignableFrom<FactoryApiException>(ex);
