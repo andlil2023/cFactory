@@ -228,6 +228,50 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public void A_reviewer_whose_latest_review_of_the_round_is_an_error_is_selected_again()
+    {
+        var errored = Rev(3, "ui", 1) with { Status = ReviewStatus.Error };
+        var reviews = new[] { Rev(1, "acceptance", 1), Rev(2, "code-quality", 1) with { Status = ReviewStatus.Pass }, errored };
+
+        Assert.Equal(["ui"], ReviewPanelStep.Selected(1, Configured, null, reviews, true));
+
+        // The second try gave a verdict: the reviewer is done for the round.
+        Assert.Empty(ReviewPanelStep.Selected(1, Configured, null, [.. reviews, Rev(4, "ui", 1)], true));
+    }
+
+    [Fact]
+    public async Task A_retry_runs_only_the_reviewer_that_ended_in_error_and_stays_in_the_round()
+    {
+        await using var h = new Harness(review: true, reviewers: Panel(("acceptance", null), ("code-quality", null)));
+        var qualityCalls = 0;
+        Answer(h, Investigation("Only task"), (call, _, _) =>
+        {
+            if (call.Request.Role != "review") return Task.FromResult(Ok);
+            if (IsFinalReview(call.Request)) return Task.FromResult(FinalApprove);
+            if (!IsPanelReviewer(call.Request, "code-quality")) return Task.FromResult(Approve);
+            return Task.FromResult(Interlocked.Increment(ref qualityCalls) == 1
+                ? new AgentResult(false, "The provider did not answer.", 0, 0)
+                : PanelPass);
+        });
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.ReviewFailed);
+        Assert.Equal("review panel round 1: code-quality failed", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+
+        Assert.True(await h.Scheduler.StopAsync(run.Id));
+        await h.Scheduler.RetryAsync(run.Id, null);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Single(executions, e => e.Stage == "review:acceptance#1");
+        Assert.Equal([ExecutionState.Failed, ExecutionState.Succeeded],
+            executions.Where(e => e.Stage == "review:code-quality#1").Select(e => e.State));
+        Assert.DoesNotContain(executions, e => e.Stage.EndsWith("#2", StringComparison.Ordinal));
+        Assert.Equal([ReviewStatus.Error, ReviewStatus.Pass],
+            (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Reviewer == "code-quality").Select(r => r.Status));
+    }
+
+    [Fact]
     public void CurrentRound_is_one_more_than_the_send_backs()
     {
         var sendBack = new ReviewDecision(1, ReviewAction.SendBack, ["1:0"], [], null);

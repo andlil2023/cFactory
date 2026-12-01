@@ -526,6 +526,7 @@ When any reviewer fails or errors and no automatic repair is allocated (or the r
 Then you decide:
 
 - `cfactory fix <run> [--all] [--finding <ref>]... [--note "..."]` sends findings back. Give `--all` for every blocking item, or one `--finding` per item (`12:0` for a finding, `12:criterion:AC2` for an unmet criterion, `12:error` to rerun a reviewer that errored). The factory adds one fix task, queues the run, and runs the next round: only the reviewers with items sent back, and `acceptance` when a fix task ran. A reviewer whose items were all dismissed passes by decision. After `maxReviewRounds` rounds (default 3) you can only accept or stop.
+- A reviewer that errored can also be run again without using a round: `cfactory stop <run>`, then `cfactory retry <run>`. The retry stays in the same round and runs only the reviewers whose latest review of that round is an error; a reviewer with a verdict keeps it. The evidence then shows the new review in place of the error. This also works in the last round.
 - `cfactory accept <run> [--note "..."]` accepts the run with its open findings. The run becomes Succeeded, and the findings and note are kept in the evidence.
 - The same actions are in the API (`POST /api/runs/{id}/fix` and `/accept`) and on the run page.
 

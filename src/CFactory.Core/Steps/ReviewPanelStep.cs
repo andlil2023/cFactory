@@ -47,9 +47,11 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         }
 
         if (!hasCriteria) names = names.Where(n => !string.Equals(n, Reviewers.Acceptance, StringComparison.OrdinalIgnoreCase));
-        // A reviewer with a stored review for the round already ran: a resume after a usage limit continues the round.
-        return [.. names.Where(n => !reviews.Any(r => r.Round == round
-            && string.Equals(r.Reviewer, n, StringComparison.OrdinalIgnoreCase)))];
+        // A reviewer whose latest review of the round holds a verdict already ran: a resume after a usage limit continues
+        // the round. A reviewer whose latest review is an error gave no verdict, so a retry of the run runs it again.
+        return [.. names.Where(n => reviews
+            .Where(r => r.Round == round && string.Equals(r.Reviewer, n, StringComparison.OrdinalIgnoreCase))
+            .MaxBy(r => r.Id) is not { Status: not ReviewStatus.Error })];
     }
 
     internal async Task<PanelPlan> PrepareAsync(RunContext context, CancellationToken ct)
