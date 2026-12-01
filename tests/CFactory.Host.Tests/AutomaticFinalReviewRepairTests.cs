@@ -259,7 +259,10 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.Equal(ReviewAction.SendBack, decision.Action);
         Assert.Empty(decision.Dismissed);
         Assert.Equal(2, (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Stage == "implement"));
-        Assert.Equal(failure == "implement" ? 1 : 2, h.Commands.Requests.Count);
+        var verifyRepairs = failure == "verify" ? new FactoryConfig().MaxVerifyRepairs : 0;
+        Assert.Equal(verifyRepairs,
+            (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Stage == "implement-repair"));
+        Assert.Equal((failure == "implement" ? 1 : 2) + verifyRepairs, h.Commands.Requests.Count);
         Assert.Equal(failure == "review" ? 2 : 1,
             (await h.Store.ListReviewsAsync(run.Id)).Count(r => r.Task != null));
     }

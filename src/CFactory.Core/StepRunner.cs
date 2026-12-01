@@ -254,7 +254,30 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     {
                         context.VerifyResults.Clear();
                         var services = new AttemptServices(this, context, execution.Id, current, maxAttempts);
-                        var (rejection, isFinal) = await CheckAsync(step, context, new AttemptInfo(current, output, agent.FinalText), services, ct);
+                        var info = new AttemptInfo(current, output, agent.FinalText);
+                        var (rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, ct);
+                        for (var repair = 1; step is ImplementStep && verificationFailed &&
+                             repair <= Math.Max(0, config.MaxVerifyRepairs); repair++)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            await store.AddFeedbackAsync(runId, step.Name, rejection!, context.TaskNumber);
+                            await services.WriteAsync("system", $"verification failed: repairing {repair} of {config.MaxVerifyRepairs} before ending this attempt");
+                            if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
+                            var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
+                            // Repairs use file tools only on both backends. The factory owns the verification loop.
+                            var repairStep = new ImplementStep([], ((ImplementStep)step).Verify);
+                            var prompt = repairStep.BuildPrompt(context, previous) + Environment.NewLine + Environment.NewLine +
+                                "This is a verification repair pass, not a new task. Fix the reported compiler, build or test failures " +
+                                "in the existing changes. Do not weaken tests or verification to make them pass. " +
+                                "The factory will rerun every verification command after your edits. " +
+                                "If an external blocker prevents a fix, explain the exact blocker; do not claim verification passed.";
+                            var repaired = await services.RunAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
+                                prompt, repairStep.Notes(context), ct);
+                            if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);
+                            context.VerifyResults.Clear();
+                            info = new AttemptInfo(current, repaired.Output, repaired.FinalText);
+                            (rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, ct);
+                        }
                         ct.ThrowIfCancellationRequested();
 
                         if (rejection is null) return ((null, false), ExecutionState.Succeeded, null);
@@ -391,14 +414,15 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     }
 
     /// <summary>The first rejection and whether its check makes it final, or null when every check accepts the attempt.</summary>
-    private static async Task<(AttemptFeedback? Feedback, bool Final)> CheckAsync(IAgentStep step, RunContext context,
+    private static async Task<(AttemptFeedback? Feedback, bool Final, bool VerificationFailed)> CheckAsync(IAgentStep step, RunContext context,
         AttemptInfo attempt, IAttemptServices services, CancellationToken ct)
     {
         foreach (var check in step.Checks)
         {
-            if (await check.CheckAsync(context, attempt, services, ct) is { } feedback) return (feedback, check.Final);
+            if (await check.CheckAsync(context, attempt, services, ct) is { } feedback)
+                return (feedback, check.Final, check is VerifyCommandCheck);
         }
-        return (null, false);
+        return (null, false, false);
     }
 
     /// <summary>What the checks of one attempt can do: write to its execution, run an agent as an execution of its own.</summary>
