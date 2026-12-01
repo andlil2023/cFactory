@@ -728,6 +728,35 @@ public class RunDetailPageTests : BunitContext
         Assert.Equal(4, cut.FindAll(".reviews .review").Count);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Review_rejection_without_a_matching_review_preserves_details(bool includeNearMisses)
+    {
+        const string details = "First finding\nSecond finding";
+        var cut = RenderWith(d => d with
+        {
+            Feedback =
+            [
+                new AttemptFeedbackDto("implement", 1, "review", "review-rejected", "Review rejected", details, [], 2),
+                new AttemptFeedbackDto("implement", 1, "review", "review-rejected", "No details", "", [], 2),
+            ],
+            Reviews = includeNearMisses
+                ? [Review(1, "rejected", "Other task") with { Task = 1 },
+                   Review(2, "rejected", "Other attempt") with { Task = 2 },
+                   Review(1, "rejected", "No task")]
+                : [],
+        });
+
+        var cards = cut.FindAll("section.attempts article.attempt");
+        Assert.Equal(2, cards.Count);
+        Assert.Equal("Review rejected", cards[0].QuerySelector(".attempt-summary")!.TextContent.Trim());
+        Assert.Equal(details, cards[0].QuerySelector("details pre")!.TextContent);
+        Assert.Empty(cards[0].QuerySelectorAll("a"));
+        Assert.Equal("No details", cards[1].QuerySelector(".attempt-summary")!.TextContent.Trim());
+        Assert.Empty(cards[1].QuerySelectorAll("details, a"));
+    }
+
     [Fact]
     public void Reviews_preserves_optional_finding_fields_without_inventing_values()
     {
