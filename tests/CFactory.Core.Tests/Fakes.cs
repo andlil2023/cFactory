@@ -752,6 +752,16 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         return BaseDiff;
     }
 
+    /// <summary>Returned by SnapshotAsync: Snapshots[i] on call i, repeating the last entry. Empty means the provider cannot tell (null).</summary>
+    public List<string?> Snapshots { get; set; } = [];
+    private int _snapshotCalls;
+
+    public Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct)
+    {
+        lock (_lock)
+            return Task.FromResult(Snapshots.Count == 0 ? null : Snapshots[Math.Min(_snapshotCalls++, Snapshots.Count - 1)]);
+    }
+
     public Task ResetAsync(Workspace workspace, CancellationToken ct) => EnterAsync("reset", ct);
 
     public async Task RemoveAsync(string repoPath, string worktreePath, string? branch, CancellationToken ct)

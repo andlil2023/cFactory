@@ -16,6 +16,14 @@ export function classifyFailure(message, now = Date.now()) {
     return { error: "provider" };
 }
 
+// Why a tool failed, as one line of at most 300 characters; "" when the result carries no text.
+function toolFailure(result) {
+    const content = Array.isArray(result?.content) ? result.content : [];
+    const text = content.filter(c => c?.type === "text" && typeof c.text === "string").map(c => c.text).join(" ")
+        .replace(/\s+/g, " ").trim();
+    return (text.length <= 300 ? text : text.slice(0, 300) + "…").toWellFormed();
+}
+
 export function observeSession(emit) {
     let pending = "";
     let lastLogAt = -Infinity;
@@ -36,7 +44,9 @@ export function observeSession(emit) {
             flush();
             emit({ type: "output", kind: "tool", text: ev.toolName });
         } else if (ev.type === "tool_execution_end" && ev.isError) {
-            emit({ type: "output", kind: "error", text: "Tool could not complete the request: " + ev.toolName });
+            // The tools already keep native errors and absolute paths out of their messages (see workspace.mjs).
+            const reason = toolFailure(ev.result);
+            emit({ type: "output", kind: "error", text: "Tool could not complete the request: " + ev.toolName + (reason ? ": " + reason : "") });
         } else if (ev.type === "message_end" && ev.message.role === "assistant") {
             flush();
             const { usage: u, stopReason, responseId } = ev.message;
