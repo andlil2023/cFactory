@@ -14,6 +14,9 @@ public sealed class RunContext(Run run, string workingDirectory)
     // Only compare to the exact review whose findings we are repairing. No stale baseline after restart/replan.
     internal (long Execution, string Tree)? LastReviewedTree { get; set; }
 
+    // The worktree as the last checked implement attempt left it. In memory only: no stale baseline after a restart.
+    internal (int? Task, int Attempt, string Tree)? LastAttemptTree { get; set; }
+
     /// <summary>Set by LoadRulesStep; empty for a run without a repository.</summary>
     public RuleSet Rules { get; set; } = RuleSet.Empty;
 

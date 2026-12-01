@@ -913,6 +913,25 @@ public sealed class GitWorkspaceProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task Snapshot_is_the_same_until_the_worktree_content_changes()
+    {
+        var ws = await CreateRun1Async();
+        var file = Path.Combine(ws.Path, "a.txt");
+        File.WriteAllText(file, "first attempt\n");
+        var first = await provider.SnapshotAsync(ws, default);
+        Assert.NotNull(first);
+        Assert.Equal(first, await provider.SnapshotAsync(ws, default));
+
+        // The same file is still the only changed one: only its content tells the two attempts apart.
+        File.WriteAllText(file, "second attempt\n");
+        var second = await provider.SnapshotAsync(ws, default);
+        Assert.NotEqual(first, second);
+
+        File.WriteAllText(Path.Combine(ws.Path, "new.txt"), "untracked\n");
+        Assert.NotEqual(second, await provider.SnapshotAsync(ws, default));
+    }
+
+    [Fact]
     public async Task Repair_diff_compares_reviewed_trees_not_HEAD_and_includes_removals()
     {
         var ws = await CreateRun1Async();

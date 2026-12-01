@@ -207,6 +207,9 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
     public Task<ReviewDiff> ReviewDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
         DiffAgainstAsync(workspace, "HEAD", true, previousTree, ct);
 
+    public async Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct) =>
+        (await DiffAgainstAsync(workspace, "HEAD", true, null, ct)).Tree;
+
     public async Task<string> DiffFromBaseAsync(Workspace workspace, CancellationToken ct)
     {
         if (workspace.BaseCommit.Length == 0)

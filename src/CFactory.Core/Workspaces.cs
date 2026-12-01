@@ -43,6 +43,11 @@ public interface IWorkspaceProvider
     async Task<ReviewDiff> ReviewDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
         new(await DiffAsync(workspace, ct));
     /// <summary>
+    /// An id of the worktree's current content (tracked changes and untracked files): equal ids mean equal content.
+    /// Null when the provider cannot tell. Same checks and temporary index as <see cref="DiffAsync"/>.
+    /// </summary>
+    Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct) => Task.FromResult<string?>(null);
+    /// <summary>
     /// The whole branch as a unified diff against <see cref="Workspace.BaseCommit"/>: every commit on the branch plus
     /// uncommitted and untracked files. Same checks and temporary index as <see cref="DiffAsync"/>.
     /// </summary>

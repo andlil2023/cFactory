@@ -259,7 +259,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
 - `selfVerify` (per repository, `true` by default): whether the implement agent may run the repository's verify commands itself. Pi uses only explicitly named `piQuickChecks`; these do not replace verify commands. See "Self-verify" below.
 - `maxTasks`: the most tasks a plan may hold (default 8, at least 1). A plan with more tasks is not accepted, the log says why (`investigation: task plan not valid: ...`), and the investigation runs once more.
 - `maxReplans`: how many times one run may be re-planned after a failed task (default 1, at least 0). `0` turns re-planning off. See "Tasks".
-- `maxAttempts`: how many times the implement step may run for one task (default 3, at least 1). Attempts are counted again for every task. Another attempt follows when a verify command (below) failed or the review rejected the change. An attempt that changed no file is not repeated: the run fails with `Step 'implement' stopped after attempt <n>: The agent finished without changing any file.`, and the agent's explanation is in the Attempts block of the run page. Asking again would push the agent towards a change it had no reason to make.
+- `maxAttempts`: how many times the implement step may run for one task (default 3, at least 1). Attempts are counted again for every task. Another attempt follows when a verify command (below) failed or the review rejected the change. An attempt that changed no file is not repeated: the run fails with `Step 'implement' stopped after attempt <n>: The agent finished without changing any file.`, and the agent's explanation is in the Attempts block of the run page. Asking again would push the agent towards a change it had no reason to make. The same holds for a later attempt that leaves the worktree exactly as the rejected attempt before it left it: it ends with `The agent finished without changing any file since the previous attempt.`, and no verify command or review runs for it.
 - `rulesPath`: the rules folder, see "Rules". `cfactory start` refuses to start when the rules folder and the worktree root contain each other (the same folder, or one inside the other).
 - `worktreeRoot`: where worktrees are created. `null` means `%LOCALAPPDATA%\cFactory\worktrees`. A short path such as `C:\cf` helps against Windows path limits.
   A plain local folder is recommended. In a OneDrive-style synced folder the run may fail with `workspace tampered`, because such folders can contain placeholder directories that look like directory links.
@@ -646,7 +646,7 @@ The tasks are ordered. Each has a number, a title, a description and the ids of 
 
 ### When a task fails
 
-A task fails when its attempts are used up, or when an attempt changed no file. The factory then **re-plans** once (`maxReplans`, default 1):
+A task fails when its attempts are used up, or when an attempt changed no file (none at all, or none since the rejected attempt before it). The factory then **re-plans** once (`maxReplans`, default 1):
 
 1. The re-planner is a read-only agent with the `investigate` model. It is an execution with the stage `replan`. It reads the PBI, the plan, the failed task's feedback and the files the failed attempts left in the worktree.
 2. It answers either with a new plan for the rest of the work, or that no plan can work. The failed task and every task after it are replaced. Finished tasks stay.

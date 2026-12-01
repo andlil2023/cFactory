@@ -183,6 +183,24 @@ test("only the final completed message is returned, and usage includes cache exa
     assert.deepEqual(output.map(e => e.text), ["live", "workspace_read"]);
 });
 
+test("a failed tool logs the reason the tool gave, on one bounded line", () => {
+    const output = [];
+    const observer = observeSession(ev => output.push(ev));
+    const failed = text => observer.event({ type: "tool_execution_end", toolName: "workspace_edit", isError: true,
+        result: { content: [{ type: "text", text }], details: {} } });
+    failed("oldText must occur exactly once. Read the file and include enough surrounding text.");
+    failed("first line\n  second line " + "x".repeat(600));
+    observer.event({ type: "tool_execution_end", toolName: "workspace_read", isError: true, result: undefined });
+    observer.event({ type: "tool_execution_end", toolName: "workspace_read", isError: false,
+        result: { content: [{ type: "text", text: "not logged" }], details: {} } });
+    assert.deepEqual(output.map(e => e.kind), ["error", "error", "error"]);
+    assert.equal(output[0].text,
+        "Tool could not complete the request: workspace_edit: oldText must occur exactly once. Read the file and include enough surrounding text.");
+    assert.match(output[1].text, /^Tool could not complete the request: workspace_edit: first line second line x+…$/);
+    assert.equal(output[1].text.length, "Tool could not complete the request: workspace_edit: ".length + 301);
+    assert.equal(output[2].text, "Tool could not complete the request: workspace_read");
+});
+
 test("rate limits are distinct from authentication and exhausted quota", () => {
     assert.deepEqual(classifyFailure('OpenAI API error (429): {"code":"rate_limit_exceeded","retry_after":60}', 0),
         { error: "rate-limit", limitResetsAt: "1970-01-01T00:01:00.000Z" });
