@@ -123,7 +123,7 @@ public class StepsTests
     private const string TaskSentence =
         "This PBI is implemented as a series of tasks. Implement only the task in the task block. " +
         "Earlier tasks are already committed in this directory; do not redo them. " +
-        "Do not do the work of later tasks. The build and the tests must pass after your task. " +
+        "Do not do unrelated work of later tasks; fix any blocking regression or review blocker in the current change even if a later task overlaps it. The build and the tests must pass after your task. " +
         "When the task needs no change because the work is already there, change nothing and say so.";
 
     private const string ReplanSentence =
@@ -221,6 +221,18 @@ public class StepsTests
         Assert.True(Index(prompt, "</task>") < Index(prompt, "<previous_attempts>"));
         Assert.True(Index(prompt, "</replan>") < Index(prompt, "<previous_attempts>"));
         Assert.EndsWith("</previous_attempts>", prompt);
+    }
+
+    [Fact]
+    public void Review_blockers_take_precedence_over_later_task_boundaries()
+    {
+        var context = Context(NewRun());
+        context.Scope = ScopeFor();
+        var feedback = AttemptFeedback.Create(1, "review", ReviewFeedback.Reason, "blocked", "R1-B1: regression", []);
+        var prompt = new ImplementStep([]).BuildPrompt(context, [feedback]);
+        Assert.Contains("Fix each evidenced blocker in this attempt even if related work is assigned to a later task", prompt);
+        Assert.Contains("Do not implement unrelated later work", prompt);
+        Assert.Contains("R1-B1", prompt);
     }
 
     [Fact]

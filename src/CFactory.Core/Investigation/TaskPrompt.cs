@@ -21,6 +21,10 @@ public static class TaskPrompt
     public static string PlanBlock(TaskScope scope) => Block("plan", JsonSerializer.Serialize(
         scope.Plan.Select(t => new PlanEntry(t.Number, t.Title, StateOf(t, scope), CommitOf(t, scope))), Indented));
 
+    /// <summary>The plan for a task reviewer, including descriptions to distinguish deferred work from regressions.</summary>
+    public static string ReviewPlanBlock(TaskScope scope) => Block("plan", JsonSerializer.Serialize(
+        scope.Plan.Select(t => new { t.Number, t.Title, t.Description, state = StateOf(t, scope) }), Indented));
+
     /// <summary>The &lt;task&gt; block: the task in scope with its position in the plan.</summary>
     public static string TaskBlock(TaskScope scope) => Block("task", JsonSerializer.Serialize(new
     {
