@@ -83,6 +83,8 @@ public partial class RunSchedulerTests
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
         var implement = Assert.Single(RequestsOf(h, "implement")).Prompt;
         var review = Assert.Single(RequestsOf(h, "review"), r => !IsFinalReview(r)).Prompt;
+        Assert.DoesNotContain("When the task needs no change", implement);
+        Assert.Contains("Before handoff, check the planned evidence observation", implement);
         foreach (var prompt in new[] { implement, review })
         {
             var block = TaskBlockOf(prompt)["<task>".Length..];
@@ -93,6 +95,50 @@ public partial class RunSchedulerTests
             Assert.Equal("excluded", evidence.GetProperty("expected").GetString());
         }
         Assert.Equal("cfactory run 1: title\n\nSource: pbi:42", Assert.Single(h.Workspaces.CommitMessages));
+    }
+
+    [Fact]
+    public async Task Reopened_sqlite_singleton_reaches_both_roles_through_task_loop()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".db");
+        try
+        {
+            var parsed = InvestigationResult.Parse("""
+                {"summary":"docs","criteria":[{"id":"AC1","text":"Candidate dates","check":"review"}],"gaps":[],"tasks":[{"title":"Dates","description":"Compare implementation","criteria":["AC1"],"evidence":{"criterion":"AC1","condition":"candidate merged exactly 30 days later","expected":"included"}}]}
+                """, false, 5, "docs")!;
+            long id;
+            await using (var original = new CFactory.Storage.SqliteRunStore(path, TimeProvider.System))
+            {
+                await original.InitializeAsync();
+                var run = await original.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("body"), repo: "r", repoPath: ".");
+                id = run.Id;
+                await original.AddTasksAsync(id, 1, parsed.Tasks);
+            }
+            await using var reopened = new CFactory.Storage.SqliteRunStore(path, TimeProvider.System);
+            await reopened.InitializeAsync();
+            await using var h = new Harness(review: true, investigate: false, startLoop: false, wrapStore: _ => reopened);
+            h.Runner.Handler = (call, _, _) => Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve);
+            h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
+            h.Scheduler.Wake();
+            await h.Notifier.WaitForRunStateAsync(id, RunState.Succeeded);
+            var implement = Assert.Single(RequestsOf(h, "implement")).Prompt;
+            var review = Assert.Single(RequestsOf(h, "review"), r => !IsFinalReview(r)).Prompt;
+            foreach (var prompt in new[] { implement, review })
+            {
+                using var json = JsonDocument.Parse(TaskBlockOf(prompt)["<task>".Length..]);
+                var evidence = json.RootElement.GetProperty("evidence");
+                Assert.Equal("AC1", evidence.GetProperty("criterion").GetString());
+                Assert.Equal("candidate merged exactly 30 days later", evidence.GetProperty("condition").GetString());
+                Assert.Equal("included", evidence.GetProperty("expected").GetString());
+            }
+            Assert.DoesNotContain("When the task needs no change", implement);
+            Assert.Contains("Before handoff, check the planned evidence observation", implement);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (File.Exists(path)) File.Delete(path);
+        }
     }
 
     [Fact]

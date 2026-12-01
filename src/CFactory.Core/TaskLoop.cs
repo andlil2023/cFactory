@@ -88,7 +88,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             scope = ScopeFor(tasks, running, replan);
             context.TaskNumber = task.Number;
             context.Scope = scope ?? (running.Evidence is not null
-                ? new TaskScope(running, 1, 1, TaskPlan.Current(tasks), replan)
+                ? new TaskScope(running, 1, 1, TaskPlan.Current(tasks), replan, EvidenceOnly: true)
                 : null);
             context.FixRound = running.FixRound;
 
