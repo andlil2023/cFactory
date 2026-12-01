@@ -42,7 +42,8 @@ namespace CFactory.Workspaces;
 /// dir (<c>Workspace.GitDir</c>), outside the worktree folder and so outside what the agent writes to. The file is
 /// deleted in a <c>finally</c>, whatever the outcome, and the repository lock is held throughout. The routing query
 /// uses the same isolation, but reseeds tracking from a copy of the real index without cached stat data and removes
-/// its temporary index and lock.</item>
+/// its temporary index and lock. Its cached name-only comparison includes recorded gitlinks without reading
+/// submodule worktrees.</item>
 /// <item><c>.gitignore</c>: only decides which files are reported or staged; it names no commands.</item>
 /// <item>In-tree hook folders (a relative <c>core.hooksPath</c> such as <c>.githooks</c>): every command, including
 /// the repository-level <c>worktree add</c>, sets <c>core.hooksPath</c> to an empty folder in a git dir.</item>
@@ -250,10 +251,9 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             }
 
             var tracked = (await Read(["ls-files", "--stage", "-v", "-z"])).Split('\0', StringSplitOptions.RemoveEmptyEntries);
-            // Until gitlink comparisons are resolved, never return a partial path list for a worktree with gitlinks.
-            if (tracked.Any(entry => entry.AsSpan(2).StartsWith(GitlinkMode + " ", StringComparison.Ordinal))
-                || Gitlinks(await Read(["ls-tree", "-r", "-z", workspace.BaseCommit])).Count != 0
-                || Gitlinks(await Read(["ls-tree", "-r", "-z", "HEAD"])).Count != 0)
+            var trackedGitlinks = tracked.Where(IsTrackedGitlink).ToArray();
+            // A conflicted gitlink does not have a single recorded pointer to preserve.
+            if (trackedGitlinks.Any(entry => !entry.AsSpan(0, entry.IndexOf('\t')).EndsWith(" 0", StringComparison.Ordinal)))
             {
                 ct.ThrowIfCancellationRequested();
                 return null;
@@ -269,25 +269,62 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             await Read(["read-tree", "--empty"]);
             if (tracked.Length != 0)
             {
-                // Strip the two-character ls-files -v prefix; --index-info accepts the remaining stage record.
-                var entries = string.Concat(tracked.Select(entry => entry[2..] + "\0"));
+                // Seed gitlink paths as ordinary tracked files just for staging. Git then sees file or directory
+                // replacements (even an ignored file at the tracked path) without inspecting a submodule's state.
+                var placeholder = trackedGitlinks.Length == 0 ? null
+                    : (await Read(["hash-object", "-w", "--stdin"], "")).Trim();
+                // Strip the two-character ls-files -v prefix from ordinary entries for --index-info.
+                var entries = string.Concat(tracked.Select(entry => IsTrackedGitlink(entry)
+                    ? $"100644 {placeholder} 0\t{IndexEntryPath(entry)}\0" : entry[2..] + "\0"));
                 await Read(["update-index", "-z", "--index-info"], entries);
             }
             await Read(["add", "-A"]);
 
-            // A nested repository could have appeared after verification. Do not mask a newly staged gitlink.
-            newGitlink = Gitlinks(await Read(["ls-files", "--stage", "-z"])).FirstOrDefault();
+            var staged = await Read(["ls-files", "--stage", "-z"]);
+            // No gitlinks were seeded as such. Any found now may be a nested repository that appeared after Verify.
+            newGitlink = Gitlinks(staged).FirstOrDefault();
             if (newGitlink is null)
             {
+                if (trackedGitlinks.Length != 0)
+                {
+                    var ignoreCase = (await Read(["config", "--type=bool", "--default=false", "--get", "core.ignoreCase"])).Trim() == "true";
+                    var pathComparer = ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+                    var stagedPaths = staged.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+                        .Select(IndexEntryPath).ToHashSet(pathComparer);
+                    var stagedDirectories = stagedPaths.SelectMany(GitParentPaths).ToHashSet(pathComparer);
+                    var uninitialized = trackedGitlinks.Where(entry =>
+                    {
+                        var path = IndexEntryPath(entry);
+                        return !stagedPaths.Contains(path) && !stagedDirectories.Contains(path)
+                            && !GitParentPaths(path).Any(stagedPaths.Contains)
+                            && !HasBlockingWorktreeAncestor(workspace.Path, path, ct);
+                    }).ToArray();
+                    if (uninitialized.Length != 0)
+                    {
+                        // Only restore recorded index entries, never deletions from the index. A link newly staged
+                        // at a path not in HEAD without a checkout is ambiguous, so don't return partial names.
+                        var committed = Gitlinks(await Read(["ls-tree", "-r", "-z", "HEAD"]));
+                        if (uninitialized.Any(entry => !committed.Contains(IndexEntryPath(entry))))
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            return null;
+                        }
+                        await Read(["update-index", "-z", "--index-info"],
+                            string.Concat(uninitialized.Select(entry => entry[2..] + "\0")));
+                    }
+                }
+
+                // Cached name-only diff compares tree/index entries, not submodule worktrees. Override the usual
+                // ignore setting here so pointer updates, additions, deletions and type changes are all visible.
                 var names = await Read(["diff", "--cached", "--name-only", "-z", "--no-renames", "--no-ext-diff",
-                    "--no-textconv", workspace.BaseCommit, "--"]);
+                    "--no-textconv", "--ignore-submodules=none", workspace.BaseCommit, "--"]);
                 ct.ThrowIfCancellationRequested();
                 return names.Split('\0', StringSplitOptions.RemoveEmptyEntries);
             }
 
             async Task ClearFlag(string flag, Func<string, bool> matches)
             {
-                var paths = string.Concat(tracked.Where(matches).Select(entry => entry[(entry.IndexOf('\t') + 1)..] + "\0"));
+                var paths = string.Concat(tracked.Where(matches).Select(entry => IndexEntryPath(entry) + "\0"));
                 if (paths.Length == 0) return;
                 await Read(["update-index", flag, "-z", "--stdin"], paths);
             }
@@ -549,6 +586,38 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         if (staged.Count == 0) return null;
         var committed = Gitlinks(await RunInWorktreeAsync(workspace, ["ls-tree", "-r", "-z", "HEAD"], ct));
         return staged.FirstOrDefault(path => !committed.Contains(path));
+    }
+
+    private static bool IsTrackedGitlink(string entry) =>
+        entry.AsSpan(2).StartsWith(GitlinkMode + " ", StringComparison.Ordinal);
+
+    private static string IndexEntryPath(string entry) => entry[(entry.IndexOf('\t') + 1)..];
+
+    private static IEnumerable<string> GitParentPaths(string path)
+    {
+        for (var i = path.IndexOf('/'); i >= 0; i = path.IndexOf('/', i + 1))
+            yield return path[..i];
+    }
+
+    private static bool HasBlockingWorktreeAncestor(string root, string path, CancellationToken ct)
+    {
+        // An ignored ancestor file won't appear in the staged paths, but still prevents a checkout
+        // at this gitlink path. Walk from the root outward so no lookup crosses a link.
+        foreach (var parent in GitParentPaths(path))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var attributes = File.GetAttributes(Path.Combine(root, parent));
+                if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                    return true;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return false; // An absent ancestor is compatible with an uninitialized gitlink.
+            }
+        }
+        return false;
     }
 
     private static HashSet<string> Gitlinks(string output) =>

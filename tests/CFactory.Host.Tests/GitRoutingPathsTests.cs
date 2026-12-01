@@ -140,14 +140,105 @@ public sealed class GitRoutingPathsTests
         Assert.Empty(RoutingArtifacts(ws));
     }
 
-    [Fact]
-    public async Task Routing_does_not_treat_failed_verification_as_unavailable()
+    [Theory]
+    [InlineData("nested")]
+    [InlineData("View.xaml")]
+    public async Task Routing_does_not_treat_failed_verification_as_unavailable(string nestedPath)
     {
-        using var repo = new TempRepo();
+        using var repo = RepoWithGitlink();
         var ws = await CreateAsync(repo);
-        Directory.CreateDirectory(Path.Combine(ws.Path, "nested", ".git"));
+        Directory.CreateDirectory(Path.Combine(ws.Path, nestedPath, ".git"));
         var ex = await Assert.ThrowsAsync<WorkspaceException>(() => provider.ChangedFilesFromBaseAsync(ws, NoCancel));
         Assert.Contains("workspace tampered", ex.Message);
+        Assert.Empty(RoutingArtifacts(ws));
+    }
+
+    [Fact]
+    public async Task Routing_reports_a_committed_gitlink_pointer_change_alongside_a_dirty_readme()
+    {
+        using var repo = RepoWithGitlink();
+        var ws = await CreateAsync(repo);
+        var index = ReadIndex(ws);
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<string>>(await provider.ChangedFilesFromBaseAsync(ws, NoCancel)));
+        Assert.Equal(index, ReadIndex(ws));
+
+        TempRepo.Run(ws.Path, "update-index", "--cacheinfo", $"160000,{ws.BaseCommit},View.xaml");
+        TempRepo.Run(ws.Path, "-c", "diff.ignoreSubmodules=none", "commit", "-m", "update gitlink pointer");
+        Write(ws, "README.md", "ordinary edit\n");
+        index = ReadIndex(ws);
+
+        Assert.Equal(["README.md", "View.xaml"], await provider.ChangedFilesFromBaseAsync(ws, NoCancel));
+        Assert.Equal(index, ReadIndex(ws));
+        Assert.Empty(RoutingArtifacts(ws));
+        Assert.Equal(["README.md"], await provider.ChangedFilesAsync(ws, NoCancel));
+        var ordinaryDiff = await provider.DiffFromBaseAsync(ws, NoCancel);
+        Assert.Contains("README.md", ordinaryDiff);
+        Assert.DoesNotContain("View.xaml", ordinaryDiff);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Routing_reports_regular_file_replacing_gitlink_even_if_not_staged(bool staged)
+    {
+        using var repo = RepoWithGitlink();
+        var ws = await CreateAsync(repo);
+        var view = Path.Combine(ws.Path, "View.xaml");
+        if (Directory.Exists(view)) Directory.Delete(view);
+        Write(ws, "View.xaml", "regular file replacing gitlink\n");
+        if (staged) TempRepo.Run(ws.Path, "add", "-f", "--", "View.xaml");
+        Write(ws, "README.md", "ordinary edit\n");
+        var index = ReadIndex(ws);
+
+        Assert.Equal(["README.md", "View.xaml"], await provider.ChangedFilesFromBaseAsync(ws, NoCancel));
+        Assert.Equal(index, ReadIndex(ws));
+        Assert.Empty(RoutingArtifacts(ws));
+    }
+
+    [Theory]
+    [InlineData("scratch/View.xaml")]
+    [InlineData("scratch/nested/View.xaml")]
+    public async Task Routing_does_not_restore_gitlink_blocked_by_ignored_ancestor_file(string gitlinkPath)
+    {
+        using var repo = RepoWithGitlink(gitlinkPath, "/scratch\n");
+        var ws = await CreateAsync(repo);
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<string>>(await provider.ChangedFilesFromBaseAsync(ws, NoCancel)));
+
+        var scratch = Path.Combine(ws.Path, "scratch");
+        if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+        Write(ws, "scratch", "ignored regular file blocking the gitlink path\n");
+        Write(ws, "README.md", "ordinary edit\n");
+        var index = ReadIndex(ws);
+
+        Assert.Equal(["README.md", gitlinkPath], await provider.ChangedFilesFromBaseAsync(ws, NoCancel));
+        Assert.Equal(index, ReadIndex(ws));
+        Assert.Empty(RoutingArtifacts(ws));
+    }
+
+    [Fact]
+    public async Task Routing_reports_directory_contents_replacing_gitlink()
+    {
+        using var repo = RepoWithGitlink();
+        var ws = await CreateAsync(repo);
+        Write(ws, "View.xaml/New.cs", "untracked replacement content\n");
+        var index = ReadIndex(ws);
+
+        Assert.Equal(["View.xaml", "View.xaml/New.cs"], await provider.ChangedFilesFromBaseAsync(ws, NoCancel));
+        Assert.Equal(index, ReadIndex(ws));
+        Assert.Empty(RoutingArtifacts(ws));
+    }
+
+    [Fact]
+    public async Task Routing_does_not_restore_a_staged_gitlink_deletion()
+    {
+        using var repo = RepoWithGitlink();
+        var ws = await CreateAsync(repo);
+        TempRepo.Run(ws.Path, "update-index", "--force-remove", "--", "View.xaml");
+        Write(ws, "README.md", "ordinary edit\n");
+        var index = ReadIndex(ws);
+
+        Assert.Equal(["README.md", "View.xaml"], await provider.ChangedFilesFromBaseAsync(ws, NoCancel));
+        Assert.Equal(index, ReadIndex(ws));
         Assert.Empty(RoutingArtifacts(ws));
     }
 
@@ -196,6 +287,29 @@ public sealed class GitRoutingPathsTests
         }
         Assert.Empty(RoutingArtifacts(ws));
         Assert.Equal(index, ReadIndex(ws));
+    }
+
+    private static TempRepo RepoWithGitlink(string path = "View.xaml", string? ignoreRule = null)
+    {
+        var repo = new TempRepo("README.md");
+        try
+        {
+            if (ignoreRule is not null)
+            {
+                repo.WriteFile(".gitignore", ignoreRule);
+                repo.Git("add", ".gitignore");
+            }
+            var target = repo.Git("rev-parse", "HEAD");
+            // A gitlink needs a recorded object ID, but no submodule checkout or .gitmodules file for these tests.
+            repo.Git("update-index", "--add", "--cacheinfo", $"160000,{target},{path}");
+            repo.Git("-c", "diff.ignoreSubmodules=none", "commit", "-m", "record gitlink");
+            return repo;
+        }
+        catch
+        {
+            repo.Dispose();
+            throw;
+        }
     }
 
     private Task<Workspace> CreateAsync(TempRepo repo) =>
