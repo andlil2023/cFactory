@@ -13,6 +13,7 @@ public static class TaskPrompt
     private static readonly JsonSerializerOptions Indented = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
@@ -30,6 +31,7 @@ public static class TaskPrompt
         description = scope.Task.Description,
         criteria = scope.Task.Criteria,
         areas = scope.Task.Areas,
+        evidence = scope.Task.Evidence,
     }, Indented));
 
     /// <summary>

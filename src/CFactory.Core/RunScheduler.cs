@@ -90,7 +90,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 if (tasks.Count > 0)
                     await store.AddTasksAsync(proceeded.Id, 1,
                         [.. tasks.OrderBy(t => t.Number).Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas,
-                            BlockedOn: t.BlockedOn, BlockedReason: t.BlockedReason))]);
+                            BlockedOn: t.BlockedOn, BlockedReason: t.BlockedReason, Evidence: t.Evidence))]);
             }
             catch (Exception)
             {
@@ -313,16 +313,16 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     {
                         if (t.State == TaskState.Pending)
                         {
-                            drafts.Add(new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound));
+                            drafts.Add(new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, Evidence: t.Evidence));
                             continue;
                         }
                         replaceNumbers.Add(t.Number);
                         var description = $"{t.Description}\n\nAn earlier try of this task ended: {why}." +
                             (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
-                        drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound));
+                        drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound, Evidence: t.Evidence));
                     }
                     drafts.AddRange(latest.Where(t => t.State == TaskState.Blocked)
-                        .Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason)));
+                        .Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason, t.Evidence)));
                     await store.ReplaceTasksAsync(runId, latestPlan, replaceNumbers, drafts);
                 }
                 execution = await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);

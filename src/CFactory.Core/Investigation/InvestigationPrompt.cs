@@ -12,7 +12,7 @@ public static class InvestigationPrompt
 
     private const string NoVerifySentence = "This repository has no verify commands, so no criterion can be \"test\".";
 
-    internal const string EvidenceExample = "For a risky behavior, put one discriminating example in the task description: name a plausible wrong implementation, the input that distinguishes it, and the expected observation. Split independent behaviors; do not invent requirements.";
+    internal const string EvidenceExample = "For a boundary, exception or existing behavior at risk, optionally give that task an evidence object: its criterion id, a distinguishing condition and expected observation grounded in the PBI or repository. Contrast a plausible wrong interpretation; do not invent requirements. For documentation, comparison with a named implementation is valid. Simple tasks need no case. The case illustrates, but does not replace or extend, the criterion. Split independent behaviors.";
 
     private static readonly string[] InstructionLines =
     [
@@ -76,7 +76,8 @@ public static class InvestigationPrompt
         "      \"title\": \"Filter old orders out of ListOrders\",",
         "      \"description\": \"Add the age limit to the query and a unit test with orders on both sides of it.\",",
         "      \"criteria\": [\"AC1\"],",
-        "      \"areas\": [\"src/orders/order_query\"]",
+        "      \"areas\": [\"src/orders/order_query\"],",
+        "      \"evidence\": { \"criterion\": \"AC1\", \"condition\": \"An order exactly 90 days old\", \"expected\": \"ListOrders returns it; only older orders are excluded.\" }", 
         "    }",
         "  ]",
         "}",

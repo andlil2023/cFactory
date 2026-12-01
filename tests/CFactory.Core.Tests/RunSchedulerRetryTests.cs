@@ -299,6 +299,35 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Retry_copies_each_tasks_evidence_without_changing_pending_or_blocked_descriptions()
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = await SeedEndedRunAsync(h, RunState.Failed, "verify failed");
+        var failed = new TaskEvidence("AC1", "failed condition", "failed result");
+        var pending = new TaskEvidence("AC1", "pending condition", "pending result");
+        var blocked = new TaskEvidence("AC1", "blocked condition", "blocked result");
+        await h.Store.AddTasksAsync(run.Id, 1,
+        [
+            new TaskDraft("Failed", "Failed description", ["AC1"], [], Evidence: failed),
+            new TaskDraft("Pending", "Pending description", ["AC1"], [], Evidence: pending),
+            new TaskDraft("Blocked", "Blocked description", ["AC1"], [], BlockedOn: "dependency", BlockedReason: "waiting", Evidence: blocked),
+        ]);
+        await h.Store.SetTaskStateAsync(run.Id, 1, TaskState.Failed);
+
+        await h.Scheduler.RetryAsync(run.Id, "try again");
+
+        var copies = (await h.Store.ListTasksAsync(run.Id)).Where(t => t.Number > 3).ToList();
+        Assert.Equal(3, copies.Count);
+        Assert.Equal(new[] { failed, pending, blocked }, copies.Select(t => t.Evidence));
+        Assert.Contains("Developer's note: try again", copies[0].Description);
+        Assert.Equal("Pending description", copies[1].Description);
+        Assert.Equal("Blocked description", copies[2].Description);
+        Assert.Equal(TaskState.Blocked, copies[2].State);
+        Assert.Equal("dependency", copies[2].BlockedOn);
+        Assert.Equal("waiting", copies[2].BlockedReason);
+    }
+
+    [Fact]
     public async Task Retry_of_a_stopped_task_says_it_was_stopped_by_the_developer()
     {
         await using var h = new Harness(startLoop: false);
