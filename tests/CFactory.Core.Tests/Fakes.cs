@@ -892,7 +892,7 @@ public sealed class FakeAttemptServices : IAttemptServices
 
 public sealed class RecordingNotifier : IRunNotifier
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+    public TimeSpan WaitTimeout { get; init; } = TimeSpan.FromSeconds(5);
     private readonly object _lock = new();
     private readonly List<Run> _runs = [];
     private readonly List<AgentExecution> _executions = [];
@@ -937,7 +937,7 @@ public sealed class RecordingNotifier : IRunNotifier
             if (condition()) return Task.CompletedTask;
             var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _waiters.Add((condition, signal));
-            return signal.Task.WaitAsync(Timeout);
+            return signal.Task.WaitAsync(WaitTimeout);
         }
     }
 }

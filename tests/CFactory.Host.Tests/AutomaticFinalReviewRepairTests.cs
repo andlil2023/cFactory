@@ -34,7 +34,9 @@ public sealed class AutomaticFinalReviewRepairTests
         public ScriptedRunner Runner { get; } = new() { AnswersInvestigation = false };
         public FakeWorkspaceProvider Workspaces { get; } = new();
         public FakeCommandRunner Commands { get; } = new();
-        public RecordingNotifier Notifier { get; } = new();
+        // Two complete implementation/verification/panel rounds write to SQLite. Allow for
+        // loaded CI workers without changing the short default for simpler scheduler tests.
+        public RecordingNotifier Notifier { get; } = new() { WaitTimeout = TimeSpan.FromSeconds(30) };
         public RunScheduler Scheduler { get; private set; }
         public Func<string, int, string>? PanelResponse { get; set; }
 
