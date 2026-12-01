@@ -47,7 +47,7 @@ public class RunDetailPageTests : BunitContext
             var overview = cut.Find(".run-progress").TextContent;
             Assert.DoesNotContain("Verifying:", overview);
             Assert.Contains("Verification elapsed: 1:00", overview);
-            Assert.Contains("cFactory verification · host-tests: Passed", overview);
+            Assert.Equal("Verification: Passed", cut.Find(".progress-badge.badge-pass").GetAttribute("aria-label"));
             Assert.Contains("Attempt execution elapsed:", overview);
             Assert.DoesNotContain("coding", overview);
             Assert.Equal("true", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
@@ -72,7 +72,7 @@ public class RunDetailPageTests : BunitContext
         cut.WaitForAssertion(() =>
         {
             Assert.Contains("Verification elapsed: 1:00", cut.Find(".run-progress").TextContent);
-            Assert.Contains("Findings / fail", cut.Find(".run-progress").TextContent);
+            Assert.Equal("Verification: Findings / fail", cut.Find(".progress-badge.badge-fail").GetAttribute("aria-label"));
         });
         cut.Render(p => p.Add(c => c.Id, 8));
         Assert.Empty(cut.FindAll(".progress-verification"));
@@ -1572,16 +1572,16 @@ public class RunDetailPageTests : BunitContext
         void AssertUnchanged()
         {
             var top = cut.Find("dl.meta .run-progress");
-            Assert.Contains("security · Round 2: Findings / fail", top.QuerySelector(".badge-fail")!.TextContent);
-            Assert.Contains("quality · Round 2: Error", top.QuerySelector(".badge-error")!.TextContent);
-            Assert.Contains("carried · Round 2: Passed by decision", top.QuerySelector(".badge-passed-by-decision")!.TextContent);
-            Assert.Contains("other · Round 2: Not judged", top.QuerySelector(".badge-unjudged")!.TextContent);
+            Assert.Equal("security: Findings / fail", top.QuerySelector(".badge-fail")!.GetAttribute("aria-label"));
+            Assert.Equal("quality: Error", top.QuerySelector(".badge-error")!.GetAttribute("aria-label"));
+            Assert.Equal("carried: Passed by decision", top.QuerySelector(".badge-passed-by-decision")!.GetAttribute("aria-label"));
+            Assert.Equal("other: Not judged", top.QuerySelector(".badge-unjudged")!.GetAttribute("aria-label"));
             Assert.DoesNotContain("private", top.TextContent);
             Assert.Equal(5, top.QuerySelectorAll(".progress-badge").Length);
             Assert.Equal("true", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
         }
         AssertUnchanged();
-        Assert.Contains("acceptance · Round 2: Running", cut.Find(".progress-badges .badge-running").TextContent);
+        Assert.Equal("acceptance: Running", cut.Find(".progress-badges .badge-running").GetAttribute("aria-label"));
         _store.Append(7, Out(1, "private finding prose", exec: 1));
         cut.WaitForAssertion(AssertUnchanged);
 
@@ -1595,7 +1595,7 @@ public class RunDetailPageTests : BunitContext
         _store.Apply(updated);
         cut.WaitForAssertion(() =>
         {
-            Assert.Contains("acceptance · Round 2: Passed", cut.Find(".progress-badges .badge-pass").TextContent);
+            Assert.Equal("acceptance: Passed", cut.Find(".progress-badges .badge-pass").GetAttribute("aria-label"));
             Assert.Empty(cut.FindAll(".progress-badges .badge-running"));
             AssertUnchanged();
         });

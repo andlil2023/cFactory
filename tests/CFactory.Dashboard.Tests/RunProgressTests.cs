@@ -21,7 +21,7 @@ public class RunProgressTests
         Assert.Equal("1:00", verification.Elapsed);
         Assert.Equal("4:00", verification.ExecutionElapsed);
         Assert.Equal("pass", verification.Status);
-        Assert.Contains(progress.Badges, b => b.Label == "cFactory verification · host-tests" && b.Status == "pass");
+        Assert.Contains(progress.Badges, b => b.Label == "Verification" && b.Status == "pass");
         Assert.Empty(progress.Activities);
     }
 
@@ -143,6 +143,52 @@ public class RunProgressTests
         Assert.Contains(progress.Activities, a => a.ExecutionId == 1 && a.Activity == "cFactory — Verifying: host-tests");
         detail = detail with { Executions = [.. detail.Executions, Exec(4) with { Attempt = 3 }] };
         Assert.DoesNotContain(RunProgress.From(Run(), detail, T0.AddMinutes(3)).Verifications, v => v.ExecutionId == 1);
+    }
+
+    [Fact]
+    public void Task_badges_follow_only_the_latest_attempt_and_not_an_interrupted_review()
+    {
+        var old = Exec(1, task: 1) with { State = "Succeeded", FinishedAt = T0 };
+        var previous = Exec(2) with { State = "Limited", Attempt = 2, FinishedAt = T0 };
+        var previousReview = Exec(3, "review") with { State = "Limited", Attempt = 2, FinishedAt = T0 };
+        var resumed = Exec(4) with { Attempt = 2, StartedAt = T0.AddMinutes(1) };
+        var detail = Detail(old, previous, previousReview, resumed) with { Output = [
+            new(1, 1, T0, "system", "verify old: passed in 1:00"),
+            new(4, 1, T0.AddMinutes(2), "system", "verify host-tests: dotnet test") ] };
+        var badges = RunProgress.From(Run(), detail, T0.AddMinutes(3)).Badges;
+        Assert.Equal(["Implementation", "Verification"], badges.Select(b => b.Label));
+        Assert.Equal(["running", "running"], badges.Select(b => b.Status));
+        var currentReview = Exec(5, "review") with { StartedAt = T0.AddMinutes(3) };
+        detail = detail with { Executions = [.. detail.Executions, currentReview],
+            Reviews = [new(2, 5, "rejected", "findings", [], [], T0, 4)] };
+        badges = RunProgress.From(Run(), detail, T0.AddMinutes(4)).Badges;
+        Assert.Equal("fail", badges.Single(b => b.Label == "Review").Status);
+    }
+
+    [Fact]
+    public void Failed_task_before_pending_work_retains_only_its_results()
+    {
+        var run = Run("Failed");
+        var ended = Exec(2) with { State = "Failed", FinishedAt = T0 };
+        var detail = Detail(Exec(1, task: 1) with { State = "Succeeded", FinishedAt = T0 }, ended) with
+        { Run = run, Tasks = [Task(1, 1, "Done"), Task(4, 2, "Failed"), Task(5, 2, "Pending")],
+          Output = [new(2, 1, T0, "system", "verify host-tests: failed with exit code 1 after 1:00")] };
+        var badges = RunProgress.From(run, detail, T0).Badges;
+        Assert.Equal(["Implementation", "Verification"], badges.Select(b => b.Label));
+        Assert.Equal(["error", "fail"], badges.Select(b => b.Status));
+    }
+
+    [Fact]
+    public void Later_task_supersedes_final_review_and_queued_runs_hide_history()
+    {
+        var run = Run("Failed");
+        var detail = Detail(Exec(1, "review:security#1", null) with { State = "Succeeded", FinishedAt = T0 },
+            Exec(2) with { State = "Failed", FinishedAt = T0 }) with
+        { Run = run, Tasks = [Task(4, 2, "Failed")],
+          Evidence = new([], [], [new("security", null, 1, "pass", "", 1, [], [])]) };
+        Assert.Equal("Implementation", Assert.Single(RunProgress.From(run, detail, T0).Badges).Label);
+        var queued = Run("Queued");
+        Assert.Empty(RunProgress.From(queued, detail with { Run = queued }, T0).Badges);
     }
 
     private static RunDto Run(string state = "Running") =>
@@ -284,9 +330,9 @@ public class RunProgressTests
         };
         var badges = RunProgress.From(Run(), detail, T0).Badges;
         Assert.Equal(3, badges.Count);
-        Assert.Equal("running", badges.Single(b => b.Label == "security · Round 2").Status);
-        Assert.Equal("running", badges.Single(b => b.Label == "quality · Round 2").Status);
-        Assert.Equal("passed-by-decision", badges.Single(b => b.Label == "acceptance · Round 2").Status);
+        Assert.Equal("running", badges.Single(b => b.Label == "security").Status);
+        Assert.Equal("running", badges.Single(b => b.Label == "quality").Status);
+        Assert.Equal("passed-by-decision", badges.Single(b => b.Label == "acceptance").Status);
         Assert.DoesNotContain(badges, b => b.Label.Contains("Round 1"));
     }
 
@@ -297,7 +343,7 @@ public class RunProgressTests
             Exec(2, "review:quality#old", null), Exec(3, "review:#1", null),
             Exec(4, "review:acceptance#1", null));
         var badge = Assert.Single(RunProgress.From(Run(), detail, T0).Badges);
-        Assert.Equal("acceptance · Round 1", badge.Label);
+        Assert.Equal("acceptance", badge.Label);
         Assert.Equal("running", badge.Status);
         Assert.Empty(RunProgress.From(Run(), detail with { Run = Run() with { Id = 8 } }, T0).Badges);
     }
@@ -312,9 +358,10 @@ public class RunProgressTests
             Reviews = [new(1, 2, "approved", "old attempt", [], [], T0, 4)]
         };
         var badges = RunProgress.From(Run(), detail, T0).Badges;
-        Assert.Equal(["completed", "unjudged", "unjudged"], badges.Select(b => b.Status));
-        detail = detail with { Reviews = [new(2, 2, "rejected", "findings", [], [], T0, 4)] };
-        Assert.Equal("fail", RunProgress.From(Run(), detail, T0).Badges[1].Status);
+        Assert.Equal("unjudged", Assert.Single(badges).Status); // final panel replaces task badges
+        detail = detail with { Executions = detail.Executions.Where(e => e.Stage != "review:security#1").ToList(),
+            Reviews = [new(2, 2, "rejected", "findings", [], [], T0, 4)] };
+        Assert.Equal("fail", RunProgress.From(Run(), detail, T0).Badges.Single(b => b.Label == "Review").Status);
     }
 
     [Theory]
