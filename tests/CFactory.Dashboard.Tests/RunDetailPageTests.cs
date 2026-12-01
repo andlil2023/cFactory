@@ -519,6 +519,7 @@ public class RunDetailPageTests : BunitContext
             [
                 new AttemptFeedbackDto("build", 1, "verify", "exit-code", "s", "", [], 2),
                 new AttemptFeedbackDto("test", 1, "verify", "tests", "s", "", []),
+                new AttemptFeedbackDto("build", 1, "verify", "exit-code", "failed", "first line\nsecond line", [], 2),
             ],
             Reviews = [new ReviewDto(1, 1, "approved", "ok", [], [], T0, 2)],
         });
@@ -526,6 +527,12 @@ public class RunDetailPageTests : BunitContext
         var heads = cut.FindAll(".attempt-head").Select(h => h.TextContent.Trim()).ToArray();
         Assert.Equal("Task 2 · Attempt 1 · build · exit-code", heads[0]);
         Assert.Equal("Attempt 1 · test · tests", heads[1]);
+        var cards = cut.FindAll("article.attempt");
+        Assert.Equal("s", cards[0].QuerySelector(".attempt-summary")!.TextContent.Trim());
+        Assert.Empty(cards[0].QuerySelectorAll("details, a"));
+        Assert.Equal("failed", cards[2].QuerySelector(".attempt-summary")!.TextContent.Trim());
+        Assert.Equal("first line\nsecond line", cards[2].QuerySelector("details pre")!.TextContent);
+        Assert.Empty(cards[2].QuerySelectorAll("a"));
         Assert.StartsWith("Task 2 · Attempt 1", cut.Find(".review-head").TextContent.Trim());
     }
 
