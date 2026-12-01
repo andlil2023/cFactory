@@ -365,9 +365,23 @@ public sealed class ConfigLoaderTests : IDisposable
             Reason("""{ "reviewers": [ { "name": "Code Quality", "promptFile": "x.md" } ] }"""));
 
     [Fact]
+    public void Security_loads_without_a_prompt_file()
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), """{ "reviewers": [ { "name": "security" } ] }""");
+        var reviewer = Assert.Single(ConfigLoader.Load(_directory).Reviewers!);
+        Assert.Equal("security", reviewer.Name);
+        Assert.Null(reviewer.PromptFile);
+    }
+
+    [Fact]
+    public void A_repo_cannot_select_security_without_global_configuration() =>
+        Assert.Contains("repos.app.reviewers names unknown reviewer \"security\".",
+            Reason("""{ "repos": { "app": { "path": "C:\\repos\\app", "baseBranch": "main", "reviewers": ["security"] } } }"""));
+
+    [Fact]
     public void A_custom_reviewer_without_promptFile_is_refused() =>
-        Assert.Contains("reviewers.security.promptFile is required for a custom reviewer.",
-            Reason("""{ "reviewers": [ { "name": "security" } ] }"""));
+        Assert.Contains("reviewers.custom.promptFile is required for a custom reviewer.",
+            Reason("""{ "reviewers": [ { "name": "custom" } ] }"""));
 
     [Fact]
     public void A_repo_naming_an_unknown_reviewer_is_refused() =>

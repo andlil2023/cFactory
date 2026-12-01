@@ -72,5 +72,16 @@ public static class ReviewerFocus
             "When the change has no UI code, report no findings.",
             "Leave non-UI logic to the other reviewers.",
         ]),
+        ["security"] = string.Join(Environment.NewLine,
+        [
+            "You are the security reviewer.",
+            "Review security-relevant changes: authentication, authorization, secrets and credentials,",
+            "command, SQL and path injection, unsafe deserialization, and sensitive data in logs or output.",
+            "Review process execution and its arguments, file system access outside intended folders, dependencies, and trust boundaries.",
+            "Inspect related code rather than trusting the implementer.",
+            "Require concrete evidence and the affected location for a Must finding; avoid generic security advice.",
+            "When the change has no security-relevant part, say so in the summary and report no Must finding.",
+            "Hardening against threats not stated in the PBI is a Should finding."
+        ]),
     };
 }
