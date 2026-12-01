@@ -23,7 +23,8 @@ public class ReviewRoundGuidanceTests
         Assert.Contains("First check each earlier must finding against the current code and say in the summary, for each one, whether it is resolved.", prompt);
         Assert.Contains("A new must is allowed only for a regression introduced since the previous review, or a concrete defect with evidence: a broken acceptance criterion, a security problem, data loss or a crash.", prompt);
         Assert.Contains("Provide the regression or concrete evidence supporting a new blocker, including for always-must cases.", prompt);
-        Assert.Contains("Evidenced always-must cases remain blocking even when first discovered late. Report only observations outside these blocking categories as should.", prompt);
+        Assert.Contains("This limit also applies to observations that would have been must findings on the first review, including always-must cases. Report late observations outside these categories as should.", prompt);
+        Assert.DoesNotContain("Evidenced always-must cases remain blocking even when first discovered late", prompt);
         Assert.Contains("Never downgrade such a defect because it was noticed late.", prompt);
         Assert.Contains("Do not contradict an earlier finding without showing why the earlier finding was wrong.", prompt);
     }

@@ -400,7 +400,7 @@ Reviewer rules for task reviews and panel rounds:
 
 1. On the first review, report every blocker; each rejection costs a full attempt from a limited budget.
 2. On a later review, first check every earlier `must` against the current code and state in the summary whether each is resolved. Dismissed panel items remain dismissed.
-3. A new later `must` is allowed only for a regression introduced since the previous review, or a concrete evidenced defect: a broken acceptance criterion, security problem, data loss or crash. Provide the regression or concrete evidence for a new blocker, including always-`must` cases; evidenced always-`must` cases remain blocking when found late. Only observations outside the blocking categories are `should`; never downgrade such a defect merely because it was found late.
+3. A new later `must` is allowed only for a regression introduced since the previous review, or a concrete evidenced defect: a broken acceptance criterion, security problem, data loss or crash. Provide the regression or concrete evidence for a new blocker. This limit also applies to observations that would have been `must` findings on the first review, including always-`must` cases. Late observations outside these categories are `should`; never downgrade an enumerated defect merely because it was found late.
 4. Do not contradict an earlier finding without showing why it was wrong.
 5. A `must` must trace to an acceptance criterion, a given rule, a recorded specification assumption, or a concrete defect with evidence. Hardening against threats or loads not stated by the PBI is `should`.
 

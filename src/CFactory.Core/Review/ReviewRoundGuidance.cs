@@ -15,7 +15,7 @@ internal static class ReviewRoundGuidance
         "Keep dismissed items identified as dismissed; reporting their status does not reopen them. Review the whole change again. " +
         "A new must is allowed only for a regression introduced since the previous review, or a concrete defect with evidence: " +
         "a broken acceptance criterion, a security problem, data loss or a crash. Provide the regression or concrete evidence supporting a new blocker, including for always-must cases. " +
-        "Evidenced always-must cases remain blocking even when first discovered late. Report only observations outside these blocking categories as should. " +
+        "This limit also applies to observations that would have been must findings on the first review, including always-must cases. Report late observations outside these categories as should. " +
         "Never downgrade such a defect because it was noticed late. " +
         "Do not contradict an earlier finding without showing why the earlier finding was wrong.";
 
