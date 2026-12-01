@@ -285,6 +285,79 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public void History_snapshot_excludes_current_round_siblings_and_returns_null_for_round_one()
+    {
+        var task = new Review(1, 1, false, "task", [], [], Task: 1);
+        var earlier = Rev(2, "ui", 1);
+        var sibling = Rev(3, "ui", 2);
+        Review[] reviews = [task, earlier, sibling];
+        Assert.Null(ReviewPanelStep.EarlierHistory(1, reviews));
+        var snapshot = ReviewPanelStep.EarlierHistory(2, reviews)!;
+        Assert.Equal(new[] { task, earlier }, snapshot);
+    }
+
+    private static async Task<(InMemoryRunStore Store, RunContext Context, ReviewPanelStep Panel)> PreparedPanelAsync()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
+        var context = new RunContext(run, @"C:\wt\run-7")
+        {
+            Workspace = new Workspace(@"C:\repos\r", @"C:\wt\run-7", "b", @"C:\repos\r\.git", "gitdir: fake"),
+            Specification = new Specification(1, SpecificationOutcome.Clear, "s",
+                [new Criterion("AC1", "criterion", null, CriterionCheck.Test, null)], [], []),
+        };
+        var config = new FactoryConfig { Reviewers = Panel(("acceptance", null), ("code-quality", null), ("ui", null)) };
+        var panel = new ReviewPanelStep(store, new FakeWorkspaceProvider(), config, new RepoConfig { Review = true }, "");
+        return (store, context, panel);
+    }
+
+    [Fact]
+    public async Task Resumed_panel_saves_both_contracts_against_pre_round_history()
+    {
+        var (store, context, panel) = await PreparedPanelAsync();
+        var old = new ReviewFinding(RuleSeverity.Must, null, "old.cs", 1, "old", null, "AC1");
+        var sibling = old with { File = "sibling.cs" };
+        await store.AddReviewAsync(context.Run.Id, new Review(1, 1, false, "old", [], [old], Task: 1));
+        var owner = await store.AddReviewAsync(context.Run.Id,
+            new Review(1, 2, false, "recent", [], [], Task: null) { Reviewer = "code-quality", Round = 1 });
+        await store.AddReviewAsync(context.Run.Id,
+            new Review(1, 3, false, "sibling", [], [sibling], Task: null) { Reviewer = "ui", Round = 2 });
+        await store.AddReviewDecisionAsync(context.Run.Id, new ReviewDecision(1, ReviewAction.SendBack, [$"{owner}:0"], [], null));
+        var plan = await panel.PrepareAsync(context, CancellationToken.None);
+        Assert.Equal(2, plan.Round);
+        Assert.Equal(new[] { "acceptance", "code-quality" }, plan.Entries.Select(e => e.Reviewer.Name));
+        const string findings = "\"findings\":[{\"severity\":\"must\",\"criterion\":\"AC1\",\"file\":\"old.cs\",\"line\":9,\"problem\":\"changed\"},{\"severity\":\"should\",\"criterion\":\"AC1\",\"file\":\"sibling.cs\",\"problem\":\"sibling\"}]";
+        foreach (var entry in plan.Entries)
+        {
+            var criteria = entry.Reviewer.Name == "acceptance" ? "\"criteria\":[{\"id\":\"AC1\",\"met\":true,\"reason\":\"ok\"}]," : "";
+            await entry.Step.JudgeAsync(context, 4, "{\"summary\":\"s\"," + criteria + findings + "}", (_, _) => Task.CompletedTask, CancellationToken.None);
+        }
+        var saved = (await store.ListReviewsAsync(context.Run.Id)).Where(r => r.Round == 2 && r.Reviewer != "ui").ToArray();
+        Assert.Equal(2, saved.Length);
+        foreach (var review in saved)
+        {
+            Assert.False(review.Approved);
+            Assert.Equal(new[] { "repeat", "new" }, review.Findings.Select(f => f.History));
+            Assert.Equal(new[] { RuleSeverity.Must, RuleSeverity.Should }, review.Findings.Select(f => f.Severity));
+        }
+    }
+
+    [Fact]
+    public async Task First_panel_round_retry_stays_unlabeled_despite_unrelated_history()
+    {
+        var (store, context, panel) = await PreparedPanelAsync();
+        await store.AddReviewAsync(context.Run.Id, new Review(1, 1, false, "task", [],
+            [new ReviewFinding(RuleSeverity.Must, null, "a.cs", 1, "old", null, "AC1")], Task: 1));
+        var plan = await panel.PrepareAsync(context, CancellationToken.None);
+        var step = plan.Entries.Single(e => e.Reviewer.Name == "code-quality").Step;
+        Assert.Null(await step.JudgeAsync(context, 2, "unreadable", (_, _) => Task.CompletedTask, CancellationToken.None));
+        await step.JudgeAsync(context, 3, """{"summary":"s","findings":[{"severity":"must","criterion":"AC1","file":"a.cs","problem":"new"}]}""", (_, _) => Task.CompletedTask, CancellationToken.None);
+        var review = Assert.Single(await store.ListReviewsAsync(context.Run.Id), r => r.Reviewer == "code-quality");
+        Assert.Equal(1, review.Round);
+        Assert.Null(Assert.Single(review.Findings).History);
+    }
+
+    [Fact]
     public void A_reviewer_whose_latest_review_of_the_round_is_an_error_is_selected_again()
     {
         var errored = Rev(3, "ui", 1) with { Status = ReviewStatus.Error };

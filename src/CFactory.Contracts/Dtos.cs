@@ -48,7 +48,7 @@ public sealed record AttemptFeedbackDto(string Step, int Attempt, string Source,
     string Details, IReadOnlyList<string> ChangedFiles, int? Task = null);
 
 public sealed record ReviewFindingDto(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
-    string? Criterion = null, string? Origin = null); // origin is reviewer-reported for repair blockers
+    string? Criterion = null, string? History = null, string? Origin = null); // origin is reviewer-reported for repair blockers
 
 public sealed record ReviewDto(int Attempt, long ExecutionId, string Outcome, string Summary,
     IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset At, int? Task = null, IReadOnlyList<ReviewCriterionDto>? CriteriaResults = null) // "approved" | "rejected"
@@ -81,7 +81,7 @@ public sealed record VerifyResultDto(string Name, bool Passed, int? ExitCode, lo
 
 /// <summary>Decision is "sent-back" | "dismissed" | "accepted-open" | "".</summary>
 public sealed record ReviewerFindingDto(string Ref, string Severity, string? File, int? Line, string Problem, string? Fix,
-    string Decision);
+    string Decision, string? History = null);
 
 /// <summary>Status is "pass" | "fail" | "error" | "passed-by-decision".</summary>
 public sealed record ReviewerResultDto(string Name, string? Model, int Round, string Status, string Summary, long ExecutionId,

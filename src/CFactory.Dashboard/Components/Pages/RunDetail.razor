@@ -237,7 +237,7 @@
                                     <table class="findings">
                                         <thead>
                                             <tr>
-                                                <th>Severity</th><th>Rule</th><th>Location</th>
+                                                <th>Severity</th><th>History</th><th>Rule</th><th>Location</th>
                                                 @if (withCriterion) { <th>Criterion</th> }
                                                 <th>Problem</th><th>Fix</th>
                                             </tr>
@@ -246,7 +246,7 @@
                                             @foreach (var finding in review.Findings)
                                             {
                                                 <tr class="finding-@finding.Severity">
-                                                    <td>@finding.Severity</td>
+                                                    <td>@finding.Severity</td><td>@if (!string.IsNullOrWhiteSpace(finding.History)) { <span class="finding-history">@finding.History</span> }</td>
                                                     <td>@finding.Rule</td>
                                                     <td>@Location(finding)</td>
                                                     @if (withCriterion) { <td>@finding.Criterion</td> }
