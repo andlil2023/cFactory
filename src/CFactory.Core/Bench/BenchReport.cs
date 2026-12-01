@@ -84,6 +84,8 @@ public sealed record BenchReport(BenchRun Bench, BenchConfigSnapshot Config, IRe
 
         Add("maxAttempts", a.MaxAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
             b.MaxAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Add("maxVerifyRepairs", a.MaxVerifyRepairs.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            b.MaxVerifyRepairs.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Add("maxTasks", a.MaxTasks.ToString(System.Globalization.CultureInfo.InvariantCulture),
             b.MaxTasks.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Add("maxReplans", a.MaxReplans.ToString(System.Globalization.CultureInfo.InvariantCulture),

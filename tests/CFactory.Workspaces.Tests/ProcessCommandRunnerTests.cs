@@ -187,12 +187,24 @@ public sealed class ProcessCommandRunnerTests : IDisposable
             """);
         var lines = new Lines();
 
-        var result = await Run("powershell.exe", PowerShell(script), lines, timeout: TimeSpan.FromSeconds(8));
+        // Let PowerShell start both real processes before advancing the command deadline.
+        // The independent wall-clock watchdog cancels the command if the fixture never becomes ready.
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var deadline = TimeSpan.FromSeconds(8);
+        using var watchdog = new CancellationTokenSource(Long);
+        var run = new ProcessCommandRunner(clock).RunAsync(
+            new CommandRequest("powershell.exe", PowerShell(script), _dir, deadline), lines.OnLine, watchdog.Token);
+        var ready = await lines.First.Task.WaitAsync(watchdog.Token);
+        clock.Advance(deadline - TimeSpan.FromMilliseconds(1));
+        Assert.False(run.IsCompleted);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        var result = await run.WaitAsync(watchdog.Token);
 
         Assert.True(result.TimedOut);
         Assert.Null(result.ExitCode);
-        Assert.True(result.Duration >= TimeSpan.FromSeconds(7));
-        var pids = lines.All.First().Split(' ').Select(int.Parse).ToList();
+        Assert.Equal(deadline, result.Duration);
+        var pids = ready.Split(' ').Select(int.Parse).ToList();
+        Assert.Equal(2, pids.Count);
         foreach (var pid in pids) await AssertGoneAsync(pid);
     }
 

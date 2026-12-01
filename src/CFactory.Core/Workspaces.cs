@@ -3,6 +3,9 @@ namespace CFactory.Core;
 /// <param name="BaseCommit">The commit the worktree was cut from.</param>
 public sealed record Workspace(string RepoPath, string Path, string Branch, string GitDir, string GitFileContent, string BaseCommit = "");
 
+/// <summary>Diff from HEAD, plus (when supported) a tree snapshot and the diff from the last reviewed tree.</summary>
+public sealed record ReviewDiff(string Full, string? Tree = null, string? Repair = null);
+
 public sealed class WorkspaceException(string message) : Exception(message);
 
 public interface IWorkspaceProvider
@@ -37,6 +40,8 @@ public interface IWorkspaceProvider
     /// Empty when nothing changed. Verifies the worktree first (see <see cref="VerifyAsync"/>). Leaves the index and the files untouched.
     /// </summary>
     Task<string> DiffAsync(Workspace workspace, CancellationToken ct);
+    async Task<ReviewDiff> ReviewDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
+        new(await DiffAsync(workspace, ct));
     /// <summary>
     /// The whole branch as a unified diff against <see cref="Workspace.BaseCommit"/>: every commit on the branch plus
     /// uncommitted and untracked files. Same checks and temporary index as <see cref="DiffAsync"/>.

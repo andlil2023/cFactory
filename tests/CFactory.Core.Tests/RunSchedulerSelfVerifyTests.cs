@@ -67,6 +67,22 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Pi_named_preflight_is_offered_without_shell_and_factory_verify_still_runs()
+    {
+        await using var h = new Harness(verify: [BuildAndLint[0]], investigate: false, pi: new() { DefaultModel = "gpt" });
+        h.Config.Repos["r"].PiQuickChecks.Add("focus", new("tests/Unit.csproj"));
+        h.Runner.Script(Ok);
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        var request = Assert.Single(h.Runner.Requests);
+        Assert.Equal(["focus"], request.QuickCheckNames);
+        Assert.NotNull(request.RunQuickCheck);
+        Assert.Contains("factory_check", request.Prompt);
+        Assert.Empty(request.AllowedCommands);
+        Assert.Equal(["dotnet build --nologo"], h.Commands.CommandLines);
+    }
+
+    [Fact]
     public async Task Pi_runs_repository_stages_with_role_models_and_factory_only_verification()
     {
         await using var h = new Harness(verify: [BuildAndLint[0]], review: true,

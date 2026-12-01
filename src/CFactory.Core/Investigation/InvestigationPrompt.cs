@@ -12,6 +12,8 @@ public static class InvestigationPrompt
 
     private const string NoVerifySentence = "This repository has no verify commands, so no criterion can be \"test\".";
 
+    internal const string EvidenceExample = "For a risky behavior, put one discriminating example in the task description: name a plausible wrong implementation, the input that distinguishes it, and the expected observation. Split independent behaviors; do not invent requirements.";
+
     private static readonly string[] InstructionLines =
     [
         "Investigate the PBI below against the repository in the current directory. Do not change anything. " +
@@ -31,12 +33,13 @@ public static class InvestigationPrompt
             "paths, and never write a criterion that changes their behaviour unless the PBI asks for it.",
         "- Where the PBI leaves something open, choose the most reasonable reading, state it as an assumption and report " +
             "it as a gap with severity \"note\". This is the normal case.",
+        EvidenceExample,
         "- Report a gap with severity \"blocking\" only when no defensible reading exists: criteria that contradict each " +
             "other, no criteria and nothing to derive them from, or work that must be done outside this repository.",
         "- List the files and folders you expect to change, each with a reason. " +
             "Give each path as it is in the repository, relative to its root, with the file's extension.",
         "- Split the work into tasks. A task is one change a developer would make in one commit, that builds and passes " +
-            "the tests on its own. Use one task unless the PBI needs more than one such change. Use at most <maxTasks>; " +
+            "the tests on its own. Name the observable behavior and how to prove it in each task. Split independent behaviors with different evidence; keep a behavior and its tests together. Use at most <maxTasks>; " +
             "for a large PBI make the tasks larger. Put the tasks in the order they must be done. Every test and review " +
             "criterion must be covered by at least one task. A manual criterion for work outside the repository " +
             "(documentation, test documents) may be left out of the tasks.",

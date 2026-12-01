@@ -6,6 +6,9 @@ public enum ToolProfile { None, WorktreeEdit, WorktreeRead, WorktreeEditVerify }
 public sealed record AgentRequest(string Role, string Model, string Prompt, string WorkingDirectory,
     ToolProfile Tools = ToolProfile.None, IReadOnlyList<string>? AllowedCommands = null, int? CommandTimeoutMinutes = null)
 {
+    public IReadOnlyList<string> QuickCheckNames { get; init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Func<string, CancellationToken, Task<string>>? RunQuickCheck { get; init; }
     public IReadOnlyList<string> AllowedCommands { get; init; } = AllowedCommands ?? [];
 }
 public sealed record AgentOutput(string Kind, string Text);
