@@ -17,6 +17,16 @@ public sealed class PullRequestGate
 
     public bool IsBusy { get { lock (_lock) return _held; } }
 
+    public IDisposable? TryEnter()
+    {
+        lock (_lock)
+        {
+            if (_held) return null;
+            _held = true;
+            return new Releaser(this);
+        }
+    }
+
     public async Task<IDisposable> EnterAsync(CancellationToken ct = default)
     {
         LinkedListNode<TaskCompletionSource> node;
@@ -116,6 +126,12 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     public async Task<PrSyncResult?> SyncRunAsync(long id, CancellationToken ct = default)
     {
         using var held = gate is null ? null : await gate.EnterAsync(ct);
+        return await SyncRunUnderGateAsync(id, ct);
+    }
+
+    /// <summary>Syncs a run while the caller owns the shared gate.</summary>
+    public async Task<PrSyncResult?> SyncRunUnderGateAsync(long id, CancellationToken ct = default)
+    {
         var run = await store.GetRunAsync(id);
         if (run is null) return null;
         if (run.PullRequestId is null)
@@ -229,7 +245,7 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
                     var title = Str(root, "title");
                     if (string.IsNullOrWhiteSpace(branch) || string.IsNullOrWhiteSpace(title))
                         throw new FormatException("baseRefName or title is missing");
-                    revertId = await FindGitHubRevertAsync(dir, repository.CliTarget, branch, run.PullRequestId!.Value, title, closed.Value, ct);
+                    revertId = await FindGitHubRevertAsync(dir, repository.CliTarget, branch, run.PullRequestId!.Value, title, closed.Value, existing?.RevertPrId, ct);
                 }
             }
             return new PrOutcome(run.Id, status, created, closed, mergedAsIs, humanCommits, humanAdded, humanRemoved, revertId, final, now);
@@ -241,7 +257,7 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
     }
 
     private async Task<long?> FindGitHubRevertAsync(string dir, string repository, string branch, long prId, string title,
-        DateTimeOffset merged, CancellationToken ct)
+        DateTimeOffset merged, long? previousRevert, CancellationToken ct)
     {
         var args = new[] { "pr", "list", "--repo", repository, "--state", "merged", "--base", branch,
             "--json", "number,title,mergedAt" };
@@ -259,6 +275,7 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
                 if (item.ValueKind != JsonValueKind.Object) throw new FormatException("list item is not a JSON object");
                 if (!item.TryGetProperty("number", out var number) || number.ValueKind != JsonValueKind.Number || !number.TryGetInt64(out var id) || id <= 0)
                     throw new FormatException("number is missing or invalid");
+                if (id == previousRevert) previousRevert = null; // Re-evaluate the visible candidate below.
                 var itemTitle = Str(item, "title");
                 if (string.IsNullOrWhiteSpace(itemTitle)) throw new FormatException("title is missing or invalid");
                 var date = GitHubDate(item, "mergedAt");
@@ -267,7 +284,8 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
                 if (date < merged || date - merged > RevertWindow) continue;
                 if (best is null || date < best.Value.Merged) best = (id, date);
             }
-            return best?.Id;
+            // gh pr list defaults to 30 rows. An unseen, previously matched PR may simply be off the page.
+            return best?.Id ?? (doc.RootElement.GetArrayLength() >= 30 ? previousRevert : null);
         }
         catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
         {
@@ -330,7 +348,7 @@ public sealed class PullRequestSyncService(IRunStore store, ICommandRunner comma
                 else
                 {
                     mergedAsIs = false;
-                    await RunAsync(dir, "git", ["fetch", "--no-tags", "origin", mergeCommit], GitTimeout, ct);
+                    await RunAsync(dir, "git", ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "fetch.bundleURI=", "-c", "fetch.writeCommitGraph=false", "-c", "fetch.pruneTags=false", "-c", "remote.origin.followRemoteHEAD=never", "fetch", "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", "origin", mergeCommit], GitTimeout, ct);
                     var count = await RunAsync(dir, "git", ["rev-list", "--count", $"{run.CommitSha}..{mergeCommit}"], GitTimeout, ct);
                     if (!int.TryParse(count.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var commitCount))
                         throw new SyncFailedException($"git rev-list --count {run.CommitSha}..{mergeCommit}",

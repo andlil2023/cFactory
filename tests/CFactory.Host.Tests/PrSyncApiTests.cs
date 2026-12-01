@@ -148,6 +148,40 @@ public class PrSyncSchedulerTests
         Assert.Equal(1, ShowCalls(commands));
     }
 
+    private sealed class DelayedOutcomeStore : InMemoryRunStore
+    {
+        public TaskCompletionSource Reading { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task<PrOutcome?> GetPrOutcomeAsync(long runId)
+        {
+            Reading.TrySetResult();
+            await Resume.Task;
+            return await base.GetPrOutcomeAsync(runId);
+        }
+    }
+
+    [Fact]
+    public async Task Tick_stops_if_gate_becomes_busy_during_candidate_read()
+    {
+        var store = new DelayedOutcomeStore();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), repoPath: @"C:\repo");
+        await store.SetRunPullRequestAsync(run.Id, 7, "http://pr/7");
+        var commands = new FakeCommandRunner().On("az repos pr show --id 7 --output json", FakeCommand.Pass(Show("active")));
+        var (scheduler, _, gate) = Create(store, commands, 5);
+        var timeout = TimeSpan.FromSeconds(5);
+        var tick = scheduler.TickAsync();
+        await store.Reading.Task.WaitAsync(timeout);
+        using (await gate.EnterAsync())
+        {
+            store.Resume.SetResult();
+            Assert.Equal(0, await tick.WaitAsync(timeout));
+            Assert.Empty(commands.Requests);
+        }
+        Assert.Equal(1, await scheduler.TickAsync());
+        Assert.Equal(1, ShowCalls(commands));
+    }
+
     [Fact]
     public async Task A_queued_run_starts_while_a_sync_is_blocked_in_az()
     {

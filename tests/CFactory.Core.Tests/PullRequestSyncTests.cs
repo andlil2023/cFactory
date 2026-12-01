@@ -43,21 +43,39 @@ public class PullRequestSyncTests
         public async Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct)
         {
             var line = request.FileName + " " + string.Join(' ', request.Args);
-            Assert.True(Allowed(line), "Command is not allowed: " + line);
+            Assert.True(Allowed(request), "Command is not allowed: " + line);
             lock (Lines) Lines.Add(line);
             var (exit, output) = answer(line);
             foreach (var l in output.Split('\n')) if (l.Length > 0) await onLine(l);
             return new CommandResult(exit, false, TimeSpan.Zero);
         }
 
-        public static bool Allowed(string line) =>
+        internal static readonly string[] FetchPrefix = ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "fetch.bundleURI=", "-c", "fetch.writeCommitGraph=false", "-c", "fetch.pruneTags=false", "-c", "remote.origin.followRemoteHEAD=never", "fetch", "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", "origin"];
+
+        public static bool Allowed(CommandRequest request)
+        {
+            if (request.FileName == "git" && request.Args.FirstOrDefault() == "-c")
+                return request.Args.Count == FetchPrefix.Length + 1 && request.Args.SkipLast(1).SequenceEqual(FetchPrefix)
+                    && System.Text.RegularExpressions.Regex.IsMatch(request.Args[^1], @"\A[0-9a-fA-F]{40}\z");
+            var line = request.FileName + " " + string.Join(' ', request.Args);
+            return
             line.StartsWith("az repos pr show --id ", StringComparison.Ordinal) && line.EndsWith(" --output json", StringComparison.Ordinal)
             || line.StartsWith("az repos pr list --status completed --target-branch ", StringComparison.Ordinal)
             || System.Text.RegularExpressions.Regex.IsMatch(line, @"\Agh pr view [0-9]+ --repo github\.com/[a-z0-9-]+/[a-z0-9._-]+ --json state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title\z")
             || System.Text.RegularExpressions.Regex.IsMatch(line, @"\Agh pr list --repo github\.com/[a-z0-9-]+/[a-z0-9._-]+ --state merged --base \S+ --json number,title,mergedAt\z")
-            || line.StartsWith("git fetch --no-tags origin ", StringComparison.Ordinal)
             || line.StartsWith("git rev-list --count ", StringComparison.Ordinal)
             || line.StartsWith("git diff --numstat ", StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Fetch_allow_list_rejects_collapsed_arguments()
+    {
+        var request = new CommandRequest("git", [.. Recorder.FetchPrefix, Sha], ".", TimeSpan.Zero);
+        Assert.True(Recorder.Allowed(request));
+        var collapsed = request.Args.Where(arg => arg != "--no-prune")
+            .Select(arg => arg == "--no-tags" ? "--no-tags --no-prune" : arg).ToArray();
+        Assert.False(Recorder.Allowed(request with { Args = collapsed }));
     }
 
     private static PullRequestSyncService Service(InMemoryRunStore store, ICommandRunner runner, TimeProvider time, List<string>? log = null) =>
@@ -145,7 +163,9 @@ public class PullRequestSyncTests
         if (hasSha) run = await store.SetRunCommitAsync(run.Id, Sha, []);
         run = await store.SetRunPullRequestAsync(run.Id, 7, "https://github.com/owner/repo/pull/7");
         var runner = new GitHubViewRunner(state, head: Sha);
-        var outcome = await Service(store, runner, new FakeTimeProvider(Now)).ReadGitHubAsync(run);
+        var result = await Service(store, runner, new FakeTimeProvider(Now)).SyncRunAsync(run.Id);
+        Assert.Empty(result!.Failures);
+        var outcome = (await store.GetPrOutcomeAsync(run.Id))!;
         Assert.Equal(measured ? true : (bool?)null, outcome.MergedAsIs);
         Assert.Equal(measured ? 0 : (int?)null, outcome.HumanCommits);
         Assert.Equal(measured ? 0 : (int?)null, outcome.HumanLinesAdded);
@@ -328,7 +348,7 @@ public class PullRequestSyncTests
         public async Task<CommandResult> RunSeparatedAsync(CommandRequest request, Func<string, Task> onLine, Func<string, Task> onStderr, CancellationToken ct)
         {
             var line = request.FileName + " " + string.Join(' ', request.Args);
-            Assert.True(Recorder.Allowed(line), "Command is not allowed: " + line);
+            Assert.True(Recorder.Allowed(request), "Command is not allowed: " + line);
             Assert.Same(GitHubCli.Environment, request.Env);
             Calls.Add(line);
             if (Fail && request.Args[1] == failingCommand && line.Contains("github.com/owner/first"))
@@ -473,6 +493,17 @@ public class PullRequestSyncTests
         Assert.Contains("az repos pr list --status completed --target-branch develop --output json", recorder.Lines);
     }
 
+    [Fact]
+    public async Task Azure_missing_target_uses_configured_base()
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, 5);
+        var runner = new Recorder(line => IsList(line) ? (0, "[]") : (0, Show("completed", Now.AddDays(-1), Sha).Replace("\"targetRefName\": \"refs/heads/develop\", ", "")));
+        var result = await Service(store, runner, new FakeTimeProvider(Now)).SyncRunAsync(run.Id);
+        Assert.Empty(result!.Failures);
+        Assert.Contains("az repos pr list --status completed --target-branch develop --output json", runner.Lines);
+    }
+
     [Theory]
     [InlineData("active", true)]
     [InlineData("abandoned", true)]
@@ -539,7 +570,7 @@ public class PullRequestSyncTests
             if (IsList(line)) return (0, "[]");
             if (line.Contains("--id 1 ")) return (1, "TF400813: not authorized");
             if (line.Contains("--id 2 ")) return (0, Show("completed", closed, Later));
-            if (line.StartsWith("git fetch", StringComparison.Ordinal)) return (128, "fatal: could not read");
+            if (line.StartsWith("git -c ", StringComparison.Ordinal)) return (128, "fatal: could not read");
             return (0, Show("completed", closed, Sha));
         });
         var log = new List<string>();
@@ -555,7 +586,7 @@ public class PullRequestSyncTests
         Assert.Equal(2, log.Count);
         Assert.All(log, l => Assert.DoesNotContain('\n', l));
         Assert.Contains(log, l => l.Contains("az repos pr show --id 1") && l.Contains("not authorized"));
-        Assert.Contains(log, l => l.Contains("git fetch --no-tags origin " + Later) && l.Contains("could not read"));
+        Assert.Contains(log, l => l.Contains("--refmap= origin " + Later) && l.Contains("could not read"));
 
         recorder.Lines.Clear();
         await service.SyncAllAsync();
@@ -804,7 +835,7 @@ public class PullRequestSyncTests
         public async Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct)
         {
             var line = request.FileName + " " + string.Join(' ', request.Args);
-            Assert.True(Recorder.Allowed(line) || line == "gh pr view 9 --repo github.com/owner/repo --json state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" || line == "gh pr list --repo github.com/owner/repo --state merged --base main --json number,title,mergedAt" || line.StartsWith("git -c maintenance.auto=false -c gc.auto=0 -c fetch.bundleURI= -c fetch.writeCommitGraph=false -c fetch.pruneTags=false -c remote.origin.followRemoteHEAD=never fetch --no-tags --no-prune --no-prune-tags --no-recurse-submodules --no-auto-maintenance --refmap= origin ", StringComparison.Ordinal), "Command is not allowed: " + line);
+            Assert.True(Recorder.Allowed(request), "Command is not allowed: " + line);
             lines.Add(line);
             if (request.FileName is "az" or "gh")
             {
@@ -887,12 +918,26 @@ public class PullRequestSyncTests
             G(origin, "commit", "-m", "human 2");
             var head = G(origin, "rev-parse", "HEAD");
 
-            // A dirty working tree must stay as it is.
-            File.WriteAllText(Path.Combine(clone, "scratch.txt"), "local\n");
-
-            string Snapshot() => string.Join("\n---\n", G(clone, "for-each-ref"), G(clone, "rev-parse", "HEAD"),
-                G(clone, "symbolic-ref", "HEAD"), G(clone, "status", "--porcelain"));
-            var before = Snapshot();
+            G(origin, "tag", "remote-only", head);
+            G(origin, "branch", "new-default", head);
+            G(origin, "symbolic-ref", "HEAD", "refs/heads/new-default");
+            foreach (var dir in new[] { clone, githubClone })
+            {
+                G(dir, "config", "--add", "remote.origin.fetch", "+" + head + ":refs/remotes/origin/mapped");
+                G(dir, "config", "fetch.prune", "true");
+                G(dir, "config", "remote.origin.pruneTags", "true");
+                G(dir, "config", "remote.origin.tagOpt", "--tags");
+                G(dir, "config", "remote.origin.followRemoteHEAD", "always");
+                G(dir, "update-ref", "refs/remotes/origin/new-default", factory);
+                G(dir, "update-ref", "refs/remotes/origin/stale", factory);
+                Assert.Equal("refs/remotes/origin/main", G(dir, "symbolic-ref", "refs/remotes/origin/HEAD"));
+                File.WriteAllText(Path.Combine(dir, "scratch.txt"), "local\n");
+                Assert.NotEqual(0, Run(dir, "cat-file", "-e", head + "^{commit}").Exit);
+            }
+            string Snapshot(string dir) => string.Join("\n---\n", G(dir, "for-each-ref", "--format=%(refname) %(objectname) %(symref)"),
+                G(dir, "rev-parse", "HEAD"), G(dir, "symbolic-ref", "HEAD"), G(dir, "status", "--porcelain"), File.ReadAllText(Path.Combine(dir, "scratch.txt")));
+            var before = Snapshot(clone);
+            var githubBefore = Snapshot(githubClone);
 
             var store = new InMemoryRunStore();
             var run = await AddRunAsync(store, 9, factory, clone);
@@ -907,41 +952,23 @@ public class PullRequestSyncTests
             Assert.Equal(2, o.HumanCommits);
             Assert.Equal(7, o.HumanLinesAdded);
             Assert.Equal(1, o.HumanLinesRemoved);
-            Assert.Equal(before, Snapshot());
-            Assert.Contains("git fetch --no-tags origin " + head, lines);
+            Assert.Equal(before, Snapshot(clone));
+            Assert.Contains("git -c maintenance.auto=false -c gc.auto=0 -c fetch.bundleURI= -c fetch.writeCommitGraph=false -c fetch.pruneTags=false -c remote.origin.followRemoteHEAD=never fetch --no-tags --no-prune --no-prune-tags --no-recurse-submodules --no-auto-maintenance --refmap= origin " + head, lines);
 
-            G(origin, "tag", "remote-only", head);
-            G(githubClone, "config", "--add", "remote.origin.fetch", "+" + head + ":refs/remotes/origin/mapped");
-            G(githubClone, "config", "fetch.prune", "true");
-            G(githubClone, "config", "remote.origin.pruneTags", "true");
-            G(githubClone, "config", "remote.origin.tagOpt", "--tags");
-            // A fetch must not follow a changed remote default branch, even if configured to.
-            G(origin, "branch", "new-default", head);
-            G(origin, "symbolic-ref", "HEAD", "refs/heads/new-default");
-            G(githubClone, "update-ref", "refs/remotes/origin/new-default", factory);
-            G(githubClone, "config", "remote.origin.followRemoteHEAD", "always");
-            var remoteHeadBefore = G(githubClone, "symbolic-ref", "refs/remotes/origin/HEAD");
-            Assert.Equal("refs/remotes/origin/main", remoteHeadBefore);
-            G(githubClone, "update-ref", "refs/remotes/origin/stale", factory);
-            File.WriteAllText(Path.Combine(githubClone, "scratch.txt"), "local\n");
-            string GitHubSnapshot() => string.Join("\n---\n", G(githubClone, "for-each-ref", "--format=%(refname) %(objectname) %(symref)"), G(githubClone, "rev-parse", "HEAD"),
-                G(githubClone, "symbolic-ref", "HEAD"), G(githubClone, "status", "--porcelain"));
-            var githubBefore = GitHubSnapshot();
-            Assert.NotEqual(0, Run(githubClone, "cat-file", "-e", head + "^{commit}").Exit);
-            Assert.NotEqual(0, Run(githubClone, "show-ref", "--verify", "--quiet", "refs/tags/remote-only").Exit);
             var github = await store.AddRunAsync("pbi:9", "Title", PbiSnapshot.Create("b"), "repo", githubClone,
                 hostingProvider: GitHosting.GitHub, githubRepository: "owner/repo");
             github = await store.SetRunCommitAsync(github.Id, factory, []);
             github = await store.SetRunPullRequestAsync(github.Id, 9, "https://github.com/owner/repo/pull/9");
             lines.Clear();
             var json = "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"headRefOid\":\"" + head + "\",\"baseRefName\":\"main\",\"title\":\"Title\"}";
-            var ghOutcome = await Service(store, new GitRunner(json, lines), new FakeTimeProvider(Now)).ReadGitHubAsync(github);
+            var ghResult = await Service(store, new GitRunner(json, lines), new FakeTimeProvider(Now)).SyncRunAsync(github.Id);
+            Assert.Empty(ghResult!.Failures);
+            var ghOutcome = (await store.GetPrOutcomeAsync(github.Id))!;
             Assert.False(ghOutcome.MergedAsIs);
             Assert.Equal(2, ghOutcome.HumanCommits);
             Assert.Equal(7, ghOutcome.HumanLinesAdded);
             Assert.Equal(1, ghOutcome.HumanLinesRemoved);
-            Assert.Equal(githubBefore, GitHubSnapshot());
-            Assert.Equal(remoteHeadBefore, G(githubClone, "symbolic-ref", "refs/remotes/origin/HEAD"));
+            Assert.Equal(githubBefore, Snapshot(githubClone));
             Assert.NotEqual(0, Run(githubClone, "show-ref", "--verify", "--quiet", "refs/tags/remote-only").Exit);
             Assert.NotEqual(0, Run(githubClone, "show-ref", "--verify", "--quiet", "refs/remotes/origin/mapped").Exit);
             Assert.Equal("local\n", File.ReadAllText(Path.Combine(githubClone, "scratch.txt")));
@@ -996,7 +1023,7 @@ public class PullRequestSyncTests
         public async Task<CommandResult> RunSeparatedAsync(CommandRequest request, Func<string, Task> onLine, Func<string, Task> onStderr, CancellationToken ct)
         {
             var line = request.FileName + " " + string.Join(' ', request.Args);
-            Assert.True(Recorder.Allowed(line), "Command is not allowed: " + line);
+            Assert.True(Recorder.Allowed(request), "Command is not allowed: " + line);
             Lines.Add(line);
             if (request.FileName == "gh")
             {
@@ -1030,6 +1057,13 @@ public class PullRequestSyncTests
         Assert.False(boundary.Final);
         Assert.Equal(8, boundary.RevertPrId);
         Assert.Equal(2, runner.Calls.Count);
+        var page = Enumerable.Range(20, 30).Select(number => new { number, title = "Unrelated", mergedAt = Now });
+        runner = new GitHubRevertRunner(merged, System.Text.Json.JsonSerializer.Serialize(page));
+        service = Service(store, runner, clock);
+        var refreshed = Assert.Single((await service.SyncRunAsync(run.Id))!.Synced);
+        Assert.False(refreshed.Final);
+        Assert.Equal(8, refreshed.RevertPrId);
+        Assert.Equal(refreshed, await store.GetPrOutcomeAsync(run.Id));
         clock.Advance(TimeSpan.FromTicks(1));
         var final = Assert.Single((await service.SyncRunAsync(run.Id))!.Synced);
         Assert.True(final.Final);

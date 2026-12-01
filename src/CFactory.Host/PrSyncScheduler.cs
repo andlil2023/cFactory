@@ -46,7 +46,9 @@ public sealed class PrSyncScheduler(IRunStore store, PullRequestSyncService sync
             if (gate.IsBusy) break;
             if ((await store.ListRunsAsync()).Any(r => r.State == RunState.Paused)) break;
             if (await store.GetPrOutcomeAsync(id) is { Final: true }) continue;
-            await sync.SyncRunAsync(id, ct);
+            using var held = gate.TryEnter();
+            if (held is null) break;
+            await sync.SyncRunUnderGateAsync(id, ct);
             count++;
         }
         return count;

@@ -64,7 +64,7 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public sealed class InMemoryRunStore : IRunStore
+public class InMemoryRunStore : IRunStore
 {
     private readonly object _lock = new();
     private readonly List<Run> _runs = [];
@@ -472,7 +472,7 @@ public sealed class InMemoryRunStore : IRunStore
 
     private readonly Dictionary<long, PrOutcome> _prOutcomes = [];
 
-    public Task<PrOutcome?> GetPrOutcomeAsync(long runId)
+    public virtual Task<PrOutcome?> GetPrOutcomeAsync(long runId)
     {
         lock (_lock) return Task.FromResult(_prOutcomes.GetValueOrDefault(runId));
     }
