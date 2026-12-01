@@ -115,9 +115,9 @@ public static class ReviewPrompt
             // The task bullets come last, just before the blank line that precedes the verdict.
             const string finish = "Finish with your verdict";
             var at = Find(lines, finish, l => l.StartsWith(finish, StringComparison.Ordinal)) - 1;
-            lines.InsertRange(at, TaskLines);
+            if (!scope.EvidenceOnly) lines.InsertRange(at, TaskLines);
             if (scope.Task.Evidence is not null)
-                lines.Insert(at + TaskLines.Length, "- Assess the planned evidence observation against its criterion. " +
+                lines.Insert(at + (scope.EvidenceOnly ? 0 : TaskLines.Length), "- Assess the planned evidence observation against its criterion. " +
                     "Equivalent proof, including inspection of the named implementation for documentation, is acceptable; " +
                     "do not demand the exact example test. The example is not exhaustive or an independent requirement: " +
                     "concrete defects can still block, but unsupported preferences cannot.");
