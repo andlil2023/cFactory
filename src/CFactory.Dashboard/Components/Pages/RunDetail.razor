@@ -4,6 +4,7 @@
 @inject IRunDetailSource Source
 @inject IJSRuntime JS
 @inject IServiceProvider Services
+@inject NavigationManager Navigation
 
 <PageTitle>@(_run is null ? $"Run #{Id}" : $"#{_run.Id} {_run.Title}") - cFactory</PageTitle>
 
@@ -83,7 +84,11 @@
                         <article class="attempt">
                             <p class="attempt-head">@Prefix(item.Task)Attempt @item.Attempt · @item.Step · @item.Reason</p>
                             <p class="attempt-summary">@item.Summary</p>
-                            @if (!string.IsNullOrEmpty(item.Details))
+                            @if (item.Reason == "review-rejected" && item.Task is { } task && _reviewTargets.TryGetValue((task, item.Attempt), out var target))
+                            {
+                                <a class="review-link" href="@($"/runs/{Id}#{target}")" @onclick="() => OpenReview(target)" @onclick:preventDefault>View review</a>
+                            }
+                            else if (!string.IsNullOrEmpty(item.Details))
                             {
                                 <details>
                                     <summary>Details</summary>
@@ -162,9 +167,10 @@
                 <RunDetailSection SectionId="reviews" Title="Reviews" Count="reviews.Count" @bind-Expanded='Sections["reviews"]'>
                 <section class="reviews" data-section="reviews">
                     <h2>Reviews</h2>
-                    @foreach (var review in reviews.OrderBy(r => IsFinal(r) ? 1 : 0).ThenBy(r => r.Attempt).ThenBy(r => r.At))
+                    @foreach (var article in _reviewArticles)
                     {
-                        <article class="review @(IsFinal(review) ? "final-review" : "")">
+                        var review = article.Review;
+                        <article id="@article.Anchor" class="review @(IsFinal(review) ? "final-review" : "")">
                             @if (IsFinal(review))
                             {
                                 <p class="review-head"><strong>Final review</strong> <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
@@ -282,6 +288,41 @@
 
     private RunDto? _run;
     private RunDetailDto? _detail;
+    private List<(ReviewDto Review, string? Anchor)> _reviewArticles = [];
+    private Dictionary<(int Task, int Attempt), string> _reviewTargets = [];
+    private string? _pendingReview;
+    private IReadOnlyList<ReviewDto>? _indexedReviews;
+    private bool _indexedShowTasks;
+
+    private static (List<(ReviewDto Review, string? Anchor)> Articles, Dictionary<(int Task, int Attempt), string> Targets) PrepareReviews(RunDetailDto detail, bool showTasks)
+    {
+        List<(ReviewDto Review, string? Anchor)> articles = [];
+        Dictionary<(int Task, int Attempt), string> targets = [];
+        var used = new Dictionary<string, int>();
+        foreach (var review in (detail.Reviews ?? []).OrderBy(r => r.Task is null && (r.Criteria.Count > 0 || showTasks) ? 1 : 0).ThenBy(r => r.Attempt).ThenBy(r => r.At))
+        {
+            string? anchor = null;
+            if (review.Task is { } task)
+            {
+                // Old records may have no execution id. Fingerprint their content once on load.
+                var identity = review.ExecutionId != 0 ? review.ExecutionId.ToString() :
+                    Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(review))));
+                var basis = $"task-review-{task}-{review.Attempt}-{identity}";
+                used.TryGetValue(basis, out var occurrence);
+                used[basis] = occurrence + 1;
+                anchor = occurrence == 0 ? basis : $"{basis}-{occurrence}";
+                targets.TryAdd((task, review.Attempt), anchor);
+            }
+            articles.Add((review, anchor));
+        }
+        return (articles, targets);
+    }
+
+    private void OpenReview(string target)
+    {
+        Sections["reviews"] = true;
+        _pendingReview = target;
+    }
     private ScorecardDto? _scorecard;
     private bool _tasksMounted;
     private EvidenceDto? _panelEvidence;
@@ -327,6 +368,10 @@
         if (_currentId == Id) return;
         _currentId = Id;
         Sections = NewSections();
+        _reviewArticles = [];
+        _reviewTargets = [];
+        _indexedReviews = null;
+        _pendingReview = null;
         _tasksMounted = false;
         _panelEvidence = null;
         _detail = null;
@@ -346,6 +391,12 @@
     {
         if (firstRender)
             _ticker = new Timer(_ => Refresh(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+
+        if (_pendingReview is { } target)
+        {
+            _pendingReview = null;
+            Navigation.NavigateTo($"/runs/{Id}#{target}");
+        }
 
         if (_outputOpen && _log.Id is not null && _version != _followedVersion)
         {
@@ -395,6 +446,16 @@
                 }
                 if (detail is not null)
                 {
+                    var showTasks = detail.Tasks?.Count > 1 || detail.Replans?.Count > 0;
+                    if (!ReferenceEquals(_indexedReviews, detail.Reviews) || _indexedShowTasks != showTasks)
+                    {
+                        var index = await Task.Run(() => PrepareReviews(detail, showTasks));
+                        if (_disposed) return;
+                        if (id != Id) { _reload = true; continue; }
+                        (_reviewArticles, _reviewTargets) = index;
+                        _indexedReviews = detail.Reviews;
+                        _indexedShowTasks = showTasks;
+                    }
                     _detail = detail;
                     _tasksMounted |= ShowTasks && detail.Tasks is not null;
                     if (detail.Evidence is { Reviewers.Count: > 0 } panelEvidence)

@@ -90,7 +90,13 @@ public class RunDetailPageTests : BunitContext
     private static RunDetailDto Detail(RunDto run, string snapshot = "snapshot", params OutputEventDto[] output) =>
         new(run, snapshot, [], output);
 
-    private IRenderedComponent<RunDetail> RenderDetail(long id) => Render<RunDetail>(p => p.Add(c => c.Id, id));
+    private IRenderedComponent<RunDetail> RenderDetail(long id)
+    {
+        var cut = Render<RunDetail>(p => p.Add(c => c.Id, id));
+        if (_source.Gate is null && (_source.Details.ContainsKey(id) || _source.Detail?.Run.Id == id))
+            cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-detail-section='snapshot']")));
+        return cut;
+    }
 
     private static void Expand(IRenderedComponent<RunDetail> cut)
     {
@@ -755,6 +761,123 @@ public class RunDetailPageTests : BunitContext
         Assert.Empty(cards[0].QuerySelectorAll("a"));
         Assert.Equal("No details", cards[1].QuerySelector(".attempt-summary")!.TextContent.Trim());
         Assert.Empty(cards[1].QuerySelectorAll("details, a"));
+    }
+
+    [Fact]
+    public void Rejection_links_to_matching_article_and_opens_reviews_without_repeating_findings()
+    {
+        var navigation = Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
+        navigation.NavigateTo("/runs/7");
+        var cut = RenderWith(d => d with
+        {
+            Feedback = [new AttemptFeedbackDto("implement", 1, "review", "review-rejected", "Rejected", "Unique first problem\nUnique second problem", [], 2),
+                new AttemptFeedbackDto("implement", 1, "implement", "exit-code", "Failed", "unchanged output", [], 2)],
+            Reviews = [Review(1, "rejected", "Decoy") with { Task = 1, ExecutionId = 40 },
+                Review(1, "rejected", "Target", new ReviewFindingDto("must", null, null, null, "Unique first problem", null),
+                    new ReviewFindingDto("must", null, null, null, "Unique second problem", null)) with { Task = 2, ExecutionId = 41 },
+                Review(1, "rejected", "Legacy", new ReviewFindingDto("must", "legacy-rule", "legacy.cs", 3, "Legacy problem", "Legacy fix"))],
+        });
+        cut.InvokeAsync(() => Disclosure(cut, "attempts").Click());
+        var cards = cut.FindAll(".attempt");
+        Assert.Equal("Attempt 1 · implement · review-rejected", cards[0].QuerySelector(".attempt-head")!.TextContent.Trim());
+        Assert.Equal("Rejected", cards[0].QuerySelector(".attempt-summary")!.TextContent.Trim());
+        Assert.Empty(cards[0].QuerySelectorAll("details"));
+        Assert.Equal("unchanged output", cards[1].QuerySelector("details pre")!.TextContent);
+        Assert.Empty(cards[1].QuerySelectorAll("a"));
+        var legacy = cut.FindAll(".reviews .review").Single(a => a.TextContent.Contains("Legacy problem"));
+        Assert.False(legacy.HasAttribute("id"));
+        Assert.Equal(new[] { "must", "legacy-rule", "legacy.cs:3", "Legacy problem", "Legacy fix" },
+            legacy.QuerySelectorAll(".findings tbody td").Select(c => c.TextContent.Trim()));
+        Assert.Equal(1, cut.Markup.Split("Unique first problem").Length - 1);
+        Assert.Equal(1, cut.Markup.Split("Unique second problem").Length - 1);
+        var link = cards[0].QuerySelector("a.review-link")!;
+        var href = link.GetAttribute("href")!;
+        var fragment = href[href.IndexOf('#')..];
+        var target = cut.Find(fragment);
+        Assert.Equal("ARTICLE", target.TagName);
+        Assert.Contains("Target", target.QuerySelector(".review-summary")!.TextContent);
+        Assert.DoesNotContain("Decoy", target.TextContent);
+        Assert.Equal("false", Disclosure(cut, "reviews").GetAttribute("aria-expanded"));
+        cut.InvokeAsync(() => cut.Find(".attempt a.review-link").Click());
+        Assert.Equal("true", Disclosure(cut, "reviews").GetAttribute("aria-expanded"));
+        Assert.Null(cut.Find(fragment).Closest("[hidden]"));
+        Assert.Equal("/runs/7", new Uri(navigation.Uri).AbsolutePath);
+        Assert.Equal(fragment, new Uri(navigation.Uri).Fragment);
+        Assert.Equal("true", Disclosure(cut, "attempts").GetAttribute("aria-expanded"));
+        Assert.Equal("false", Disclosure(cut, "snapshot").GetAttribute("aria-expanded"));
+    }
+
+    [Fact]
+    public void Linked_legacy_review_anchor_and_disclosures_survive_refresh_and_reset_on_navigation()
+    {
+        var run = Run(7);
+        var other = Run(8);
+        var legacy = Review(1, "rejected", "Legacy target") with { Task = 2, ExecutionId = 0 };
+        var reviews = new List<ReviewDto> { legacy };
+        var feedback = new AttemptFeedbackDto("implement", 1, "review", "review-rejected", "Rejected", "details", [], 2);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run, other]));
+        _source.Details[7] = Detail(run) with { Reviews = reviews, Feedback = [feedback] };
+        _source.Details[8] = Detail(other) with { Reviews = [legacy] };
+        var cut = RenderDetail(7);
+        cut.InvokeAsync(() => Disclosure(cut, "attempts").Click());
+        var anchor = cut.Find(".review-link").GetAttribute("href")!.Split('#')[1];
+        var field = typeof(RunDetail).GetField("_reviewArticles", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var index = field.GetValue(cut.Instance);
+        cut.InvokeAsync(() => cut.Find(".review-link").Click());
+        var changed = run with { ExecutionCount = 1 };
+        _source.Details[7] = Detail(changed) with { Reviews = reviews, Feedback = [feedback] };
+        _store.Apply(changed);
+        var detailField = typeof(RunDetail).GetField("_detail", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        cut.WaitForAssertion(() => Assert.Equal(1, ((RunDetailDto)detailField.GetValue(cut.Instance)!).Run.ExecutionCount));
+        Assert.Same(index, field.GetValue(cut.Instance));
+        Assert.Equal("true", Disclosure(cut, "reviews").GetAttribute("aria-expanded"));
+        Assert.Equal("true", Disclosure(cut, "attempts").GetAttribute("aria-expanded"));
+        Assert.Equal("false", Disclosure(cut, "snapshot").GetAttribute("aria-expanded"));
+        changed = changed with { ExecutionCount = 2 };
+        _source.Details[7] = Detail(changed) with { Reviews = [Review(1, "rejected", "Earlier") with { Task = 1 }, legacy], Feedback = [feedback] };
+        _store.Apply(changed);
+        cut.WaitForAssertion(() => Assert.Equal(2, cut.FindAll(".reviews .review").Count));
+        Assert.Contains("Legacy target", cut.Find("#" + anchor).TextContent);
+        Assert.EndsWith("#" + anchor, cut.Find(".review-link").GetAttribute("href"));
+        cut.Render(p => p.Add(c => c.Id, 8));
+        cut.WaitForAssertion(() => Assert.Equal("false", Disclosure(cut, "reviews").GetAttribute("aria-expanded")));
+    }
+
+    private sealed class BlockingReviews(ReviewDto review) : IReadOnlyList<ReviewDto>
+    {
+        public readonly ManualResetEventSlim Started = new();
+        public readonly ManualResetEventSlim Release = new();
+        public int Count => 1;
+        public ReviewDto this[int index] => index == 0 ? review : throw new ArgumentOutOfRangeException(nameof(index));
+        public IEnumerator<ReviewDto> GetEnumerator()
+        {
+            Started.Set();
+            if (!Release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException("Review preparation was not released");
+            yield return review;
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
+    public void Disclosure_responds_while_replacement_review_index_is_preparing()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { Reviews = [Review(1, "rejected", "Original") with { Task = 1 }] };
+        var cut = RenderDetail(7);
+        var replacement = new BlockingReviews(Review(1, "approved", "Replacement") with { Task = 2, ExecutionId = 0 });
+        var changed = run with { ExecutionCount = 1 };
+        _source.Detail = Detail(changed) with { Reviews = replacement };
+        try
+        {
+            _store.Apply(changed);
+            Assert.True(replacement.Started.Wait(TimeSpan.FromSeconds(10)), "Index preparation did not start");
+            cut.InvokeAsync(() => Disclosure(cut, "snapshot").Click());
+            Assert.Equal("true", Disclosure(cut, "snapshot").GetAttribute("aria-expanded"));
+            Assert.Contains("Original", cut.Find("section.reviews").TextContent);
+        }
+        finally { replacement.Release.Set(); }
+        cut.WaitForAssertion(() => Assert.Contains("Replacement", cut.Find("section.reviews").TextContent));
     }
 
     [Fact]
@@ -1864,8 +1987,8 @@ public class RunDetailPageTests : BunitContext
         Disclosure(cut, "review-panel").Click();
         var tasks = cut.FindComponent<CFactory.Dashboard.Components.TasksBlock>().Instance;
         var panel = cut.FindComponent<CFactory.Dashboard.Components.ReviewPanelBlock>().Instance;
-        cut.Find(".panel-check").Change(true);
-        cut.Find(".panel-note").Input("  original note  ");
+        cut.InvokeAsync(() => cut.Find(".panel-check").Change(true));
+        cut.InvokeAsync(() => cut.Find(".panel-note").Input("  original note  "));
 
         var changed = run with { ExecutionCount = 1 };
         _source.Detail = original with

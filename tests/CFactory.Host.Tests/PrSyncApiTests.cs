@@ -45,6 +45,20 @@ public class PrSyncSchedulerTests
 
     private static int ShowCalls(FakeCommandRunner commands) => commands.CommandLines.Count(l => l.StartsWith("az repos pr show"));
 
+    private sealed class TimerRegistrationTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        public TaskCompletionSource Registered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = inner.CreateTimer(callback, state, dueTime, period);
+            Registered.TrySetResult();
+            return timer;
+        }
+    }
+
     [Fact]
     public void PrSyncMinutes_defaults_to_60()
     {
@@ -71,10 +85,15 @@ public class PrSyncSchedulerTests
     {
         var (store, run) = await StoreWithPrAsync();
         var commands = new FakeCommandRunner().On("az repos pr show --id 7 --output json", FakeCommand.Pass(Show("active")));
-        var (scheduler, time, _) = Create(store, commands, 5);
+        var time = new FakeTimeProvider(Now);
+        var observedTime = new TimerRegistrationTimeProvider(time);
+        var config = new FactoryConfig { PrSyncMinutes = 5 };
+        var gate = new PullRequestGate();
+        var sync = new PullRequestSyncService(store, commands, config, observedTime, null, gate);
+        var scheduler = new PrSyncScheduler(store, sync, gate, config, observedTime);
 
         await scheduler.StartAsync(CancellationToken.None);
-        await Task.Delay(100);
+        await observedTime.Registered.Task.WaitAsync(TimeSpan.FromSeconds(15));
         time.Advance(TimeSpan.FromMinutes(4));
         await Task.Delay(100);
         Assert.Equal(0, ShowCalls(commands));
