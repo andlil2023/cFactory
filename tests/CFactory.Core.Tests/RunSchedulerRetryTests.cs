@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CFactory.Core;
 
 namespace CFactory.Core.Tests;
@@ -296,6 +297,37 @@ public partial class RunSchedulerTests
         Assert.Equal("Do it.", tasks[4].Description);
         var line = Assert.Single(await RetryOutputAsync(h, run.Id));
         Assert.StartsWith("retry: 2 task(s) to run again", line.Text);
+    }
+
+    [Fact]
+    public async Task Retry_sends_the_saved_singleton_description_and_note_to_both_roles()
+    {
+        const string note = "Keep the violet retry marker intact.";
+        await using var h = new Harness(review: true, maxReplans: 0);
+        Answer(h, Investigation("Only task"),
+            (call, _, _) => Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve));
+        var run = await SeedEndedRunAsync(h, RunState.Failed, "verify failed", TaskState.Failed);
+        var original = Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        Assert.Null(original.Evidence);
+        Assert.DoesNotContain(note, original.Description);
+        Assert.DoesNotContain(note, "the PBI body");
+
+        await h.Scheduler.RetryAsync(run.Id, note);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var saved = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.State == TaskState.Done);
+        Assert.Null(saved.Evidence);
+        Assert.Contains(original.Description, saved.Description);
+        Assert.Contains(note, saved.Description);
+        var implement = Assert.Single(RequestsOf(h, "implement")).Prompt;
+        var review = Assert.Single(RequestsOf(h, "review"), r => !IsFinalReview(r)).Prompt;
+        foreach (var prompt in new[] { implement, review })
+        {
+            using var json = JsonDocument.Parse(TaskBlockOf(prompt)["<task>".Length..]);
+            Assert.Equal(saved.Title, json.RootElement.GetProperty("title").GetString());
+            Assert.Equal(saved.Description, json.RootElement.GetProperty("description").GetString());
+            Assert.False(json.RootElement.TryGetProperty("evidence", out _));
+        }
     }
 
     [Fact]
