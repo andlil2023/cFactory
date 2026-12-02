@@ -36,7 +36,7 @@ internal sealed class GitProcess(string gitPath)
     /// </summary>
     public async Task<GitResult> RunAsync(
         string? workingDirectory, IReadOnlyList<string> options, IReadOnlyList<string> command, CancellationToken ct,
-        IReadOnlyDictionary<string, string>? environment = null)
+        IReadOnlyDictionary<string, string>? environment = null, bool strictRawOutput = false)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -55,7 +55,7 @@ internal sealed class GitProcess(string gitPath)
             // Nothing is ever sent on stdin: closing it makes any attempt to prompt fail at once.
             process.StandardInput.Close();
             // Both pipes are drained concurrently so that neither can fill up and block the child.
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
+            var stdoutTask = strictRawOutput ? ReadRawUtf8Async(process.StandardOutput.BaseStream, ct) : process.StandardOutput.ReadToEndAsync(ct);
             var stderrTask = process.StandardError.ReadToEndAsync(ct);
             await process.WaitForExitAsync(ct);
             return new GitResult(process.ExitCode, await stdoutTask, await stderrTask);
@@ -64,6 +64,7 @@ internal sealed class GitProcess(string gitPath)
         {
             // Covers cancellation and every exception: no git process may outlive the call.
             KillTree(process);
+            await process.WaitForExitAsync(CancellationToken.None);
         }
     }
 
@@ -111,6 +112,14 @@ internal sealed class GitProcess(string gitPath)
         if (environment is not null)
             foreach (var (name, value) in environment) psi.Environment[name] = value;
         return psi;
+    }
+
+    private static async Task<string> ReadRawUtf8Async(Stream stream, CancellationToken ct)
+    {
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer, ct);
+        try { return new UTF8Encoding(false, true).GetString(buffer.ToArray()); }
+        catch (DecoderFallbackException) { throw new WorkspaceException("checkpoint unavailable: Git returned a filename that is not valid UTF-8."); }
     }
 
     private static void KillTree(Process process)

@@ -151,9 +151,10 @@ public sealed class FactoryClient : IDisposable
     }
 
     /// <summary>Queues a failed or stopped run again; null when the run does not exist. Throws FactoryApiException on refusal.</summary>
-    public async Task<RunDto?> RetryRunAsync(long id, string? note, CancellationToken ct = default)
+    public async Task<RunDto?> RetryRunAsync(long id, string? note, CancellationToken ct = default,
+        string? mode = null, RecoverySourceDto? source = null)
     {
-        using var response = await SendAsync(() => _http.PostAsJsonAsync($"/api/runs/{id}/retry", new RetryRequest(note), ct), ct);
+        using var response = await SendAsync(() => _http.PostAsJsonAsync($"/api/runs/{id}/retry", new RetryRequest(note, mode, source), ct), ct);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         if (!response.IsSuccessStatusCode)
             throw new FactoryApiException(await ReadErrorAsync(response, $"Factory answered {(int)response.StatusCode}.", ct));

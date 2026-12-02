@@ -28,7 +28,7 @@
                 <span class="run-waits">@waits</span>
             }
         </header>
-        <RunActions Run="_run" Connected="Store.FactoryConnected" />
+        <RunActions Run="_run" Connected="Store.FactoryConnected" Recovery="_detail?.Recovery" />
         @if (!string.IsNullOrEmpty(_run.FailureReason))
         {
             <p class="failure"><strong>@(_run.State == "NeedsClarification" ? "Reason:" : "Failure reason:")</strong> @_run.FailureReason</p>

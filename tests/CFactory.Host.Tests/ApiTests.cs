@@ -718,6 +718,48 @@ public class ApiTests
         Assert.Contains($"Run #{done.Id} is Succeeded. Only a failed or stopped run can be retried.", await refused.Content.ReadAsStringAsync());
     }
 
+    [Theory]
+    [InlineData("resume")]
+    [InlineData("clean")]
+    public async Task Retry_forwards_explicit_mode_and_source_and_maps_candidate_and_refusal(string mode)
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, startScheduler: false);
+        var (run, source) = await SeedRecoveryTaskAsync(factory);
+        var detail = await factory.Http.GetFromJsonAsync<RunDetailDto>($"/api/runs/{run.Id}");
+        Assert.Equal(new RecoveryCandidateDto(source, true), detail!.Recovery);
+        var response = await factory.Http.PostAsJsonAsync($"/api/runs/{run.Id}/retry", new RetryRequest("recovery note", mode, source));
+        if (mode == "resume")
+        {
+            // This test provider deliberately lacks checkpoints. If mode/source were dropped,
+            // the old retry path would reset and succeed instead of returning this refusal.
+            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+            Assert.Contains("does not support validated checkpoints", await response.Content.ReadAsStringAsync());
+            Assert.DoesNotContain("reset", factory.Workspaces.Calls);
+            Assert.Equal(RunState.Failed, (await factory.Store.GetRunAsync(run.Id))!.State);
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(RunState.Queued, (await factory.Store.GetRunAsync(run.Id))!.State);
+            Assert.Contains("recovery note", (await factory.Store.ListTasksAsync(run.Id)).Last().Description);
+            Assert.Equal(["retry"], await InterventionKindsAsync(factory, run.Id));
+            Assert.Contains("reset", factory.Workspaces.Calls);
+        }
+    }
+
+    internal static async Task<(Run Run, RecoverySourceDto Source)> SeedRecoveryTaskAsync(TestFactory factory)
+    {
+        var run = await factory.SeedRunAsync(RunState.Failed, repo: "cfactory", repoPath: @"C:\repos\cfactory",
+            branch: "cfactory/recovery", worktreePath: Path.Combine(factory.Directory, "retained"), failureReason: "interrupted");
+        var task = Assert.Single(await factory.Store.AddTasksAsync(run.Id, 1, [new("failed", "work", [], [])]));
+        await factory.Store.SetTaskStateAsync(run.Id, task.Number, TaskState.Failed);
+        var execution = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", task: task.Number);
+        await factory.Store.FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, "interrupted");
+        await ((ITaskRecoveryStore)factory.Store).SaveTaskCheckpointAsync(new(run.Id, 1, task.Number, execution.Id,
+            new(run.RepoPath!, run.WorktreePath!, "gitdir", run.Branch!, "head", "tree"), "provider-interruption", "interrupted"));
+        return (run, new(1, task.Number, execution.Id));
+    }
+
     internal static async Task<Run> SeedFailedRepoRunAsync(TestFactory factory)
     {
         return await factory.SeedRunAsync(RunState.Failed, "text", "Failed", PbiSnapshot.Create("body"), "cfactory",

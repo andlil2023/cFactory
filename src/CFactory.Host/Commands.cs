@@ -328,17 +328,37 @@ public static class Commands
         var command = new Command("retry", "Queue a failed or stopped run again from the task that failed.");
         command.Arguments.Add(runId);
         command.Options.Add(note);
-        command.SetAction((parse, ct) => RetryAsync(context, parse.GetValue(runId), parse.GetValue(note), ct));
+        var mode = new Option<string?>("--mode") { Description = "Explicit failed-task recovery: resume or clean. Requires --plan, --task and --execution." };
+        var plan = new Option<int?>("--plan");
+        var task = new Option<int?>("--task");
+        var execution = new Option<long?>("--execution");
+        command.Options.Add(mode);
+        command.Options.Add(plan);
+        command.Options.Add(task);
+        command.Options.Add(execution);
+        command.SetAction((parse, ct) => RetryAsync(context, parse.GetValue(runId), parse.GetValue(note), ct,
+            parse.GetValue(mode), parse.GetValue(plan), parse.GetValue(task), parse.GetValue(execution)));
         return command;
     }
 
-    private static async Task<int> RetryAsync(CliContext context, long runId, string? note, CancellationToken ct)
+    private static async Task<int> RetryAsync(CliContext context, long runId, string? note, CancellationToken ct,
+        string? mode = null, int? plan = null, int? task = null, long? execution = null)
     {
+        RecoverySourceDto? source = null;
+        if (mode is not null || plan is not null || task is not null || execution is not null)
+        {
+            if (plan is null || task is null || execution is null || mode is not (null or "resume" or "clean"))
+            {
+                context.Err.WriteLine("Use --mode resume|clean with --plan, --task and --execution to name the failed attempt.");
+                return ExitCodes.Error;
+            }
+            source = new(plan.Value, task.Value, execution.Value);
+        }
         var config = ConfigLoader.Load(context.StateDirectory);
         using var client = context.CreateClient(config.ApiPort, null);
         try
         {
-            var run = await client.RetryRunAsync(runId, note, ct);
+            var run = await client.RetryRunAsync(runId, note, ct, mode, source);
             if (run is null)
             {
                 context.Err.WriteLine($"Run #{runId} not found.");

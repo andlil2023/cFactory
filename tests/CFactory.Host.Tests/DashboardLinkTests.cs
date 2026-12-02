@@ -427,6 +427,29 @@ public class DashboardLinkTests
         Assert.NotEqual(RunState.Failed, (await rig.Factory.Store.GetRunAsync(failed.Id))!.State);
     }
 
+    [Theory]
+    [InlineData("resume")]
+    [InlineData("clean")]
+    public async Task RetryRun_forwards_source_qualified_recovery_and_its_actual_result(string mode)
+    {
+        await using var rig = await ActionRig.StartAsync(startScheduler: false);
+        var (run, source) = await ApiTests.SeedRecoveryTaskAsync(rig.Factory);
+        var result = await rig.Hub.InvokeActionAsync(HubContract.RetryRun, run.Id, new RetryRequest("hub note", mode, source));
+        if (mode == "resume")
+        {
+            Assert.False(result.Success);
+            Assert.Contains("does not support validated checkpoints", result.Message);
+            Assert.DoesNotContain("reset", rig.Factory.Workspaces.Calls);
+        }
+        else
+        {
+            Assert.True(result.Success);
+            Assert.Equal(RunState.Queued, (await rig.Factory.Store.GetRunAsync(run.Id))!.State);
+            Assert.Contains("hub note", (await rig.Factory.Store.ListTasksAsync(run.Id)).Last().Description);
+            Assert.Contains("reset", rig.Factory.Workspaces.Calls);
+        }
+    }
+
     [Fact]
     public async Task GetMetrics_and_GetScorecard_over_the_link_equal_the_API()
     {

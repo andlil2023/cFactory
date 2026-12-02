@@ -22,7 +22,8 @@ public sealed class UsageLimitException(long executionId, DateTimeOffset? resets
 /// the checks rejected the step for good (attempts used up, or a final rejection at attempt Attempt); null when the
 /// step failed for another reason (an agent error, say), which is never a rejection.
 /// </summary>
-internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = null, int Attempt = 0, bool Final = false);
+internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = null, int Attempt = 0, bool Final = false,
+    long? ExecutionId = null, bool ProviderFailure = false);
 
 /// <summary>
 /// Executes one step of a run and records its executions and output. Run state belongs to the scheduler:
@@ -243,7 +244,17 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
                         var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
                         var checks = (step as ImplementStep)?.QuickChecks;
-                        return new AgentRequest(step.Role, model, step.BuildPrompt(context, previous),
+                        var prompt = step.BuildPrompt(context, previous);
+                        if (step is ImplementStep && context.TaskNumber is { } task && store is ITaskRecoveryFinalizationStore recovery
+                            && await recovery.GetTaskRecoveryHandoffAsync(runId, task) is { } handoff
+                            && (await store.ListExecutionsAsync(runId)).Count(e => e.Task == task && e.Stage == step.Name) == 1)
+                        {
+                            if (workspaces is not IWorkspaceCheckpointProvider provider || context.Workspace is not { } resumedWorkspace)
+                                throw new WorkspaceException("Cannot validate the resumed task checkpoint before dispatch.");
+                            prompt += await TaskRecoveryPlan.HandoffPromptAsync(store, handoff);
+                            await provider.ValidateCheckpointAsync(resumedWorkspace, handoff.Checkpoint.Workspace, ct);
+                        }
+                        return new AgentRequest(step.Role, model, prompt,
                             context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes)
                         {
                             QuickCheckNames = checks?.Names ?? [],
@@ -290,7 +301,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             {
                 // The agent of this step or of a check failed. An agent error is not a rejected attempt: it is not
                 // retried. The message already names the step that failed.
-                return new AgentStepEnd(ex.Message);
+                return new AgentStepEnd(ex.Message, ExecutionId: ex.ExecutionId, ProviderFailure: ex.ProviderFailure);
             }
 
             if (feedback is null) return null;
@@ -330,6 +341,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var (inputTokens, outputTokens) = (0, 0);
         ExecutionUsage? usage = null;
         string? error;
+        var providerFailure = false;
 
         // Every failure after the execution row exists finishes it: it is never left Running.
         try
@@ -361,6 +373,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 return value;
             }
             error = result.Error;
+            providerFailure = true;
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
@@ -393,7 +406,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         }
 
         await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, error, usage);
-        throw new StepFailedException(stage, error ?? "");
+        throw new StepFailedException(stage, error ?? "", execution.Id, providerFailure && stage == "implement");
     }
 
     /// <summary>

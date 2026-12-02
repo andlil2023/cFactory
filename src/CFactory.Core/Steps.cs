@@ -37,7 +37,12 @@ public sealed class RunContext(Run run, string workingDirectory)
 }
 
 /// <summary>A step other than the one running failed the run: StepRunner returns Message as the run's failure reason.</summary>
-public sealed class StepFailedException(string step, string error) : Exception($"Step '{step}' failed: {error}");
+public sealed class StepFailedException(string step, string error, long? executionId = null, bool providerFailure = false)
+    : Exception($"Step '{step}' failed: {error}")
+{
+    public long? ExecutionId { get; } = executionId;
+    public bool ProviderFailure { get; } = providerFailure;
+}
 
 /// <summary>
 /// How a step ended: Ok, Fail (the run fails with Error), or Clarify (the step succeeded, but the run ends as
