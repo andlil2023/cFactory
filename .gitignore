@@ -6,6 +6,10 @@
 # dotenv files
 .env
 
+# Standalone Python report/test bytecode
+__pycache__/
+*.pyc
+
 # User-specific files
 *.rsuser
 *.suo

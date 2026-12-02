@@ -26,7 +26,7 @@ For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-d
 
 ## Continuous integration
 
-The **Windows CI** GitHub Actions workflow runs on every pull request targeting `main` and every push to `main`. Independent **.NET solution tests** and **Pi worker offline tests** jobs run on Windows Server 2022, so Actions shows which suite failed even if the other fails. The workflow uses a read-only GitHub token, does not persist checkout credentials, and needs no provider credentials.
+The **Windows CI** GitHub Actions workflow runs on every pull request targeting `main` and every push to `main`. Independent **.NET solution tests**, **Pi worker offline tests**, and **Offline reliability report tests** jobs run on Windows Server 2022; Pi worker tests also run on Linux. Actions shows which suite failed independently. The report tests use Python 3.11. The workflow uses a read-only GitHub token, does not persist checkout credentials, and needs no provider credentials.
 
 To run the same checks locally, use Windows with the .NET SDK specified in `global.json` (currently 10.0.404) and Node.js 24 with npm. From the repository root:
 
@@ -162,6 +162,18 @@ For each cohort report the counts and rates for:
 Separately tally causes across **all started tasks**, not only exhausted ones, using each task's attempts, feedback and executions: task-review rejection, build/verification failure and provider error. Report counts and rates over started tasks, as well as a cause breakdown for exhausted tasks. Count all recorded causes for each task, whether they occur in different attempts or within the same attempt, including verification-repair passes. Show mixed causes when more than one occurs, and an unknown/indeterminate category when records do not establish the cause. State whether cause counts overlap or use exclusive mixed categories; do not attribute mixed or unknown cases to review disagreement. For example, a build failure on attempt 1 followed by a provider error on attempt 2 appears under both causes (or in an explicit mixed category), but is neither an attempt-one review rejection nor an exhaustion. Likewise, a build failure followed by a verification-repair provider error within attempt 1 contributes to both cause counts (or the explicit mixed category); the repair is not another attempt and does not imply exhaustion.
 
 Show numerators and denominators alongside percentages, including zero denominators as unavailable, and retain the underlying run/task tally so the comparison can be repeated. The deterministic evidence fixture proves transport to the roles, not a lower rejection or exhaustion rate; only later comparable runs can supply observations for this comparison.
+
+### Reproducing run reliability
+
+For an offline cohort report separating final outcomes, operator retries, terminal failure causes, recovered incidents, repeated task blockers, verification minutes and failed-run cost, see [Run reliability report](docs/run-reliability.md). The standalone Python 3.11+ script reads a SQLite snapshot; it does not run agents or change factory metrics. Optional revision-matched observations support full-suite-only and CI-only comparisons; missing evidence stays unknown.
+
+```powershell
+python scripts/run_reliability.py "$env:LOCALAPPDATA/cFactory/factory.db" --snapshot artifacts/cohort.db
+python scripts/run_reliability.py artifacts/cohort.db --runs '[59,60,61]' > artifacts/reliability.json
+python -m unittest discover -s scripts/tests -p 'test_*.py'
+```
+
+Use a new snapshot destination and explicit IDs for your actual cohort. Preserve that snapshot, the ID list, optional observation file and script revision to reproduce the report. JSON run rates carry numerators, observed denominators and unknown counts; raw event totals, observed minutes and known USD are not run rates.
 
 ## Where things live
 
