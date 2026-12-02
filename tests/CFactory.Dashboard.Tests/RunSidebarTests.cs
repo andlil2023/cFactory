@@ -57,6 +57,18 @@ public class RunSidebarTests : BunitContext
     }
 
     [Fact]
+    public void Sidebar_marks_held_runs_without_moving_them_out_of_the_queue()
+    {
+        Seed(Run(1, "Queued") with { IsHeld = true }, Run(2, "Queued"));
+        var cut = Render<RunSidebar>();
+
+        var rows = Group(cut, "queue").QuerySelectorAll(".run-item");
+        Assert.Equal(2, rows.Length);
+        Assert.Equal("Held", rows[0].QuerySelector(".state-queued:not(.dot)")!.TextContent);
+        Assert.Null(rows[1].QuerySelector(".state-queued:not(.dot)"));
+    }
+
+    [Fact]
     public void Sidebar_item_shows_the_repository_of_a_run()
     {
         Seed(Run(5, "Queued") with { Repo = "cfactory" }, Run(6, "Queued"));

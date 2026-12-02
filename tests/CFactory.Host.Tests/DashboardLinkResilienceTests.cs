@@ -200,6 +200,7 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
 
     public Task<IReadOnlyList<Run>> ListRunsAsync() => inner.ListRunsAsync();
     public Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null) => inner.SetRunStateAsync(id, state, failureReason);
+    public Task<Run?> SetRunHeldAsync(long id, bool isHeld) => inner.SetRunHeldAsync(id, isHeld);
     public Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt) => inner.PauseRunAsync(id, resumeAt);
     public Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId) => inner.ListPausesAsync(runId);
     public Task AddInterventionAsync(long runId, string kind, string? note = null) => inner.AddInterventionAsync(runId, kind, note);

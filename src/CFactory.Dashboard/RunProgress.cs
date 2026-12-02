@@ -7,7 +7,7 @@ public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity
 {
     public static RunProgress From(RunDto run, RunDetailDto? detail, DateTimeOffset now, VerificationProgress? verification = null)
     {
-        var state = run.State == "Running" ? "Current activity unavailable" : RunFormat.StateLabel(run.State);
+        var state = run.State == "Running" ? "Current activity unavailable" : RunFormat.StateLabel(run);
         if (detail is null || detail.Run.Id != run.Id || detail.Run.State != run.State
             || detail.Run.ExecutionCount != run.ExecutionCount
             || detail.Run.FinishedExecutionCount != run.FinishedExecutionCount)

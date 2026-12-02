@@ -1626,7 +1626,7 @@ public class RunDetailPageTests : BunitContext
         [.. cut.FindAll(".action-button").Select(b => b.ClassList.First(c => c != "action-button").Substring(7))];
 
     [Theory]
-    [InlineData("Queued", true, false, null, "stop")]
+    [InlineData("Queued", true, false, null, "stop,hold")]
     [InlineData("Running", true, false, null, "stop")]
     [InlineData("Paused", true, false, null, "stop,resume")]
     [InlineData("NeedsClarification", true, false, null, "proceed")]
@@ -1646,6 +1646,33 @@ public class RunDetailPageTests : BunitContext
 
         var want = expected.Length == 0 ? [] : expected.Split(',');
         Assert.Equal(want.OrderBy(x => x), Buttons(cut).OrderBy(x => x));
+    }
+
+    [Fact]
+    public void Queued_run_switches_between_hold_and_unhold_with_live_updates()
+    {
+        var queued = ActRun("Queued");
+        var cut = RenderActions(queued);
+        cut.Find(".action-hold").Click();
+        Assert.Equal(["hold:7"], _actions.Calls);
+
+        _store.Apply(queued with { IsHeld = true });
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Empty(cut.FindAll(".action-hold"));
+            Assert.Equal("Queued (held)", cut.Find(".state-queued").TextContent);
+            Assert.Contains("stop", Buttons(cut));
+        });
+        cut.Find(".action-unhold").Click();
+        Assert.Equal(["hold:7", "unhold:7"], _actions.Calls);
+
+        _store.Apply(queued);
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("hold", Buttons(cut));
+            Assert.DoesNotContain("unhold", Buttons(cut));
+            Assert.Equal("Queued", cut.Find(".state-queued").TextContent);
+        });
     }
 
     [Fact]
@@ -2502,6 +2529,8 @@ public class RunDetailPageTests : BunitContext
         }
 
         public Task<RunActionResultDto> StopRunAsync(long runId) => Do("stop", runId);
+        public Task<RunActionResultDto> HoldRunAsync(long runId) => Do("hold", runId);
+        public Task<RunActionResultDto> UnholdRunAsync(long runId) => Do("unhold", runId);
         public Task<RunActionResultDto> ResumeRunAsync(long runId) => Do("resume", runId);
         public List<FixRequest> Fixes { get; } = [];
         public Task<RunActionResultDto> FixRunAsync(long runId, FixRequest request) { Fixes.Add(request); return Do("fix", runId); }

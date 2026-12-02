@@ -72,9 +72,11 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
     {
         Enqueue(async ct =>
         {
+            // An earlier enqueue/retry notification can arrive after a hold change. Send the current queue state.
+            var current = run.State == RunState.Queued ? await store.GetRunAsync(run.Id) ?? run : run;
             var executions = await store.ListExecutionsAsync(run.Id);
             var tasks = await store.ListTasksAsync(run.Id);
-            await SendAsync(ct, HubContract.RunChanged, _mapper.ToDto(run, executions, tasks));
+            await SendAsync(ct, HubContract.RunChanged, _mapper.ToDto(current, executions, tasks));
         });
         return Task.CompletedTask;
     }
@@ -137,6 +139,8 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         connection.On<long, ScorecardDto?>(HubContract.GetScorecard, runId => MetricsMapper.GetScorecardAsync(store, runId));
         connection.On<MetricsQuery, MetricsDto>(HubContract.GetMetrics, query => MetricsMapper.GetMetricsAsync(store, query ?? new MetricsQuery()));
         connection.On<long, RunActionResultDto>(HubContract.StopRun, id => ActAsync(a => a.StopAsync(id)));
+        connection.On<long, RunActionResultDto>(HubContract.HoldRun, id => ActAsync(a => a.SetRunHeldAsync(id, true)));
+        connection.On<long, RunActionResultDto>(HubContract.UnholdRun, id => ActAsync(a => a.SetRunHeldAsync(id, false)));
         connection.On<long, RunActionResultDto>(HubContract.ResumeRun, id => ActAsync(a => a.ResumeAsync(id)));
         connection.On<long, FixRequest, RunActionResultDto>(HubContract.FixRun, (id, request) => ActAsync(a => a.FixAsync(id, request)));
         connection.On<long, AcceptRequest, RunActionResultDto>(HubContract.AcceptRun, (id, request) => ActAsync(a => a.AcceptAsync(id, request?.Note)));

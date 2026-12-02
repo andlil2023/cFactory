@@ -17,7 +17,7 @@ public sealed class DtoMapper
         tasks?.Count(t => t.State == TaskState.Done) ?? 0,
         run.PullRequestId, run.PullRequestUrl, run.ResumeAt,
         !string.IsNullOrEmpty(run.WorktreePath), AgentBackend: run.AgentBackend,
-        HostingProvider: run.HostingProvider, GitHubRepository: run.GitHubRepository)
+        HostingProvider: run.HostingProvider, GitHubRepository: run.GitHubRepository, IsHeld: run.IsHeld)
     {
         BlockedOn = tasks is null ? [] : [.. tasks.Where(t => t.State == TaskState.Blocked && !string.IsNullOrEmpty(t.BlockedOn))
             .Select(t => t.BlockedOn!).Distinct(StringComparer.OrdinalIgnoreCase)],

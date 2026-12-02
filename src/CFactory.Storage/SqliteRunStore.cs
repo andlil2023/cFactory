@@ -10,7 +10,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
-        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded, base_commit, bench_id, agent_backend, hosting_provider, github_repository";
+        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded, base_commit, bench_id, agent_backend, hosting_provider, github_repository, is_held";
 
     private const string ExecutionColumns =
         "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task, "
@@ -83,6 +83,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 15) await ExecAsync(conn, Schema.UpgradeToV15 + "\nPRAGMA user_version = 15;");
             if (current < 16) await ExecAsync(conn, Schema.UpgradeToV16 + "\nPRAGMA user_version = 16;");
             if (current < 17) await ExecAsync(conn, Schema.UpgradeToV17 + "\nPRAGMA user_version = 17;");
+            if (current < 18) await ExecAsync(conn, Schema.UpgradeToV18 + "\nPRAGMA user_version = 18;");
 
             await ExecAsync(conn, "COMMIT");
         }
@@ -139,6 +140,16 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         return list;
     }
 
+    public Task<Run?> SetRunHeldAsync(long id, bool isHeld) => WriteAsync(async conn =>
+    {
+        await using var cmd = Cmd(conn,
+            $"UPDATE runs SET is_held = $held WHERE id = $id AND state = 'Queued' RETURNING {RunColumns}");
+        cmd.Parameters.AddWithValue("$held", isHeld);
+        cmd.Parameters.AddWithValue("$id", id);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        return await reader.ReadAsync() ? ReadRun(reader) : null;
+    });
+
     public async Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null)
     {
         return await WriteAsync(async conn =>
@@ -156,15 +167,17 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                     failure_reason = $reason,
                     started_at = CASE WHEN $state = 'Running' AND started_at IS NULL THEN $now ELSE started_at END,
                     finished_at = CASE WHEN $state IN ('Succeeded', 'Failed', 'Stopped', 'NeedsClarification') THEN $now ELSE finished_at END,
-                    resume_at = NULL
-                WHERE id = $id
+                    resume_at = NULL,
+                    is_held = 0
+                WHERE id = $id AND ($state <> 'Running' OR is_held = 0)
                 """);
             cmd.Parameters.AddWithValue("$state", state.ToString());
             cmd.Parameters.AddWithValue("$reason", (object?)failureReason ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$now", now);
             cmd.Parameters.AddWithValue("$id", id);
             cmd.Transaction = tx;
-            await cmd.ExecuteNonQueryAsync();
+            if (await cmd.ExecuteNonQueryAsync() == 0)
+                throw new InvalidOperationException($"Held run {id} cannot start until it is unheld.");
             if (current.State == RunState.Paused && state != RunState.Paused)
                 await ClosePausesAsync(conn, tx, id, now);
             await tx.CommitAsync();
@@ -1364,7 +1377,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         r.IsDBNull(19) ? null : ParseTime(r.GetString(19)),
         r.GetInt64(20) != 0,
         Text(r, 21),
-        r.IsDBNull(22) ? null : r.GetInt64(22), r.GetString(23), r.GetString(24), Text(r, 25));
+        r.IsDBNull(22) ? null : r.GetInt64(22), r.GetString(23), r.GetString(24), Text(r, 25), r.GetBoolean(26));
 
     private static string? Text(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 
