@@ -93,6 +93,8 @@ public class ReviewPromptTests
         Assert.DoesNotContain("<verify>", prompt);
         Assert.DoesNotContain("<previous_reviews>", prompt);
         Assert.DoesNotContain("<diff_omitted>", prompt);
+        Assert.DoesNotContain("<plan>", prompt);
+        Assert.DoesNotContain("<task>", prompt);
         Assert.Contains("<changed_files>", prompt);
         Assert.Contains("<diff>", prompt);
     }

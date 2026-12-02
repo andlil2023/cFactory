@@ -92,6 +92,11 @@ public class InvestigationPromptTests
     {
         var prompt = InvestigationPrompt.Build(NewRun(), [], maxTasks: 5);
 
+        Assert.Contains("Describe each behavior, its tests and any applicable fallback cases and their tests in the same owning task, rather than deferring them as separate work.", prompt);
+        Assert.Contains("Split independent behaviors into separate tasks.", prompt);
+        Assert.Contains("optionally give that task an evidence object", prompt);
+        Assert.Contains("Simple tasks need no case.", prompt);
+        Assert.Contains("do not invent requirements", prompt);
         Assert.Contains("Use at most 5 tasks", prompt);
         Assert.Contains("A task is one change a developer would make in one commit", prompt);
         Assert.Contains("Every test and review criterion must be covered by at least one task.", prompt);
