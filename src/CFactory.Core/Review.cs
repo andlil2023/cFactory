@@ -25,5 +25,8 @@ public enum ReviewStatus { Pass, Fail, Error }
 
 public enum ReviewAction { SendBack, Accept }
 
+/// <summary>Carry-forward evidence; Completed is true only when the panel confirmed an execution-free completion.</summary>
+public sealed record LegacyReviewRoundEvidence(int Round, bool Completed);
+
 public sealed record ReviewDecision(int Round, ReviewAction Action, IReadOnlyList<string> Selected,
     IReadOnlyList<string> Dismissed, string? Note, DateTimeOffset At = default);

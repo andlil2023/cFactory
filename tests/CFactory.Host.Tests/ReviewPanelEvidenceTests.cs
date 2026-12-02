@@ -43,6 +43,7 @@ public class ReviewPanelEvidenceTests
         var evidence = (await mapper.BuildDetailAsync(store, run.Id))!.Evidence!;
 
         Assert.Equal(4, evidence.MaxReviewRounds);
+        Assert.Empty(evidence.RoutingRounds);
         Assert.Equal([("acceptance", 1, "pass"), ("test-coverage", 1, "fail"), ("test-coverage", 2, "pass")],
             evidence.Reviewers.Select(r => (r.Name, r.Round, r.Status)));
         var failed = evidence.Reviewers[1];
@@ -114,6 +115,55 @@ public class ReviewPanelEvidenceTests
 
         Assert.Equal([("acceptance", 1, "fail"), ("edge-cases", 1, "fail"), ("acceptance", 2, "pass"), ("edge-cases", 2, "passed-by-decision")],
             evidence.Reviewers.Select(r => (r.Name, r.Round, r.Status)).OrderBy(x => x.Item2).ThenBy(x => x.Item1 == "acceptance" ? 0 : 1));
+    }
+
+    [Fact]
+    public async Task Verdict_arriving_during_detail_read_includes_its_committed_routing_and_human_decision()
+    {
+        var (store, run) = await SeedAsync();
+        var gated = new GatedRunStore(store);
+        var read = new GatedRunStore.Gate();
+        gated.BeforeListReviews = async () =>
+        {
+            read.EnteredSignal.TrySetResult();
+            await read.Released.Task;
+        };
+        var prior = await store.AddReviewAsync(run.Id, Panel("acceptance", 1, ReviewStatus.Fail, [Must("guard")],
+            [new CriterionResult("AC2", false, "not met")]));
+        var ui = await store.AddReviewAsync(run.Id, Panel("ui", 1, ReviewStatus.Fail, [Must("old UI concern")]));
+        var detailTask = new DtoMapper().BuildDetailAsync(gated, run.Id);
+        AgentExecution reviewer;
+        const string reason = "Changed file 'src/Order’s (draft), next.cs' matches 'src/**'.";
+        try
+        {
+            await read.Entered.WaitAsync(TimeSpan.FromSeconds(10));
+            await store.AddReviewDecisionAsync(run.Id, new ReviewDecision(1, ReviewAction.SendBack,
+                [$"{prior}:0"], [$"{prior}:criterion:AC2", $"{ui}:0"], "Dismiss AC2 and UI"));
+            var routing = await store.AddExecutionAsync(run.Id, ReviewerRoutingRound.Stage, "factory", "");
+            await store.AppendOutputAsync(routing.Id, ReviewerRoutingRound.OutputKind,
+                System.Text.Json.JsonSerializer.Serialize(new ReviewerRoutingRound(2,
+                    [new("acceptance", true, reason), new("ui", false, "No matching UI paths.")])));
+            await store.FinishExecutionAsync(routing.Id, ExecutionState.Succeeded, 0, 0, null);
+            reviewer = await store.AddExecutionAsync(run.Id, "review:acceptance#2", "review", "sonnet");
+            await store.AddReviewAsync(run.Id, Panel("acceptance", 2, ReviewStatus.Pass,
+                criteria: [new CriterionResult("AC2", false, "still not met")]) with { ExecutionId = reviewer.Id });
+        }
+        finally { read.Release(); }
+
+        var detail = (await detailTask.WaitAsync(TimeSpan.FromSeconds(10)))!;
+        Assert.Contains(detail.Executions, e => e.Id == reviewer.Id);
+        Assert.Contains(detail.Reviews!, r => r.ExecutionId == reviewer.Id);
+        var evidence = detail.Evidence!;
+        var snapshot = Assert.Single(evidence.RoutingRounds);
+        Assert.Equal(2, snapshot.Round);
+        Assert.Equal(new[] { new ReviewerSelectionDto("acceptance", true, reason), new("ui", false, "No matching UI paths.") },
+            snapshot.Selections);
+        var verdict = Assert.Single(evidence.Reviewers, r => r.Round == 2);
+        Assert.Equal(("acceptance", "pass", reviewer.Id, "summary"), (verdict.Name, verdict.Status, verdict.ExecutionId, verdict.Summary));
+        Assert.Empty(verdict.UnmetRefs);
+        Assert.Contains($"{prior}:criterion:AC2", Assert.Single(evidence.Decisions).Dismissed);
+        var originalUi = Assert.Single(evidence.Reviewers, r => r.Name == "ui");
+        Assert.Equal("dismissed", Assert.Single(originalUi.Findings).Decision);
     }
 
     private static RunDetailDto Detail(EvidenceDto evidence, string state = "Succeeded")

@@ -27,6 +27,7 @@ public sealed class AutomaticFinalReviewRepairTests
         private readonly string _root = Path.Combine(Path.GetTempPath(), "cf-auto-panel-" + Guid.NewGuid().ToString("N"));
         private CancellationTokenSource _stop = new();
         private Task _loop = Task.CompletedTask;
+        public string DatabasePath => Path.Combine(_root, "runs.db");
         public SqliteRunStore Store { get; private set; }
         public FlakyRunStore? FlakyStore { get; private set; }
         public FactoryConfig Config { get; private set; }

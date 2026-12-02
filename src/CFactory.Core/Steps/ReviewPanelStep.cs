@@ -7,7 +7,7 @@ internal sealed record PanelEntry(ReviewerConfig Reviewer, string Model, Reviewe
 
 /// <summary>The round the panel runs: its number, the reviewers of the repo in config order, and the entries still to run.</summary>
 internal sealed record PanelPlan(int Round, IReadOnlyList<string> Configured, IReadOnlyList<PanelEntry> Entries,
-    ReviewerRoutingRound? Routing, bool RecordRouting);
+    ReviewerRoutingRound? Routing, bool RecordRouting, bool RecordEmptyLegacyCompletion = false);
 
 /// <summary>
 /// After the last task: the review panel. Each selected reviewer reads the whole branch against the whole PBI as its own
@@ -20,6 +20,11 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
     public const string StepName = "review-panel";
 
     public string Name => StepName;
+
+    public static bool IsReviewerExecution(AgentExecution execution, int round) =>
+        execution.Role == "review" && execution.Task is null
+        && execution.Stage.StartsWith("review:", StringComparison.Ordinal)
+        && execution.Stage.EndsWith($"#{round}", StringComparison.Ordinal);
 
     /// <summary>The round the panel runs next: one more than the number of times the run was sent back.</summary>
     internal static int CurrentRound(IReadOnlyList<ReviewDecision> decisions) =>
@@ -65,22 +70,27 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         var all = configured.Select(c => c.Name).ToList();
         // A committed decision belongs to the round, even if the host resumes under different routing settings.
         // The current setting applies only when there is no decision for this round.
-        var history = await ReviewerRoutingRound.ListCommittedAsync(store, run.Id);
+        var executions = await store.ListExecutionsAsync(run.Id);
+        var history = await ReviewerRoutingRound.ListCommittedAsync(store, executions);
         var routing = history.SingleOrDefault(r => r.Round == round);
+        // An `all` round can already have completed work or a limited attempt when settings change on resume.
+        var legacyStarted = reviews.Any(r => r.Round == round && r.Reviewer is not null)
+            || executions.Any(e => IsReviewerExecution(e, round));
+        // A confirmed empty completion pins the mode, not the reviewer set: legacy selection must still
+        // see any owners restored to configuration since the last attempt. Migration rows only preserve display.
+        var legacyCompleted = routing is null && !legacyStarted
+            && (await store.ListLegacyReviewRoundEvidenceAsync(run.Id)).Any(e => e.Round == round && e.Completed);
+
         var recordRouting = false;
         IReadOnlyList<string> names;
-        if (routing is not null || config.ReviewRoutingFor(repo) == "changed-files")
+        if (routing is not null || (!legacyStarted && !legacyCompleted && config.ReviewRoutingFor(repo) == "changed-files"))
         {
             var routingWorkspace = context.Workspace ?? throw new InvalidOperationException("The run has no workspace to review.");
             // Even a plan that skips everyone must not finish successfully in an unsafe worktree.
             await workspaces.VerifyAsync(routingWorkspace, ct);
             if (routing is null)
             {
-                // A reviewer may have been absent from the immediately preceding round.
-                var previouslySelected = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                foreach (var earlier in history.Where(r => r.Round < round).OrderBy(r => r.Round))
-                    foreach (var decision in earlier.Decisions.Where(d => d.Selected))
-                        previouslySelected.TryAdd(decision.Name, earlier.Round);
+                var previouslySelected = EarlierSelections(round, configured, history, reviews, executions);
 
                 var paths = await ReadRoutingPathsAsync(routingWorkspace, ct);
                 routing = new ReviewerRoutingRound(round,
@@ -95,7 +105,9 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         {
             names = Selected(round, configured, previous, reviews, hasCriteria);
         }
-        if (names.Count == 0) return new PanelPlan(round, all, [], routing, recordRouting);
+        if (names.Count == 0)
+            return new PanelPlan(round, all, [], routing, recordRouting,
+                RecordEmptyLegacyCompletion: routing is null && !legacyStarted && !legacyCompleted);
 
         var workspace = context.Workspace ?? throw new InvalidOperationException("The run has no workspace to review.");
         var repoName = run.Repo ?? throw new InvalidOperationException("The run has no repository to review.");
@@ -134,6 +146,31 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
             entries.Add(new PanelEntry(reviewer, model, step));
         }
         return new PanelPlan(round, all, entries, routing, recordRouting);
+    }
+
+    private static Dictionary<string, int> EarlierSelections(int round, IReadOnlyList<ReviewerConfig> configured,
+        IReadOnlyList<ReviewerRoutingRound> history, IReadOnlyList<Review> reviews, IReadOnlyList<AgentExecution> executions)
+    {
+        var selected = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var routedByRound = history.ToLookup(r => r.Round);
+        for (var earlier = 1; earlier < round; earlier++)
+        {
+            if (routedByRound.Contains(earlier))
+            {
+                foreach (var decision in routedByRound[earlier].SelectMany(s => s.Decisions).Where(d => d.Selected))
+                    selected.TryAdd(decision.Name, earlier);
+                continue;
+            }
+
+            // A legacy round has no snapshot. Only real reviewer work establishes selection there;
+            // passed-by-decision is a display projection, not a reviewer execution or verdict.
+            foreach (var reviewer in configured)
+                if (reviews.Any(r => r.Round == earlier && string.Equals(r.Reviewer, reviewer.Name, StringComparison.OrdinalIgnoreCase))
+                    || executions.Any(e => IsReviewerExecution(e, earlier)
+                        && string.Equals(e.Stage, $"review:{reviewer.Name}#{earlier}", StringComparison.OrdinalIgnoreCase)))
+                    selected.TryAdd(reviewer.Name, earlier);
+        }
+        return selected;
     }
 
     private async Task<IReadOnlyList<string>?> ReadRoutingPathsAsync(Workspace workspace, CancellationToken ct)

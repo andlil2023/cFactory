@@ -14,6 +14,33 @@ internal static class Schema
         );
         """;
 
+    /// <summary>User_version 16 to 17: preserve legacy carry-forward without inventing a verdict.</summary>
+    public const string UpgradeToV17 = """
+        CREATE TABLE legacy_review_round_evidence (
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            round INTEGER NOT NULL,
+            PRIMARY KEY (run_id, round)
+        );
+
+        -- V16 projected each send-back's dismissals into its destination round, even without a verdict there.
+        -- Preserve that display unless that specific round has committed routing. This is not proof the panel ran.
+        INSERT INTO legacy_review_round_evidence (run_id, round)
+        SELECT DISTINCT d.run_id, d.round + 1
+        FROM review_decisions AS d
+        WHERE d.action = 'SendBack' AND NOT EXISTS (
+            SELECT 1 FROM executions AS e
+            JOIN output_events AS o ON o.execution_id = e.id
+            WHERE e.run_id = d.run_id AND e.stage = 'review-routing' AND e.role = 'factory'
+              AND e.state = 'Succeeded' AND o.kind = 'review-routing'
+              AND CASE WHEN json_valid(o.text) THEN json_extract(o.text, '$.Round') END = d.round + 1
+        );
+        """;
+
+    /// <summary>User_version 17 to 18: old evidence cannot distinguish carry-forward from actual completion.</summary>
+    public const string UpgradeToV18 = """
+        ALTER TABLE legacy_review_round_evidence ADD COLUMN completed INTEGER NOT NULL DEFAULT 0;
+        """;
+
     public const string Create = """
         CREATE TABLE IF NOT EXISTS runs (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,

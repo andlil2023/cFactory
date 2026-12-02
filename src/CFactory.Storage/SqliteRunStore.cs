@@ -80,6 +80,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 14) await ExecAsync(conn, Schema.UpgradeToV14 + "\nPRAGMA user_version = 14;");
             if (current < 15) await ExecAsync(conn, Schema.UpgradeToV15 + "\nPRAGMA user_version = 15;");
             if (current < 16) await ExecAsync(conn, Schema.UpgradeToV16 + "\nPRAGMA user_version = 16;");
+            if (current < 17) await ExecAsync(conn, Schema.UpgradeToV17 + "\nPRAGMA user_version = 17;");
+            if (current < 18) await ExecAsync(conn, Schema.UpgradeToV18 + "\nPRAGMA user_version = 18;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -927,6 +929,28 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             }
             return 0;
         });
+    }
+
+    public Task RecordEmptyLegacyReviewRoundAsync(long runId, int round) => WriteAsync(async conn =>
+    {
+        await using var cmd = Cmd(conn, """
+            INSERT INTO legacy_review_round_evidence (run_id, round, completed) VALUES ($run, $round, 1)
+            ON CONFLICT (run_id, round) DO UPDATE SET completed = excluded.completed
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$round", round);
+        return await cmd.ExecuteNonQueryAsync();
+    });
+
+    public async Task<IReadOnlyList<LegacyReviewRoundEvidence>> ListLegacyReviewRoundEvidenceAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, "SELECT round, completed FROM legacy_review_round_evidence WHERE run_id = $run ORDER BY round");
+        cmd.Parameters.AddWithValue("$run", runId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var rounds = new List<LegacyReviewRoundEvidence>();
+        while (await reader.ReadAsync()) rounds.Add(new(reader.GetInt32(0), reader.GetBoolean(1)));
+        return rounds;
     }
 
     public async Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId)

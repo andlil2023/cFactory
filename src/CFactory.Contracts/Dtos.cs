@@ -97,12 +97,18 @@ public sealed record ReviewerResultDto(string Name, string? Model, int Round, st
 public sealed record ReviewDecisionDto(int Round, string Action, IReadOnlyList<string> Selected, IReadOnlyList<string> Dismissed,
     string? Note, DateTimeOffset At);
 
+public sealed record ReviewerSelectionDto(string Name, bool Selected, string Reason);
+
+/// <summary>A saved routing snapshot, independent of reviewer results. A round can have no eligible reviewers.</summary>
+public sealed record ReviewRoutingRoundDto(int Round, IReadOnlyList<ReviewerSelectionDto> Selections);
+
 public sealed record EvidenceDto(IReadOnlyList<EvidenceCriterionDto> Criteria, IReadOnlyList<VerifyResultDto> Verify,
     IReadOnlyList<ReviewerResultDto>? ReviewerResults = null, IReadOnlyList<ReviewDecisionDto>? DecisionList = null,
     int MaxReviewRounds = 3)
 {
     public IReadOnlyList<ReviewerResultDto> Reviewers { get; init; } = ReviewerResults ?? [];
     public IReadOnlyList<ReviewDecisionDto> Decisions { get; init; } = DecisionList ?? [];
+    public IReadOnlyList<ReviewRoutingRoundDto> RoutingRounds { get; init; } = [];
 }
 
 public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList<ExecutionDto> Executions,

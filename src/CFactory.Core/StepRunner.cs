@@ -153,9 +153,16 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             ? snapshot.Decisions.Where(d => d.Selected && (!reviews.TryGetValue(d.Name, out var r) || r.Status != ReviewStatus.Pass))
                 .Select(d => d.Name).ToList()
             : plan.Configured.Where(n => reviews.TryGetValue(n, out var r) && r.Status != ReviewStatus.Pass).ToList();
-        return failed.Count == 0
-            ? null
-            : new StepEnd(RunState.ReviewFailed, $"review panel round {plan.Round}: {string.Join(", ", failed)} failed");
+        if (failed.Count > 0)
+            return new StepEnd(RunState.ReviewFailed, $"review panel round {plan.Round}: {string.Join(", ", failed)} failed");
+
+        // The panel itself, not eventual run success, supplies proof of an execution-free legacy round.
+        if (plan.RecordEmptyLegacyCompletion)
+        {
+            ct.ThrowIfCancellationRequested();
+            await store.RecordEmptyLegacyReviewRoundAsync(runId, plan.Round);
+        }
+        return null;
     }
 
     private async Task<StepEnd?> RecordRoutingAsync(RunContext context, ReviewerRoutingRound routing, CancellationToken ct)

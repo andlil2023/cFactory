@@ -72,6 +72,19 @@ public sealed class InMemoryRunStore : IRunStore
     private readonly List<OutputEvent> _outputs = [];
     private readonly List<(long RunId, StoredFeedback Feedback)> _feedback = [];
     private readonly List<(long RunId, Review Review)> _reviews = [];
+    private readonly HashSet<(long RunId, int Round)> _legacyReviewRounds = [];
+
+    public Task RecordEmptyLegacyReviewRoundAsync(long runId, int round)
+    {
+        lock (_lock) _legacyReviewRounds.Add((runId, round));
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<LegacyReviewRoundEvidence>> ListLegacyReviewRoundEvidenceAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<LegacyReviewRoundEvidence>>(
+            [.. _legacyReviewRounds.Where(r => r.RunId == runId).OrderBy(r => r.Round).Select(r => new LegacyReviewRoundEvidence(r.Round, true))]);
+    }
     private readonly Dictionary<long, Specification> _specifications = [];
     private readonly List<(long RunId, PlanTask Task)> _tasks = [];
     private readonly List<(long RunId, Replan Replan)> _replans = [];
@@ -1066,6 +1079,8 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<long> AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
     public Task AddReviewDecisionAsync(long runId, ReviewDecision decision) => inner.AddReviewDecisionAsync(runId, decision);
     public Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId) => inner.ListReviewDecisionsAsync(runId);
+    public Task RecordEmptyLegacyReviewRoundAsync(long runId, int round) => inner.RecordEmptyLegacyReviewRoundAsync(runId, round);
+    public Task<IReadOnlyList<LegacyReviewRoundEvidence>> ListLegacyReviewRoundEvidenceAsync(long runId) => inner.ListLegacyReviewRoundEvidenceAsync(runId);
     public Task<PlanTask> SetTaskExplanationAsync(long runId, int number, string explanation) => inner.SetTaskExplanationAsync(runId, number, explanation);
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
     public Task ReplaceVerifyResultsAsync(long runId, IReadOnlyList<VerifyResult> results) => inner.ReplaceVerifyResultsAsync(runId, results);

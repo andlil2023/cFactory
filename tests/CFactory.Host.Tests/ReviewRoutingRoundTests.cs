@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CFactory.Core;
+using Microsoft.Data.Sqlite;
 using Harness = CFactory.Host.Tests.AutomaticFinalReviewRepairTests.Harness;
 
 namespace CFactory.Host.Tests;
@@ -144,6 +145,11 @@ public sealed class ReviewRoutingRoundTests
         await h.ReopenAsync();
         Assert.Equal(saved.Select(r => (JsonSerializer.Serialize(r.Snapshot), r.Log.Text)),
             (await RoutingOutputAsync(h, run.Id)).Select(r => (JsonSerializer.Serialize(r.Snapshot), r.Log.Text)));
+        var mapped = (await new DtoMapper().BuildDetailAsync(h.Store, run.Id))!.Evidence!;
+        Assert.Equal(saved.SelectMany(r => r.Snapshot.Decisions.Select(d => (r.Snapshot.Round, d.Name, d.Selected, d.Reason))),
+            mapped.RoutingRounds.SelectMany(r => r.Selections.Select(d => (r.Round, d.Name, d.Selected, d.Reason))));
+        Assert.DoesNotContain(mapped.Reviewers, r => r.Name == skipped);
+        Assert.Contains(mapped.Reviewers, r => r.Name == "code-quality" && r.Round == 1 && r.Summary == quality.Summary);
     }
 
     private static async Task<List<(ReviewerRoutingRound Snapshot, OutputEvent Log)>> RoutingOutputAsync(Harness h, long runId)
@@ -403,6 +409,13 @@ public sealed class ReviewRoutingRoundTests
         Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), IsReviewerExecution);
         Assert.DoesNotContain(await h.Store.ListReviewsAsync(run.Id), r => r.Reviewer is not null);
         Assert.DoesNotContain("diff-base", h.Workspaces.Calls);
+        var detail = (await new DtoMapper().BuildDetailAsync(h.Store, run.Id))!;
+        Assert.Null(detail.Specification);
+        Assert.Empty(detail.Evidence!.Reviewers);
+        var mapped = Assert.Single(detail.Evidence.RoutingRounds);
+        Assert.Equal(1, mapped.Round);
+        Assert.Equal(snapshot.Decisions.Select(d => (d.Name, d.Selected, d.Reason)),
+            mapped.Selections.Select(d => (d.Name, d.Selected, d.Reason)));
     }
 
     [Theory]
@@ -467,6 +480,7 @@ public sealed class ReviewRoutingRoundTests
         Assert.DoesNotContain("changed-base", h.Workspaces.Calls);
         Assert.DoesNotContain("diff-base", h.Workspaces.Calls);
         Assert.Empty(await RoutingOutputAsync(h, run.Id));
+        Assert.Empty(await h.Store.ListLegacyReviewRoundEvidenceAsync(run.Id));
         if (repo is null) Assert.Empty(h.Workspaces.Calls);
         else Assert.Contains("commit", h.Workspaces.Calls);
     }
@@ -546,6 +560,7 @@ public sealed class ReviewRoutingRoundTests
         Assert.Equal("Failed", failedExecution.State);
         Assert.Contains("cannot append output", failedExecution.Error);
         Assert.DoesNotContain(failedDetail.Output, o => o.ExecutionId == draft.Id);
+        Assert.Empty(failedDetail.Evidence!.RoutingRounds);
         Assert.NotEmpty(failedDetail.Output); // Other steps' output is still visible.
 
         flaky.FailAppendForStage = null;
@@ -625,6 +640,189 @@ public sealed class ReviewRoutingRoundTests
         Assert.Single(executions, e => e.Stage == "review:acceptance#1");
         Assert.Equal(new[] { ExecutionState.Limited, ExecutionState.Succeeded },
             executions.Where(e => e.Stage == "review:ui#1").OrderBy(e => e.Id).Select(e => e.State));
+    }
+
+    [Theory]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, false, true, true)]
+    public async Task Empty_legacy_destination_preserves_dismissals_and_only_confirmed_completion_pins_retry(
+        bool reviewRoundTwo, bool upgrade, bool retry, bool restoreOwner)
+    {
+        await using var h = new Harness(enabled: false, routing: "changed-files", repairCapability: !retry, reviewers:
+            [new() { Name = "code-quality" }, new() { Name = "ui" }]);
+        h.Workspaces.BaseChangedFiles = [["View.xaml"], ["View.xaml"]];
+        var answer = h.Runner.Handler!;
+        h.Runner.Handler = (call, index, ct) => !IsPanel(call.Request) ? answer(call, index, ct)
+            : Task.FromResult(call.Request.Prompt.Contains("You are the code-quality reviewer.", StringComparison.Ordinal)
+                ? new AgentResult(false, "agent failed", 0, 0) : Result(Must));
+        var run = await h.ExecuteAsync(RunState.ReviewFailed);
+        var roundOne = (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Round == 1).ToList();
+        var error = Assert.Single(roundOne, r => r.Reviewer == "code-quality" && r.Status == ReviewStatus.Error);
+        var dismissed = Assert.Single(roundOne, r => r.Reviewer == "ui" && r.Status == ReviewStatus.Fail);
+        await h.ReopenAsync(config => config with { ReviewRouting = "all", Reviewers = [new() { Name = "ui" }] });
+        h.Config.Repos["r"] = h.Config.Repos["r"] with { Review = reviewRoundTwo };
+        if (retry) h.FlakyStore!.FailSetStateTo = RunState.Succeeded;
+        await h.StartLoopAsync();
+        var queued = await h.Scheduler.FixAsync(run.Id, [$"{error.Id}:error"], false, "Retry only the error");
+        Assert.Equal(RunState.Queued, queued!.State);
+        await h.Notifier.WaitForRunStateAsync(run.Id, retry ? RunState.Failed : RunState.Succeeded);
+        await h.StopLoopAsync();
+        if (retry)
+        {
+            Assert.Contains("cannot write state", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+            Assert.Equal(new LegacyReviewRoundEvidence(2, true), Assert.Single(await h.Store.ListLegacyReviewRoundEvidenceAsync(run.Id)));
+        }
+
+        if (upgrade)
+        {
+            // V16 had the same stored routing, reviews and decisions but no empty-panel evidence table.
+            await using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = h.DatabasePath }.ToString());
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DROP TABLE legacy_review_round_evidence; PRAGMA user_version=16;";
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await h.ReopenAsync(config => restoreOwner
+            ? config with { Reviewers = [new() { Name = "code-quality" }, new() { Name = "ui" }] }
+            : retry ? config with { ReviewRouting = "changed-files" } : config);
+        var detail = (await new DtoMapper().BuildDetailAsync(h.Store, run.Id))!;
+        Assert.Equal(retry ? "Failed" : "Succeeded", detail.Run.State);
+        var evidence = detail.Evidence!;
+        var snapshot = Assert.Single(evidence.RoutingRounds);
+        Assert.Equal(1, snapshot.Round);
+        Assert.Equal(new[] { "code-quality", "ui" }, snapshot.Selections.Select(s => s.Name));
+        Assert.Equal(2, detail.Executions.Count(e => e.Stage.StartsWith("review:", StringComparison.Ordinal)));
+        Assert.DoesNotContain(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 2);
+        Assert.Equal(new[] { $"{dismissed.Id}:0" }, Assert.Single(evidence.Decisions).Dismissed);
+        if (reviewRoundTwo)
+        {
+            Assert.Equal(new LegacyReviewRoundEvidence(2, !upgrade), Assert.Single(await h.Store.ListLegacyReviewRoundEvidenceAsync(run.Id)));
+            var carried = Assert.Single(evidence.Reviewers, r => r.Round == 2);
+            Assert.Equal(("ui", "passed-by-decision", dismissed.ExecutionId), (carried.Name, carried.Status, carried.ExecutionId));
+        }
+        else
+        {
+            Assert.Empty(await h.Store.ListLegacyReviewRoundEvidenceAsync(run.Id));
+            Assert.DoesNotContain(evidence.Reviewers, r => r.Round == 2);
+        }
+
+        if (!retry) return;
+
+        h.Runner.Handler = (call, index, ct) => IsPanel(call.Request) ? Task.FromResult(Result(Pass)) : answer(call, index, ct);
+        await h.StartLoopAsync();
+        Assert.Equal(RunState.Queued, (await h.Scheduler.RetryAsync(run.Id, "Retry final verification"))!.State);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        var retried = (await new DtoMapper().BuildDetailAsync(h.Store, run.Id))!.Evidence!;
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Equal(upgrade ? 2 : 1, h.Workspaces.Calls.Count(c => c == "changed-base"));
+        Assert.Equal(upgrade ? 2 : 1, executions.Count(ReviewerRoutingRound.IsRoutingExecution));
+        Assert.Equal(upgrade ? new[] { 1, 2 } : new[] { 1 }, retried.RoutingRounds.Select(r => r.Round));
+        if (upgrade)
+        {
+            // Upgrade preserved the display, but unlike a confirmed completion it does not pin the round to `all`.
+            var execution = Assert.Single(executions, e => ReviewPanelStep.IsReviewerExecution(e, 2));
+            Assert.Equal("review:ui#2", execution.Stage);
+            var verdict = Assert.Single(retried.Reviewers, r => r.Round == 2);
+            Assert.Equal(("ui", "pass", execution.Id), (verdict.Name, verdict.Status, verdict.ExecutionId));
+        }
+        else if (restoreOwner)
+        {
+            Assert.Equal("all", h.Config.ReviewRoutingFor(h.Config.Repos["r"]));
+            var execution = Assert.Single(executions, e => ReviewPanelStep.IsReviewerExecution(e, 2));
+            Assert.Equal(("review:code-quality#2", ExecutionState.Succeeded), (execution.Stage, execution.State));
+            var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 2);
+            Assert.Equal(("code-quality", ReviewStatus.Pass, execution.Id), (review.Reviewer, review.Status, review.ExecutionId));
+            var mapped = Assert.Single(retried.Reviewers, r => r.Round == 2 && r.Name == "code-quality");
+            Assert.Equal(("pass", execution.Id), (mapped.Status, mapped.ExecutionId));
+            Assert.Equal(JsonSerializer.Serialize(Assert.Single(evidence.Reviewers, r => r.Round == 2)),
+                JsonSerializer.Serialize(Assert.Single(retried.Reviewers, r => r.Round == 2 && r.Name == "ui")));
+        }
+        else
+        {
+            Assert.DoesNotContain(executions, e => ReviewPanelStep.IsReviewerExecution(e, 2));
+            Assert.DoesNotContain(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 2);
+            Assert.Equal(JsonSerializer.Serialize(evidence.Reviewers), JsonSerializer.Serialize(retried.Reviewers));
+        }
+    }
+
+    [Fact]
+    public async Task Limited_legacy_round_resumes_only_the_error_owner_even_when_routing_is_enabled()
+    {
+        await using var h = new Harness(enabled: false, routing: "all", reviewers:
+            [new() { Name = "code-quality" }, new() { Name = "ui" }]);
+        var answer = h.Runner.Handler!;
+        var qualityCalls = 0;
+        h.Runner.Handler = (call, index, ct) => !IsPanel(call.Request) ? answer(call, index, ct)
+            : Task.FromResult(!call.Request.Prompt.Contains("You are the code-quality reviewer.", StringComparison.Ordinal)
+                ? Result(Pass) : Interlocked.Increment(ref qualityCalls) switch
+                {
+                    1 => new AgentResult(false, "agent failed", 0, 0),
+                    2 => new AgentResult(false, "usage limit", 0, 0, null, true),
+                    _ => Result(Pass),
+                });
+        var run = await h.ExecuteAsync(RunState.ReviewFailed);
+        var error = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Status == ReviewStatus.Error);
+        await h.Scheduler.FixAsync(run.Id, [$"{error.Id}:error"], false, null);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Paused);
+        Assert.DoesNotContain(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 2);
+        await h.ReopenAsync(config => config with { ReviewRouting = "changed-files" });
+        h.Workspaces.BaseChangedFiles = [["View.xaml"]];
+        await h.StartLoopAsync();
+        await h.Scheduler.ResumeAsync(run.Id);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        await AutomaticFinalReviewRepairTests.AssertNoRoutingAsync(h, run.Id);
+        var roundTwo = (await h.Store.ListExecutionsAsync(run.Id)).Where(e => ReviewPanelStep.IsReviewerExecution(e, 2)).ToList();
+        Assert.Equal(new[] { ("review:code-quality#2", ExecutionState.Limited), ("review:code-quality#2", ExecutionState.Succeeded) },
+            roundTwo.Select(e => (e.Stage, e.State)));
+        Assert.Equal(ReviewStatus.Pass, Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 2).Status);
+    }
+
+    [Fact]
+    public async Task Routed_round_retains_a_passer_from_an_interrupted_legacy_round_without_a_snapshot()
+    {
+        await using var h = new Harness(enabled: false, routing: "all", reviewers:
+            [new() { Name = "code-quality" }, new() { Name = "ui" }]);
+        var answer = h.Runner.Handler!;
+        var qualityCalls = 0;
+        h.Runner.Handler = (call, index, ct) => !IsPanel(call.Request) ? answer(call, index, ct)
+            : Task.FromResult(!call.Request.Prompt.Contains("You are the code-quality reviewer.", StringComparison.Ordinal)
+                ? Result(Pass) : Interlocked.Increment(ref qualityCalls) switch
+                {
+                    1 => new AgentResult(false, "usage limit", 0, 0, null, true),
+                    2 => new AgentResult(false, "agent failed", 0, 0),
+                    _ => Result(Pass),
+                });
+        var run = await h.ExecuteAsync(RunState.Paused);
+        var uiPass = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Reviewer == "ui");
+        Assert.Equal(ReviewStatus.Pass, uiPass.Status);
+        await h.ReopenAsync(config => config with { ReviewRouting = "changed-files" });
+        h.Workspaces.BaseChangedFiles = [["src/Plain.cs"]];
+        await h.StartLoopAsync();
+        await h.Scheduler.ResumeAsync(run.Id);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.ReviewFailed);
+        await AutomaticFinalReviewRepairTests.AssertNoRoutingAsync(h, run.Id);
+        var error = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Reviewer == "code-quality");
+        Assert.Equal(ReviewStatus.Error, error.Status);
+
+        await h.Scheduler.FixAsync(run.Id, [$"{error.Id}:error"], false, null);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        var (snapshot, _) = Assert.Single(await RoutingOutputAsync(h, run.Id));
+        Assert.Equal(2, snapshot.Round);
+        var retained = Assert.Single(snapshot.Decisions, d => d.Name == "ui");
+        Assert.True(retained.Selected);
+        Assert.Contains("Retained from round 1", retained.Reason);
+        var uiExecutions = (await h.Store.ListExecutionsAsync(run.Id))
+            .Where(e => e.Stage.StartsWith("review:ui#", StringComparison.Ordinal)).ToList();
+        Assert.Equal(new[] { "review:ui#1", "review:ui#2" }, uiExecutions.Select(e => e.Stage));
+        Assert.Equal(uiPass.ExecutionId, uiExecutions[0].Id);
+        var rerun = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Reviewer == "ui" && r.Round == 2);
+        Assert.Equal(uiExecutions[1].Id, rerun.ExecutionId);
+        Assert.Equal(ReviewStatus.Pass, rerun.Status);
     }
 
     [Fact]

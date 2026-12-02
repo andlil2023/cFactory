@@ -16,18 +16,22 @@ public sealed record ReviewerRoutingRound(int Round, IReadOnlyList<ReviewerRouti
         execution.Stage == Stage && execution.Role == "factory";
 
     /// <summary>Only a succeeded factory execution commits a snapshot. Ignore drafts from failed or interrupted writes.</summary>
-    public static async Task<IReadOnlyList<ReviewerRoutingRound>> ListCommittedAsync(IRunStore store, long runId)
+    public static ReviewerRoutingRound? ReadCommitted(AgentExecution execution, IReadOnlyList<OutputEvent> output)
+    {
+        if (!IsRoutingExecution(execution) || execution.State != ExecutionState.Succeeded) return null;
+        var payload = output.Single(o => o.Kind == OutputKind);
+        return JsonSerializer.Deserialize<ReviewerRoutingRound>(payload.Text)
+            ?? throw new InvalidOperationException($"Missing routing snapshot for execution {execution.Id}.");
+    }
+
+    public static async Task<IReadOnlyList<ReviewerRoutingRound>> ListCommittedAsync(IRunStore store, long runId) =>
+        await ListCommittedAsync(store, await store.ListExecutionsAsync(runId));
+
+    internal static async Task<IReadOnlyList<ReviewerRoutingRound>> ListCommittedAsync(IRunStore store, IReadOnlyList<AgentExecution> executions)
     {
         var rounds = new List<ReviewerRoutingRound>();
-        foreach (var execution in await store.ListExecutionsAsync(runId))
-        {
-            if (!IsRoutingExecution(execution) || execution.State != ExecutionState.Succeeded)
-                continue;
-
-            var payload = (await store.ListOutputAsync(execution.Id)).Single(o => o.Kind == OutputKind);
-            rounds.Add(JsonSerializer.Deserialize<ReviewerRoutingRound>(payload.Text)
-                ?? throw new InvalidOperationException($"Missing routing snapshot for execution {execution.Id}."));
-        }
+        foreach (var execution in executions.Where(e => IsRoutingExecution(e) && e.State == ExecutionState.Succeeded))
+            rounds.Add(ReadCommitted(execution, await store.ListOutputAsync(execution.Id))!);
         return rounds;
     }
 }
