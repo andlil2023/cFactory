@@ -13,12 +13,17 @@ public static class TaskPrompt
     private static readonly JsonSerializerOptions Indented = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     /// <summary>The &lt;plan&gt; block: the current plan in order, with number, title and state (done, current, pending).</summary>
     public static string PlanBlock(TaskScope scope) => Block("plan", JsonSerializer.Serialize(
         scope.Plan.Select(t => new PlanEntry(t.Number, t.Title, StateOf(t, scope), CommitOf(t, scope))), Indented));
+
+    /// <summary>The plan for a task reviewer, including descriptions to distinguish deferred work from regressions.</summary>
+    public static string ReviewPlanBlock(TaskScope scope) => Block("plan", JsonSerializer.Serialize(
+        scope.Plan.Select(t => new { t.Number, t.Title, t.Description, state = StateOf(t, scope) }), Indented));
 
     /// <summary>The &lt;task&gt; block: the task in scope with its position in the plan.</summary>
     public static string TaskBlock(TaskScope scope) => Block("task", JsonSerializer.Serialize(new
@@ -30,6 +35,7 @@ public static class TaskPrompt
         description = scope.Task.Description,
         criteria = scope.Task.Criteria,
         areas = scope.Task.Areas,
+        evidence = scope.Task.Evidence,
     }, Indented));
 
     /// <summary>

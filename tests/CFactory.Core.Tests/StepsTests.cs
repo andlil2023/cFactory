@@ -123,7 +123,7 @@ public class StepsTests
     private const string TaskSentence =
         "This PBI is implemented as a series of tasks. Implement only the task in the task block. " +
         "Earlier tasks are already committed in this directory; do not redo them. " +
-        "Do not do the work of later tasks. The build and the tests must pass after your task. " +
+        "Do not do unrelated work of later tasks; fix any blocking regression or review blocker in the current change even if a later task overlaps it. The build and the tests must pass after your task. " +
         "When the task needs no change because the work is already there, change nothing and say so.";
 
     private const string ReplanSentence =
@@ -221,6 +221,18 @@ public class StepsTests
         Assert.True(Index(prompt, "</task>") < Index(prompt, "<previous_attempts>"));
         Assert.True(Index(prompt, "</replan>") < Index(prompt, "<previous_attempts>"));
         Assert.EndsWith("</previous_attempts>", prompt);
+    }
+
+    [Fact]
+    public void Review_blockers_take_precedence_over_later_task_boundaries()
+    {
+        var context = Context(NewRun());
+        context.Scope = ScopeFor();
+        var feedback = AttemptFeedback.Create(1, "review", ReviewFeedback.Reason, "blocked", "R1-B1: regression", []);
+        var prompt = new ImplementStep([]).BuildPrompt(context, [feedback]);
+        Assert.Contains("Fix each evidenced blocker in this attempt even if related work is assigned to a later task", prompt);
+        Assert.Contains("Do not implement unrelated later work", prompt);
+        Assert.Contains("R1-B1", prompt);
     }
 
     [Fact]
@@ -384,6 +396,54 @@ public class StepsTests
         context.Specification = SpecFor();
         var end = await runner.RunJudgedStepAsync(step, context, CancellationToken.None);
         return (store, run, end);
+    }
+
+    [Fact]
+    public async Task ReviewerStep_labels_later_findings_without_changing_the_decision()
+    {
+        var store = new InMemoryRunStore();
+        var run = store.SeedRun("t", "body", RunState.Running);
+        var earlier = new Review(1, 1, false, "old", [],
+            [new ReviewFinding(RuleSeverity.Must, null, "a.cs", 1, "old wording", null, "AC1")]);
+        var step = new ReviewerStep(store, new ReviewerConfig { Name = "code-quality" }, "opus", 2, "prompt", [],
+            new HashSet<string>(), history: [earlier]);
+        var context = Context(run);
+        await step.JudgeAsync(context, 1, "not json", (_, _) => Task.CompletedTask, CancellationToken.None);
+        await step.JudgeAsync(context, 2,
+            """{"summary":"s","findings":[{"severity":"must","criterion":"ac1","file":"a.cs","line":9,"problem":"changed"},{"severity":"should","criterion":"AC1","file":"b.cs","problem":"advice"}]}""",
+            (_, _) => Task.CompletedTask, CancellationToken.None);
+        var review = Assert.Single(await store.ListReviewsAsync(run.Id));
+        Assert.False(review.Approved);
+        Assert.Equal(new[] { "repeat", "new" }, review.Findings.Select(f => f.History));
+    }
+
+    [Theory]
+    [InlineData("code-quality", "must", false, true, false, "new", false)]
+    [InlineData("code-quality", "must", true, false, false, "repeat", false)]
+    [InlineData("acceptance", "should", false, false, true, "new", true)]
+    [InlineData("acceptance", "should", false, false, false, "new", false)]
+    public async Task Later_panel_labels_do_not_affect_verdict(string name, string severity, bool match, bool overrideRule,
+        bool met, string label, bool approved)
+    {
+        var store = new InMemoryRunStore();
+        var run = store.SeedRun("t", "body", RunState.Running);
+        var rule = new Rule("R1", RuleKind.Review, RuleSeverity.Must, [], [], "rule");
+        var old = new ReviewFinding(RuleSeverity.Must, null, "a.cs", 1, "old", null, "AC1");
+        var history = new[] { new Review(1, 1, false, "old", [], match ? [old] : []) };
+        var step = new ReviewerStep(store, new ReviewerConfig { Name = name }, "opus", 2, "prompt",
+            overrideRule ? [rule] : [], new HashSet<string>(), history: history);
+        var context = Context(run);
+        context.Specification = SpecFor();
+        var criteria = name == "acceptance" ? $"\"criteria\":[{{\"id\":\"AC1\",\"met\":{met.ToString().ToLowerInvariant()},\"reason\":\"reason\"}}]," : "";
+        var findingSeverity = overrideRule ? "should" : severity;
+        var ruleField = overrideRule ? "\"rule\":\"R1\"," : "";
+        var text = $"{{\"summary\":\"s\",{criteria}\"findings\":[{{\"severity\":\"{findingSeverity}\",{ruleField}\"criterion\":\"AC1\",\"file\":\"a.cs\",\"problem\":\"p\"}}]}}";
+        await step.JudgeAsync(context, 1, text, (_, _) => Task.CompletedTask, CancellationToken.None);
+        var review = Assert.Single(await store.ListReviewsAsync(run.Id));
+        Assert.Equal(approved, review.Approved);
+        var finding = Assert.Single(review.Findings);
+        Assert.Equal(label, finding.History);
+        Assert.Equal(severity == "must" ? RuleSeverity.Must : RuleSeverity.Should, finding.Severity);
     }
 
     [Fact]

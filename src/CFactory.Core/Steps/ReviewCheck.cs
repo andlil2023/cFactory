@@ -21,7 +21,8 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
 
         var changed = await workspaces.ChangedFilesAsync(workspace, ct);
         var rules = context.Rules.ForReview(repo, changed);
-        var previous = await store.ListReviewsAsync(run.Id);
+        var history = await store.ListReviewsAsync(run.Id);
+        var previous = history;
         // Inside the task loop only the reviews of the same task are of use.
         previous = [.. previous.Where(r => r.Task == context.TaskNumber && r.Round is null && r.Reviewer is null)];
         var baseline = context.LastReviewedTree is { } last && previous.LastOrDefault()?.ExecutionId == last.Execution
@@ -40,8 +41,9 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 ?? throw new StepFailedException(StepName, "review produced no verdict");
         }
 
+        var storedFindings = previous.Count > 0 ? ReviewFindingHistory.Annotate(verdict.Findings, history) : verdict.Findings;
         await store.AddReviewAsync(run.Id, new Review(attempt.Number, review.ExecutionId, verdict.Approved, verdict.Summary,
-            [.. rules.Select(r => r.Id)], verdict.Findings, Task: context.TaskNumber));
+            [.. rules.Select(r => r.Id)], storedFindings, Task: context.TaskNumber));
 
         context.LastReviewedTree = diff.Tree is { } tree ? (review.ExecutionId, tree) : null;
         var blocking = verdict.Findings.Count(f => f.Severity == RuleSeverity.Must);

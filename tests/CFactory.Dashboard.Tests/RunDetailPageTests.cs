@@ -83,7 +83,7 @@ public class RunDetailPageTests : BunitContext
     public void Task_review_blocker_ids_count_only_blockers_and_restart_per_execution()
     {
         var run = Run(7);
-        var blocker = new ReviewFindingDto("must", "rule", "file.cs", 12, "first problem <unsafe>", "fix", "AC1", "regression");
+        var blocker = new ReviewFindingDto("must", "rule", "file.cs", 12, "first problem <unsafe>", "fix", "AC1", Origin: "regression");
         var advisory = new ReviewFindingDto("should", null, null, null, "advice", null);
         var second = blocker with { Problem = "second problem", Origin = null };
         _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
@@ -545,6 +545,28 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public void Reviews_show_history_on_the_corresponding_findings_only()
+    {
+        var cut = RenderWith(d => d with
+        {
+            Reviews = [new ReviewDto(2, 1, "rejected", "summary", [],
+            [
+                new ReviewFindingDto("must", null, "a.cs", 1, "first", null, History: "new"),
+                new ReviewFindingDto("should", null, "b.cs", 2, "second", null, History: "repeat"),
+                new ReviewFindingDto("must", null, "c.cs", 3, "legacy", null),
+            ], T0)],
+        });
+        var rows = cut.FindAll("table.findings tbody tr");
+        Assert.Equal(3, rows.Count);
+        Assert.Equal("new", rows[0].QuerySelector(".finding-history")!.TextContent);
+        Assert.Contains("first", rows[0].TextContent);
+        Assert.Equal("repeat", rows[1].QuerySelector(".finding-history")!.TextContent);
+        Assert.Contains("second", rows[1].TextContent);
+        Assert.Null(rows[2].QuerySelector(".finding-history"));
+        Assert.Contains("legacy", rows[2].TextContent);
+    }
+
+    [Fact]
     public void A_review_heading_without_a_task_reads_attempt_and_outcome()
     {
         var cut = RenderWithReviews(Review(1, "approved", "ok"));
@@ -589,6 +611,109 @@ public class RunDetailPageTests : BunitContext
         Assert.Equal("first line\nsecond line", cards[2].QuerySelector("details pre")!.TextContent);
         Assert.Empty(cards[2].QuerySelectorAll("a"));
         Assert.StartsWith("Task 2 · Attempt 1", cut.Find(".review-head").TextContent.Trim());
+    }
+
+    [Fact]
+    public void Numbered_reviews_are_sorted_by_task_attempt_and_stable_timestamp()
+    {
+        var cut = RenderWith(d => d with
+        {
+            Tasks = [TaskOf(1), TaskOf(2)],
+            Reviews =
+            [
+                Review(1, "approved", "task 2 attempt 1") with { Task = 2, At = T0 },
+                Review(2, "approved", "task 1 attempt 2") with { Task = 1, At = T0.AddMinutes(2) },
+                Review(1, "approved", "newer") with { Task = 1, At = T0.AddMinutes(3) },
+                Review(1, "approved", "old first") with { Task = 1, At = T0 },
+                Review(1, "approved", "old second") with { Task = 1, At = T0 },
+            ],
+        });
+
+        var articles = cut.FindAll("section.reviews article.review");
+        Assert.Equal(new[] { "old first", "old second", "newer", "task 1 attempt 2", "task 2 attempt 1" },
+            articles.Select(a => a.QuerySelector(".review-summary")!.TextContent.Trim()));
+        Assert.Equal(new[] { "Task 1 · Attempt 1 approved", "Task 1 · Attempt 1 approved", "Task 1 · Attempt 1 approved", "Task 1 · Attempt 2 approved", "Task 2 · Attempt 1 approved" },
+            articles.Select(a => a.QuerySelector(".review-head")!.TextContent.Trim()));
+    }
+
+    [Fact]
+    public void Legacy_taskless_slot_is_preserved_when_numbered_reviews_change_order()
+    {
+        var cut = RenderWithReviews(
+            Review(1, "approved", "task two") with { Task = 2 },
+            Review(2, "approved", "ordinary"),
+            Review(3, "approved", "task one") with { Task = 1 });
+
+        var articles = cut.FindAll("section.reviews article.review");
+        Assert.Equal(new[] { "task one", "ordinary", "task two" },
+            articles.Select(a => a.QuerySelector(".review-summary")!.TextContent.Trim()));
+        Assert.Equal(new[] { "Attempt 3 approved", "Attempt 2 approved", "Attempt 1 approved" },
+            articles.Select(a => a.QuerySelector(".review-head")!.TextContent.Trim()));
+    }
+
+    [Fact]
+    public void Multi_task_reviews_put_taskless_finals_last_in_attempt_and_time_order()
+    {
+        var cut = RenderWith(d => d with
+        {
+            Tasks = [TaskOf(1), TaskOf(2)],
+            Reviews =
+            [
+                Review(2, "approved", "final later attempt") with { At = T0 },
+                Review(1, "approved", "final newer") with { At = T0.AddMinutes(2) },
+                Review(1, "approved", "task one") with { Task = 1 },
+                Review(1, "approved", "final older") with { At = T0.AddMinutes(1) },
+                Review(2, "approved", "task two") with { Task = 2 },
+            ],
+        });
+
+        var articles = cut.FindAll("section.reviews article.review");
+        Assert.Equal(new[] { "task one", "task two", "final older", "final newer", "final later attempt" },
+            articles.Select(a => a.QuerySelector(".review-summary")!.TextContent.Trim()));
+        Assert.Equal(new[] { "Task 1 · Attempt 1 approved", "Task 2 · Attempt 2 approved", "Final review approved", "Final review approved", "Final review approved" },
+            articles.Select(a => a.QuerySelector(".review-head")!.TextContent.Trim()));
+    }
+
+    [Fact]
+    public void Taskless_criteria_review_is_final_even_when_task_display_is_inactive()
+    {
+        var cut = RenderWithReviews(
+            Review(1, "approved", "final") with { Criteria = [new ReviewCriterionDto("AC1", true, "met")] },
+            Review(2, "approved", "ordinary"));
+
+        var articles = cut.FindAll("section.reviews article.review");
+        Assert.Equal(new[] { "ordinary", "final" }, articles.Select(a => a.QuerySelector(".review-summary")!.TextContent.Trim()));
+        Assert.Equal(new[] { "Attempt 2 approved", "Final review approved" }, articles.Select(a => a.QuerySelector(".review-head")!.TextContent.Trim()));
+    }
+
+    [Fact]
+    public void Ordinary_taskless_reviews_with_the_same_attempt_are_ordered_by_timestamp()
+    {
+        var cut = RenderWithReviews(
+            Review(1, "approved", "newer") with { At = T0.AddMinutes(1) },
+            Review(1, "approved", "older") with { At = T0 });
+
+        var articles = cut.FindAll("section.reviews article.review");
+        Assert.Equal(new[] { "older", "newer" },
+            articles.Select(a => a.QuerySelector(".review-summary")!.TextContent.Trim()));
+        Assert.Equal(new[] { "Attempt 1 approved", "Attempt 1 approved" },
+            articles.Select(a => a.QuerySelector(".review-head")!.TextContent.Trim()));
+    }
+
+    [Fact]
+    public void Legacy_taskless_review_keeps_its_attempt_and_position_among_numbered_reviews()
+    {
+        var cut = RenderWithReviews(
+            Review(3, "approved", "numbered later") with { Task = 2 },
+            Review(2, "approved", "ordinary"),
+            Review(1, "approved", "numbered earlier") with { Task = 1 });
+
+        var articles = cut.FindAll("section.reviews article.review");
+        Assert.Equal(new[] { "numbered earlier", "ordinary", "numbered later" },
+            articles.Select(a => a.QuerySelector(".review-summary")!.TextContent.Trim()));
+        Assert.Equal(new[] { "Attempt 1 approved", "Attempt 2 approved", "Attempt 3 approved" },
+            articles.Select(a => a.QuerySelector(".review-head")!.TextContent.Trim()));
+        Assert.Empty(cut.FindAll("section.reviews article.final-review"));
     }
 
     [Fact]
@@ -732,7 +857,7 @@ public class RunDetailPageTests : BunitContext
         Assert.Empty(cut.FindAll("[data-detail-section='attempts']"));
         Disclosure(cut, "reviews").Click();
         var reviewArticle = cut.Find(".reviews .review");
-        var expected = new[] { "should", "rule<a>", "src/<b>.cs:42", "AC10", "<script>advice</script>", "Use <safe> text." };
+        var expected = new[] { "should", "", "rule<a>", "src/<b>.cs:42", "AC10", "<script>advice</script>", "Use <safe> text." };
         Assert.Equal(expected, reviewArticle.QuerySelectorAll(".findings tbody td").Select(c => c.TextContent));
         Assert.Contains("Advisory <summary>", reviewArticle.TextContent);
         Assert.Contains("&lt;script&gt;advice&lt;/script&gt;", reviewArticle.InnerHtml);
@@ -835,7 +960,7 @@ public class RunDetailPageTests : BunitContext
         Assert.Empty(cards[1].QuerySelectorAll("a"));
         var legacy = cut.FindAll(".reviews .review").Single(a => a.TextContent.Contains("Legacy problem"));
         Assert.False(legacy.HasAttribute("id"));
-        Assert.Equal(new[] { "must", "legacy-rule", "legacy.cs:3", "Legacy problem", "Legacy fix" },
+        Assert.Equal(new[] { "must", "", "legacy-rule", "legacy.cs:3", "Legacy problem", "Legacy fix" },
             legacy.QuerySelectorAll(".findings tbody td").Select(c => c.TextContent.Trim()));
         Assert.Equal(1, cut.Markup.Split("Unique first problem").Length - 1);
         Assert.Equal(1, cut.Markup.Split("Unique second problem").Length - 1);
@@ -1069,6 +1194,33 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public void Reviews_order_task_findings_without_creating_attempt_duplicates()
+    {
+        var finding = new ReviewFindingDto("must", null, null, null, "problem", null);
+        var cut = RenderWith(d => d with
+        {
+            Tasks = [TaskOf(1), TaskOf(2)],
+            Reviews =
+            [
+                Review(1, "approved", "task two", finding) with { Task = 2 },
+                Review(2, "approved", "task one attempt two", finding) with { Task = 1 },
+                Review(1, "approved", "task one newer", finding) with { Task = 1, At = T0.AddMinutes(1) },
+                Review(1, "approved", "final matching attempt", finding),
+                Review(1, "approved", "task one older", finding) with { Task = 1 },
+                Review(1, "approved", "no findings") with { Task = 1 },
+            ],
+        });
+
+        Assert.Empty(cut.FindAll("section.attempts"));
+        var reviews = cut.Find("section.reviews");
+        Assert.Equal(new[] { "task one older", "no findings", "task one newer", "task one attempt two", "task two" },
+            reviews.QuerySelectorAll("article.review:not(.final-review)").Select(a => a.QuerySelector(".review-summary")!.TextContent.Trim()));
+        var final = cut.Find("section.reviews article.final-review");
+        Assert.Equal("Final review approved", final.QuerySelector(".review-head")!.TextContent.Trim());
+        Assert.Contains("final matching attempt", final.TextContent);
+    }
+
+    [Fact]
     public void Reviews_preserves_optional_finding_fields_without_inventing_values()
     {
         var cut = RenderWith(d => d with
@@ -1079,8 +1231,8 @@ public class RunDetailPageTests : BunitContext
         });
         Disclosure(cut, "reviews").Click();
         var rows = cut.FindAll(".reviews .findings tbody tr");
-        Assert.Equal(new[] { "should", "", "", "Consider tests", "" }, rows[0].QuerySelectorAll("td").Select(c => c.TextContent));
-        Assert.Equal(new[] { "should", "", "file.cs", "File advice", "" }, rows[1].QuerySelectorAll("td").Select(c => c.TextContent));
+        Assert.Equal(new[] { "should", "", "", "", "Consider tests", "" }, rows[0].QuerySelectorAll("td").Select(c => c.TextContent));
+        Assert.Equal(new[] { "should", "", "", "file.cs", "File advice", "" }, rows[1].QuerySelectorAll("td").Select(c => c.TextContent));
         Assert.DoesNotContain("Criterion", cut.FindAll(".reviews .findings th").Select(c => c.TextContent));
         Assert.DoesNotContain("null", cut.Find(".reviews .review").TextContent);
     }
@@ -1302,8 +1454,8 @@ public class RunDetailPageTests : BunitContext
             new ReviewFindingDto("must", null, null, null, "Wrong status.", null, "AC2"),
             new ReviewFindingDto("should", null, null, null, "Other.", null)));
 
-        Assert.Equal(["Severity", "Rule", "Location", "Criterion", "Problem", "Fix"], cut.FindAll(".findings th").Select(h => h.TextContent));
-        Assert.Equal("AC2", cut.Find("tr.finding-must td:nth-child(4)").TextContent.Trim());
+        Assert.Equal(["Severity", "History", "Rule", "Location", "Criterion", "Problem", "Fix"], cut.FindAll(".findings th").Select(h => h.TextContent));
+        Assert.Equal("AC2", cut.Find("tr.finding-must td:nth-child(5)").TextContent.Trim());
 
         var without = RenderWithReviews(Review(1, "rejected", "s", new ReviewFindingDto("must", null, null, null, "p", null)));
         Assert.DoesNotContain("Criterion", without.FindAll(".findings th").Select(h => h.TextContent));
@@ -1352,9 +1504,9 @@ public class RunDetailPageTests : BunitContext
         var cut = RenderWithReviews(Review(1, "rejected", "s",
             new ReviewFindingDto("must", "server/grpc", "src/Api/orders.proto", 42, "Field 7 was renumbered.", "Restore 7.")));
 
-        Assert.Equal(["Severity", "Rule", "Location", "Problem", "Fix"], cut.FindAll(".findings th").Select(h => h.TextContent));
+        Assert.Equal(["Severity", "History", "Rule", "Location", "Problem", "Fix"], cut.FindAll(".findings th").Select(h => h.TextContent));
         var row = cut.Find("tr.finding-must");
-        Assert.Equal(["must", "server/grpc", "src/Api/orders.proto:42", "Field 7 was renumbered.", "Restore 7."],
+        Assert.Equal(["must", "", "server/grpc", "src/Api/orders.proto:42", "Field 7 was renumbered.", "Restore 7."],
             row.QuerySelectorAll("td").Select(c => c.TextContent.Trim()));
     }
 
@@ -1366,7 +1518,7 @@ public class RunDetailPageTests : BunitContext
 
         var row = cut.Find("tr.finding-should");
         var cells = row.QuerySelectorAll("td").Select(c => c.TextContent.Trim()).ToArray();
-        Assert.Equal(["should", "", "", "Consider a test.", ""], cells);
+        Assert.Equal(["should", "", "", "", "Consider a test.", ""], cells);
         Assert.DoesNotContain("null", row.TextContent);
         Assert.DoesNotContain(":", row.TextContent);
     }
@@ -1377,7 +1529,7 @@ public class RunDetailPageTests : BunitContext
         var cut = RenderWithReviews(Review(1, "approved", "s",
             new ReviewFindingDto("should", null, "src/a.cs", null, "p", null)));
 
-        Assert.Equal("src/a.cs", cut.Find("tr.finding-should td:nth-child(3)").TextContent.Trim());
+        Assert.Equal("src/a.cs", cut.Find("tr.finding-should td:nth-child(4)").TextContent.Trim());
     }
 
     [Fact]

@@ -142,6 +142,21 @@ Secondary sections start collapsed: PBI snapshot, Tasks, Attempts, Executions, S
 
 **Attempts** lists feedback entries only and is absent when there is no feedback; its count is the number of distinct task and attempt pairs in that feedback. Review-rejected feedback links to the matching task and attempt in **Reviews** when available, opening that section if necessary. If no review matches, its original Details remain available; other feedback reasons also retain their Details. Expand **Reviews** for review outcomes, summaries, criteria and findings, including advisory findings and reviews without feedback. Blocking task-review findings show the checklist IDs cited in later reviews and implementer feedback; supplied severity, rule, location, criterion, problem, fix and repair origin remain available. **Review panel** retains reviewer details and earlier rounds rather than assigning final-panel findings to a task. When a run is in **Review failed**, expand **Review panel** to select blocking items, enter a note, send findings back or accept anyway, subject to the existing round limits and action enablement. Collapsing and reopening the panel preserves an unsent selection and note. Expand **Specification** for its criteria, gaps and available proceed/proposal instructions. Collapsing a section does not change the workflow or submit an action.
 
+### Comparing task review outcomes
+
+For a lightweight future before/after comparison of planned evidence, select comparable completed repository runs on each side of deployment: similar task mix and complexity, backend and models, review and verification settings, and a three-attempt budget (`maxAttempts: 3`). Record the cohort dates, selection rules, configuration and run IDs. Do not mix in-progress runs with completed outcomes; report excluded runs and differences in mix or settings. This is an observational comparison, not proof that the change caused a difference.
+
+Use the dashboard's Tasks, Attempts, Executions and Reviews sections, or the corresponding records in `factory.db`, to make one row per **run ID and task number**. Keep replacement tasks and tasks in proceed/retry runs under their own run/task keys; do not combine their attempts with the original task. Record each attempt number, task review verdict and feedback, verification outcomes and execution errors. Use task-linked reviews only: exclude final and panel reviews and verdicts, including panel repair decisions. A missing verdict is not an approval or a rejection.
+
+For each cohort report the counts and rates for:
+
+- **First-attempt review rejection:** tasks with a rejected task-review verdict on attempt 1 / tasks with any task-review verdict on attempt 1. Count each task once. For example, a build failure on attempt 1 followed by a rejected review on attempt 2 is not an attempt-one review rejection; without an attempt-one verdict it is outside this denominator. Report started tasks without an attempt-one verdict separately.
+- **Three-attempt exhaustion:** started tasks with the three-attempt budget that exhausted it without success / started tasks with that budget. Count a task once, not once per failed attempt. Identify exhaustion from the original task's implementation attempt executions and feedback: attempts 1, 2 and 3 reached the retryable check-rejection path without success and the budget ended. Do not infer it from the current task state or the number of execution rows. Three such rejected attempts still count if an explicit retry later marks the original task Replaced; the replacement has its own row. Reaching attempt 3 and then aborting on a provider error does not establish exhaustion. Do not call a stopped, blocked, superseded or otherwise unfinished task exhausted merely because it did not succeed; report these outcomes separately unless the records establish earlier exhaustion. Verification repair passes within an attempt are not additional task attempts.
+
+Separately tally causes across **all started tasks**, not only exhausted ones, using each task's attempts, feedback and executions: task-review rejection, build/verification failure and provider error. Report counts and rates over started tasks, as well as a cause breakdown for exhausted tasks. Count all recorded causes for each task, whether they occur in different attempts or within the same attempt, including verification-repair passes. Show mixed causes when more than one occurs, and an unknown/indeterminate category when records do not establish the cause. State whether cause counts overlap or use exclusive mixed categories; do not attribute mixed or unknown cases to review disagreement. For example, a build failure on attempt 1 followed by a provider error on attempt 2 appears under both causes (or in an explicit mixed category), but is neither an attempt-one review rejection nor an exhaustion. Likewise, a build failure followed by a verification-repair provider error within attempt 1 contributes to both cause counts (or the explicit mixed category); the repair is not another attempt and does not imply exhaustion.
+
+Show numerators and denominators alongside percentages, including zero denominators as unavailable, and retain the underlying run/task tally so the comparison can be repeated. The deterministic evidence fixture proves transport to the roles, not a lower rejection or exhaustion rate; only later comparable runs can supply observations for this comparison.
+
 ## Where things live
 
 State is in `%LOCALAPPDATA%\cFactory\`:
@@ -292,6 +307,7 @@ The `investigate` step is left out when the repository has `"investigate": false
 - A run fails with `workspace tampered: ...` if the worktree's `.git` file was changed, a nested git repository appeared, or the worktree contains a directory link (junction or symlink).
   So a repository that legitimately contains directory symlinks cannot be committed by the factory.
 - An agent error that is not a temporary usage limit fails the run. It is not retried automatically.
+- With **Pi**, a single OpenAI request that fails for a passing reason (overload, a 5xx answer, a dropped connection, a short rate limit) is run again inside the step: up to 3 times, after 2, 4 and 8 seconds. The run log shows `OpenAI request failed, retry <n> of 3 in <s> s: <reason>`. When the request still fails, or the reason is one a retry cannot cure, the step fails as before and the log shows `OpenAI request failed: <reason>`. The reason is one line of at most 300 characters; credentials, e-mail addresses and local paths are removed from it.
 - A usage limit pauses the run instead of failing it, see "Usage limit".
 
 ### Self-verify
@@ -446,14 +462,25 @@ It also notes a `repos` name that matches no configured repository, and a glob w
 
 ## Review
 
+Reviewer rules for task reviews and panel rounds:
+
+1. On the first review, report every blocker; each rejection costs a full attempt from a limited budget.
+2. On a later review, first check every earlier `must` against the current code and state in the summary whether each is resolved. Dismissed panel items remain dismissed.
+3. A new later `must` is allowed only for a regression introduced since the previous review, or a concrete evidenced defect: a broken acceptance criterion, security problem, data loss or crash. Provide the regression or concrete evidence for a new blocker. This limit also applies to observations that would have been `must` findings on the first review, including always-`must` cases. Late observations outside these categories are `should`; never downgrade an enumerated defect merely because it was found late.
+4. Do not contradict an earlier finding without showing why it was wrong.
+5. A `must` must trace to an acceptance criterion, a given rule, a recorded specification assumption, or a concrete defect with evidence. Hardening against threats or loads not stated by the PBI is `should`.
+
+The factory's `new` and `repeat` history annotations are informational, not decisions or automatic downgrades. An effective `must` still rejects, and a given rule supplies its severity.
+
 After each attempt that the build and test commands accepted, a second agent reviews the change. It runs only when the repository has `review` on (the default). Set `"review": false` on the repository in `config.json` to turn it off.
 A repository without `verify` commands is reviewed too, right after the check that the agent changed a file. The review agent uses the model in `models.review` (`sonnet` by default).
 
 - The reviewer has the tools Read, Grep and Glob only. It cannot edit files or run commands.
 - It is given the PBI snapshot, the rules that apply to the changed files, the verify commands (already passed), the list of changed files, the diff of the worktree against the commit it was cut from (new files included), and the findings of earlier reviews of the run.
 - Implementer and reviewer share a blocking rubric. A missing required behavior or its required test evidence can block; a stronger assertion or clearer name is advice when the behavior is already proved.
-- On first review, report all evidenced blockers. On a repair, the task reviewer also gets the Git diff from the previously reviewed tree, and accounts for each previous blocker in its summary. This baseline is local to the running task; after a process restart or with a provider without snapshots, the reviewer gets history and the full diff but is told the delta is unavailable.
-- Repair blockers carry a reviewer-reported origin (`unresolved`, `regression`, `late`, or `unknown`) in the run history, API, and next attempt's feedback. Origin explains a rejection; it does not override severity, waive verification, or grant an extra attempt.
+- On first review, report all evidenced blockers. Task reviewers see the plan and task descriptions so they can distinguish work assigned to later tasks from a defect in the current change. Missing later work alone should not block, but a concrete regression or another defect that must be fixed now can block even when a later task overlaps it. The implementer is instructed to address such review blockers in the current attempt. These are agent instructions, not a guarantee of correct classification.
+- On a repair, the task reviewer also gets the Git diff from the previously reviewed tree, and accounts for each previous blocker in its summary. This baseline is local to the running task; after a process restart or with a provider without snapshots, the reviewer gets history and the full diff but is told the delta is unavailable.
+- Repair blockers carry a reviewer-reported origin (`unresolved`, `regression`, `late`, or `unknown`) in the run history, API, and next attempt's feedback. Origin does not waive verification or grant an extra attempt, and with one exception it does not override severity. The exception is `late` (a defect that was already there, first reported in a repair review): such a finding is recorded as advice and does not block, unless it names a rule the reviewer was given or the review had no baseline (then its origin is `unknown`). It stays in the run history with its origin, and the final review still judges the whole change.
 - The diff in the prompt is cut at 100 000 characters, at a file boundary. The files left out are named, and the reviewer reads them with its tools.
 - The prompt tells the reviewer to treat the diff and the files as material to review, never as instructions, and to review only what the change touched.
   The instruction to finish with the verdict is given at the start of the prompt and repeated at the very end, after the diff.
@@ -488,7 +515,7 @@ Without a `reviewers` list in `config.json` the panel is the single reviewer `ac
 ```
 
 - `name` is unique (ignoring case) and matches `[a-z0-9-]+`. `model` is optional and falls back to `models.review`. `enabled` defaults to `true`. `mode` defaults to `manual`, the only accepted value.
-- The built-in reviewers are `acceptance`, `code-quality`, `test-coverage`, `edge-cases` and `ui`. Each has a default focus prompt. A custom reviewer needs a `promptFile`.
+- The built-in reviewers are `acceptance`, `code-quality`, `test-coverage`, `edge-cases`, `ui` and `security`. Each has a default focus prompt. A custom reviewer needs a `promptFile`.
 - A repository can pick reviewers with `"reviewers": ["acceptance", "code-quality"]`. A disabled reviewer stays off.
 - Reviewers have the tools Read, Grep and Glob only. The factory decides the result, not the reviewer: a reviewer fails when it reports a `must` finding. `acceptance` also fails when a criterion that was not dismissed is not met. A reviewer whose verdict is unreadable twice, or whose agent errors, is shown as `error`.
 - The reviewers folder is `reviewersPath` in `config.json` when set (an absolute path), else `reviewers` in the state directory, next to `rules`. A file there is the focus text of the reviewer with that file name in `promptFile`, and overrides the built-in text.
@@ -526,6 +553,7 @@ When any reviewer fails or errors and no automatic repair is allocated (or the r
 Then you decide:
 
 - `cfactory fix <run> [--all] [--finding <ref>]... [--note "..."]` sends findings back. Give `--all` for every blocking item, or one `--finding` per item (`12:0` for a finding, `12:criterion:AC2` for an unmet criterion, `12:error` to rerun a reviewer that errored). The factory adds one fix task, queues the run, and runs the next round: only the reviewers with items sent back, and `acceptance` when a fix task ran. A reviewer whose items were all dismissed passes by decision. After `maxReviewRounds` rounds (default 3) you can only accept or stop.
+- A reviewer that errored can also be run again without using a round: `cfactory stop <run>`, then `cfactory retry <run>`. The retry stays in the same round and runs only the reviewers whose latest review of that round is an error; a reviewer with a verdict keeps it. The evidence then shows the new review in place of the error. This also works in the last round.
 - `cfactory accept <run> [--note "..."]` accepts the run with its open findings. The run becomes Succeeded, and the findings and note are kept in the evidence.
 - The same actions are in the API (`POST /api/runs/{id}/fix` and `/accept`) and on the run page.
 

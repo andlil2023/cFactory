@@ -388,7 +388,7 @@ public class InMemoryRunStore : IRunStore
         var next = _tasks.Where(t => t.RunId == runId).Select(t => t.Task.Number).DefaultIfEmpty(0).Max() + 1;
         var added = drafts.Select((d, i) => new PlanTask(next + i, plan, d.Title, d.Description, [.. d.Criteria], [.. d.Areas],
                 d.BlockedOn is null ? TaskState.Pending : TaskState.Blocked, FixRound: d.FixRound,
-                BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason))
+                BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason, Evidence: d.Evidence))
             .ToList();
         _tasks.AddRange(added.Select(t => (runId, t)));
         return added;

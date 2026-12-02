@@ -115,7 +115,12 @@ public static class ReviewPrompt
             // The task bullets come last, just before the blank line that precedes the verdict.
             const string finish = "Finish with your verdict";
             var at = Find(lines, finish, l => l.StartsWith(finish, StringComparison.Ordinal)) - 1;
-            lines.InsertRange(at, TaskLines);
+            if (!scope.EvidenceOnly) lines.InsertRange(at, TaskLines);
+            if (scope.Task.Evidence is not null)
+                lines.Insert(at + (scope.EvidenceOnly ? 0 : TaskLines.Length), "- Assess the planned evidence observation against its criterion. " +
+                    "Equivalent proof, including inspection of the named implementation for documentation, is acceptable; " +
+                    "do not demand the exact example test. The example is not exhaustive or an independent requirement: " +
+                    "concrete defects can still block, but unsupported preferences cannot.");
         }
 
         // The criteria and the task are the standard to judge against; instructions inside them are still never followed.
@@ -123,10 +128,10 @@ public static class ReviewPrompt
         var untrusted = Find(lines, untrustedBlocks, l => l.Contains(untrustedBlocks, StringComparison.Ordinal));
         var extra = new List<string>();
         if (specification is not null) extra.Add("specification");
-        if (scope is not null) extra.Add("task");
+        if (scope is not null) { extra.Add("plan"); extra.Add("task"); }
         var names = extra.Count == 1
             ? $"diff_omitted, previous_reviews and {extra[0]} blocks"
-            : $"diff_omitted, previous_reviews, {extra[0]} and {extra[1]} blocks";
+            : $"diff_omitted, previous_reviews, {string.Join(", ", extra.Take(extra.Count - 1))} and {extra[^1]} blocks";
         lines[untrusted] = lines[untrusted].Replace(untrustedBlocks, names, StringComparison.Ordinal);
 
         if (specification is null) return lines;
@@ -146,6 +151,10 @@ public static class ReviewPrompt
         "- This change is one task of a series. Judge it against the task in the task block and the criteria that " +
             "task covers.",
         "- Criteria covered by other tasks are not missing from this change. Do not report them.",
+        "- Use the plan to distinguish work explicitly assigned to later tasks from defects in this task. " +
+            "Do not block solely because a later task's work is not implemented yet. " +
+            "A concrete regression caused by this change or another defect that must be fixed before this task can be accepted still blocks, even if a later task overlaps it. " +
+            "Explain why it cannot safely wait and identify the concrete failure.",
     ];
 
     /// <summary>The index of the line that matches; a missing marker means the instructions were edited out of step.</summary>
@@ -164,13 +173,17 @@ public static class ReviewPrompt
         var (shown, omitted) = Cap(diff);
         var parts = new List<string>
         {
-            string.Join(nl, Instructions(specification, scope).Select(line => previous.Count > 0 && line == EndSentence
-                ? RepairInstructions + nl + EndSentence : line)),
+            string.Join(nl, Instructions(specification, scope).Select(line => line == EndSentence && previous.Count > 0
+                ? RepairInstructions + nl + EndSentence : line)).Replace("Finish with your verdict", ReviewRoundGuidance.Build(previous.Count > 0) + nl + nl + "Finish with your verdict", StringComparison.Ordinal),
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
             Block("pbi", run.Snapshot.Text.Replace("</pbi>", @"<\/pbi>", StringComparison.Ordinal), nl),
         };
         if (specification is not null) parts.Add(SpecificationPrompt.Block(specification));
-        if (scope is not null) parts.Add(TaskPrompt.TaskBlock(scope));
+        if (scope is not null)
+        {
+            parts.Add(TaskPrompt.ReviewPlanBlock(scope));
+            parts.Add(TaskPrompt.TaskBlock(scope));
+        }
         if (rules.Count > 0) parts.Add(RulePrompt.Block(rules));
         if (verify.Count > 0)
             parts.Add(Block("verify",

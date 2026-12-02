@@ -11,7 +11,7 @@ internal sealed record PanelPlan(int Round, IReadOnlyList<string> Configured, IR
 /// <summary>
 /// After the last task: the review panel. Each selected reviewer reads the whole branch against the whole PBI as its own
 /// read-only execution with its own model; StepRunner runs them in parallel and decides the outcome from their stored
-/// reviews. The frame (PBI, criteria, rules, tasks, diff) is built once per round and shared by all reviewers.
+/// reviews. The review material (PBI, criteria, rules, tasks, diff) is shared, with acceptance-only instructions kept separate.
 /// </summary>
 public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspaces, FactoryConfig config, RepoConfig repo,
     string reviewersPath) : IStep
@@ -47,10 +47,15 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         }
 
         if (!hasCriteria) names = names.Where(n => !string.Equals(n, Reviewers.Acceptance, StringComparison.OrdinalIgnoreCase));
-        // A reviewer with a stored review for the round already ran: a resume after a usage limit continues the round.
-        return [.. names.Where(n => !reviews.Any(r => r.Round == round
-            && string.Equals(r.Reviewer, n, StringComparison.OrdinalIgnoreCase)))];
+        // A reviewer whose latest review of the round holds a verdict already ran: a resume after a usage limit continues
+        // the round. A reviewer whose latest review is an error gave no verdict, so a retry of the run runs it again.
+        return [.. names.Where(n => reviews
+            .Where(r => r.Round == round && string.Equals(r.Reviewer, n, StringComparison.OrdinalIgnoreCase))
+            .MaxBy(r => r.Id) is not { Status: not ReviewStatus.Error })];
     }
+
+    internal static IReadOnlyList<Review>? EarlierHistory(int round, IReadOnlyList<Review> reviews) =>
+        round > 1 ? reviews.Where(r => r.Reviewer is null || (r.Round.HasValue && r.Round.Value < round)).ToArray() : null;
 
     internal async Task<PanelPlan> PrepareAsync(RunContext context, CancellationToken ct)
     {
@@ -77,8 +82,12 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         var rules = context.Rules.ForReview(repoName, changed);
         var replanMet = replans.SelectMany(r => r.Met).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var verify = (IReadOnlyList<VerifyCommand>)[.. repo.Verify];
-        var frame = FinalReviewPrompt.Build(run, rules, verify, diff, context.Specification, tasks, replanMet);
+        var acceptanceFrame = FinalReviewPrompt.Build(run, rules, verify, diff, context.Specification, tasks, replanMet);
+        var ordinaryFrame = FinalReviewPrompt.Build(run, rules, verify, diff, context.Specification, tasks, replanMet, acceptance: false);
 
+        // All reviewers share the same pre-round snapshot, including on a resumed round.
+        // Task reviews have no panel round and remain eligible as earlier run history.
+        var history = EarlierHistory(round, reviews);
         var previousRound = reviews.Where(r => r.Round == round - 1 && r.Reviewer is not null).ToList();
         var dismissed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var reference in previous?.Dismissed ?? [])
@@ -93,10 +102,11 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
             var reviewer = configured.First(c => c.Name == name);
             var isAcceptance = string.Equals(name, Reviewers.Acceptance, StringComparison.OrdinalIgnoreCase);
             var focus = ReviewerFocus.Load(reviewer, reviewersPath);
-            var prompt = ReviewerPrompt.Build(focus, frame, round > 1 ? previous : null, previousRound, isAcceptance);
+            var prompt = ReviewerPrompt.Build(focus, isAcceptance ? acceptanceFrame : ordinaryFrame,
+                round > 1 ? previous : null, previousRound, isAcceptance);
             var model = config.ModelFor(reviewer);
             var step = new ReviewerStep(store, reviewer, model, round, prompt, rules,
-                isAcceptance ? dismissed : new HashSet<string>(), isAcceptance ? replanMet : null);
+                isAcceptance ? dismissed : new HashSet<string>(), isAcceptance ? replanMet : null, history);
             entries.Add(new PanelEntry(reviewer, model, step));
         }
         return new PanelPlan(round, all, entries);

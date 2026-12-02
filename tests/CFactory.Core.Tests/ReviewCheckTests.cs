@@ -57,6 +57,97 @@ public class ReviewCheckTests
         return services.Prompt!;
     }
 
+    private sealed class VerdictServices(params string[] responses) : IAttemptServices
+    {
+        private int index;
+        public Task WriteAsync(string kind, string text) => Task.CompletedTask;
+        public Task<CheckAgentRun> RunAgentAsync(string stepName, string role, ToolProfile tools, string prompt,
+            IReadOnlyList<string> notes, CancellationToken ct) => Task.FromResult(new CheckAgentRun(1, responses[index++], []));
+    }
+
+    [Fact]
+    public void History_matches_only_blockers_by_file_and_identifier()
+    {
+        var old = new ReviewFinding(RuleSeverity.Must, "R1", "a", 1, "old", "fix", "AC1");
+        var criterion = new ReviewFinding(RuleSeverity.Must, null, "b", 1, "old", null, "AC2");
+        var advice = new ReviewFinding(RuleSeverity.Should, "R2", "c", 1, "advice", null);
+        var noId = new ReviewFinding(RuleSeverity.Must, null, "d", 1, "old", null);
+        var noFile = new ReviewFinding(RuleSeverity.Must, "R3", null, 1, "old", null);
+        var earlier = new[] { new Review(1, 1, false, "", [], [old, criterion, advice, noId, noFile]), new Review(2, 2, true, "", [], []) };
+        var findings = new[]
+        {
+            old with { Severity = RuleSeverity.Should, Rule = "r1", Criterion = "different", Line = 99, Problem = "changed", Fix = "changed" },
+            criterion with { Criterion = "ac2" }, old with { File = "A" }, old with { Rule = "other" },
+            old with { Rule = null }, criterion with { Rule = "R1" }, old with { File = null },
+            criterion with { Criterion = null }, advice,
+            criterion with { Criterion = "AC3" }, noId, noId with { Criterion = "AC4" },
+            noFile, noFile with { File = "e" },
+        };
+        var labeled = ReviewFindingHistory.Annotate(findings, earlier);
+        Assert.Equal(new[] { "repeat", "repeat", "new", "new", "new", "new", "new", "new", "new",
+            "new", "new", "new", "new", "new" }, labeled.Select(f => f.History));
+        Assert.Equal(99, labeled[0].Line);
+        Assert.Equal("changed", labeled[0].Problem);
+    }
+
+    [Theory]
+    [InlineData(false, "must", false, null)]
+    [InlineData(true, "must", false, "new")]
+    [InlineData(true, "must", true, "repeat")]
+    [InlineData(true, "should", true, "repeat")]
+    public async Task Task_history_labels_do_not_change_the_decision(bool later, string severity, bool match, string? label)
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
+        var other = await store.AddRunAsync("pbi:43", "other", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
+        var blocker = new ReviewFinding(RuleSeverity.Must, "R1", "a", 1, "old", null);
+        await store.AddReviewAsync(other.Id, new Review(1, 1, false, "other run", [], [blocker], Task: 2));
+        await store.AddReviewAsync(run.Id, new Review(1, 1, false, "other task", [], match ? [blocker] : [], Task: 1));
+        if (later) await store.AddReviewAsync(run.Id, StoredReview(1, 2, "prior task review"));
+        var context = new RunContext(run, @"C:\wt\run-7")
+        {
+            Workspace = new Workspace(@"C:\repos\r", @"C:\wt\run-7", "b", @"C:\repos\r\.git", "gitdir: fake"),
+            TaskNumber = 2,
+        };
+        var json = $$"""{"summary":"s","findings":[{"severity":"{{severity}}","rule":"r1","file":"a","problem":"problem"}]}""";
+        var feedback = await new ReviewCheck(store, new FakeWorkspaceProvider(), []).CheckAsync(context, new AttemptInfo(2, []),
+            new VerdictServices("unreadable", json), CancellationToken.None);
+        var saved = (await store.ListReviewsAsync(run.Id)).Last();
+        Assert.Equal(label, Assert.Single(saved.Findings).History);
+        Assert.Equal(severity == "should", saved.Approved);
+        Assert.Equal(severity == "must", feedback is not null);
+    }
+
+    [Fact]
+    public async Task Earlier_rule_overridden_blocker_is_repeated_on_a_later_task_review()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
+        var context = new RunContext(run, @"C:\wt\run-7")
+        {
+            Workspace = new Workspace(@"C:\repos\r", @"C:\wt\run-7", "b", @"C:\repos\r\.git", "gitdir: fake"),
+            TaskNumber = 2,
+            Rules = new RuleSet([new Rule("R1", RuleKind.Review, RuleSeverity.Must, [], [], "rule")], []),
+        };
+        var check = new ReviewCheck(store, new FakeWorkspaceProvider(), []);
+        const string first = """{"summary":"first","findings":[{"severity":"should","rule":"R1","file":"a","problem":"old"}]}""";
+        const string second = """{"summary":"second","findings":[{"severity":"should","rule":"r1","file":"a","problem":"different"}]}""";
+
+        var firstFeedback = await check.CheckAsync(context, new AttemptInfo(1, []), new VerdictServices(first), CancellationToken.None);
+        var earlier = Assert.Single(await store.ListReviewsAsync(run.Id));
+        Assert.Equal(RuleSeverity.Must, Assert.Single(earlier.Findings).Severity);
+        Assert.Null(earlier.Findings[0].History);
+        Assert.NotNull(firstFeedback);
+
+        var secondFeedback = await check.CheckAsync(context, new AttemptInfo(2, []), new VerdictServices(second), CancellationToken.None);
+        var later = (await store.ListReviewsAsync(run.Id)).Last();
+        var finding = Assert.Single(later.Findings);
+        Assert.Equal(RuleSeverity.Must, finding.Severity);
+        Assert.Equal("repeat", finding.History);
+        Assert.False(later.Approved);
+        Assert.NotNull(secondFeedback);
+    }
+
     private static Review StoredReview(int attempt, int? task, string summary) =>
         new(attempt, 1, false, summary, [], [], Task: task);
 

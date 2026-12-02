@@ -1,7 +1,11 @@
 namespace CFactory.Core;
 
 public sealed record ReviewFinding(RuleSeverity Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
-    string? Criterion = null, string? Origin = null);
+    string? Criterion = null, string? Origin = null)
+{
+    /// <summary>Factory-owned history annotation, when this is a later review.</summary>
+    public string? History { get; init; }
+}
 
 /// <summary>
 /// Rules: ids of the rules the reviewer was given. At is set by the store. Criteria: the per-criterion results of a

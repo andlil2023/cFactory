@@ -206,7 +206,7 @@
                                     <table class="findings">
                                         <thead>
                                             <tr>
-                                                <th>Severity</th><th>Rule</th><th>Location</th>
+                                                <th>Severity</th><th>History</th><th>Rule</th><th>Location</th>
                                                 @if (withCriterion) { <th>Criterion</th> }
                                                 <th>Problem</th><th>Fix</th>
                                             </tr>
@@ -217,7 +217,7 @@
                                                 var findingId = review.Task is not null && finding.Severity == "must"
                                                     ? FormattableString.Invariant($"R{review.ExecutionId}-B{++blockingNumber}") : null;
                                                 <tr class="finding-@finding.Severity">
-                                                    <td>@finding.Severity</td>
+                                                    <td>@finding.Severity</td><td>@if (!string.IsNullOrWhiteSpace(finding.History)) { <span class="finding-history">@finding.History</span> }</td>
                                                     <td>@finding.Rule</td>
                                                     <td>@Location(finding)</td>
                                                     @if (withCriterion) { <td>@finding.Criterion</td> }
@@ -304,7 +304,15 @@
         List<(ReviewDto Review, string? Anchor)> articles = [];
         Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor, bool Rejected)>> targets = [];
         var used = new Dictionary<string, int>();
-        foreach (var review in (detail.Reviews ?? []).OrderBy(r => r.Task is null && (r.Criteria.Count > 0 || showTasks) ? 1 : 0).ThenBy(r => r.Attempt).ThenBy(r => r.At))
+        // Keep taskless reviews in their legacy slots; reorder only numbered reviews.
+        var reviews = (detail.Reviews ?? []).ToArray();
+        var numberedReviews = reviews.Where(r => r.Task is not null)
+            .OrderBy(r => r.Task).ThenBy(r => r.Attempt).ThenBy(r => r.At).ToArray();
+        var numberedIndex = 0;
+        var displayReviews = reviews.OrderBy(r => r.Task is null && (r.Criteria.Count > 0 || showTasks) ? 1 : 0)
+            .ThenBy(r => r.Attempt).ThenBy(r => r.At)
+            .Select(r => r.Task is null ? r : numberedReviews[numberedIndex++]);
+        foreach (var review in displayReviews)
         {
             string? anchor = null;
             if (review.Task is { } task)

@@ -66,6 +66,45 @@ public sealed class ReviewPanelStorageTests : IDisposable
     }
 
     [Fact]
+    public async Task Finding_history_round_trips_and_legacy_json_remains_readable()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        ReviewFinding[] findings =
+        [
+            new(RuleSeverity.Must, "r1", "a.cs", 2, "first", "fix", "c1") { History = "new" },
+            new(RuleSeverity.Should, null, "b.cs", 4, "second", null, "c2") { History = "repeat" },
+            new(RuleSeverity.Must, null, null, null, "third", null),
+        ];
+        var id = await store.AddReviewAsync(run.Id, new Review(2, 10, false, "review", [], findings));
+
+        Assert.Equal(findings, Assert.Single(await store.ListReviewsAsync(run.Id)).Findings);
+
+        await using var conn = new SqliteConnection($"Data Source={DbPath}");
+        await conn.OpenAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT findings FROM reviews WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id);
+        var json = (string)(await cmd.ExecuteScalarAsync())!;
+        using (var document = System.Text.Json.JsonDocument.Parse(json))
+        {
+            var rows = document.RootElement;
+            Assert.Equal("new", rows[0].GetProperty("history").GetString());
+            Assert.Equal("repeat", rows[1].GetProperty("history").GetString());
+            Assert.False(rows[2].TryGetProperty("history", out _));
+        }
+
+        cmd.CommandText = "UPDATE reviews SET findings = $json WHERE id = $id";
+        cmd.Parameters.AddWithValue("$json", """
+            [{"severity":"must","rule":"old-rule","file":"old.cs","line":8,"problem":"old problem","fix":"old fix","criterion":"old-ac"}]
+            """);
+        await cmd.ExecuteNonQueryAsync();
+        var legacy = Assert.Single(Assert.Single(await store.ListReviewsAsync(run.Id)).Findings);
+        Assert.Equal(new ReviewFinding(RuleSeverity.Must, "old-rule", "old.cs", 8, "old problem", "old fix", "old-ac"), legacy);
+        Assert.Null(legacy.History);
+    }
+
+    [Fact]
     public async Task Decisions_round_trip_oldest_first()
     {
         var store = await OpenAsync();
