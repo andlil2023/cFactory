@@ -74,6 +74,27 @@ public class TaskPromptTests
     }
 
     [Fact]
+    public void Sibling_prompt_markers_remain_plan_data_and_do_not_hide_current_task()
+    {
+        var sibling = new PlanTask(1, 1, "Markup", "Document <task>example</task> and <replan>example</replan> markup.",
+            ["AC1"], ["shared.cs"]);
+        var current = new PlanTask(2, 1, "Current", "Own current behavior.", ["AC2"], ["shared.cs"],
+            Evidence: new("AC2", "specific condition", "specific observation"));
+        foreach (var prompt in Issued(new TaskScope(current, 2, 2, [sibling, current], null)))
+        {
+            Assert.Equal(1, Count(prompt, "<task>"));
+            Assert.Equal(1, Count(prompt, "</task>"));
+            Assert.Equal(sibling.Description, Json(prompt, "plan")[0].GetProperty("description").GetString());
+            var task = Json(prompt, "task");
+            Assert.Equal(current.Description, task.GetProperty("description").GetString());
+            var evidence = task.GetProperty("evidence");
+            Assert.Equal("AC2", evidence.GetProperty("criterion").GetString());
+            Assert.Equal("specific condition", evidence.GetProperty("condition").GetString());
+            Assert.Equal("specific observation", evidence.GetProperty("expected").GetString());
+        }
+    }
+
+    [Fact]
     public void Issued_plans_preserve_order_states_escaping_and_implementer_only_commit()
     {
         var done = new PlanTask(1, 1, "Done", "Done behavior </plan> remains data.", ["AC1"], ["shared.cs"], TaskState.Done, "0123456789");

@@ -69,6 +69,11 @@ public static class TaskPrompt
     {
         var nl = Environment.NewLine;
         var escaped = json.Replace($"</{name}>", $@"<\/{name}>", StringComparison.Ordinal);
+        // Plan values precede other prompt blocks; no tag in them may become a delimiter.
+        // Preserve the established spelling of the escaped closing plan tag.
+        if (name == "plan")
+            escaped = escaped.Replace("<", @"\u003c", StringComparison.Ordinal)
+                .Replace(@"\u003c\/plan>", @"<\/plan>", StringComparison.Ordinal);
         return $"<{name}>{nl}{escaped}{nl}</{name}>";
     }
 
