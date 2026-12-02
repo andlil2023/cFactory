@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import childProcess from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +53,286 @@ test("traversal, absolute paths, metadata, alternate streams, special names and 
     assert.equal(workspace.search("secret"), "");
     assert.doesNotMatch(workspace.list(".", "", true), /escape|hardlink|\.git|\.env/);
     assert.throws(() => createWorkspace(path.dirname(agentDirectory), path.dirname(agentDirectory)), /Invalid/);
+});
+
+test("search selects files, recursively searches directories and reports valid misses", async t => {
+    const { cwd } = fixture(t);
+    fs.mkdirSync(path.join(cwd, "src", "nested"), { recursive: true });
+    fs.mkdirSync(path.join(cwd, "src", "node_modules"));
+    fs.writeFileSync(path.join(cwd, "src", "a.txt"), "first\nA.B\naxb");
+    fs.writeFileSync(path.join(cwd, "src", "sibling.txt"), "A.B");
+    fs.writeFileSync(path.join(cwd, "src", "nested", "hit.txt"), "A.B");
+    fs.writeFileSync(path.join(cwd, "src", "node_modules", "skip.txt"), "A.B");
+    fs.writeFileSync(path.join(cwd, "outside.txt"), "A.B");
+    const workspace = createWorkspace(cwd);
+    assert.equal(workspace.search("a.b", "src/a.txt"), "src/a.txt:2: A.B");
+    const directory = workspace.search("a.b", "src").split("\n").sort();
+    assert.deepEqual(directory, ["src/a.txt:2: A.B", "src/nested/hit.txt:1: A.B", "src/sibling.txt:1: A.B"].sort());
+    assert.deepEqual(workspace.search("a.b").split("\n").sort(), workspace.search("a.b", ".").split("\n").sort());
+    assert.ok(workspace.search("a.b").includes("outside.txt:1: A.B"));
+    const tool = workspaceTools("read", cwd).find(t => t.name === "workspace_search");
+    for (const name of ["src/a.txt", "src"]) {
+        assert.equal(workspace.search("absent", name), "");
+        assert.equal((await tool.execute("id", { query: "absent", path: name })).content[0].text, "(no matches)");
+    }
+    assert.equal((await tool.execute("id", { query: "a.b", path: "src/a.txt" })).content[0].text, "src/a.txt:2: A.B");
+    await assert.rejects(tool.execute("id", { query: "x", path: "missing" }), /Path does not exist/);
+    await assert.rejects(tool.execute("id", { query: "x", path: ".git" }), /not an allowed/);
+});
+
+test("root searches reject a file replacing the worktree directory", async t => {
+    const { dir, cwd } = fixture(t);
+    const workspace = createWorkspace(cwd);
+    const tool = workspaceTools("read", cwd).find(t => t.name === "workspace_search");
+    fs.renameSync(cwd, path.join(dir, "moved"));
+    fs.writeFileSync(cwd, "replacement secret");
+    assert.throws(() => workspace.search("secret"));
+    assert.throws(() => workspace.search("secret", "."));
+    await assert.rejects(tool.execute("id", { query: "secret" }), /directory is required/i);
+    await assert.rejects(tool.execute("id", { query: "secret", path: "." }), /directory is required/i);
+    fs.unlinkSync(cwd);
+    await assert.rejects(tool.execute("id", { query: "secret" }), /does not exist/i);
+    fs.symlinkSync(path.join(dir, "moved"), cwd, process.platform === "win32" ? "junction" : "dir");
+    for (const args of [{}, { path: "." }])
+        await assert.rejects(tool.execute("id", { query: "secret", ...args }), /links.*not allowed/i);
+});
+
+test("search rejects a named directory replaced after classification", async t => {
+    const { cwd, dir } = fixture(t);
+    const folder = path.join(fs.realpathSync.native(cwd), "folder");
+    const outside = path.join(dir, "outside");
+    fs.mkdirSync(folder);
+    fs.mkdirSync(outside);
+    const tool = workspaceTools("read", cwd).find(t => t.name === "workspace_search");
+    const original = fs.statSync;
+    let replaced = false;
+    const mock = t.mock.method(fs, "statSync", function (name, ...args) {
+        const result = original.call(this, name, ...args);
+        if (name === folder && !replaced) {
+            replaced = true;
+            fs.renameSync(folder, path.join(cwd, "moved"));
+            fs.symlinkSync(outside, folder, process.platform === "win32" ? "junction" : "dir");
+        }
+        return result;
+    });
+    try {
+        await assert.rejects(tool.execute("id", { query: "absent", path: "folder" }), /links.*not allowed|search root changed/i);
+        assert.ok(replaced);
+    } finally { mock.mock.restore(); }
+});
+
+test("search reports safe requested-root failures through the tool", async t => {
+    const { cwd } = fixture(t);
+    fs.mkdirSync(path.join(cwd, "folder"));
+    fs.writeFileSync(path.join(cwd, "file"), "contents-secret");
+    const canonical = fs.realpathSync.native(cwd);
+    const tool = workspaceTools("read", cwd).find(t => t.name === "workspace_search");
+    async function rejects(args, expected) {
+        await assert.rejects(tool.execute("id", { query: "contents-secret", ...args }), error => {
+            assert.match(error.message, expected);
+            for (const secret of [cwd, canonical, "native-secret", "contents-secret"])
+                assert.ok(!error.message.includes(secret), error.message);
+            assert.notEqual(error.message, "Could not complete the worktree operation.");
+            return true;
+        });
+    }
+    await rejects({ path: "missing" }, /does not exist/i);
+    await rejects({ path: ".git" }, /not an allowed/i);
+    await rejects({ path: "file/child" }, /non-directory parent/i);
+    for (const [method, target, arg] of [["openSync", "file", "file"], ["opendirSync", "folder", "folder"], ["statSync", "file", "file"], ["lstatSync", "folder", "folder"]]) {
+        const original = fs[method];
+        let calls = 0;
+        const mock = t.mock.method(fs, method, function (name, ...args) {
+            if (name === path.join(canonical, target)) {
+                calls++;
+                throw Object.assign(new Error(`native-secret ${cwd} contents-secret`), { code: "EACCES" });
+            }
+            return original.call(this, name, ...args);
+        });
+        try {
+            await rejects({ path: arg }, /cannot access.*check.*readability/i);
+            assert.ok(calls > 0, `${method} stub was not reached`);
+        } finally { mock.mock.restore(); }
+    }
+    for (const [code, expected] of [["ENOENT", /does not exist/i], ["ENOTDIR", /directory is required/i]]) {
+        const original = fs.opendirSync;
+        let calls = 0;
+        const mock = t.mock.method(fs, "opendirSync", function (name, ...args) {
+            if (name === path.join(canonical, "folder")) {
+                calls++;
+                throw Object.assign(new Error(`native-secret ${cwd} contents-secret`), { code });
+            }
+            return original.call(this, name, ...args);
+        });
+        try {
+            await rejects({ path: "folder" }, expected);
+            assert.ok(calls > 0);
+        } finally { mock.mock.restore(); }
+    }
+});
+
+test("search probes only starting directory traversal and tolerates a long probe path", { skip: process.platform === "win32" }, async t => {
+    const { cwd } = fixture(t);
+    fs.mkdirSync(path.join(cwd, "folder"));
+    const canonical = fs.realpathSync.native(cwd);
+    const workspace = createWorkspace(cwd);
+    const tools = workspaceTools("read", cwd);
+    const search = tools.find(t => t.name === "workspace_search");
+    const list = tools.find(t => t.name === "workspace_list");
+    const original = fs.statSync;
+    let mode = "success";
+    const probes = [];
+    const spawn = childProcess.spawnSync;
+    t.mock.method(childProcess, "spawnSync", (...args) => mode === "denied-fallback"
+        ? { error: Object.assign(new Error("denied"), { code: "EACCES" }) } : spawn(...args));
+    const mock = t.mock.method(fs, "statSync", function (name, ...args) {
+        if (typeof name === "string" && name.endsWith("/.")) {
+            if (/^\/(?:proc\/self\/fd|dev\/fd)\/\d+\/\.$/.test(name)) {
+                throw Object.assign(new Error("descriptor filesystem unavailable"), { code: "ENOENT" });
+            } else {
+                probes.push(name);
+                if (mode !== "success") throw Object.assign(new Error(`native-secret ${cwd}`), { code: mode === "denied-fallback" ? "ENAMETOOLONG" : mode });
+            }
+        }
+        return original.call(this, name, ...args);
+    });
+    try {
+        for (const [args, target] of [[{ path: "folder" }, path.join(canonical, "folder")], [{}, canonical], [{ path: "." }, canonical]]) {
+            for (mode of ["success", "ENAMETOOLONG", "EACCES"]) {
+                probes.length = 0;
+                if (mode === "EACCES") {
+                    await assert.rejects(search.execute("id", { query: "absent", ...args }), error => {
+                        assert.match(error.message, /cannot access.*check.*readability/i);
+                        assert.ok(!error.message.includes(cwd) && !error.message.includes("native-secret"));
+                        return true;
+                    });
+                } else {
+                    assert.equal((await search.execute("id", { query: "absent", ...args })).content[0].text, "(no matches)");
+                }
+                assert.deepEqual(probes, [target + "/."]);
+            }
+        }
+        mode = "denied-fallback";
+        await assert.rejects(search.execute("id", { query: "absent", path: "folder" }), error => {
+            assert.match(error.message, /cannot access.*readability/i);
+            assert.ok(!error.message.includes(cwd) && !error.message.includes("native-secret"));
+            return true;
+        });
+        probes.length = 0;
+        await list.execute("id", { recursive: true });
+        assert.deepEqual(probes, []);
+        mode = "success";
+        assert.equal(workspace.search("absent", "folder"), "");
+    } finally { mock.mock.restore(); }
+
+    const open = fs.opendirSync;
+    const openMock = t.mock.method(fs, "opendirSync", function (name, ...args) {
+        if (name === path.join(canonical, "folder"))
+            throw Object.assign(new Error(`native-secret ${cwd}`), { code: "ENAMETOOLONG" });
+        return open.call(this, name, ...args);
+    });
+    try {
+        await assert.rejects(search.execute("id", { query: "absent", path: "folder" }), /cannot access.*readability/i);
+    } finally { openMock.mock.restore(); }
+});
+
+test("search distinguishes root stream failures from child lookup failures", async t => {
+    const { cwd } = fixture(t);
+    fs.mkdirSync(path.join(cwd, "folder"));
+    const root = path.join(fs.realpathSync.native(cwd), "folder");
+    const search = workspaceTools("read", cwd).find(t => t.name === "workspace_search");
+    const original = fs.opendirSync;
+    let failure;
+    let closed = 0;
+    const mock = t.mock.method(fs, "opendirSync", function (name, ...args) {
+        const directory = original.call(this, name, ...args);
+        if (name !== root) return directory;
+        return {
+            readSync() { throw failure; },
+            closeSync() { closed++; directory.closeSync(); },
+        };
+    });
+    try {
+        for (const [code, syscall, errorPath, expected] of [
+            ["EACCES", "scandir", root, /cannot access.*check.*readability/i],
+            ["EACCES", "readdir", root, /cannot access.*check.*readability/i],
+            ["EACCES", "readdir", undefined, /cannot access.*check.*readability/i],
+            ["EACCES", "scandir", path.join(root, "child-secret"), /^Could not complete the worktree operation\.$/],
+            ["ENOENT", "lstat", path.join(root, "child-secret"), /^Could not complete the worktree operation\.$/],
+            ["ENOENT", undefined, undefined, /^Could not complete the worktree operation\.$/],
+        ]) {
+            failure = Object.assign(new Error(`native-secret ${cwd} child-secret`), { code, syscall, path: errorPath });
+            await assert.rejects(search.execute("id", { query: "x", path: "folder" }), error => {
+                assert.match(error.message, expected);
+                assert.doesNotMatch(error.message, /native-secret|child-secret/);
+                assert.ok(!error.message.includes(cwd));
+                return true;
+            });
+        }
+        assert.equal(closed, 6);
+        assert.ok(fs.statSync(root).isDirectory());
+    } finally { mock.mock.restore(); }
+});
+
+test("file search rejects a parent replaced during open before reading", { skip: process.platform === "win32" }, t => {
+    const { dir, cwd } = fixture(t);
+    fs.mkdirSync(path.join(cwd, "folder"));
+    fs.mkdirSync(path.join(dir, "outside"));
+    fs.writeFileSync(path.join(cwd, "folder", "file"), "inside");
+    fs.writeFileSync(path.join(dir, "outside", "file"), "outside secret");
+    const workspace = createWorkspace(cwd);
+    let openFlags;
+    const original = fs.openSync;
+    const mock = t.mock.method(fs, "openSync", function (name, flags, ...args) {
+        if (name === path.join(fs.realpathSync.native(cwd), "folder", "file")) {
+            openFlags = flags;
+            fs.renameSync(path.join(cwd, "folder"), path.join(cwd, "moved"));
+            fs.symlinkSync(path.join(dir, "outside"), path.join(cwd, "folder"));
+        }
+        return original.call(this, name, flags, ...args);
+    });
+    try {
+        assert.throws(() => workspace.search("secret", "folder/file"), /Search target changed|Links and special files/);
+        assert.ok(openFlags & fs.constants.O_NONBLOCK);
+    }
+    finally { mock.mock.restore(); }
+});
+
+test("explicit search checks opened file identity before reading on every platform", async t => {
+    const { cwd } = fixture(t);
+    fs.writeFileSync(path.join(cwd, "target"), "sample");
+    const search = workspaceTools("read", cwd).find(tool => tool.name === "workspace_search");
+    const fstat = fs.fstatSync;
+    t.mock.method(fs, "fstatSync", (...args) => {
+        const stats = fstat(...args);
+        if (typeof stats.ino === "bigint") stats.ino += 1n;
+        return stats;
+    });
+    const read = t.mock.method(fs, "readSync");
+    await assert.rejects(search.execute("id", { query: "sample", path: "target" }), /Search target changed/);
+    assert.equal(read.mock.callCount(), 0);
+});
+
+test("explicit file search retains text restrictions and output limits", t => {
+    const { dir, cwd } = fixture(t);
+    const workspace = createWorkspace(cwd);
+    fs.writeFileSync(path.join(dir, "outside"), "secret");
+    fs.linkSync(path.join(dir, "outside"), path.join(cwd, "hardlink"));
+    fs.symlinkSync(dir, path.join(cwd, "escape"), process.platform === "win32" ? "junction" : "dir");
+    fs.writeFileSync(path.join(cwd, ".env"), "secret");
+    fs.writeFileSync(path.join(cwd, "binary"), Buffer.from([0xff]));
+    fs.writeFileSync(path.join(cwd, "nultext"), "secret\0text");
+    fs.writeFileSync(path.join(cwd, "large"), Buffer.alloc(2 * 1024 * 1024 + 1, 65));
+    for (const name of ["../outside", "escape/outside", "hardlink", ".env", "binary", "nultext", "large"])
+        assert.throws(() => workspace.search("secret", name), undefined, name);
+    fs.writeFileSync(path.join(cwd, "hits"), Array(101).fill("match " + "x".repeat(500)).join("\n"));
+    const result = workspace.search("match", "hits");
+    assert.ok(result.endsWith("\n[output truncated]"));
+    assert.equal(result.split("\n")[0], "hits:1: " + ("match " + "x".repeat(500)).slice(0, 400));
+    fs.writeFileSync(path.join(cwd, "hits"), Array(101).fill("match").join("\n"));
+    const limited = workspace.search("match", "hits");
+    assert.equal(limited.split("\n").length, 101);
+    assert.ok(limited.endsWith("hits:100: match\n[search limited]"));
 });
 
 test("factory_check exists only for edit with a host callback and returns its diagnostic", async t => {
