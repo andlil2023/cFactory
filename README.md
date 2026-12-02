@@ -565,6 +565,10 @@ Then you decide:
 
 A fix task that changes no file is not a failure: the implementer's explanation is stored and shown, and the panel runs.
 
+Manual and automatic send-back carry a repair checklist in the existing fix task. Selected blockers with the same explicit behavioral decision rule are grouped, retaining each original reference, distinguishing case, expected outcome and proof. Grouping never selects a sibling or reopens a dismissal. Older feedback without case metadata remains usable as an individual item.
+
+The next panel receives that round's completed repair checklist, task-review summaries and any no-change explanation alongside the branch diff. Reviewers must check the cases independently and record each selected actionable reference as resolved or unresolved, with a reason, in their saved verdict summary. Repair claims do not prove a pass, and new Must findings or non-dismissed unmet criteria still block success.
+
 The run page has a Review panel block after Evidence: a badge per reviewer for the latest round, earlier rounds collapsed, and for a run in review failed a checkbox per blocking item, a note field and the buttons Send back selected, Send back all blocking and Accept anyway. `cfactory status` shows `review failed` and a line per reviewer. The pull request description has a Reviewers table.
 
 ## Investigation

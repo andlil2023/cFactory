@@ -223,8 +223,12 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 var plan = tasks.Count == 0 ? 1 : tasks.Max(t => t.Plan);
                 var specification = await store.GetSpecificationAsync(runId);
                 IReadOnlyList<string> criteria = [.. specification?.Criteria.Select(c => c.Id) ?? []];
+                var checklist = FinalReviewRepairChecklist.Render(toFix.Select(item =>
+                    new FinalReviewRepairChecklist.Item(item.Ref, Describe(item),
+                        item.Finding?.Fix ?? item.Criterion?.Reason, item.Criterion?.Evidence)));
                 var description = $"The review of round {round} found these blocking items:\n" +
                     string.Join("\n", toFix.Select(Describe)) +
+                    $"\n\n## Repair checklist\n{checklist}" +
                     (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
                 await store.AddTasksAsync(runId, plan,
                     [new TaskDraft($"Fix review findings (round {round})", description, criteria, [], FixRound: round)]);
@@ -893,8 +897,11 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         // A mixed panel with an error is not a completed, actionable verdict either.
         if (items.Count == 0 || items.Any(i => i.Kind == ReviewItemKind.Error)) return false;
         var selected = items.Select(i => i.Ref).ToList();
+        var checklist = FinalReviewRepairChecklist.Render(items.Select(item =>
+            new FinalReviewRepairChecklist.Item(item.Ref, Describe(item),
+                item.Finding?.Fix ?? item.Criterion?.Reason, item.Criterion?.Evidence)));
         var repair = AutomaticFinalReviewRepair.BuildTask(round, selected, items.Select(Describe),
-            reviews, context.Specification);
+            checklist, reviews, context.Specification);
         ct.ThrowIfCancellationRequested();
         return await repairs.TryAllocateAutomaticFinalReviewRepairAsync(runId, round, config.EffectiveMaxReviewRounds,
             selected, repair, $"Automatic final-review repair: send actionable findings from round {round} through normal task checks and final re-review.");
