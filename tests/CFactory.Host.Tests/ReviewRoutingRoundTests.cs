@@ -482,6 +482,7 @@ public sealed class ReviewRoutingRoundTests
     [InlineData("all", true, "all", false)]
     [InlineData("changed-files", true, "all", true)]
     [InlineData("all", false, "all", true)]
+    [InlineData(null, false, "changed-files", false)]
     public async Task Failed_fix_preserves_the_send_back_dismissal_policy_after_reopening_with_different_settings(
         string? sendBackMode, bool reviewAtSendBack, string reopenMode, bool reviewOnReopen)
     {
@@ -507,7 +508,7 @@ public sealed class ReviewRoutingRoundTests
         var sent = Assert.Single(before, r => r.Reviewer == "code-quality" && r.Round == 1);
         var dismissed = Assert.Single(before, r => r.Reviewer == "ui" && r.Round == 1);
         h.Config.Repos["r"] = h.Config.Repos["r"] with { ReviewRouting = sendBackMode, Review = reviewAtSendBack };
-        var expectCarry = reviewAtSendBack && sendBackMode != "changed-files";
+        var expectCarry = sendBackMode != "changed-files";
 
         async Task AssertDismissalAsync()
         {
@@ -832,19 +833,17 @@ public sealed class ReviewRoutingRoundTests
         Assert.Equal(1, snapshot.Round);
         Assert.Equal(new[] { "code-quality", "ui" }, snapshot.Selections.Select(s => s.Name));
         Assert.Equal(2, detail.Executions.Count(e => e.Stage.StartsWith("review:", StringComparison.Ordinal)));
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => ReviewPanelStep.IsReviewerExecution(e, 2));
         Assert.DoesNotContain(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 2);
         Assert.Equal(new[] { $"{dismissed.Id}:0" }, Assert.Single(evidence.Decisions).Dismissed);
+
+        // The all-mode send-back carries the dismissal forward even if the destination panel is disabled.
+        var carried = Assert.Single(evidence.Reviewers, r => r.Round == 2);
+        Assert.Equal(("ui", "passed-by-decision", dismissed.ExecutionId), (carried.Name, carried.Status, carried.ExecutionId));
         if (reviewRoundTwo)
-        {
             Assert.Equal(new LegacyReviewRoundEvidence(2, !upgrade), Assert.Single(await h.Store.ListLegacyReviewRoundEvidenceAsync(run.Id)));
-            var carried = Assert.Single(evidence.Reviewers, r => r.Round == 2);
-            Assert.Equal(("ui", "passed-by-decision", dismissed.ExecutionId), (carried.Name, carried.Status, carried.ExecutionId));
-        }
         else
-        {
             Assert.Empty(await h.Store.ListLegacyReviewRoundEvidenceAsync(run.Id));
-            Assert.DoesNotContain(evidence.Reviewers, r => r.Round == 2);
-        }
 
         if (!retry) return;
 
@@ -874,7 +873,7 @@ public sealed class ReviewRoutingRoundTests
             Assert.Equal(("code-quality", ReviewStatus.Pass, execution.Id), (review.Reviewer, review.Status, review.ExecutionId));
             var mapped = Assert.Single(retried.Reviewers, r => r.Round == 2 && r.Name == "code-quality");
             Assert.Equal(("pass", execution.Id), (mapped.Status, mapped.ExecutionId));
-            Assert.Equal(JsonSerializer.Serialize(Assert.Single(evidence.Reviewers, r => r.Round == 2)),
+            Assert.Equal(JsonSerializer.Serialize(carried),
                 JsonSerializer.Serialize(Assert.Single(retried.Reviewers, r => r.Round == 2 && r.Name == "ui")));
         }
         else

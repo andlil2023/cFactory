@@ -216,7 +216,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             await store.AddReviewDecisionAsync(runId, new ReviewDecision(round, ReviewAction.SendBack,
                 [.. selected.Select(i => i.Ref)], [.. items.Except(selected).Select(i => i.Ref)], note)
             {
-                CarryDismissalsIntoPendingRound = repo.Review && config.ReviewRoutingFor(repo) == "all",
+                // Disabling future reviews does not undo a dismissal under the legacy display policy.
+                CarryDismissalsIntoPendingRound = config.ReviewRoutingFor(repo) == "all",
             });
 
             var toFix = selected.Where(i => i.Kind != ReviewItemKind.Error).ToList();
