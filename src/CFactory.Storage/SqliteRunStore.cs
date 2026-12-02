@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, IAsyncDisposable
+public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
@@ -84,6 +84,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 16) await ExecAsync(conn, Schema.UpgradeToV16 + "\nPRAGMA user_version = 16;");
             if (current < 17) await ExecAsync(conn, Schema.UpgradeToV17 + "\nPRAGMA user_version = 17;");
             if (current < 18) await ExecAsync(conn, Schema.UpgradeToV18 + "\nPRAGMA user_version = 18;");
+            if (current < 19) await ExecAsync(conn, Schema.UpgradeToV19 + "\nPRAGMA user_version = 19;");
 
             await ExecAsync(conn, "COMMIT");
         }
@@ -92,6 +93,47 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             await ExecAsync(conn, "ROLLBACK");
             throw;
         }
+    }
+
+    public async Task<TaskRecoveryClaim?> TryClaimTaskRecoveryAsync(long runId, int plan, int taskNumber, long executionId)
+    {
+        var claim = new TaskRecoveryClaim(runId, plan, taskNumber, executionId, Guid.NewGuid().ToString("N"));
+        return await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn, """
+                INSERT INTO task_recovery_claims (run_id, plan, task_number, execution_id, owner)
+                SELECT $run, $plan, $task, $execution, $owner
+                WHERE EXISTS (SELECT 1 FROM runs WHERE id = $run AND state = 'Failed')
+                  AND EXISTS (SELECT 1 FROM tasks WHERE run_id = $run AND number = $task AND plan = $plan AND state = 'Failed')
+                  AND $plan = (SELECT MAX(plan) FROM tasks WHERE run_id = $run)
+                  AND EXISTS (SELECT 1 FROM executions WHERE id = $execution AND run_id = $run AND task = $task AND stage = 'implement' AND state = 'Failed')
+                  AND $execution = (SELECT MAX(id) FROM executions WHERE run_id = $run AND task = $task AND stage = 'implement')
+                ON CONFLICT(run_id) DO NOTHING
+                """);
+            cmd.Parameters.AddWithValue("$run", runId);
+            cmd.Parameters.AddWithValue("$plan", plan);
+            cmd.Parameters.AddWithValue("$task", taskNumber);
+            cmd.Parameters.AddWithValue("$execution", executionId);
+            cmd.Parameters.AddWithValue("$owner", claim.Owner);
+            return await cmd.ExecuteNonQueryAsync() == 1 ? claim : null;
+        });
+    }
+
+    public async Task<bool> ReleaseTaskRecoveryClaimAsync(TaskRecoveryClaim claim)
+    {
+        return await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn, """
+                DELETE FROM task_recovery_claims
+                WHERE run_id = $run AND plan = $plan AND task_number = $task AND execution_id = $execution AND owner = $owner
+                """);
+            cmd.Parameters.AddWithValue("$run", claim.RunId);
+            cmd.Parameters.AddWithValue("$plan", claim.Plan);
+            cmd.Parameters.AddWithValue("$task", claim.TaskNumber);
+            cmd.Parameters.AddWithValue("$execution", claim.ExecutionId);
+            cmd.Parameters.AddWithValue("$owner", claim.Owner);
+            return await cmd.ExecuteNonQueryAsync() == 1;
+        });
     }
 
     public async Task SaveTaskCheckpointAsync(TaskCheckpoint checkpoint)
