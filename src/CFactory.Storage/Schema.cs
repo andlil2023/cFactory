@@ -2,6 +2,21 @@ namespace CFactory.Storage;
 
 internal static class Schema
 {
+    /// <summary>User_version 17 to 18: factory-recorded task checkpoint candidates.</summary>
+    public const string UpgradeToV18 = """
+        CREATE TABLE task_checkpoints (
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            plan INTEGER NOT NULL,
+            task_number INTEGER NOT NULL,
+            execution_id INTEGER NOT NULL REFERENCES executions(id),
+            workspace_json TEXT NOT NULL,
+            failure_kind TEXT NOT NULL,
+            diagnostic TEXT NULL,
+            PRIMARY KEY (run_id, plan, task_number, execution_id),
+            FOREIGN KEY (run_id, task_number) REFERENCES tasks(run_id, number)
+        );
+        """;
+
     /// <summary>User_version 16 to 17: optional task-local planned evidence.</summary>
     public const string UpgradeToV17 = "ALTER TABLE tasks ADD COLUMN evidence TEXT NULL;";
 
