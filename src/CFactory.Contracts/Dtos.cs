@@ -26,7 +26,9 @@ public sealed record RunActionResultDto(bool Success, string Message, string? Pu
 public sealed record FixRequest(IReadOnlyList<string> Findings, string? Note = null, bool All = false);
 
 public sealed record AcceptRequest(string? Note = null);
-public sealed record RetryRequest(string? Note = null);
+public sealed record RecoverySourceDto(int Plan, int TaskNumber, long ExecutionId);
+public sealed record RecoveryCandidateDto(RecoverySourceDto Source, bool CanResume);
+public sealed record RetryRequest(string? Note = null, string? Mode = null, RecoverySourceDto? Source = null);
 public sealed record UnblockRequest(string? Note = null);
 
 public sealed record UnblockDto(string? Note, DateTimeOffset At);
@@ -114,6 +116,7 @@ public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList
 {
     /// <summary>The run's unblocks, oldest first.</summary>
     public IReadOnlyList<UnblockDto> Unblocks { get; init; } = [];
+    public RecoveryCandidateDto? Recovery { get; init; }
 }
 
 public sealed record SubmitRequest(string Source, string Title, string SnapshotText, string? Repo = null);

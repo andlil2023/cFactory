@@ -994,6 +994,35 @@ public class CliTests
         Assert.Equal("once more", System.Text.Json.JsonSerializer.Deserialize<RetryRequest>(request.Body, Web)!.Note);
     }
 
+    [Theory]
+    [InlineData("resume")]
+    [InlineData("clean")]
+    public async Task Retry_posts_explicit_mode_source_and_note(string mode)
+    {
+        var (app, port, requests) = await StartStubAsync();
+        await using var _ = app;
+        var result = await RunAsync(DirectoryForPort(port), ["retry", "7", "--mode", mode,
+            "--plan", "2", "--task", "4", "--execution", "99", "--note", "continue here"]);
+        Assert.Equal(0, result.Exit);
+        var sent = Assert.Single(requests);
+        Assert.Equal("/api/runs/7/retry", sent.Path);
+        var request = System.Text.Json.JsonSerializer.Deserialize<RetryRequest>(sent.Body, Web)!;
+        Assert.Equal(mode, request.Mode);
+        Assert.Equal(new RecoverySourceDto(2, 4, 99), request.Source);
+        Assert.Equal("continue here", request.Note);
+    }
+
+    [Fact]
+    public async Task Explicit_retry_requires_a_complete_source_before_sending_anything()
+    {
+        var (app, port, requests) = await StartStubAsync();
+        await using var _ = app;
+        var result = await RunAsync(DirectoryForPort(port), ["retry", "7", "--mode", "resume"]);
+        Assert.Equal(1, result.Exit);
+        Assert.Contains("--execution", result.Err);
+        Assert.Empty(requests);
+    }
+
     [Fact]
     public async Task Each_cli_action_records_exactly_one_intervention_and_proceed_records_both_runs()
     {

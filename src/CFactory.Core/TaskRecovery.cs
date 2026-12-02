@@ -24,6 +24,19 @@ public interface ITaskRecoveryClaimStore
     Task<bool> ReleaseTaskRecoveryClaimAsync(TaskRecoveryClaim claim);
 }
 
+/// <summary>The failed attempt named by an operator; stale choices must never act on another failure.</summary>
+public sealed record TaskRecoverySource(int Plan, int TaskNumber, long ExecutionId);
+public enum TaskRecoveryMode { Clean, Resume }
+public sealed record TaskRecoveryRequest(TaskRecoveryMode Mode, TaskRecoverySource Source);
+public sealed record TaskRecoveryHandoff(TaskCheckpoint Checkpoint, string? Note);
+
+/// <summary>Optional atomic completion and persisted replacement-task handoff capability.</summary>
+public interface ITaskRecoveryFinalizationStore
+{
+    Task<Run> CompleteTaskRecoveryAsync(TaskRecoveryClaim claim, TaskRecoveryMode mode, string? note);
+    Task<TaskRecoveryHandoff?> GetTaskRecoveryHandoffAsync(long runId, int taskNumber);
+}
+
 /// <summary>Optional capability for identifying and validating an in-place recovery checkpoint.</summary>
 public interface IWorkspaceCheckpointProvider
 {

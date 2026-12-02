@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, IAsyncDisposable
+public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
@@ -85,6 +85,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 17) await ExecAsync(conn, Schema.UpgradeToV17 + "\nPRAGMA user_version = 17;");
             if (current < 18) await ExecAsync(conn, Schema.UpgradeToV18 + "\nPRAGMA user_version = 18;");
             if (current < 19) await ExecAsync(conn, Schema.UpgradeToV19 + "\nPRAGMA user_version = 19;");
+            if (current < 20) await ExecAsync(conn, Schema.UpgradeToV20 + "\nPRAGMA user_version = 20;");
+            if (current < 21) await ExecAsync(conn, Schema.UpgradeToV21 + "\nPRAGMA user_version = 21;");
 
             await ExecAsync(conn, "COMMIT");
         }

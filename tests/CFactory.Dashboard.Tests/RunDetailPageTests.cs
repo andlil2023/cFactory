@@ -1615,10 +1615,10 @@ public class RunDetailPageTests : BunitContext
     private static RunDto ActRun(string state, bool repo = true, bool worktree = false, long? pr = null) =>
         Run(7, state) with { Repo = repo ? "cfactory" : null, HasWorktree = worktree, PullRequestId = pr };
 
-    private IRenderedComponent<RunDetail> RenderActions(RunDto run)
+    private IRenderedComponent<RunDetail> RenderActions(RunDto run, RecoveryCandidateDto? recovery = null)
     {
         _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
-        _source.Detail = Detail(run);
+        _source.Detail = Detail(run) with { Recovery = recovery };
         return RenderDetail(7);
     }
 
@@ -1705,6 +1705,39 @@ public class RunDetailPageTests : BunitContext
             Assert.DoesNotContain("retry", Buttons(cut));
             Assert.Empty(cut.FindAll(".retry-note"));
         });
+    }
+
+    [Theory]
+    [InlineData("resume-task", "resume")]
+    [InlineData("retry", "clean")]
+    public void Recovery_actions_prefer_resume_and_send_the_selected_source_and_note(string button, string mode)
+    {
+        var source = new RecoverySourceDto(2, 4, 99);
+        var cut = RenderActions(ActRun("Failed", worktree: true), new(source, true));
+        Assert.Equal("resume-task", Buttons(cut)[0]);
+        Assert.Contains("Resume failed task", cut.Find(".action-resume-task").TextContent);
+        Assert.Contains("Restart cleanly", cut.Find(".action-retry").TextContent);
+        Assert.Empty(_actions.Calls);
+        var gate = new TaskCompletionSource<RunActionResultDto>();
+        _actions.Pending = gate.Task;
+        cut.Find(".retry-note").Input("  check this case  ");
+        cut.Find(".action-" + button).Click();
+        Assert.Equal(new RetryRequest("check this case", mode, source), Assert.Single(_actions.Retries));
+        Assert.All(cut.FindAll(".action-button"), b => Assert.True(b.HasAttribute("disabled")));
+        gate.SetResult(new(false, "Checkpoint is stale; no files were reset."));
+        cut.WaitForAssertion(() => Assert.Contains("Checkpoint is stale", cut.Find(".action-error").TextContent));
+    }
+
+    [Fact]
+    public void Without_a_checkpoint_only_clean_recovery_is_offered_and_disconnect_disables_it()
+    {
+        var cut = RenderActions(ActRun("Failed", worktree: true), new(new(1, 2, 3), false));
+        Assert.Empty(cut.FindAll(".action-resume-task"));
+        Assert.Contains("Restart cleanly", cut.Find(".action-retry").TextContent);
+        _store.SetDisconnected("c1");
+        cut.WaitForAssertion(() => Assert.True(cut.Find(".action-retry").HasAttribute("disabled")));
+        cut.Find(".action-retry").Click();
+        Assert.Empty(_actions.Retries);
     }
 
     [Fact]
@@ -2234,7 +2267,7 @@ public class RunDetailPageTests : BunitContext
         cut.Find($"[data-detail-section='{id}'] .detail-section-toggle");
 
     [Fact]
-    public async Task Secondary_sections_start_collapsed_with_named_controls_and_retained_content()
+    public void Secondary_sections_start_collapsed_with_named_controls_and_retained_content()
     {
         Services.AddSingleton<IMetricsSource>(new FakeMetricsSource(SomeScorecard()));
         var run = RepoRun(7);
@@ -2250,9 +2283,6 @@ public class RunDetailPageTests : BunitContext
         var cut = RenderDetail(7);
         var sections = new[] { "snapshot", "attempts", "unblocks", "executions", "scorecard", "specification", "evidence", "review-panel", "reviews", "changed-files" };
         Assert.Equal(sections.Length, cut.FindAll(".detail-section-toggle").Count);
-        // Serialize clicks and their observations with the page's periodic refresh.
-        await cut.InvokeAsync(() =>
-        {
         foreach (var id in sections)
         {
             var button = Disclosure(cut, id);
@@ -2276,7 +2306,6 @@ public class RunDetailPageTests : BunitContext
         Assert.Empty(cut.FindAll(".tasks table"));
         Assert.False(cut.Find("dl.meta").HasAttribute("hidden"));
         Assert.Null(cut.Find("dl.meta").Closest(".run-detail-section"));
-        });
     }
 
     [Fact]

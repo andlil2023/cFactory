@@ -2,8 +2,18 @@ namespace CFactory.Storage;
 
 internal static class Schema
 {
-    /// <summary>User_version 18 to 19: exclusive, durable failed-task recovery reservations.</summary>
-    public const string UpgradeToV19 = """
+    /// <summary>User_version 20 to 21: source-bound continuation material for replacement tasks.</summary>
+    public const string UpgradeToV21 = """
+        CREATE TABLE task_recovery_handoffs (
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            task_number INTEGER NOT NULL,
+            handoff_json TEXT NOT NULL,
+            PRIMARY KEY (run_id, task_number),
+            FOREIGN KEY (run_id, task_number) REFERENCES tasks(run_id, number)
+        );
+        """;
+    /// <summary>User_version 19 to 20: exclusive, durable failed-task recovery reservations.</summary>
+    public const string UpgradeToV20 = """
         CREATE TABLE task_recovery_claims (
             run_id INTEGER PRIMARY KEY REFERENCES runs(id),
             plan INTEGER NOT NULL,
@@ -14,8 +24,8 @@ internal static class Schema
         );
         """;
 
-    /// <summary>User_version 17 to 18: factory-recorded task checkpoint candidates.</summary>
-    public const string UpgradeToV18 = """
+    /// <summary>User_version 18 to 19: factory-recorded task checkpoint candidates.</summary>
+    public const string UpgradeToV19 = """
         CREATE TABLE task_checkpoints (
             run_id INTEGER NOT NULL REFERENCES runs(id),
             plan INTEGER NOT NULL,

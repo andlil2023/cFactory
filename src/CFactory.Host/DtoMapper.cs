@@ -64,6 +64,13 @@ public sealed class DtoMapper
             .ToList();
 
         var specification = await store.GetSpecificationAsync(runId);
+        RecoveryCandidateDto? recovery = null;
+        if (store is ITaskRecoveryStore checkpoints && store is ITaskRecoveryFinalizationStore
+            && await TaskRecoveryPlan.SourceAsync(store, run) is { } source)
+        {
+            var checkpoint = await checkpoints.GetTaskCheckpointAsync(runId, source.Plan, source.TaskNumber, source.ExecutionId);
+            recovery = new RecoveryCandidateDto(new(source.Plan, source.TaskNumber, source.ExecutionId), checkpoint is not null);
+        }
 
         return new RunDetailDto(ToDto(run, executions, tasks), run.Snapshot.Text, [.. executions.Select(e => ToDto(e))], output,
             run.WorktreePath, run.ChangedFiles ?? [], feedback, reviews,
@@ -72,6 +79,7 @@ public sealed class DtoMapper
             await BuildEvidenceAsync(store, runId, specification))
         {
             Unblocks = [.. (await store.ListUnblocksAsync(runId)).OrderBy(u => u.At).Select(u => new UnblockDto(u.Note, u.At))],
+            Recovery = recovery,
         };
     }
 
