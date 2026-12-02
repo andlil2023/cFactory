@@ -292,17 +292,17 @@
     private RunDto? _run;
     private RunDetailDto? _detail;
     private List<(ReviewDto Review, string? Anchor)> _reviewArticles = [];
-    private Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor)>> _reviewTargets = [];
+    private Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor, bool Rejected)>> _reviewTargets = [];
     private Dictionary<AttemptFeedbackDto, string?> _feedbackTargets = new(ReferenceEqualityComparer.Instance);
     private IReadOnlyList<AttemptFeedbackDto>? _indexedFeedback;
     private string? _pendingReview;
     private IReadOnlyList<ReviewDto>? _indexedReviews;
     private bool _indexedShowTasks;
 
-    private static (List<(ReviewDto Review, string? Anchor)> Articles, Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor)>> Targets) PrepareReviews(RunDetailDto detail, bool showTasks)
+    private static (List<(ReviewDto Review, string? Anchor)> Articles, Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor, bool Rejected)>> Targets) PrepareReviews(RunDetailDto detail, bool showTasks)
     {
         List<(ReviewDto Review, string? Anchor)> articles = [];
-        Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor)>> targets = [];
+        Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor, bool Rejected)>> targets = [];
         var used = new Dictionary<string, int>();
         foreach (var review in (detail.Reviews ?? []).OrderBy(r => r.Task is null && (r.Criteria.Count > 0 || showTasks) ? 1 : 0).ThenBy(r => r.Attempt).ThenBy(r => r.At))
         {
@@ -318,26 +318,39 @@
                 anchor = occurrence == 0 ? basis : $"{basis}-{occurrence}";
                 if (!targets.TryGetValue((task, review.Attempt), out var candidates))
                     targets[(task, review.Attempt)] = candidates = [];
-                candidates.Add((review.ExecutionId, anchor));
+                candidates.Add((review.ExecutionId, anchor, review.Outcome == "rejected"));
             }
             articles.Add((review, anchor));
         }
         return (articles, targets);
     }
 
-    private static Dictionary<AttemptFeedbackDto, string?> PrepareFeedback(RunDetailDto detail, Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor)>> targets)
+    private static Dictionary<AttemptFeedbackDto, string?> PrepareFeedback(RunDetailDto detail, Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor, bool Rejected)>> targets)
     {
         var result = new Dictionary<AttemptFeedbackDto, string?>(ReferenceEqualityComparer.Instance);
         foreach (var item in detail.Feedback ?? [])
         {
             if (item.Reason != "review-rejected" || item.Task is not { } task ||
                 !targets.TryGetValue((task, item.Attempt), out var candidates)) continue;
-            if (candidates.Count == 1) { result[item] = candidates[0].Anchor; continue; }
+            // An explicit formatter reference must be checked before pair-only fallback.
 
             // The formatter starts with B1. Later lines may be arbitrary quoted problem or fix text.
             var text = item.Details ?? "";
-            var header = System.Text.RegularExpressions.Regex.Match(text, @"\AR([0-9]+)-B1 \[[^\r\n]*\][^\r\n]*\r?\n");
-            if (!header.Success || !long.TryParse(header.Groups[1].Value, out var id) || id == 0) continue;
+            // The opening delimiter distinguishes formatter output from legacy prose
+            // that happens to begin with a checklist-looking token. The rule itself
+            // can contain newlines, so do not require a complete header here.
+            var header = System.Text.RegularExpressions.Regex.Match(text, @"\AR([0-9]+)-B1 \[");
+            if (!header.Success)
+            {
+                if (candidates.Count == 1) result[item] = candidates[0].Anchor;
+                else
+                {
+                    var rejected = candidates.Where(c => c.Rejected).ToList();
+                    if (rejected.Count == 1) result[item] = rejected[0].Anchor;
+                }
+                continue;
+            }
+            if (!long.TryParse(header.Groups[1].Value, out var id) || id == 0) continue;
             var problem = text.IndexOf("\nProblem:", StringComparison.Ordinal);
             // Criterion, problem and fix are unescaped multiline fields. Only the leading
             // formatter header identifies the review; later header-shaped lines may be quotes.
