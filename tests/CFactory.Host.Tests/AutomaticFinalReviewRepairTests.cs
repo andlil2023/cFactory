@@ -208,6 +208,74 @@ public sealed class AutomaticFinalReviewRepairTests
     }
 
     [Fact]
+    public async Task Automatic_repair_carries_replay_cases_into_task_and_implement_request()
+    {
+        var cases = new[]
+        {
+            "Case: unique rejection then approval without citation; Expected: link rejection; Proof: Older_feedback_prefers_the_only_rejection_over_a_later_approval",
+            "Case: two rejections without citation; Expected: retain details without link, never pick latest; Proof: Repeated_attempt_feedback_resolves_each_review_or_preserves_ambiguous_details",
+            "Case: two rejections with valid citation; Expected: link cited rejection; Proof: Repeated_attempt_feedback_resolves_each_review_or_preserves_ambiguous_details",
+            "Case: missing structured citation with another rejection; Expected: retain details without link or fallback; Proof: Missing_cited_execution_preserves_details",
+            "Case: approval only, matching pair or cited approval; Expected: retain details without link in both cases; Proof: Approval_for_same_pair_does_not_replace_rejection_details",
+            "Case: checklist-like legacy prose with one rejection; Expected: link rejection; Proof: Legacy_prose_starting_with_checklist_token_links_to_only_rejection"
+        };
+        await using var h = new Harness();
+        h.PanelResponse = (owner, round) => round > 1 ? (owner == "acceptance" ? Acceptance(true) : Pass)
+            : owner == "code-quality" ? JsonSerializer.Serialize(new { summary = "Replay feedback", findings = cases.Select((c, i) => new {
+                severity = "must", file = "a.cs", line = i + 1, problem = $"Replay {i}", fix = "Decision rule: Resolve rejection feedback\n" + c }) })
+            : owner == "acceptance" ? Acceptance(false) : Pass;
+        var run = await h.ExecuteAsync(RunState.Succeeded);
+        var decision = Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
+        var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 1 && r.Reviewer == "code-quality");
+        var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound == 1);
+        var prompt = h.Runner.Calls.Where(c => c.Request.Role == "implement").Last().Request.Prompt;
+        Assert.Equal(7, decision.Selected.Count);
+        Assert.Empty(decision.Dismissed);
+        var acceptance = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 1 && r.Reviewer == "acceptance");
+        var criterionRef = $"{acceptance.Id}:criterion:AC2";
+        Assert.Contains(criterionRef, decision.Selected);
+        Assert.Contains("Replay feedback", repair.Description);
+        Assert.Contains("Check: test", repair.Description);
+        Assert.Contains("How: Exercise the repaired path", prompt);
+        for (var i = 0; i < cases.Length; i++)
+            Assert.Contains($"{review.Id}:{i}", decision.Selected);
+
+        // Inspect the checklist itself, not the earlier selected-reference and findings lists.
+        // Each member must bind its original ID to its own case, outcome and proof.
+        var taskStart = prompt.IndexOf("<task>", StringComparison.Ordinal);
+        var taskEnd = prompt.IndexOf("</task>", StringComparison.Ordinal);
+        Assert.True(taskStart >= 0 && taskEnd > taskStart);
+        using var taskJson = JsonDocument.Parse(prompt[(taskStart + "<task>".Length)..taskEnd]);
+        var promptDescription = taskJson.RootElement.GetProperty("description").GetString();
+        Assert.NotNull(promptDescription);
+        foreach (var description in new[] { repair.Description, promptDescription })
+        {
+            var payload = description.Replace("\r\n", "\n", StringComparison.Ordinal);
+            var checklistStart = payload.IndexOf("## Repair checklist\n", StringComparison.Ordinal);
+            Assert.True(checklistStart >= 0);
+            var checklistEnd = payload.IndexOf("\n\nReviewer feedback:", checklistStart, StringComparison.Ordinal);
+            Assert.True(checklistEnd > checklistStart);
+            var checklist = payload[checklistStart..checklistEnd];
+            var groups = checklist.Split("### ", StringSplitOptions.RemoveEmptyEntries);
+            var group = Assert.Single(groups, g => g.StartsWith("Decision rule: Resolve rejection feedback\n", StringComparison.Ordinal));
+            var members = group.Split("\n- ", StringSplitOptions.None);
+            Assert.Equal(cases.Length + 1, members.Length);
+            for (var i = 0; i < cases.Length; i++)
+            {
+                var member = Assert.Single(members, m => m.StartsWith($"{review.Id}:{i}: ", StringComparison.Ordinal));
+                Assert.Contains($"Replay {i}", member);
+                Assert.Contains(cases[i], member);
+            }
+            var individual = Assert.Single(groups, g => g.StartsWith("Individual blocker\n", StringComparison.Ordinal));
+            Assert.Contains($"- {criterionRef}:", individual);
+            Assert.Contains("Missing evidence", individual);
+            Assert.DoesNotContain(criterionRef, group);
+        }
+        Assert.Equal(2, (await h.Store.ListTasksAsync(run.Id)).Count);
+        Assert.NotNull(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
+    }
+
+    [Fact]
     public async Task One_combined_repair_runs_normal_checks_and_only_owners_plus_acceptance_rereview()
     {
         await using var h = new Harness();

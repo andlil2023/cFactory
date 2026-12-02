@@ -897,8 +897,11 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         // A mixed panel with an error is not a completed, actionable verdict either.
         if (items.Count == 0 || items.Any(i => i.Kind == ReviewItemKind.Error)) return false;
         var selected = items.Select(i => i.Ref).ToList();
+        var checklist = FinalReviewRepairChecklist.Render(items.Select(item =>
+            new FinalReviewRepairChecklist.Item(item.Ref, Describe(item),
+                item.Finding?.Fix ?? item.Criterion?.Reason, item.Criterion?.Evidence)));
         var repair = AutomaticFinalReviewRepair.BuildTask(round, selected, items.Select(Describe),
-            reviews, context.Specification);
+            checklist, reviews, context.Specification);
         ct.ThrowIfCancellationRequested();
         return await repairs.TryAllocateAutomaticFinalReviewRepairAsync(runId, round, config.EffectiveMaxReviewRounds,
             selected, repair, $"Automatic final-review repair: send actionable findings from round {round} through normal task checks and final re-review.");
