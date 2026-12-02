@@ -666,9 +666,18 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
     {
         return await WriteAsync(async conn =>
         {
-            var now = Now();
             await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+            var numbers = await WriteTaskRowsAsync(conn, tx, runId, plan, drafts, replacePending, replaceNumbers, replaceBlocked);
+            await tx.CommitAsync();
+            return (IReadOnlyList<PlanTask>)[.. (await ListTasksAsync(conn, runId)).Where(t => numbers.Contains(t.Number))];
+        });
+    }
 
+    private async Task<IReadOnlyList<int>> WriteTaskRowsAsync(SqliteConnection conn, SqliteTransaction tx,
+        long runId, int plan, IReadOnlyList<TaskDraft> drafts, bool replacePending,
+        IReadOnlyList<int>? replaceNumbers, bool replaceBlocked)
+    {
+            var now = Now();
             if (replacePending)
             {
                 await using var replace = Cmd(conn,
@@ -729,9 +738,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 }
             }
 
-            await tx.CommitAsync();
-            return (IReadOnlyList<PlanTask>)[.. (await ListTasksAsync(conn, runId)).Where(t => numbers.Contains(t.Number))];
-        });
+            return numbers;
     }
 
     public async Task<Run> UnblockTasksAsync(long runId, string? note)

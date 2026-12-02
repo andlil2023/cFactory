@@ -340,15 +340,25 @@ public partial class RunSchedulerTests
         var blocked = new TaskEvidence("AC1", "blocked condition", "blocked result");
         await h.Store.AddTasksAsync(run.Id, 1,
         [
-            new TaskDraft("Failed", "Failed description", ["AC1"], [], Evidence: failed),
-            new TaskDraft("Pending", "Pending description", ["AC1"], [], Evidence: pending),
-            new TaskDraft("Blocked", "Blocked description", ["AC1"], [], BlockedOn: "dependency", BlockedReason: "waiting", Evidence: blocked),
+            new TaskDraft("Done", "Done description", ["AC1"], []),
+            new TaskDraft("Failed", "Failed description", ["AC1"], ["failed-area"], FixRound: 2, Evidence: failed),
+            new TaskDraft("Pending", "Pending description", ["AC1"], ["pending-area"], FixRound: 3, Evidence: pending),
+            new TaskDraft("Blocked", "Blocked description", ["AC1"], ["blocked-area"], FixRound: 4, BlockedOn: "dependency", BlockedReason: "waiting", Evidence: blocked),
         ]);
-        await h.Store.SetTaskStateAsync(run.Id, 1, TaskState.Failed);
+        await h.Store.SetTaskStateAsync(run.Id, 1, TaskState.Done);
+        await h.Store.SetTaskStateAsync(run.Id, 2, TaskState.Failed);
 
         await h.Scheduler.RetryAsync(run.Id, "try again");
 
-        var copies = (await h.Store.ListTasksAsync(run.Id)).Where(t => t.Number > 3).ToList();
+        var all = await h.Store.ListTasksAsync(run.Id);
+        Assert.Equal(TaskState.Done, all[0].State);
+        Assert.All(all.Skip(1).Take(3), t => Assert.Equal(TaskState.Replaced, t.State));
+        var copies = all.Where(t => t.Number > 4).ToList();
+        Assert.Equal(new[] { "Failed", "Pending", "Blocked" }, copies.Select(t => t.Title));
+        Assert.Equal(new int?[] { 2, 3, 4 }, copies.Select(t => t.FixRound));
+        Assert.Equal(new[] { "failed-area", "pending-area", "blocked-area" }, copies.Select(t => Assert.Single(t.Areas)));
+        Assert.All(copies, t => Assert.Equal("AC1", Assert.Single(t.Criteria)));
+        Assert.Contains("verify failed", copies[0].Description);
         Assert.Equal(3, copies.Count);
         Assert.Equal(new[] { failed, pending, blocked }, copies.Select(t => t.Evidence));
         Assert.Contains("Developer's note: try again", copies[0].Description);

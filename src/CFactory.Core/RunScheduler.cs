@@ -301,28 +301,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             {
                 if (latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
                 {
-                    var why = run.State == RunState.Stopped ? "stopped by the developer" : run.FailureReason ?? "it failed";
-                    var drafts = new List<TaskDraft>();
-                    var replaceNumbers = new List<int>();
-                    // Blocked tasks are written again last, unchanged: a retry never unblocks, and they stay after the others.
-                    foreach (var t in latest.Where(t => t.State == TaskState.Blocked))
-                    {
-                        replaceNumbers.Add(t.Number);
-                    }
-                    foreach (var t in latest.Where(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
-                    {
-                        if (t.State == TaskState.Pending)
-                        {
-                            drafts.Add(new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, Evidence: t.Evidence));
-                            continue;
-                        }
-                        replaceNumbers.Add(t.Number);
-                        var description = $"{t.Description}\n\nAn earlier try of this task ended: {why}." +
-                            (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
-                        drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound, Evidence: t.Evidence));
-                    }
-                    drafts.AddRange(latest.Where(t => t.State == TaskState.Blocked)
-                        .Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason, t.Evidence)));
+                    var (replaceNumbers, drafts) = RetryReplacements(latest, run, note);
                     await store.ReplaceTasksAsync(runId, latestPlan, replaceNumbers, drafts);
                 }
                 execution = await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
@@ -345,6 +324,29 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         await NotifyAsync(n => n.RunChangedAsync(queued));
         _wake.Writer.TryWrite(true);
         return queued;
+    }
+
+    private static (IReadOnlyList<int> Numbers, IReadOnlyList<TaskDraft> Drafts) RetryReplacements(
+        IReadOnlyList<PlanTask> latest, Run run, string? note)
+    {
+        var why = run.State == RunState.Stopped ? "stopped by the developer" : run.FailureReason ?? "it failed";
+        var drafts = new List<TaskDraft>();
+        var numbers = latest.Where(t => t.State == TaskState.Blocked).Select(t => t.Number).ToList();
+        foreach (var t in latest.Where(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
+        {
+            var description = t.Description;
+            if (t.State != TaskState.Pending)
+            {
+                numbers.Add(t.Number);
+                description += $"\n\nAn earlier try of this task ended: {why}." +
+                    (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
+            }
+            drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound, Evidence: t.Evidence));
+        }
+        // Blocked tasks remain blocked and are written after all runnable tasks.
+        drafts.AddRange(latest.Where(t => t.State == TaskState.Blocked)
+            .Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason, t.Evidence)));
+        return (numbers, drafts);
     }
 
     /// <summary>
