@@ -37,6 +37,16 @@ public static class ReviewerPrompt
             parts.Add(string.Join(nl, section));
         }
         else parts.Add("On this first review, report all evidenced blockers together.");
+        parts.Add("For each actionable blocker keep a separate finding or unmet criterion. In its finding fix or criterion reason, " +
+            "when applicable use the following separate lines (inside a JSON string encode each newline as \\n):" + nl +
+            "Decision rule: <behavioral decision>" + nl +
+            "Case: <distinguishing input>" + nl +
+            "Expected: <outcome>" + nl +
+            "Proof: <test and assertion or concrete observation>" + nl +
+            "Include each evidenced neighboring input relevant to the blocker, repeating Case, Expected and Proof lines " +
+            "for each input with its own outcome and proof within the same item. Use the same explicit decision rule " +
+            "for related cases, not the repository rule ID. Describe only cases and proof supported by evidence; " +
+            "leave these lines out when unknown. Keep the original problem and fix or reason readable.");
         if (!acceptance) parts.Add(Contract);
         return string.Join(nl + nl, parts);
     }
