@@ -35,6 +35,8 @@ public interface IRunStore
     Task<IReadOnlyList<Run>> ListRunsAsync();
     /// <summary>Sets StartedAt/FinishedAt as appropriate.</summary>
     Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null);
+    /// <summary>Sets the hold on a queued run; returns null if the run is missing or not queued.</summary>
+    Task<Run?> SetRunHeldAsync(long id, bool isHeld);
     /// <summary>Running to Paused with the resume time; SetRunStateAsync to any other state clears it.</summary>
     Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt);
     /// <summary>The pauses of a run, oldest first. An open pause has no ResumedAt.</summary>

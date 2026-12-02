@@ -150,6 +150,16 @@ public class InMemoryRunStore : IRunStore
         lock (_lock) return Task.FromResult<IReadOnlyList<Run>>([.. _runs.OrderBy(r => r.Id)]);
     }
 
+    public Task<Run?> SetRunHeldAsync(long id, bool isHeld)
+    {
+        lock (_lock)
+        {
+            var index = _runs.FindIndex(r => r.Id == id && r.State == RunState.Queued);
+            if (index < 0) return Task.FromResult<Run?>(null);
+            return Task.FromResult<Run?>(_runs[index] = _runs[index] with { IsHeld = isHeld });
+        }
+    }
+
     public Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null)
     {
         lock (_lock)
@@ -159,6 +169,8 @@ public class InMemoryRunStore : IRunStore
             var run = _runs[index];
             if (!RunTransitions.CanTransition(run.State, state))
                 throw new InvalidOperationException($"Illegal transition {run.State} -> {state}.");
+            if (state == RunState.Running && run.IsHeld)
+                throw new InvalidOperationException($"Held run {id} cannot start until it is unheld.");
 
             var now = DateTimeOffset.UtcNow;
             var updated = run with
@@ -168,6 +180,7 @@ public class InMemoryRunStore : IRunStore
                 StartedAt = state == RunState.Running ? run.StartedAt ?? now : run.StartedAt,
                 FinishedAt = state is RunState.Succeeded or RunState.Failed or RunState.Stopped or RunState.NeedsClarification ? now : run.FinishedAt,
                 ResumeAt = null,
+                IsHeld = false,
             };
             _runs[index] = updated;
             if (run.State == RunState.Paused && state != RunState.Paused)
@@ -988,6 +1001,8 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
         if (Interlocked.Decrement(ref _listFailures) >= 0) throw new InvalidOperationException("database is busy");
         return inner.ListRunsAsync();
     }
+
+    public Task<Run?> SetRunHeldAsync(long id, bool isHeld) => inner.SetRunHeldAsync(id, isHeld);
 
     public Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null)
     {

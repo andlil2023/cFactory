@@ -43,6 +43,10 @@ public static class RunFormat
     public static string StateLabel(string state) =>
         state == "NeedsClarification" ? "Needs clarification" : state == "ReviewFailed" ? "Review failed" : state;
 
+    public static bool IsHeld(RunDto run) => run.State == "Queued" && run.IsHeld;
+
+    public static string StateLabel(RunDto run) => IsHeld(run) ? "Queued (held)" : StateLabel(run.State);
+
     /// <summary><c>Paused until 2025-11-26 14:05</c> (local time) for a paused run with a resume time, otherwise empty.</summary>
     public static string PausedUntil(RunDto run) =>
         run.State == "Paused" && run.ResumeAt is { } at

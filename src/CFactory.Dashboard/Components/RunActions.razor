@@ -61,6 +61,8 @@
     private static readonly string[] FinishedStates = ["Succeeded", "Failed", "Stopped", "NeedsClarification"];
 
     private ActionDef Stop => new("stop", "Stop", "Stopping…", "Stop this run? The run ends.", Actions.StopRunAsync);
+    private ActionDef Hold => new("hold", "Hold", "Holding…", null, Actions.HoldRunAsync);
+    private ActionDef Unhold => new("unhold", "Unhold", "Unholding…", null, Actions.UnholdRunAsync);
     private ActionDef Resume => new("resume", "Resume", "Resuming…", null, Actions.ResumeRunAsync);
     private ActionDef Proceed => new("proceed", "Proceed", "Proceeding…", null, Actions.ProceedRunAsync);
     private ActionDef Clean => new("clean", "Clean", "Cleaning…",
@@ -97,6 +99,7 @@
             var state = Run.State;
             var repo = Run.Repo is not null;
             if (state is "Queued" or "Running" or "Paused" or "ReviewFailed" or "Blocked") list.Add(Stop);
+            if (state == "Queued") list.Add(Run.IsHeld ? Unhold : Hold);
             if (state == "Blocked") list.Add(Unblock);
             if (state == "Paused") list.Add(Resume);
             if (state == "NeedsClarification") list.Add(Proceed);

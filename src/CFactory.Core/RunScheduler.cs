@@ -378,6 +378,31 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         return accepted;
     }
 
+    /// <summary>Changes queue eligibility without starting or stopping a run.</summary>
+    public async Task<Run?> SetRunHeldAsync(long runId, bool isHeld)
+    {
+        // Serialize with the scheduler's queued-to-running transition and publish before it can run again.
+        await _gate.WaitAsync();
+        try
+        {
+            var run = await store.GetRunAsync(runId);
+            if (run is null) return null;
+            if (run.State != RunState.Queued)
+                throw new ProceedRefusedException($"Run #{runId} is {run.State}. Only a queued run can be held or unheld.");
+            if (run.IsHeld == isHeld) return run;
+
+            var updated = await store.SetRunHeldAsync(runId, isHeld)
+                ?? throw new ProceedRefusedException($"Run #{runId} is no longer queued.");
+            await NotifyAsync(n => n.RunChangedAsync(updated));
+            if (!isHeld) _wake.Writer.TryWrite(true);
+            return updated;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<bool> StopAsync(long runId)
     {
         await _gate.WaitAsync();
@@ -662,7 +687,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             if (all.Any(r => r.State == RunState.Paused)) return;
 
             var queued = all
-                .Where(r => r.State == RunState.Queued)
+                .Where(r => r.State == RunState.Queued && !r.IsHeld)
                 .OrderBy(r => r.Id)
                 .Take(free)
                 .ToList();

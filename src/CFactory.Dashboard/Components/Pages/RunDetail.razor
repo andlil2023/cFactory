@@ -18,7 +18,7 @@
     {
         <header class="run-header">
             <h1>#@_run.Id @_run.Title</h1>
-            <StateBadge State="@_run.State" />
+            <StateBadge State="@_run.State" Label="@RunFormat.StateLabel(_run)" />
             @if (RunFormat.PausedUntil(_run) is { Length: > 0 } paused)
             {
                 <span class="run-paused">@paused</span>

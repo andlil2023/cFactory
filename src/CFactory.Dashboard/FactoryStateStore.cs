@@ -156,6 +156,8 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     }
 
     public Task<RunActionResultDto> StopRunAsync(long runId) => InvokeActionAsync(HubContract.StopRun, runId);
+    public Task<RunActionResultDto> HoldRunAsync(long runId) => InvokeActionAsync(HubContract.HoldRun, runId);
+    public Task<RunActionResultDto> UnholdRunAsync(long runId) => InvokeActionAsync(HubContract.UnholdRun, runId);
     public Task<RunActionResultDto> ResumeRunAsync(long runId) => InvokeActionAsync(HubContract.ResumeRun, runId);
     public Task<RunActionResultDto> ProceedRunAsync(long runId) => InvokeActionAsync(HubContract.ProceedRun, runId);
     public Task<RunActionResultDto> CleanRunAsync(long runId) => InvokeActionAsync(HubContract.CleanRun, runId);

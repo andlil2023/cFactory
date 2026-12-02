@@ -317,11 +317,11 @@ public class DashboardLinkTests
         public HubHost Hub { get; }
         public TestFactory Factory { get; }
 
-        public static async Task<ActionRig> StartAsync(ICommandRunner? commands = null)
+        public static async Task<ActionRig> StartAsync(ICommandRunner? commands = null, bool startScheduler = true)
         {
             var hub = await HubHost.StartAsync();
             var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: ActionRepos, commands: commands,
-                notifiers: store => [new DashboardLink(hub.Url, store, FastRetry)]);
+                notifiers: store => [new DashboardLink(hub.Url, store, FastRetry)], startScheduler: startScheduler);
             await WaitForAsync(() => hub.Store.FactoryConnected, "factory connected");
             return new ActionRig(hub, factory);
         }
@@ -470,6 +470,37 @@ public class DashboardLinkTests
     {
         return await factory.SeedRunAsync(RunState.Paused, "text", "Paused one", PbiSnapshot.Create("body"),
             resumeAt: DateTimeOffset.UtcNow.AddHours(1));
+    }
+
+    [Fact]
+    public async Task Queue_hold_actions_publish_live_updates_and_share_api_refusals()
+    {
+        await using var rig = await ActionRig.StartAsync(startScheduler: false);
+        var queued = await rig.Factory.SeedRunAsync(RunState.Queued);
+        var store = rig.Hub.Store;
+
+        Assert.True((await store.HoldRunAsync(queued.Id)).Success);
+        await WaitForAsync(() => store.Queue.Any(r => r.Id == queued.Id && r.IsHeld), "held in queue");
+        Assert.Empty(store.Active);
+
+        using var unheldResponse = await rig.Factory.Http.PostAsync($"/api/runs/{queued.Id}/unhold", null);
+        unheldResponse.EnsureSuccessStatusCode();
+        var unheld = (await unheldResponse.Content.ReadFromJsonAsync<RunDto>())!;
+        Assert.Equal(("Queued", false), (unheld.State, unheld.IsHeld));
+        await WaitForAsync(() => store.Queue.Any(r => r.Id == queued.Id && !r.IsHeld), "unheld in queue");
+
+        using var heldResponse = await rig.Factory.Http.PostAsync($"/api/runs/{queued.Id}/hold", null);
+        heldResponse.EnsureSuccessStatusCode();
+        Assert.True((await heldResponse.Content.ReadFromJsonAsync<RunDto>())!.IsHeld);
+        Assert.True((await store.UnholdRunAsync(queued.Id)).Success);
+        Assert.False((await rig.Factory.Store.GetRunAsync(queued.Id))!.IsHeld);
+
+        var stopped = await rig.Factory.SeedRunAsync(RunState.Stopped);
+        var refused = await store.HoldRunAsync(stopped.Id);
+        Assert.False(refused.Success);
+        Assert.Equal((HttpStatusCode.Conflict, refused.Message), await rig.PostAsync(stopped.Id, "hold"));
+        Assert.False((await store.UnholdRunAsync(999)).Success);
+        Assert.Equal(HttpStatusCode.NotFound, (await rig.PostAsync(999, "unhold")).Status);
     }
 
     [Fact]

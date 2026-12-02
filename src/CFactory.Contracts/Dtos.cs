@@ -11,7 +11,7 @@ public sealed record RunDto(long Id, string Source, string Title, string State, 
     int ExecutionCount = 0, int FinishedExecutionCount = 0, int TaskCount = 0, int TasksDone = 0,
     long? PullRequestId = null, string? PullRequestUrl = null, DateTimeOffset? ResumeAt = null,
     bool HasWorktree = false, IReadOnlyList<string>? BlockedOnNames = null, string AgentBackend = "claude-code",
-    string HostingProvider = "azure-devops", string? GitHubRepository = null)
+    string HostingProvider = "azure-devops", string? GitHubRepository = null, bool IsHeld = false)
 {
     /// <summary>The distinct dependency names of the run's Blocked tasks; empty when none.</summary>
     public IReadOnlyList<string> BlockedOn { get; init; } = BlockedOnNames ?? [];

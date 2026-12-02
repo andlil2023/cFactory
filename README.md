@@ -130,6 +130,12 @@ In interactive Pi, use `/skill:factory-submit 12345 cfactory` (omit the reposito
 Open http://localhost:8080 to follow the run: Queue, then Active, then Finished.
 By default one run is active at a time; the rest wait in the queue.
 
+### Holding queued runs
+
+Open a queued run in the dashboard and click **Hold** to keep it in the queue without letting it start. Held runs are marked **Held** in the queue and **Queued (held)** on the run page. A hold survives factory restarts and does not interrupt an active run or delay other eligible runs.
+
+Click **Unhold** to make the run eligible again under the normal scheduling rules. Use this to wait for a prerequisite to land or to keep queued work from starting before a restart. Holds are manual; the factory does not release them automatically when another run finishes or merges.
+
 ### Following a run in the dashboard
 
 The run page keeps its top information card non-collapsible, with source, repository, hosting, branch, commit, links and other available metadata. Its compact progress overview shows the current task's position in the current plan and title, activity, attempt and execution elapsed time when the data is available. Investigation and final review can appear without a task. Queued, paused, blocked and finished runs show their state rather than treating an unfinished execution as active; missing activity is shown as unavailable.

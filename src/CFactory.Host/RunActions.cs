@@ -14,7 +14,7 @@ public sealed record RunActionOutcome(RunActionKind Kind, string Message, Run? R
 }
 
 /// <summary>
-/// The stop, resume, proceed, clean and pull request actions with their refusals and messages. The API endpoints and
+/// Run actions with their refusals and messages. The API endpoints and
 /// the dashboard link both call this, so they cannot drift apart.
 /// </summary>
 public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspaceProvider workspaces,
@@ -33,6 +33,20 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         if (!await scheduler.StopAsync(id)) return refused;
         await store.AddInterventionAsync(id, "stop");
         return new(RunActionKind.Ok, $"Stopping run #{id}.");
+    }
+
+    public async Task<RunActionOutcome> SetRunHeldAsync(long id, bool isHeld)
+    {
+        try
+        {
+            var run = await scheduler.SetRunHeldAsync(id, isHeld);
+            return run is null ? NotFound(id) : new(RunActionKind.Ok,
+                isHeld ? $"Held run #{id}." : $"Unheld run #{id}.", run);
+        }
+        catch (ProceedRefusedException ex)
+        {
+            return new(RunActionKind.Refused, ex.Message);
+        }
     }
 
     private async Task<RunActionOutcome> RecordAsync(RunActionOutcome outcome, long id, string kind)

@@ -199,6 +199,14 @@ public static class FactoryApp
             };
         });
 
+        api.MapPost("/runs/{id:long}/hold", async (long id, RunActions actions, DtoMapper mapper, IRunStore store) =>
+            await ToResultAsync(await actions.SetRunHeldAsync(id, true), StatusCodes.Status500InternalServerError,
+                async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
+
+        api.MapPost("/runs/{id:long}/unhold", async (long id, RunActions actions, DtoMapper mapper, IRunStore store) =>
+            await ToResultAsync(await actions.SetRunHeldAsync(id, false), StatusCodes.Status500InternalServerError,
+                async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
+
         api.MapPost("/runs/{id:long}/resume", async (long id, RunActions actions, DtoMapper mapper, IRunStore store) =>
             await ToResultAsync(await actions.ResumeAsync(id), StatusCodes.Status500InternalServerError,
                 async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));

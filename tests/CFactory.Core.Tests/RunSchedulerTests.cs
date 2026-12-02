@@ -231,6 +231,35 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Held_queue_head_does_not_interrupt_active_run_or_block_the_next_run()
+    {
+        await using var h = new Harness();
+        var active = await h.Scheduler.SubmitAsync("text", "active", "first");
+        var first = await h.Runner.WaitForCallAsync(0);
+        var held = await h.Scheduler.SubmitAsync("text", "held", "second");
+        var other = await h.Scheduler.SubmitAsync("text", "other", "third");
+
+        await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.SetRunHeldAsync(active.Id, true));
+        Assert.Null(await h.Scheduler.SetRunHeldAsync(999, true));
+        Assert.Equal(held with { IsHeld = true }, await h.Scheduler.SetRunHeldAsync(held.Id, true));
+        Assert.Equal(RunState.Running, (await h.Store.GetRunAsync(active.Id))!.State);
+        first.Complete(Ok);
+
+        var second = await h.Runner.WaitForCallAsync(1);
+        Assert.Equal(RunState.Running, (await h.Store.GetRunAsync(other.Id))!.State);
+        second.Complete(Ok);
+        await h.Notifier.WaitForRunStateAsync(other.Id, RunState.Succeeded);
+        Assert.Equal(RunState.Succeeded, (await h.Store.GetRunAsync(active.Id))!.State);
+        Assert.Equal(held with { IsHeld = true }, await h.Store.GetRunAsync(held.Id));
+        Assert.Empty(await h.Store.ListExecutionsAsync(held.Id));
+
+        Assert.Equal(held, await h.Scheduler.SetRunHeldAsync(held.Id, false));
+        var third = await h.Runner.WaitForCallAsync(2);
+        third.Complete(Ok);
+        await h.Notifier.WaitForRunStateAsync(held.Id, RunState.Succeeded);
+    }
+
+    [Fact]
     public async Task Stop_queued_run()
     {
         await using var h = new Harness();
