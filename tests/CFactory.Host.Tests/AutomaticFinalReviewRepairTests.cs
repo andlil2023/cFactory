@@ -29,7 +29,7 @@ public sealed class AutomaticFinalReviewRepairTests
         private Task _loop = Task.CompletedTask;
         public SqliteRunStore Store { get; private set; }
         public FlakyRunStore? FlakyStore { get; private set; }
-        public FactoryConfig Config { get; }
+        public FactoryConfig Config { get; private set; }
         public StartupObserver Observer { get; private set; } = new();
         private readonly bool _repairCapability;
         public ScriptedRunner Runner { get; } = new() { AnswersInvestigation = false };
@@ -132,9 +132,10 @@ public sealed class AutomaticFinalReviewRepairTests
             await _loop.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
-        public async Task ReopenAsync()
+        public async Task ReopenAsync(Func<FactoryConfig, FactoryConfig>? reconfigure = null)
         {
             await StopLoopAsync();
+            if (reconfigure is not null) Config = reconfigure(Config);
             _stop.Dispose();
             _stop = new CancellationTokenSource();
             await Store.DisposeAsync();
@@ -583,6 +584,7 @@ public sealed class AutomaticFinalReviewRepairTests
     [InlineData(true, false, null)]
     [InlineData(true, true, null)]
     [InlineData(true, false, "all")]
+    [InlineData(true, true, "all")]
     public async Task SQLite_resume_or_restart_keeps_one_repair_and_does_not_repeat_completed_reviewers(bool pauseInPanel, bool restart, string? routing)
     {
         await using var h = new Harness(persistent: true, routing: routing);

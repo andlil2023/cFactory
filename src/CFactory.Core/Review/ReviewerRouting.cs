@@ -46,7 +46,11 @@ public static class ReviewerRouting
 
     public static IReadOnlyList<ReviewerRoutingDecision> Select(
         IReadOnlyList<ReviewerConfig> reviewers, IReadOnlyList<string>? changedFiles, Specification? specification,
-        bool hasCriteria = true)
+        bool hasCriteria = true) => Select(reviewers, changedFiles, specification, hasCriteria, null);
+
+    internal static IReadOnlyList<ReviewerRoutingDecision> Select(
+        IReadOnlyList<ReviewerConfig> reviewers, IReadOnlyList<string>? changedFiles, Specification? specification,
+        bool hasCriteria, IReadOnlyDictionary<string, int>? previouslySelected)
     {
         var decisions = new List<ReviewerRoutingDecision>();
         foreach (var reviewer in reviewers.Where(r => r.Enabled))
@@ -75,6 +79,8 @@ public static class ReviewerRouting
                 }
             if (reason is null && Mentions(specification, name))
                 reason = "Mentioned in specification summary or criterion text.";
+            if (reason is null && previouslySelected is not null && previouslySelected.TryGetValue(name, out var earlierRound))
+                reason = $"Retained from round {earlierRound} despite no current path or specification match.";
             decisions.Add(new(name, reason is not null, reason ?? "No changed file or specification text matched."));
         }
         return decisions;

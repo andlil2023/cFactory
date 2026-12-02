@@ -63,19 +63,28 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         var reviews = await store.ListReviewsAsync(run.Id);
         var hasCriteria = context.Specification is { Criteria.Count: > 0 };
         var all = configured.Select(c => c.Name).ToList();
-        ReviewerRoutingRound? routing = null;
+        // A committed decision belongs to the round, even if the host resumes under different routing settings.
+        // The current setting applies only when there is no decision for this round.
+        var history = await ReviewerRoutingRound.ListCommittedAsync(store, run.Id);
+        var routing = history.SingleOrDefault(r => r.Round == round);
         var recordRouting = false;
         IReadOnlyList<string> names;
-        if (config.ReviewRoutingFor(repo) == "changed-files")
+        if (routing is not null || config.ReviewRoutingFor(repo) == "changed-files")
         {
             var routingWorkspace = context.Workspace ?? throw new InvalidOperationException("The run has no workspace to review.");
             // Even a plan that skips everyone must not finish successfully in an unsafe worktree.
             await workspaces.VerifyAsync(routingWorkspace, ct);
-            routing = (await ReviewerRoutingRound.ListCommittedAsync(store, run.Id)).SingleOrDefault(r => r.Round == round);
             if (routing is null)
             {
+                // A reviewer may have been absent from the immediately preceding round.
+                var previouslySelected = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var earlier in history.Where(r => r.Round < round).OrderBy(r => r.Round))
+                    foreach (var decision in earlier.Decisions.Where(d => d.Selected))
+                        previouslySelected.TryAdd(decision.Name, earlier.Round);
+
                 var paths = await ReadRoutingPathsAsync(routingWorkspace, ct);
-                routing = new ReviewerRoutingRound(round, ReviewerRouting.Select(configured, paths, context.Specification, hasCriteria));
+                routing = new ReviewerRoutingRound(round,
+                    ReviewerRouting.Select(configured, paths, context.Specification, hasCriteria, previouslySelected));
                 recordRouting = true;
             }
             names = routing.Decisions.Where(d => d.Selected && !reviews.Any(r => r.Round == round
