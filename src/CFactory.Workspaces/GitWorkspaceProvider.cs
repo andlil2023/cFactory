@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Text;
 using CFactory.Core;
 
@@ -49,7 +52,7 @@ namespace CFactory.Workspaces;
 /// the repository-level <c>worktree add</c>, sets <c>core.hooksPath</c> to an empty folder in a git dir.</item>
 /// </list>
 /// </remarks>
-public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspaceProvider
+public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspaceProvider, IWorkspaceCheckpointProvider
 {
     /// <summary>An empty folder used as <c>core.hooksPath</c>, so no hook from anywhere runs.</summary>
     private const string NoHooksFolder = "cfactory-no-hooks";
@@ -210,6 +213,9 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
 
     public Task<ReviewDiff> ReviewDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
         DiffAgainstAsync(workspace, "HEAD", true, previousTree, ct);
+
+    public async Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct) =>
+        (await DiffAgainstAsync(workspace, "HEAD", true, null, ct)).Tree;
 
     public async Task<string> DiffFromBaseAsync(Workspace workspace, CancellationToken ct)
     {
@@ -401,6 +407,118 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         {
             File.Delete(indexFile);
         }
+    }
+
+    public async Task<WorkspaceCheckpoint> ProbeCheckpointAsync(Workspace workspace, CancellationToken ct)
+    {
+        using var _ = await LockRepoAsync(workspace.RepoPath, ct);
+        return await ProbeCheckpointLockedAsync(workspace, ct);
+    }
+
+    public async Task ValidateCheckpointAsync(Workspace workspace, WorkspaceCheckpoint checkpoint, CancellationToken ct)
+    {
+        using var _ = await LockRepoAsync(workspace.RepoPath, ct);
+        var actual = await ProbeCheckpointLockedAsync(workspace, ct);
+        if (actual != checkpoint)
+            throw new WorkspaceException("checkpoint is stale: workspace identity or contents changed.");
+    }
+
+    private async Task<WorkspaceCheckpoint> ProbeCheckpointLockedAsync(Workspace workspace, CancellationToken ct)
+    {
+        Verify(workspace, ct);
+        var (_, commonDir) = await ProbeRepositoryAsync(workspace.RepoPath, ct);
+        var registration = FindRegistration(commonDir, Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace.Path)));
+        if (registration is null || !string.Equals(Path.GetFullPath(registration), Path.GetFullPath(workspace.GitDir), StringComparison.OrdinalIgnoreCase)
+            || !GitFilePointsAt(workspace.Path, registration))
+            throw new WorkspaceException("checkpoint unavailable: worktree registration is missing or changed.");
+
+        var branchResult = await git.RunAsync(workspace.Path, WorktreeOptions(workspace), ["symbolic-ref", "--quiet", "HEAD"], ct);
+        if (branchResult.ExitCode != 0 || branchResult.Stdout.Trim() != "refs/heads/" + workspace.Branch)
+            throw new WorkspaceException("checkpoint unavailable: worktree branch changed or HEAD is detached.");
+        var branch = branchResult.Stdout.Trim();
+        var head = (await RunInWorktreeAsync(workspace, ["rev-parse", "--verify", "HEAD^{commit}"], ct)).Trim();
+        var indexFile = Path.Combine(workspace.GitDir, "cfactory-checkpoint-index-" + Guid.NewGuid().ToString("N"));
+        var env = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = indexFile };
+        try
+        {
+            var realIndex = Path.Combine(workspace.GitDir, "index");
+            if (File.Exists(realIndex))
+            {
+                File.Copy(realIndex, indexFile);
+                File.SetAttributes(indexFile, File.GetAttributes(indexFile) & ~FileAttributes.ReadOnly);
+            }
+            else
+                await RunInWorktreeAsync(workspace, ["read-tree", head], ct, env);
+            // Include even ignored paths tracked only by the real index in the byte identity.
+            string[] listCommand = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+            var list = await git.RunAsync(workspace.Path, WorktreeOptions(workspace), listCommand, ct, env, strictUtf8Stdout: true);
+            if (list.ExitCode != 0) throw GitProcess.Failure(listCommand, list);
+            var content = await HashWorktreeAsync(workspace.Path, list.Stdout, ct);
+            await RunInWorktreeAsync(workspace, ["add", "-A"], ct, env);
+            if (await FindNewGitlinkAsync(workspace, ct, env) is { } gitlink)
+                throw NestedRepository(gitlink);
+            var tree = (await RunInWorktreeAsync(workspace, ["write-tree"], ct, env)).Trim();
+            return new WorkspaceCheckpoint(Path.GetFullPath(workspace.RepoPath), Path.GetFullPath(workspace.Path),
+                Path.GetFullPath(registration), branch, head, tree, content);
+        }
+        finally
+        {
+            try { File.Delete(indexFile); }
+            finally { File.Delete(indexFile + ".lock"); }
+        }
+    }
+
+    private static async Task<string> HashWorktreeAsync(string root, string paths, CancellationToken ct)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        void Add(string value)
+        {
+            var bytes = Encoding.UTF8.GetBytes(value);
+            hash.AppendData(BitConverter.GetBytes(bytes.Length));
+            hash.AppendData(bytes);
+        }
+        foreach (var path in paths.Split('\0', StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            Add(path);
+            var full = Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar));
+            var info = new FileInfo(full);
+            if (info.LinkTarget is { } target) { Add("link"); Add(target); }
+            else if (!info.Exists) Add("missing");
+            else
+            {
+                Add("file");
+                await using var stream = OpenCheckpointFile(full);
+                var digest = await SHA256.HashDataAsync(stream, ct);
+                hash.AppendData(digest);
+            }
+        }
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    // Opening nonblocking before inspecting the descriptor prevents a FIFO replacement from hanging the repo lock.
+    // statx operates on the opened descriptor, not a path that could have changed since inspection.
+    [DllImport("libc", SetLastError = true, EntryPoint = "open")]
+    private static extern int OpenUnix(string path, int flags);
+    [DllImport("libc", SetLastError = true, EntryPoint = "statx")]
+    private static extern int Statx(int fd, string path, int flags, uint mask, byte[] result);
+
+    private static FileStream OpenCheckpointFile(string path)
+    {
+        if (OperatingSystem.IsWindows()) return File.OpenRead(path);
+        if (!OperatingSystem.IsLinux())
+            throw new WorkspaceException("checkpoint unavailable: safe file inspection is unsupported on this platform.");
+        var fd = OpenUnix(path, 0x800 | 0x20000 | 0x80000); // NONBLOCK, NOFOLLOW, CLOEXEC
+        if (fd < 0) throw new WorkspaceException("checkpoint unavailable: cannot safely open a worktree file.");
+        var handle = new SafeFileHandle((IntPtr)fd, ownsHandle: true);
+        try
+        {
+            var stat = new byte[256];
+            if (Statx(fd, "", 0x1000, 1, stat) != 0 || (BitConverter.ToUInt16(stat, 28) & 0xF000) != 0x8000)
+                throw new WorkspaceException("checkpoint unavailable: unsupported worktree file type.");
+            return new FileStream(handle, FileAccess.Read);
+        }
+        catch { handle.Dispose(); throw; }
     }
 
     public async Task ResetAsync(Workspace workspace, CancellationToken ct)

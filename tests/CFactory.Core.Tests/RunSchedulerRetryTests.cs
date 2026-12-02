@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CFactory.Core;
 
 namespace CFactory.Core.Tests;
@@ -296,6 +297,76 @@ public partial class RunSchedulerTests
         Assert.Equal("Do it.", tasks[4].Description);
         var line = Assert.Single(await RetryOutputAsync(h, run.Id));
         Assert.StartsWith("retry: 2 task(s) to run again", line.Text);
+    }
+
+    [Fact]
+    public async Task Retry_sends_the_saved_singleton_description_and_note_to_both_roles()
+    {
+        const string note = "Keep the violet retry marker intact.";
+        await using var h = new Harness(review: true, maxReplans: 0);
+        Answer(h, Investigation("Only task"),
+            (call, _, _) => Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve));
+        var run = await SeedEndedRunAsync(h, RunState.Failed, "verify failed", TaskState.Failed);
+        var original = Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        Assert.Null(original.Evidence);
+        Assert.DoesNotContain(note, original.Description);
+        Assert.DoesNotContain(note, "the PBI body");
+
+        await h.Scheduler.RetryAsync(run.Id, note);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var saved = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.State == TaskState.Done);
+        Assert.Null(saved.Evidence);
+        Assert.Contains(original.Description, saved.Description);
+        Assert.Contains(note, saved.Description);
+        var implement = Assert.Single(RequestsOf(h, "implement")).Prompt;
+        var review = Assert.Single(RequestsOf(h, "review"), r => !IsFinalReview(r)).Prompt;
+        foreach (var prompt in new[] { implement, review })
+        {
+            using var json = JsonDocument.Parse(TaskBlockOf(prompt)["<task>".Length..]);
+            Assert.Equal(saved.Title, json.RootElement.GetProperty("title").GetString());
+            Assert.Equal(saved.Description, json.RootElement.GetProperty("description").GetString());
+            Assert.False(json.RootElement.TryGetProperty("evidence", out _));
+        }
+    }
+
+    [Fact]
+    public async Task Retry_copies_each_tasks_evidence_without_changing_pending_or_blocked_descriptions()
+    {
+        await using var h = new Harness(startLoop: false);
+        var run = await SeedEndedRunAsync(h, RunState.Failed, "verify failed");
+        var failed = new TaskEvidence("AC1", "failed condition", "failed result");
+        var pending = new TaskEvidence("AC1", "pending condition", "pending result");
+        var blocked = new TaskEvidence("AC1", "blocked condition", "blocked result");
+        await h.Store.AddTasksAsync(run.Id, 1,
+        [
+            new TaskDraft("Done", "Done description", ["AC1"], []),
+            new TaskDraft("Failed", "Failed description", ["AC1"], ["failed-area"], FixRound: 2, Evidence: failed),
+            new TaskDraft("Pending", "Pending description", ["AC1"], ["pending-area"], FixRound: 3, Evidence: pending),
+            new TaskDraft("Blocked", "Blocked description", ["AC1"], ["blocked-area"], FixRound: 4, BlockedOn: "dependency", BlockedReason: "waiting", Evidence: blocked),
+        ]);
+        await h.Store.SetTaskStateAsync(run.Id, 1, TaskState.Done);
+        await h.Store.SetTaskStateAsync(run.Id, 2, TaskState.Failed);
+
+        await h.Scheduler.RetryAsync(run.Id, "try again");
+
+        var all = await h.Store.ListTasksAsync(run.Id);
+        Assert.Equal(TaskState.Done, all[0].State);
+        Assert.All(all.Skip(1).Take(3), t => Assert.Equal(TaskState.Replaced, t.State));
+        var copies = all.Where(t => t.Number > 4).ToList();
+        Assert.Equal(new[] { "Failed", "Pending", "Blocked" }, copies.Select(t => t.Title));
+        Assert.Equal(new int?[] { 2, 3, 4 }, copies.Select(t => t.FixRound));
+        Assert.Equal(new[] { "failed-area", "pending-area", "blocked-area" }, copies.Select(t => Assert.Single(t.Areas)));
+        Assert.All(copies, t => Assert.Equal("AC1", Assert.Single(t.Criteria)));
+        Assert.Contains("verify failed", copies[0].Description);
+        Assert.Equal(3, copies.Count);
+        Assert.Equal(new[] { failed, pending, blocked }, copies.Select(t => t.Evidence));
+        Assert.Contains("Developer's note: try again", copies[0].Description);
+        Assert.Equal("Pending description", copies[1].Description);
+        Assert.Equal("Blocked description", copies[2].Description);
+        Assert.Equal(TaskState.Blocked, copies[2].State);
+        Assert.Equal("dependency", copies[2].BlockedOn);
+        Assert.Equal("waiting", copies[2].BlockedReason);
     }
 
     [Fact]

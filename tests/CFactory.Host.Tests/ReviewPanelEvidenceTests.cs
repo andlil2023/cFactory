@@ -63,6 +63,42 @@ public class ReviewPanelEvidenceTests
     }
 
     [Fact]
+    public async Task Detail_projects_history_without_changing_references_or_decisions()
+    {
+        var (store, run) = await SeedAsync();
+        ReviewFinding[] findings =
+        [
+            new(RuleSeverity.Must, "R1", "a.cs", 3, "first", "fix", "AC1") { History = "new" },
+            new(RuleSeverity.Must, null, "b.cs", 4, "second", null, "AC2") { History = "repeat" },
+            new(RuleSeverity.Should, null, null, null, "legacy", null),
+        ];
+        await store.AddReviewAsync(run.Id, new Review(1, 10, false, "task", [], findings, Task: 1));
+        var panelId = await store.AddReviewAsync(run.Id, Panel("test-coverage", 2, ReviewStatus.Fail, findings));
+        await store.AddReviewDecisionAsync(run.Id, new ReviewDecision(2, ReviewAction.SendBack,
+            [$"{panelId}:0"], [$"{panelId}:1"], null));
+
+        var detail = (await new DtoMapper().BuildDetailAsync(store, run.Id))!;
+        Assert.Equal(2, detail.Reviews!.Count);
+        foreach (var review in detail.Reviews)
+        {
+            Assert.Equal(new[] { "new", "repeat", null }, review.Findings.Select(f => f.History));
+            Assert.Equal(new[] { "must", "must", "should" }, review.Findings.Select(f => f.Severity));
+            Assert.Equal(new[] { "first", "second", "legacy" }, review.Findings.Select(f => f.Problem));
+            Assert.Equal("R1", review.Findings[0].Rule);
+            Assert.Equal("AC1", review.Findings[0].Criterion);
+            Assert.Equal("a.cs", review.Findings[0].File);
+            Assert.Equal(3, review.Findings[0].Line);
+            Assert.Equal("fix", review.Findings[0].Fix);
+        }
+        var panel = Assert.Single(detail.Evidence!.Reviewers);
+        Assert.Equal(new[] { $"{panelId}:0", $"{panelId}:1", $"{panelId}:2" }, panel.Findings.Select(f => f.Ref));
+        Assert.Equal(new[] { "sent-back", "dismissed", "" }, panel.Findings.Select(f => f.Decision));
+        Assert.Equal(new[] { "new", "repeat", null }, panel.Findings.Select(f => f.History));
+        Assert.Equal(new[] { "must", "must", "should" }, panel.Findings.Select(f => f.Severity));
+        Assert.Equal(new[] { "first", "second", "legacy" }, panel.Findings.Select(f => f.Problem));
+    }
+
+    [Fact]
     public async Task Legacy_final_review_maps_to_acceptance_round_1()
     {
         var (store, run) = await SeedAsync();
@@ -210,12 +246,12 @@ public class ReviewPanelEvidenceTests
             await store.AddReviewDecisionAsync(run.Id, new ReviewDecision(1, ReviewAction.SendBack, [$"{error}:error"], [], null));
             await store.SetRunStateAsync(run.Id, RunState.Stopped);
 
-            // Recreate the v16 database: the send-back was saved, but the next panel never started.
+            // Recreate the v21 database: the send-back was saved, but the next panel never started.
             await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database }.ToString()))
             {
                 await connection.OpenAsync();
                 await using var command = connection.CreateCommand();
-                command.CommandText = "ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; DROP TABLE legacy_review_round_evidence; PRAGMA user_version=16;";
+                command.CommandText = "ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; DROP TABLE legacy_review_round_evidence; PRAGMA user_version=21;";
                 await command.ExecuteNonQueryAsync();
             }
             await store.InitializeAsync();
@@ -229,7 +265,7 @@ public class ReviewPanelEvidenceTests
             context.Services.AddSingleton<IRunActionSource>(new FactoryStateStore());
             var progress = context.Render<RunProgressOverview>(p => p.Add(c => c.Progress, RunProgress.From(before.Run, before, T0)));
             var panel = context.Render<ReviewPanelBlock>(p => p.Add(c => c.Evidence, before.Evidence!));
-            Assert.Equal("ui · Round 1: Not run (skipped)", Assert.Single(progress.FindAll(".progress-badge.badge-skipped")).TextContent);
+            Assert.Equal("ui: Not run (skipped)", Assert.Single(progress.FindAll(".progress-badge.badge-skipped")).GetAttribute("aria-label"));
             Assert.Contains("round 1 of", panel.Find(".review-panel h2").TextContent);
             Assert.Equal(skipReason, panel.Find(".review-panel > .panel-routing-only .panel-routing-reason").TextContent);
             Assert.Empty(panel.FindAll(".earlier-round"));
@@ -249,6 +285,21 @@ public class ReviewPanelEvidenceTests
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task An_errored_review_that_a_later_review_of_the_same_round_replaced_is_not_listed()
+    {
+        var (store, run) = await SeedAsync();
+        await store.AddReviewAsync(run.Id, Panel("code-quality", 1, ReviewStatus.Error));
+        await store.AddReviewAsync(run.Id, Panel("edge-cases", 1, ReviewStatus.Error));
+        await store.AddReviewAsync(run.Id, Panel("code-quality", 1, ReviewStatus.Pass));
+
+        var evidence = (await new DtoMapper().BuildDetailAsync(store, run.Id))!.Evidence!;
+
+        // The retried reviewer shows its verdict only; the reviewer that was not retried keeps its error.
+        Assert.Equal([("code-quality", "pass"), ("edge-cases", "error")],
+            evidence.Reviewers.Select(r => (r.Name, r.Status)).Order());
     }
 
     private static RunDetailDto Detail(EvidenceDto evidence, string state = "Succeeded")

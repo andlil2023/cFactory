@@ -64,7 +64,7 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public sealed class InMemoryRunStore : IRunStore
+public class InMemoryRunStore : IRunStore
 {
     private readonly object _lock = new();
     private readonly List<Run> _runs = [];
@@ -163,6 +163,16 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock) return Task.FromResult<IReadOnlyList<Run>>([.. _runs.OrderBy(r => r.Id)]);
     }
 
+    public Task<Run?> SetRunHeldAsync(long id, bool isHeld)
+    {
+        lock (_lock)
+        {
+            var index = _runs.FindIndex(r => r.Id == id && r.State == RunState.Queued);
+            if (index < 0) return Task.FromResult<Run?>(null);
+            return Task.FromResult<Run?>(_runs[index] = _runs[index] with { IsHeld = isHeld });
+        }
+    }
+
     public Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null)
     {
         lock (_lock)
@@ -172,6 +182,8 @@ public sealed class InMemoryRunStore : IRunStore
             var run = _runs[index];
             if (!RunTransitions.CanTransition(run.State, state))
                 throw new InvalidOperationException($"Illegal transition {run.State} -> {state}.");
+            if (state == RunState.Running && run.IsHeld)
+                throw new InvalidOperationException($"Held run {id} cannot start until it is unheld.");
 
             var now = DateTimeOffset.UtcNow;
             var updated = run with
@@ -181,6 +193,7 @@ public sealed class InMemoryRunStore : IRunStore
                 StartedAt = state == RunState.Running ? run.StartedAt ?? now : run.StartedAt,
                 FinishedAt = state is RunState.Succeeded or RunState.Failed or RunState.Stopped or RunState.NeedsClarification ? now : run.FinishedAt,
                 ResumeAt = null,
+                IsHeld = false,
             };
             _runs[index] = updated;
             if (run.State == RunState.Paused && state != RunState.Paused)
@@ -401,7 +414,7 @@ public sealed class InMemoryRunStore : IRunStore
         var next = _tasks.Where(t => t.RunId == runId).Select(t => t.Task.Number).DefaultIfEmpty(0).Max() + 1;
         var added = drafts.Select((d, i) => new PlanTask(next + i, plan, d.Title, d.Description, [.. d.Criteria], [.. d.Areas],
                 d.BlockedOn is null ? TaskState.Pending : TaskState.Blocked, FixRound: d.FixRound,
-                BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason))
+                BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason, Evidence: d.Evidence))
             .ToList();
         _tasks.AddRange(added.Select(t => (runId, t)));
         return added;
@@ -485,7 +498,7 @@ public sealed class InMemoryRunStore : IRunStore
 
     private readonly Dictionary<long, PrOutcome> _prOutcomes = [];
 
-    public Task<PrOutcome?> GetPrOutcomeAsync(long runId)
+    public virtual Task<PrOutcome?> GetPrOutcomeAsync(long runId)
     {
         lock (_lock) return Task.FromResult(_prOutcomes.GetValueOrDefault(runId));
     }
@@ -779,6 +792,16 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         return BaseDiff;
     }
 
+    /// <summary>Returned by SnapshotAsync: Snapshots[i] on call i, repeating the last entry. Empty means the provider cannot tell (null).</summary>
+    public List<string?> Snapshots { get; set; } = [];
+    private int _snapshotCalls;
+
+    public Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct)
+    {
+        lock (_lock)
+            return Task.FromResult(Snapshots.Count == 0 ? null : Snapshots[Math.Min(_snapshotCalls++, Snapshots.Count - 1)]);
+    }
+
     public Task ResetAsync(Workspace workspace, CancellationToken ct) => EnterAsync("reset", ct);
 
     public async Task RemoveAsync(string repoPath, string worktreePath, string? branch, CancellationToken ct)
@@ -919,7 +942,7 @@ public sealed class FakeAttemptServices : IAttemptServices
 
 public sealed class RecordingNotifier : IRunNotifier
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+    public TimeSpan WaitTimeout { get; init; } = TimeSpan.FromSeconds(5);
     private readonly object _lock = new();
     private readonly List<Run> _runs = [];
     private readonly List<AgentExecution> _executions = [];
@@ -964,7 +987,7 @@ public sealed class RecordingNotifier : IRunNotifier
             if (condition()) return Task.CompletedTask;
             var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _waiters.Add((condition, signal));
-            return signal.Task.WaitAsync(Timeout);
+            return signal.Task.WaitAsync(WaitTimeout);
         }
     }
 }
@@ -1005,6 +1028,8 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
         if (Interlocked.Decrement(ref _listFailures) >= 0) throw new InvalidOperationException("database is busy");
         return inner.ListRunsAsync();
     }
+
+    public Task<Run?> SetRunHeldAsync(long id, bool isHeld) => inner.SetRunHeldAsync(id, isHeld);
 
     public Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null)
     {

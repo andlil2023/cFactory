@@ -394,7 +394,12 @@ public partial class RunSchedulerTests
         var request = Assert.Single(h.Runner.Requests);
         Assert.Equal("implement", request.Role);
         var stored = (await h.Store.GetRunAsync(run.Id))!;
-        Assert.Equal(new ImplementStep([]).BuildPrompt(new RunContext(stored, stored.WorktreePath!), []), request.Prompt);
+        var task = Assert.Single(await h.Store.ListTasksAsync(run.Id)) with { State = TaskState.Running };
+        var context = new RunContext(stored, stored.WorktreePath!)
+        {
+            Scope = new TaskScope(task, 1, 1, [task], null, EvidenceOnly: true)
+        };
+        Assert.Equal(new ImplementStep([]).BuildPrompt(context, []), request.Prompt);
     }
 
     [Fact]
@@ -585,6 +590,23 @@ public partial class RunSchedulerTests
         Assert.Equal(original.Id, proceeded.ProceedsFrom);
         Assert.Equal(RunState.Queued, proceeded.State);
         Assert.Equal(before, await h.Store.GetRunAsync(original.Id));
+    }
+
+    [Fact]
+    public async Task Proceed_copies_task_evidence_into_plan_one()
+    {
+        await using var h = Investigating();
+        var original = await NeedingClarificationAsync(h);
+        var evidence = new TaskEvidence("AC1", "condition", "result");
+        await h.Store.AddTasksAsync(original.Id, 2,
+            [new TaskDraft("Evidence task", "description", ["AC1"], [], Evidence: evidence)]);
+
+        var proceeded = (await h.Scheduler.ProceedAsync(original.Id))!;
+
+        var tasks = await h.Store.ListTasksAsync(proceeded.Id);
+        Assert.All(tasks, t => Assert.Equal(1, t.Plan));
+        Assert.Equal(evidence, Assert.Single(tasks, t => t.Title == "Evidence task").Evidence);
+        Assert.Null(Assert.Single(tasks, t => t.Title != "Evidence task").Evidence);
     }
 
     [Fact]

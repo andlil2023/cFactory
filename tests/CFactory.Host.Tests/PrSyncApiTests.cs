@@ -8,6 +8,16 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace CFactory.Host.Tests;
 
+// These fixtures emit scripted successful output on stdout only.
+internal sealed class StdoutCommandRunner(FakeCommandRunner inner) : ISeparatedCommandRunner
+{
+    public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct) =>
+        inner.RunAsync(request, onLine, ct);
+
+    public Task<CommandResult> RunSeparatedAsync(CommandRequest request, Func<string, Task> onStdout, Func<string, Task> onStderr, CancellationToken ct) =>
+        inner.RunAsync(request, onStdout, ct);
+}
+
 public class PrSyncSchedulerTests
 {
     private const string Sha = "1111111111111111111111111111111111111111";
@@ -35,6 +45,20 @@ public class PrSyncSchedulerTests
 
     private static int ShowCalls(FakeCommandRunner commands) => commands.CommandLines.Count(l => l.StartsWith("az repos pr show"));
 
+    private sealed class TimerRegistrationTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        public TaskCompletionSource Registered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = inner.CreateTimer(callback, state, dueTime, period);
+            Registered.TrySetResult();
+            return timer;
+        }
+    }
+
     [Fact]
     public void PrSyncMinutes_defaults_to_60()
     {
@@ -61,10 +85,15 @@ public class PrSyncSchedulerTests
     {
         var (store, run) = await StoreWithPrAsync();
         var commands = new FakeCommandRunner().On("az repos pr show --id 7 --output json", FakeCommand.Pass(Show("active")));
-        var (scheduler, time, _) = Create(store, commands, 5);
+        var time = new FakeTimeProvider(Now);
+        var observedTime = new TimerRegistrationTimeProvider(time);
+        var config = new FactoryConfig { PrSyncMinutes = 5 };
+        var gate = new PullRequestGate();
+        var sync = new PullRequestSyncService(store, commands, config, observedTime, null, gate);
+        var scheduler = new PrSyncScheduler(store, sync, gate, config, observedTime);
 
         await scheduler.StartAsync(CancellationToken.None);
-        await Task.Delay(100);
+        await observedTime.Registered.Task.WaitAsync(TimeSpan.FromSeconds(15));
         time.Advance(TimeSpan.FromMinutes(4));
         await Task.Delay(100);
         Assert.Equal(0, ShowCalls(commands));
@@ -75,6 +104,37 @@ public class PrSyncSchedulerTests
 
         Assert.NotNull(outcome);
         Assert.Equal(1, ShowCalls(commands));
+    }
+
+    [Fact]
+    public async Task Tick_skips_invalid_and_final_runs_then_syncs_eligible_runs_in_order()
+    {
+        var store = new InMemoryRunStore();
+        async Task<Run> Add(long pr, string provider, string? repository = null)
+        {
+            var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), repoPath: @"C:\repo", hostingProvider: provider, githubRepository: repository);
+            await store.SetRunPullRequestAsync(run.Id, pr, "http://pr/" + pr);
+            return run;
+        }
+        var unknown = await Add(1, "other");
+        var missing = await Add(2, GitHosting.GitHub);
+        var invalid = await Add(3, GitHosting.GitHub, "enterprise.example/a/b");
+        var final = await Add(4, GitHosting.GitHub, "owner/repo");
+        var saved = new PrOutcome(final.Id, "abandoned", Now.AddDays(-2), Now.AddDays(-1), null, null, null, null, null, true, Now.AddHours(-1));
+        await store.UpsertPrOutcomeAsync(saved);
+        var azure = await Add(5, GitHosting.AzureDevOps);
+        var github = await Add(6, GitHosting.GitHub, "owner/repo");
+        var commands = new FakeCommandRunner()
+            .On("az repos pr show --id 5 --output json", FakeCommand.Pass(Show("active")))
+            .On("gh pr view 6 --repo github.com/owner/repo --json state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title",
+                FakeCommand.Pass("{\"state\":\"OPEN\",\"createdAt\":\"2026-11-20T10:00:00Z\"}"));
+        var (scheduler, _, _) = Create(store, new StdoutCommandRunner(commands), 5);
+        Assert.Equal(2, await scheduler.TickAsync());
+        Assert.Equal(new[] { "az repos pr show --id 5 --output json", "gh pr view 6 --repo github.com/owner/repo --json state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title" }, commands.CommandLines);
+        Assert.Equal(saved, await store.GetPrOutcomeAsync(final.Id));
+        foreach (var run in new[] { unknown, missing, invalid }) Assert.Null(await store.GetPrOutcomeAsync(run.Id));
+        Assert.Equal("active", (await store.GetPrOutcomeAsync(azure.Id))!.Status);
+        Assert.Equal("active", (await store.GetPrOutcomeAsync(github.Id))!.Status);
     }
 
     [Fact]
@@ -103,6 +163,40 @@ public class PrSyncSchedulerTests
             Assert.Equal(0, await scheduler.TickAsync());
         Assert.Empty(commands.Requests);
 
+        Assert.Equal(1, await scheduler.TickAsync());
+        Assert.Equal(1, ShowCalls(commands));
+    }
+
+    private sealed class DelayedOutcomeStore : InMemoryRunStore
+    {
+        public TaskCompletionSource Reading { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task<PrOutcome?> GetPrOutcomeAsync(long runId)
+        {
+            Reading.TrySetResult();
+            await Resume.Task;
+            return await base.GetPrOutcomeAsync(runId);
+        }
+    }
+
+    [Fact]
+    public async Task Tick_stops_if_gate_becomes_busy_during_candidate_read()
+    {
+        var store = new DelayedOutcomeStore();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), repoPath: @"C:\repo");
+        await store.SetRunPullRequestAsync(run.Id, 7, "http://pr/7");
+        var commands = new FakeCommandRunner().On("az repos pr show --id 7 --output json", FakeCommand.Pass(Show("active")));
+        var (scheduler, _, gate) = Create(store, commands, 5);
+        var timeout = TimeSpan.FromSeconds(5);
+        var tick = scheduler.TickAsync();
+        await store.Reading.Task.WaitAsync(timeout);
+        using (await gate.EnterAsync())
+        {
+            store.Resume.SetResult();
+            Assert.Equal(0, await tick.WaitAsync(timeout));
+            Assert.Empty(commands.Requests);
+        }
         Assert.Equal(1, await scheduler.TickAsync());
         Assert.Equal(1, ShowCalls(commands));
     }
@@ -232,6 +326,46 @@ public class PrSyncEndpointTests
         Assert.Contains("Synced 0 pull request(s), 1 failed.", result.Out);
         Assert.Contains($"Run #{bad.Id}:", result.Err);
         Assert.Contains("boom", result.Err);
+    }
+
+    [Fact]
+    public async Task Cli_syncs_github_and_skips_ineligible_and_no_pr_runs()
+    {
+        var commands = new FakeCommandRunner().On(
+            "gh pr view 7 --repo github.com/owner/repo --json state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title",
+            FakeCommand.Pass("{\"state\":\"OPEN\",\"createdAt\":\"2026-11-20T10:00:00Z\"}"));
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), commands: new StdoutCommandRunner(commands), startScheduler: false);
+        async Task<Run> Add(string provider, string? repository, long? pr)
+        {
+            var run = await factory.Store.AddRunAsync("text", "T", PbiSnapshot.Create("b"), repoPath: @"C:\repo", hostingProvider: provider, githubRepository: repository);
+            if (pr is not null) await factory.Store.SetRunPullRequestAsync(run.Id, pr.Value, "http://pr/" + pr);
+            return run;
+        }
+        var plain = await Add(GitHosting.GitHub, "owner/repo", null);
+        var unknown = await Add("other", null, 1);
+        var missing = await Add(GitHosting.GitHub, null, 2);
+        var invalid = await Add(GitHosting.GitHub, "enterprise.example/a/b", 3);
+        var good = await Add(GitHosting.GitHub, "owner/repo", 7);
+
+        var all = await CliAsync(factory.Directory, "pr-sync");
+        Assert.Equal(0, all.Exit);
+        Assert.Contains("Synced 1 pull request(s), 0 failed.", all.Out);
+        Assert.Contains($"Run #{good.Id}: pull request active", all.Out);
+        Assert.Null(await factory.Store.GetPrOutcomeAsync(plain.Id));
+        var one = await CliAsync(factory.Directory, "pr-sync", good.Id.ToString());
+        Assert.Equal(0, one.Exit);
+        Assert.Contains($"Run #{good.Id}: pull request active", one.Out);
+        var refusal = await CliAsync(factory.Directory, "pr-sync", unknown.Id.ToString());
+        Assert.Equal(1, refusal.Exit);
+        Assert.Contains("other", refusal.Err);
+        foreach (var run in new[] { missing, invalid })
+        {
+            refusal = await CliAsync(factory.Directory, "pr-sync", run.Id.ToString());
+            Assert.Equal(1, refusal.Exit);
+            Assert.Contains("GitHubRepository", refusal.Err);
+        }
+        Assert.Equal(2, commands.CommandLines.Count);
+        Assert.All(commands.CommandLines, line => Assert.StartsWith("gh pr view 7 ", line));
     }
 
     [Fact]

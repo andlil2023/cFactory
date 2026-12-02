@@ -19,6 +19,8 @@ public static class HubContract
     public const string GetScorecard = "GetScorecard";
     public const string GetMetrics = "GetMetrics";
     public const string StopRun = "StopRun";
+    public const string HoldRun = "HoldRun";
+    public const string UnholdRun = "UnholdRun";
     public const string ResumeRun = "ResumeRun";
     public const string FixRun = "FixRun";
     public const string AcceptRun = "AcceptRun";

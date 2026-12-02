@@ -11,6 +11,184 @@ public sealed class GitWorkspaceProviderTests : IDisposable
     private readonly List<TempRepo> otherRepos = [];
     private readonly GitWorkspaceProvider provider = new();
 
+    [Fact]
+    public async Task Checkpoint_tracks_untracked_content_without_changing_index_or_head()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "staged\n");
+        TempRepo.Run(ws.Path, "add", "a.txt");
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "working\n");
+        var untracked = Path.Combine(ws.Path, "new.txt");
+        File.WriteAllText(untracked, "one\n");
+        var index = File.ReadAllBytes(Path.Combine(ws.GitDir, "index"));
+        var head = TempRepo.Run(ws.Path, "rev-parse", "HEAD");
+        var first = await provider.ProbeCheckpointAsync(ws, CancellationToken.None);
+        await provider.ValidateCheckpointAsync(ws, first, CancellationToken.None);
+        File.WriteAllText(untracked, "two\n");
+        var second = await provider.ProbeCheckpointAsync(ws, CancellationToken.None);
+        Assert.NotEqual(first.Tree, second.Tree);
+        var ex = await ThrowsWorkspaceAsync(() => provider.ValidateCheckpointAsync(ws, first, CancellationToken.None));
+        Assert.Contains("stale", ex.Message);
+        Assert.Equal(index, File.ReadAllBytes(Path.Combine(ws.GitDir, "index")));
+        Assert.Equal(head, TempRepo.Run(ws.Path, "rev-parse", "HEAD"));
+        Assert.Equal("working\n", File.ReadAllText(Path.Combine(ws.Path, "a.txt")));
+        Assert.Equal("two\n", File.ReadAllText(untracked));
+    }
+
+    [Fact]
+    public async Task Checkpoint_detects_worktree_bytes_even_when_git_normalizes_them()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, ".gitattributes"), "a.txt text eol=lf\n");
+        var file = Path.Combine(ws.Path, "a.txt");
+        File.WriteAllText(file, "one\n");
+        var checkpoint = await provider.ProbeCheckpointAsync(ws, CancellationToken.None);
+        File.WriteAllText(file, "one\r\n");
+        var changed = await provider.ProbeCheckpointAsync(ws, CancellationToken.None);
+        Assert.Equal(checkpoint.Tree, changed.Tree);
+        Assert.NotEqual(checkpoint.Content, changed.Content);
+        Assert.Contains("stale", (await ThrowsWorkspaceAsync(() => provider.ValidateCheckpointAsync(ws, checkpoint, CancellationToken.None))).Message);
+        Assert.Equal("one\r\n", File.ReadAllText(file));
+    }
+
+    [Fact]
+    public async Task Checkpoint_hashes_leading_bom_filename_without_stripping_it()
+    {
+        var ws = await CreateRun1Async();
+        TempRepo.Run(ws.Path, "rm", "a.txt");
+        var attributes = Path.Combine(repo.Root, "attributes");
+        File.WriteAllText(attributes, "* text eol=lf\n");
+        repo.Git("config", "core.attributesFile", attributes);
+        var file = Path.Combine(ws.Path, "\uFEFFfirst.txt");
+        File.WriteAllText(file, "one\n");
+        TempRepo.Run(ws.Path, "add", "\uFEFFfirst.txt");
+        var checkpoint = await provider.ProbeCheckpointAsync(ws, CancellationToken.None);
+        File.WriteAllText(file, "one\r\n");
+        var changed = await provider.ProbeCheckpointAsync(ws, CancellationToken.None);
+        Assert.Equal(checkpoint.Tree, changed.Tree);
+        Assert.NotEqual(checkpoint.Content, changed.Content);
+        Assert.Contains("stale", (await ThrowsWorkspaceAsync(() => provider.ValidateCheckpointAsync(ws, checkpoint, CancellationToken.None))).Message);
+        Assert.Equal("one\r\n", File.ReadAllText(file));
+    }
+
+    [Fact]
+    public async Task Checkpoint_refuses_fifo_without_waiting_for_a_writer()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var ws = await CreateRun1Async();
+        var index = File.ReadAllBytes(Path.Combine(ws.GitDir, "index"));
+        var head = TempRepo.Run(ws.Path, "rev-parse", "HEAD");
+        var file = Path.Combine(ws.Path, "a.txt");
+        File.Delete(file);
+        using var process = Process.Start(new ProcessStartInfo("mkfifo") { ArgumentList = { file }, UseShellExecute = false })!;
+        await process.WaitForExitAsync();
+        Assert.Equal(0, process.ExitCode);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var ex = await ThrowsWorkspaceAsync(() => provider.ProbeCheckpointAsync(ws, cts.Token));
+        Assert.Contains("unsupported", ex.Message);
+        Assert.Empty(Directory.GetFiles(ws.GitDir, "cfactory-checkpoint-index-*"));
+        Assert.Equal(index, File.ReadAllBytes(Path.Combine(ws.GitDir, "index")));
+        Assert.Equal(head, TempRepo.Run(ws.Path, "rev-parse", "HEAD"));
+    }
+
+    [Fact]
+    public async Task Checkpoint_tracks_force_added_ignored_file_without_changing_index()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, ".gitignore"), "ignored.txt\n");
+        var file = Path.Combine(ws.Path, "ignored.txt");
+        File.WriteAllText(file, "one");
+        TempRepo.Run(ws.Path, "add", "-f", "ignored.txt");
+        var index = File.ReadAllBytes(Path.Combine(ws.GitDir, "index"));
+        var checkpoint = await provider.ProbeCheckpointAsync(ws, CancellationToken.None);
+        File.WriteAllText(file, "two");
+        Assert.Contains("stale", (await ThrowsWorkspaceAsync(() => provider.ValidateCheckpointAsync(ws, checkpoint, CancellationToken.None))).Message);
+        Assert.Equal(index, File.ReadAllBytes(Path.Combine(ws.GitDir, "index")));
+    }
+
+    [Fact]
+    public async Task Cancelled_checkpoint_removes_temporary_index_and_lock()
+    {
+        var ws = await CreateRun1Async();
+        var marker = Path.Combine(repo.Root, "filter-ready").Replace('\\', '/');
+        repo.Git("config", "filter.cfwait.clean", $"sh -c 'echo ready > \"{marker}\"; sleep 30; cat'");
+        File.WriteAllText(Path.Combine(ws.Path, ".gitattributes"), "a.txt filter=cfwait\n");
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "changed\n");
+        var indexPath = Path.Combine(ws.GitDir, "index");
+        var index = File.ReadAllBytes(indexPath);
+        var originalAttributes = File.GetAttributes(indexPath);
+        File.SetAttributes(indexPath, originalAttributes | FileAttributes.ReadOnly);
+        var attributes = File.GetAttributes(indexPath);
+        var head = TempRepo.Run(ws.Path, "rev-parse", "HEAD");
+        using var cts = new CancellationTokenSource();
+        var probe = provider.ProbeCheckpointAsync(ws, cts.Token);
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while ((!File.Exists(marker) || !Directory.GetFiles(ws.GitDir, "cfactory-checkpoint-index-*.lock").Any()) && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+            Assert.True(File.Exists(marker), "filter did not start");
+            Assert.NotEmpty(Directory.GetFiles(ws.GitDir, "cfactory-checkpoint-index-*.lock"));
+        }
+        finally { cts.Cancel(); }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => probe);
+        Assert.Empty(Directory.GetFiles(ws.GitDir, "cfactory-checkpoint-index-*"));
+        Assert.Equal(index, File.ReadAllBytes(indexPath));
+        Assert.Equal(attributes, File.GetAttributes(indexPath));
+        File.SetAttributes(indexPath, originalAttributes);
+        Assert.Equal(head, TempRepo.Run(ws.Path, "rev-parse", "HEAD"));
+    }
+
+    [Fact]
+    public async Task Checkpoint_accepts_same_named_tag_on_the_registered_branch()
+    {
+        var ws = await CreateRun1Async();
+        TempRepo.Run(ws.Path, "tag", Branch);
+        var checkpoint = await provider.ProbeCheckpointAsync(ws, CancellationToken.None);
+        await provider.ValidateCheckpointAsync(ws, checkpoint, CancellationToken.None);
+        Assert.Equal("refs/heads/" + Branch, checkpoint.Branch);
+    }
+
+    [Fact]
+    public async Task Checkpoint_refuses_a_different_branch_even_at_the_same_commit_and_tree()
+    {
+        var ws = await CreateRun1Async();
+        var checkpoint = await provider.ProbeCheckpointAsync(ws, CancellationToken.None);
+        TempRepo.Run(ws.Path, "checkout", "-b", "other-branch");
+        Assert.Equal(checkpoint.Head, TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim());
+        var ex = await ThrowsWorkspaceAsync(() => provider.ValidateCheckpointAsync(ws, checkpoint, CancellationToken.None));
+        Assert.Contains("branch", ex.Message);
+        Assert.Equal("other-branch", TempRepo.Run(ws.Path, "branch", "--show-current").Trim());
+    }
+
+    [Fact]
+    public async Task Checkpoint_refuses_tampering_and_missing_registration()
+    {
+        var ws = await CreateRun1Async();
+        var checkpoint = await provider.ProbeCheckpointAsync(ws, CancellationToken.None);
+        // Git marks the worktree's .git file hidden on Windows; clear that before rewriting it.
+        File.SetAttributes(Path.Combine(ws.Path, ".git"), FileAttributes.Normal);
+        File.WriteAllText(Path.Combine(ws.Path, ".git"), "tampered");
+        var ex = await ThrowsWorkspaceAsync(() => provider.ValidateCheckpointAsync(ws, checkpoint, CancellationToken.None));
+        Assert.Contains("tampered", ex.Message);
+        File.WriteAllText(Path.Combine(ws.Path, ".git"), ws.GitFileContent);
+        File.Delete(Path.Combine(ws.GitDir, "gitdir"));
+        ex = await ThrowsWorkspaceAsync(() => provider.ValidateCheckpointAsync(ws, checkpoint, CancellationToken.None));
+        Assert.Contains("registration", ex.Message);
+    }
+
+    [Fact]
+    public async Task Checkpoint_refuses_an_advanced_head_even_when_contents_match()
+    {
+        var ws = await CreateRun1Async();
+        var checkpoint = await provider.ProbeCheckpointAsync(ws, CancellationToken.None);
+        TempRepo.Run(ws.Path, "commit", "--allow-empty", "-m", "advance");
+        var advanced = TempRepo.Run(ws.Path, "rev-parse", "HEAD");
+        var ex = await ThrowsWorkspaceAsync(() => provider.ValidateCheckpointAsync(ws, checkpoint, CancellationToken.None));
+        Assert.Contains("stale", ex.Message);
+        Assert.Equal(advanced, TempRepo.Run(ws.Path, "rev-parse", "HEAD"));
+    }
+
     public void Dispose()
     {
         foreach (var other in otherRepos) other.Dispose();
@@ -910,6 +1088,25 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         var ws = await CreateRun1Async();
 
         Assert.Equal("", await provider.DiffAsync(ws, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Snapshot_is_the_same_until_the_worktree_content_changes()
+    {
+        var ws = await CreateRun1Async();
+        var file = Path.Combine(ws.Path, "a.txt");
+        File.WriteAllText(file, "first attempt\n");
+        var first = await provider.SnapshotAsync(ws, default);
+        Assert.NotNull(first);
+        Assert.Equal(first, await provider.SnapshotAsync(ws, default));
+
+        // The same file is still the only changed one: only its content tells the two attempts apart.
+        File.WriteAllText(file, "second attempt\n");
+        var second = await provider.SnapshotAsync(ws, default);
+        Assert.NotEqual(first, second);
+
+        File.WriteAllText(Path.Combine(ws.Path, "new.txt"), "untracked\n");
+        Assert.NotEqual(second, await provider.SnapshotAsync(ws, default));
     }
 
     [Fact]

@@ -14,7 +14,7 @@ public sealed record RunActionOutcome(RunActionKind Kind, string Message, Run? R
 }
 
 /// <summary>
-/// The stop, resume, proceed, clean and pull request actions with their refusals and messages. The API endpoints and
+/// Run actions with their refusals and messages. The API endpoints and
 /// the dashboard link both call this, so they cannot drift apart.
 /// </summary>
 public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspaceProvider workspaces,
@@ -33,6 +33,20 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         if (!await scheduler.StopAsync(id)) return refused;
         await store.AddInterventionAsync(id, "stop");
         return new(RunActionKind.Ok, $"Stopping run #{id}.");
+    }
+
+    public async Task<RunActionOutcome> SetRunHeldAsync(long id, bool isHeld)
+    {
+        try
+        {
+            var run = await scheduler.SetRunHeldAsync(id, isHeld);
+            return run is null ? NotFound(id) : new(RunActionKind.Ok,
+                isHeld ? $"Held run #{id}." : $"Unheld run #{id}.", run);
+        }
+        catch (ProceedRefusedException ex)
+        {
+            return new(RunActionKind.Refused, ex.Message);
+        }
     }
 
     private async Task<RunActionOutcome> RecordAsync(RunActionOutcome outcome, long id, string kind)
@@ -80,11 +94,23 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         }
     }
 
-    public async Task<RunActionOutcome> RetryAsync(long id, string? note)
+    public async Task<RunActionOutcome> RetryAsync(long id, string? note, string? mode = null, RecoverySourceDto? source = null)
     {
         try
         {
-            var run = await scheduler.RetryAsync(id, note);
+            TaskRecoveryRequest? recovery = null;
+            if (mode is not null || source is not null)
+            {
+                if (source is null) throw new ProceedRefusedException("Explicit task recovery requires plan, task number and execution ID.");
+                var choice = mode?.ToLowerInvariant() switch
+                {
+                    null or "clean" => TaskRecoveryMode.Clean,
+                    "resume" => TaskRecoveryMode.Resume,
+                    _ => throw new ProceedRefusedException("Recovery mode must be 'resume' or 'clean'."),
+                };
+                recovery = new(choice, new(source.Plan, source.TaskNumber, source.ExecutionId));
+            }
+            var run = await scheduler.RetryAsync(id, note, recovery);
             return run is null ? NotFound(id) : await RecordAsync(new(RunActionKind.Ok, $"Retrying run #{id}.", run), id, "retry");
         }
         catch (ProceedRefusedException ex)

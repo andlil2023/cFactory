@@ -112,6 +112,34 @@ public class ReviewPanelBlockTests : BunitContext
     }
 
     [Fact]
+    public void Finding_history_is_independent_of_severity_decision_and_selection()
+    {
+        var evidence = new EvidenceDto([], [],
+        [Result("reviewer", 2, "fail",
+            Must("12:0", "first") with { History = "new", Decision = "dismissed" },
+            Must("12:1", "second") with { History = "repeat", Decision = "sent-back" },
+            new ReviewerFindingDto("12:2", "should", "c.cs", null, "legacy", null, ""),
+            new ReviewerFindingDto("12:3", "should", "d.cs", null, "advice", null, "") with { History = "new" })], [], 3);
+        var cut = Render(evidence);
+        var rows = cut.FindAll(".panel-item");
+        Assert.Equal(4, rows.Count);
+        Assert.Equal("Must", rows[0].QuerySelector(".panel-severity")!.TextContent);
+        Assert.Equal("new", rows[0].QuerySelector(".finding-history")!.TextContent);
+        Assert.Equal("dismissed", rows[0].QuerySelector(".panel-decision")!.TextContent);
+        Assert.Equal("Must", rows[1].QuerySelector(".panel-severity")!.TextContent);
+        Assert.Equal("repeat", rows[1].QuerySelector(".finding-history")!.TextContent);
+        Assert.Equal("sent back", rows[1].QuerySelector(".panel-decision")!.TextContent);
+        Assert.Null(rows[2].QuerySelector(".finding-history"));
+        Assert.Null(rows[2].QuerySelector(".panel-check"));
+        Assert.Equal("Should", rows[3].QuerySelector(".panel-severity")!.TextContent);
+        Assert.Equal("new", rows[3].QuerySelector(".finding-history")!.TextContent);
+        Assert.Null(rows[3].QuerySelector(".panel-check"));
+        rows[1].QuerySelector(".panel-check")!.Change(true);
+        cut.Find(".panel-send-selected").Click();
+        Assert.Equal(["12:1"], Assert.Single(_actions.Fixes).Request.Findings);
+    }
+
+    [Fact]
     public void Earlier_rounds_are_collapsed()
     {
         var cut = Render(Evidence());
@@ -179,6 +207,8 @@ public class ReviewPanelBlockTests : BunitContext
         public Task<RunActionResultDto> FixRunAsync(long runId, FixRequest request) { Fixes.Add((runId, request)); return Ok; }
         public Task<RunActionResultDto> AcceptRunAsync(long runId, AcceptRequest request) { Accepts.Add((runId, request)); return Ok; }
         public Task<RunActionResultDto> StopRunAsync(long runId) => Ok;
+        public Task<RunActionResultDto> HoldRunAsync(long runId) => Ok;
+        public Task<RunActionResultDto> UnholdRunAsync(long runId) => Ok;
         public Task<RunActionResultDto> ResumeRunAsync(long runId) => Ok;
         public Task<RunActionResultDto> RetryRunAsync(long runId, RetryRequest request) => Ok;
         public Task<RunActionResultDto> UnblockRunAsync(long runId, UnblockRequest request) => Ok;

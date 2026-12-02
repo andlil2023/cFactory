@@ -7,7 +7,7 @@ public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity
 {
     public static RunProgress From(RunDto run, RunDetailDto? detail, DateTimeOffset now, VerificationProgress? verification = null)
     {
-        var state = run.State == "Running" ? "Current activity unavailable" : RunFormat.StateLabel(run.State);
+        var state = run.State == "Running" ? "Current activity unavailable" : RunFormat.StateLabel(run);
         if (detail is null || detail.Run.Id != run.Id || detail.Run.State != run.State
             || detail.Run.ExecutionCount != run.ExecutionCount
             || detail.Run.FinishedExecutionCount != run.FinishedExecutionCount)
@@ -18,8 +18,7 @@ public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity
             foreach (var line in detail.Output) verification.Observe(line);
         }
         var checks = verification.Project(run, detail, now);
-        var badges = BuildBadges(run, detail).Concat(checks.Select(v =>
-            new RunProgressBadge($"cFactory verification · {v.Name}", v.Status))).ToList();
+        var badges = BuildBadges(run, detail, checks);
         if (run.State != "Running") return new(state, []) { Badges = badges, Verifications = checks };
 
         var tasks = detail.Tasks ?? [];
@@ -50,52 +49,78 @@ public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity
     public IReadOnlyList<RunProgressBadge> Badges { get; init; } = [];
     public IReadOnlyList<RunVerification> Verifications { get; init; } = [];
 
-    private static IReadOnlyList<RunProgressBadge> BuildBadges(RunDto run, RunDetailDto detail)
+    private static IReadOnlyList<RunProgressBadge> BuildBadges(RunDto run, RunDetailDto detail, IReadOnlyList<RunVerification> checks)
     {
-        var executions = detail.Executions.Where(e => e.RunId == run.Id).ToList();
-        var badges = new List<RunProgressBadge>();
-        // Keep only the latest execution of each kind for a task; never mix attempts' verdicts.
-        foreach (var e in executions.Where(e => e.Stage is "implement" or "review" or "final-review")
-                     .GroupBy(e => (e.Stage, e.Task))
-                     .Select(g => g.OrderBy(e => e.Attempt).ThenBy(e => e.StartedAt).ThenBy(e => e.Id).Last()))
-        {
-            var label = e.Stage == "implement" ? "Implementation" : e.Task is null ? "Review" : "Task review";
-            if (e.Task is { } task) label += $" · Task {task} · Attempt {e.Attempt}";
-            var review = detail.Reviews?.LastOrDefault(r => r.ExecutionId == e.Id
-                && r.Task == e.Task && r.Attempt == e.Attempt);
-            var status = e.Stage != "implement" && review is not null
-                ? review.Outcome switch { "approved" => "pass", "rejected" => "fail", _ => ExecutionStatus(e, run, true) }
-                : ExecutionStatus(e, run, e.Stage != "implement");
-            badges.Add(new(label, status));
-        }
-
+        if (run.State is "Queued" or "Blocked" or "NeedsClarification") return [];
+        var executions = detail.Executions.Where(e => e.RunId == run.Id).OrderBy(e => e.Id).ToList();
         var panel = executions.Select(e => (Execution: e, Reviewer: ParseReviewer(e.Stage)))
             .Where(x => x.Reviewer is not null).ToList();
         var results = detail.Evidence?.Reviewers ?? [];
         var routing = detail.Evidence?.RoutingRounds ?? [];
-        var round = panel.Select(x => x.Reviewer!.Value.Round)
-            .Concat(results.Select(r => r.Round)).Concat(routing.Select(r => r.Round))
-            .Append(detail.Evidence?.LatestEmptyLegacyReviewRound ?? 0).Max();
-        var current = panel.Where(x => x.Reviewer!.Value.Round == round).ToList();
-        var names = current.Select(x => x.Reviewer!.Value.Name)
-            .Concat(results.Where(r => r.Round == round).Select(r => r.Name))
-            .Distinct(StringComparer.OrdinalIgnoreCase);
-        foreach (var name in names)
+        var lastRelevant = executions.LastOrDefault(e => e.Stage is "implement" or "review" or "commit" or "replan" or "final-review" or "review-routing"
+            || ParseReviewer(e.Stage) is not null);
+        var panelFocus = lastRelevant is null ? routing.Count > 0
+            : lastRelevant.Stage == "review-routing" || ParseReviewer(lastRelevant.Stage) is not null;
+        if (panelFocus)
         {
-            var execution = current.Where(x => string.Equals(x.Reviewer!.Value.Name, name, StringComparison.OrdinalIgnoreCase))
-                .Select(x => x.Execution).OrderBy(e => e.StartedAt).ThenBy(e => e.Id).LastOrDefault();
-            // A carried decision intentionally references an earlier execution; ordinary results must match.
-            var result = results.LastOrDefault(r => r.Round == round
-                && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)
-                && (execution is null || r.ExecutionId == execution.Id));
-            var status = result?.Status is "pass" or "fail" or "error" or "passed-by-decision"
-                ? result.Status : execution is null ? "unjudged" : ExecutionStatus(execution, run, true);
-            badges.Add(new($"{name} · Round {round}", status));
+            var round = panel.Select(x => x.Reviewer!.Value.Round).Concat(results.Select(r => r.Round))
+                .Concat(routing.Select(r => r.Round)).Append(detail.Evidence?.LatestEmptyLegacyReviewRound ?? 0).Max();
+            var current = panel.Where(x => x.Reviewer!.Value.Round == round).ToList();
+            var names = current.Select(x => x.Reviewer!.Value.Name)
+                .Concat(results.Where(r => r.Round == round).Select(r => r.Name))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            return names.Select(name =>
+            {
+                var execution = current.Where(x => string.Equals(x.Reviewer!.Value.Name, name, StringComparison.OrdinalIgnoreCase))
+                    .Select(x => x.Execution).OrderBy(e => e.Id).LastOrDefault();
+                var result = results.LastOrDefault(r => r.Round == round && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)
+                    && (execution is null || r.ExecutionId == execution.Id));
+                var status = result?.Status is "pass" or "fail" or "error" or "passed-by-decision"
+                    ? result.Status : execution is null ? "unjudged" : ExecutionStatus(execution, run, true);
+                return new RunProgressBadge(name, status);
+            }).Concat(routing.Where(r => r.Round == round).SelectMany(r => r.Selections)
+                .Where(s => !s.Selected).Select(s => new RunProgressBadge(s.Name, "skipped")))
+                .DistinctBy(b => b.Label, StringComparer.OrdinalIgnoreCase).ToList();
         }
-        foreach (var skip in routing.Where(r => r.Round == round).SelectMany(r => r.Selections)
-                     .Where(s => !s.Selected).DistinctBy(s => s.Name, StringComparer.OrdinalIgnoreCase))
-            badges.Add(new($"{skip.Name} · Round {round}", "skipped"));
+        if (lastRelevant?.Stage == "final-review") return [ReviewBadge(lastRelevant, run, detail, "Review")];
+        if (lastRelevant is null || lastRelevant.Stage == "replan") return [];
+        if (run.TaskCount != detail.Run.TaskCount || run.TasksDone != detail.Run.TasksDone) return [];
+
+        var tasks = detail.Tasks ?? [];
+        var plan = tasks.Count == 0 ? 0 : tasks.Max(t => t.Plan);
+        var focus = lastRelevant.Task;
+        if (tasks.Count > 0 && (focus is null || !tasks.Any(t => t.Number == focus &&
+            (t.Plan == plan || t.State == "Done") && t.State is "Running" or "Failed" or "Stopped" or "Done"))) return [];
+        if (run.State == "Running")
+        {
+            var active = executions.Where(e => e.State == "Running" && e.FinishedAt is null).ToList();
+            if (active.Any(e => e.Task != focus || e.Stage is not ("implement" or "review" or "commit"))) return [];
+        }
+        var implementation = executions.LastOrDefault(e => e.Stage == "implement" && e.Task == focus);
+        var review = executions.LastOrDefault(e => e.Stage == "review" && e.Task == focus &&
+            (implementation is null || (e.Attempt == implementation.Attempt && e.Id > implementation.Id)));
+        var badges = new List<RunProgressBadge>();
+        if (implementation is not null)
+        {
+            badges.Add(new("Implementation", ExecutionStatus(implementation, run, false)));
+            var selected = checks.Where(v => v.ExecutionId == implementation.Id).ToList();
+            badges.AddRange(selected.Select(v => new RunProgressBadge(selected.Count == 1 ? "Verification" : v.Name, v.Status)));
+        }
+        if (review is not null) badges.Add(ReviewBadge(review, run, detail, "Review"));
         return badges;
+    }
+
+    private static RunProgressBadge ReviewBadge(ExecutionDto execution, RunDto run, RunDetailDto detail, string label)
+    {
+        var review = detail.Reviews?.LastOrDefault(r => r.ExecutionId == execution.Id
+            && r.Task == execution.Task && r.Attempt == execution.Attempt);
+        var status = review?.Outcome switch
+        {
+            "approved" => "pass",
+            "rejected" => "fail",
+            _ => ExecutionStatus(execution, run, true)
+        };
+        return new(label, status);
     }
 
     private static string ExecutionStatus(ExecutionDto execution, RunDto run, bool review) => execution.State switch
@@ -130,6 +155,17 @@ public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity
 
 public sealed record RunProgressBadge(string Label, string Status)
 {
+    public string Symbol => Status switch
+    {
+        "pass" => "✓",
+        "fail" or "error" => "✕",
+        "running" => "●",
+        "completed" => "✓",
+        "passed-by-decision" => "◇",
+        "stopped" => "■",
+        _ => "○",
+    };
+
     public string StatusLabel => Status switch
     {
         "pass" => "Passed",

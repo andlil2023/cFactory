@@ -62,6 +62,11 @@ public class StepsTests
             [new Gap(GapSeverity.Blocking, null, "Contradiction.", null, outcome == SpecificationOutcome.Proceeded)],
             [new ExpectedArea("src/a.txt", "Why.")]);
 
+    private const string VerificationGuidance =
+        "Do not consider the implementation complete while compiler, build or test failures remain. " +
+        "Fix failures caused by your changes; do not disable checks or weaken tests to hide them. " +
+        "If you cannot run commands, the factory will verify your edits and return failures for repair. ";
+
     private const string SharedReviewGuidance = " Before editing, identify the behavior this task owns, which test or observation proves it, and what belongs to later tasks. Check your change against the same blocking rubric as review: " + ReviewPrompt.MustCases;
 
     [Fact]
@@ -70,7 +75,8 @@ public class StepsTests
         var nl = Environment.NewLine;
         var expected =
             "Implement the PBI below in the current directory. Change only files in this directory. " +
-            "Do not run git or any other command. When you are done, finish with a short summary of what you changed." + SharedReviewGuidance +
+            "Do not run git or any other command. " + VerificationGuidance +
+            "When you are done, finish with a short summary of what you changed." + SharedReviewGuidance +
             nl + nl + "<pbi>" + nl + "the PBI body" + nl + "</pbi>";
         var feedback = AttemptFeedback.Create(1, "implement", "no-changes", "The agent finished without changing any file.", "", []);
 
@@ -117,7 +123,7 @@ public class StepsTests
     private const string TaskSentence =
         "This PBI is implemented as a series of tasks. Implement only the task in the task block. " +
         "Earlier tasks are already committed in this directory; do not redo them. " +
-        "Do not do the work of later tasks. The build and the tests must pass after your task. " +
+        "Do not do unrelated work of later tasks; fix any blocking regression or review blocker in the current change even if a later task overlaps it. The build and the tests must pass after your task. " +
         "When the task needs no change because the work is already there, change nothing and say so.";
 
     private const string ReplanSentence =
@@ -215,6 +221,18 @@ public class StepsTests
         Assert.True(Index(prompt, "</task>") < Index(prompt, "<previous_attempts>"));
         Assert.True(Index(prompt, "</replan>") < Index(prompt, "<previous_attempts>"));
         Assert.EndsWith("</previous_attempts>", prompt);
+    }
+
+    [Fact]
+    public void Review_blockers_take_precedence_over_later_task_boundaries()
+    {
+        var context = Context(NewRun());
+        context.Scope = ScopeFor();
+        var feedback = AttemptFeedback.Create(1, "review", ReviewFeedback.Reason, "blocked", "R1-B1: regression", []);
+        var prompt = new ImplementStep([]).BuildPrompt(context, [feedback]);
+        Assert.Contains("Fix each evidenced blocker in this attempt even if related work is assigned to a later task", prompt);
+        Assert.Contains("Do not implement unrelated later work", prompt);
+        Assert.Contains("R1-B1", prompt);
     }
 
     [Fact]
@@ -381,6 +399,54 @@ public class StepsTests
     }
 
     [Fact]
+    public async Task ReviewerStep_labels_later_findings_without_changing_the_decision()
+    {
+        var store = new InMemoryRunStore();
+        var run = store.SeedRun("t", "body", RunState.Running);
+        var earlier = new Review(1, 1, false, "old", [],
+            [new ReviewFinding(RuleSeverity.Must, null, "a.cs", 1, "old wording", null, "AC1")]);
+        var step = new ReviewerStep(store, new ReviewerConfig { Name = "code-quality" }, "opus", 2, "prompt", [],
+            new HashSet<string>(), history: [earlier]);
+        var context = Context(run);
+        await step.JudgeAsync(context, 1, "not json", (_, _) => Task.CompletedTask, CancellationToken.None);
+        await step.JudgeAsync(context, 2,
+            """{"summary":"s","findings":[{"severity":"must","criterion":"ac1","file":"a.cs","line":9,"problem":"changed"},{"severity":"should","criterion":"AC1","file":"b.cs","problem":"advice"}]}""",
+            (_, _) => Task.CompletedTask, CancellationToken.None);
+        var review = Assert.Single(await store.ListReviewsAsync(run.Id));
+        Assert.False(review.Approved);
+        Assert.Equal(new[] { "repeat", "new" }, review.Findings.Select(f => f.History));
+    }
+
+    [Theory]
+    [InlineData("code-quality", "must", false, true, false, "new", false)]
+    [InlineData("code-quality", "must", true, false, false, "repeat", false)]
+    [InlineData("acceptance", "should", false, false, true, "new", true)]
+    [InlineData("acceptance", "should", false, false, false, "new", false)]
+    public async Task Later_panel_labels_do_not_affect_verdict(string name, string severity, bool match, bool overrideRule,
+        bool met, string label, bool approved)
+    {
+        var store = new InMemoryRunStore();
+        var run = store.SeedRun("t", "body", RunState.Running);
+        var rule = new Rule("R1", RuleKind.Review, RuleSeverity.Must, [], [], "rule");
+        var old = new ReviewFinding(RuleSeverity.Must, null, "a.cs", 1, "old", null, "AC1");
+        var history = new[] { new Review(1, 1, false, "old", [], match ? [old] : []) };
+        var step = new ReviewerStep(store, new ReviewerConfig { Name = name }, "opus", 2, "prompt",
+            overrideRule ? [rule] : [], new HashSet<string>(), history: history);
+        var context = Context(run);
+        context.Specification = SpecFor();
+        var criteria = name == "acceptance" ? $"\"criteria\":[{{\"id\":\"AC1\",\"met\":{met.ToString().ToLowerInvariant()},\"reason\":\"reason\"}}]," : "";
+        var findingSeverity = overrideRule ? "should" : severity;
+        var ruleField = overrideRule ? "\"rule\":\"R1\"," : "";
+        var text = $"{{\"summary\":\"s\",{criteria}\"findings\":[{{\"severity\":\"{findingSeverity}\",{ruleField}\"criterion\":\"AC1\",\"file\":\"a.cs\",\"problem\":\"p\"}}]}}";
+        await step.JudgeAsync(context, 1, text, (_, _) => Task.CompletedTask, CancellationToken.None);
+        var review = Assert.Single(await store.ListReviewsAsync(run.Id));
+        Assert.Equal(approved, review.Approved);
+        var finding = Assert.Single(review.Findings);
+        Assert.Equal(label, finding.History);
+        Assert.Equal(severity == "must" ? RuleSeverity.Must : RuleSeverity.Should, finding.Severity);
+    }
+
+    [Fact]
     public async Task ReviewerStep_stores_fail_on_must_finding_and_returns_ok()
     {
         var (store, run, end) = await RunReviewerAsync("code-quality",
@@ -535,7 +601,7 @@ public class StepsTests
         var nl = Environment.NewLine;
         const string expectedStart =
             "Implement the PBI below in the current directory. " +
-            "Change only files in this directory. Do not run git or any other command. " +
+            "Change only files in this directory. Do not run git or any other command. " + VerificationGuidance +
             "When you are done, finish with a short summary of what you changed." + SharedReviewGuidance;
 
         var prompt = new ImplementStep([]).BuildPrompt(Context(NewRun(repo: "r"), RuleSet.Empty), []);
@@ -648,8 +714,8 @@ public class StepsTests
             "(a project or file path, a test filter, a flag such as --no-build) goes after the listed line.", prompt);
         Assert.Contains("If a command is denied, it was written in the wrong form: write it again starting with the listed line. " +
             "Do not give up testing because of one denied command.", prompt);
-        Assert.Contains("While you work, run only what your change affects (one test project or a filter). " +
-            "Run each listed command once in full, unchanged, as the last step before you finish", prompt);
+        Assert.Contains("While you work, run only what your change affects (one test project or a filter).", prompt);
+        Assert.Contains("repeat until all pass after your final edit", prompt);
     }
 
     [Fact]

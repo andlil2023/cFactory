@@ -17,7 +17,7 @@ public sealed class DtoMapper
         tasks?.Count(t => t.State == TaskState.Done) ?? 0,
         run.PullRequestId, run.PullRequestUrl, run.ResumeAt,
         !string.IsNullOrEmpty(run.WorktreePath), AgentBackend: run.AgentBackend,
-        HostingProvider: run.HostingProvider, GitHubRepository: run.GitHubRepository)
+        HostingProvider: run.HostingProvider, GitHubRepository: run.GitHubRepository, IsHeld: run.IsHeld)
     {
         BlockedOn = tasks is null ? [] : [.. tasks.Where(t => t.State == TaskState.Blocked && !string.IsNullOrEmpty(t.BlockedOn))
             .Select(t => t.BlockedOn!).Distinct(StringComparer.OrdinalIgnoreCase)],
@@ -74,11 +74,18 @@ public sealed class DtoMapper
         var reviews = allReviews
             .Select(r => new ReviewDto(r.Attempt, r.ExecutionId, r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
                 [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
-                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.Origin))],
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.History, f.Origin))],
                 r.At, r.Task, [.. r.Criteria.Select(c => new ReviewCriterionDto(c.Id, c.Met, c.Reason))]))
             .ToList();
 
         var specification = await store.GetSpecificationAsync(runId);
+        RecoveryCandidateDto? recovery = null;
+        if (store is ITaskRecoveryStore checkpoints && store is ITaskRecoveryFinalizationStore
+            && await TaskRecoveryPlan.SourceAsync(store, run) is { } source)
+        {
+            var checkpoint = await checkpoints.GetTaskCheckpointAsync(runId, source.Plan, source.TaskNumber, source.ExecutionId);
+            recovery = new RecoveryCandidateDto(new(source.Plan, source.TaskNumber, source.ExecutionId), checkpoint is not null);
+        }
 
         return new RunDetailDto(ToDto(run, executions, tasks), run.Snapshot.Text, [.. executions.Select(e => ToDto(e))], output,
             run.WorktreePath, run.ChangedFiles ?? [], feedback, reviews,
@@ -87,6 +94,7 @@ public sealed class DtoMapper
             await BuildEvidenceAsync(store, runId, specification, allReviews, executions, routingRounds, decisions))
         {
             Unblocks = [.. (await store.ListUnblocksAsync(runId)).OrderBy(u => u.At).Select(u => new UnblockDto(u.Note, u.At))],
+            Recovery = recovery,
         };
     }
 
@@ -127,6 +135,10 @@ public sealed class DtoMapper
             else if (r.Task is null && r.Reviewer is null && r.Criteria.Count > 0)
                 entries.Add(new Entry(r, AcceptanceName, 1, r.Approved ? "pass" : "fail"));
         }
+
+        // A retry runs an errored reviewer again in the same round: its later review replaces the error.
+        entries.RemoveAll(e => e.Status == "error" && entries.Any(x => x.Round == e.Round && x.Review.Id > e.Review.Id
+            && string.Equals(x.Name, e.Name, StringComparison.OrdinalIgnoreCase)));
 
         var reviewers = new List<ReviewerResultDto>();
         foreach (var e in entries.OrderBy(x => x.Round).ThenBy(x => order.TryGetValue(x.Name, out var i) ? i : int.MaxValue)
@@ -244,7 +256,7 @@ public sealed class DtoMapper
         {
             var reference = new ReviewItemRef(review.Id, ReviewItemKind.Finding, i, null).ToString();
             return new ReviewerFindingDto(reference, f.Severity.ToString().ToLowerInvariant(), f.File, f.Line, f.Problem, f.Fix,
-                DecisionFor(reference));
+                DecisionFor(reference), f.History);
         }).ToList();
         var unmet = review.Criteria.Where(c => !c.Met && !previousDismissed.Contains(c.Id)).ToList();
         return new ReviewerResultDto(e.Name, review.Model, e.Round, e.Status, review.Summary, review.ExecutionId, findings,

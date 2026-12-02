@@ -4,6 +4,7 @@
 @inject IRunDetailSource Source
 @inject IJSRuntime JS
 @inject IServiceProvider Services
+@inject NavigationManager Navigation
 
 <PageTitle>@(_run is null ? $"Run #{Id}" : $"#{_run.Id} {_run.Title}") - cFactory</PageTitle>
 
@@ -17,7 +18,7 @@
     {
         <header class="run-header">
             <h1>#@_run.Id @_run.Title</h1>
-            <StateBadge State="@_run.State" />
+            <StateBadge State="@_run.State" Label="@RunFormat.StateLabel(_run)" />
             @if (RunFormat.PausedUntil(_run) is { Length: > 0 } paused)
             {
                 <span class="run-paused">@paused</span>
@@ -27,7 +28,7 @@
                 <span class="run-waits">@waits</span>
             }
         </header>
-        <RunActions Run="_run" Connected="Store.FactoryConnected" />
+        <RunActions Run="_run" Connected="Store.FactoryConnected" Recovery="_detail?.Recovery" />
         @if (!string.IsNullOrEmpty(_run.FailureReason))
         {
             <p class="failure"><strong>@(_run.State == "NeedsClarification" ? "Reason:" : "Failure reason:")</strong> @_run.FailureReason</p>
@@ -72,13 +73,7 @@
             </RunDetailSection>
 
             var feedback = _detail.Feedback ?? [];
-            // Only an explicit task identifies a task-attempt review. Never infer one
-            // from the attempt number: final reviews can share that number.
-            var attemptReviews = (_detail.Reviews ?? [])
-                .Where(r => r.Task is not null && r.Findings.Count > 0)
-                .OrderBy(r => r.Task).ThenBy(r => r.Attempt).ThenBy(r => r.At).ToArray();
-            var attemptCount = feedback.Select(f => (f.Task, f.Attempt))
-                .Concat(attemptReviews.Select(r => (r.Task, r.Attempt))).Distinct().Count();
+            var attemptCount = feedback.Select(f => (f.Task, f.Attempt)).Distinct().Count();
             if (attemptCount > 0)
             {
                 <RunDetailSection SectionId="attempts" Title="Attempts" Count="attemptCount" @bind-Expanded='Sections["attempts"]'>
@@ -89,45 +84,17 @@
                         <article class="attempt">
                             <p class="attempt-head">@Prefix(item.Task)Attempt @item.Attempt · @item.Step · @item.Reason</p>
                             <p class="attempt-summary">@item.Summary</p>
-                            @if (!string.IsNullOrEmpty(item.Details))
+                            @if (item.Reason == "review-rejected" && _feedbackTargets.GetValueOrDefault(item) is { } target)
+                            {
+                                <a class="review-link" href="@($"/runs/{Id}#{target}")" @onclick="() => OpenReview(target)" @onclick:preventDefault>View review</a>
+                            }
+                            else if (!string.IsNullOrEmpty(item.Details))
                             {
                                 <details>
                                     <summary>Details</summary>
                                     <pre>@item.Details</pre>
                                 </details>
                             }
-                        </article>
-                    }
-                    @foreach (var review in attemptReviews)
-                    {
-                        var withCriterion = review.Findings.Any(f => f.Criterion is not null);
-                        <article class="attempt attempt-review" data-task="@review.Task" data-attempt="@review.Attempt">
-                            <p class="attempt-review-head">Task @review.Task · Attempt @review.Attempt · Review <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
-                            <p class="attempt-summary">@review.Summary</p>
-                            <div class="table-scroll">
-                                <table class="findings">
-                                    <thead>
-                                        <tr>
-                                            <th>Severity</th><th>Rule</th><th>Location</th>
-                                            @if (withCriterion) { <th>Criterion</th> }
-                                            <th>Problem</th><th>Fix</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        @foreach (var finding in review.Findings)
-                                        {
-                                            <tr class="finding-@finding.Severity">
-                                                <td>@finding.Severity</td>
-                                                <td>@finding.Rule</td>
-                                                <td>@Location(finding)</td>
-                                                @if (withCriterion) { <td>@finding.Criterion</td> }
-                                                <td>@finding.Problem</td>
-                                                <td>@finding.Fix</td>
-                                            </tr>
-                                        }
-                                    </tbody>
-                                </table>
-                            </div>
                         </article>
                     }
                 </section>
@@ -200,9 +167,10 @@
                 <RunDetailSection SectionId="reviews" Title="Reviews" Count="reviews.Count" @bind-Expanded='Sections["reviews"]'>
                 <section class="reviews" data-section="reviews">
                     <h2>Reviews</h2>
-                    @foreach (var review in reviews.OrderBy(r => IsFinal(r) ? 1 : 0).ThenBy(r => r.Attempt).ThenBy(r => r.At))
+                    @foreach (var article in _reviewArticles)
                     {
-                        <article class="review @(IsFinal(review) ? "final-review" : "")">
+                        var review = article.Review;
+                        <article id="@article.Anchor" class="review @(IsFinal(review) ? "final-review" : "")">
                             @if (IsFinal(review))
                             {
                                 <p class="review-head"><strong>Final review</strong> <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
@@ -233,11 +201,12 @@
                             @if (review.Findings.Count > 0)
                             {
                                 var withCriterion = review.Findings.Any(f => f.Criterion is not null);
+                                var blockingNumber = 0;
                                 <div class="table-scroll">
                                     <table class="findings">
                                         <thead>
                                             <tr>
-                                                <th>Severity</th><th>Rule</th><th>Location</th>
+                                                <th>Severity</th><th>History</th><th>Rule</th><th>Location</th>
                                                 @if (withCriterion) { <th>Criterion</th> }
                                                 <th>Problem</th><th>Fix</th>
                                             </tr>
@@ -245,12 +214,14 @@
                                         <tbody>
                                             @foreach (var finding in review.Findings)
                                             {
+                                                var findingId = review.Task is not null && finding.Severity == "must"
+                                                    ? FormattableString.Invariant($"R{review.ExecutionId}-B{++blockingNumber}") : null;
                                                 <tr class="finding-@finding.Severity">
-                                                    <td>@finding.Severity</td>
+                                                    <td>@finding.Severity</td><td>@if (!string.IsNullOrWhiteSpace(finding.History)) { <span class="finding-history">@finding.History</span> }</td>
                                                     <td>@finding.Rule</td>
                                                     <td>@Location(finding)</td>
                                                     @if (withCriterion) { <td>@finding.Criterion</td> }
-                                                    <td>@finding.Problem @if (finding.Origin is not null) { <small>(repair: @finding.Origin)</small> }</td>
+                                                    <td>@if (findingId is not null) { <span>@findingId</span> } @finding.Problem @if (finding.Origin is not null) { <small>(repair: @finding.Origin)</small> }</td>
                                                     <td>@finding.Fix</td>
                                                 </tr>
                                             }
@@ -320,6 +291,89 @@
 
     private RunDto? _run;
     private RunDetailDto? _detail;
+    private List<(ReviewDto Review, string? Anchor)> _reviewArticles = [];
+    private Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor, bool Rejected)>> _reviewTargets = [];
+    private Dictionary<AttemptFeedbackDto, string?> _feedbackTargets = new(ReferenceEqualityComparer.Instance);
+    private IReadOnlyList<AttemptFeedbackDto>? _indexedFeedback;
+    private string? _pendingReview;
+    private IReadOnlyList<ReviewDto>? _indexedReviews;
+    private bool _indexedShowTasks;
+
+    private static (List<(ReviewDto Review, string? Anchor)> Articles, Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor, bool Rejected)>> Targets) PrepareReviews(RunDetailDto detail, bool showTasks)
+    {
+        List<(ReviewDto Review, string? Anchor)> articles = [];
+        Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor, bool Rejected)>> targets = [];
+        var used = new Dictionary<string, int>();
+        // Keep taskless reviews in their legacy slots; reorder only numbered reviews.
+        var reviews = (detail.Reviews ?? []).ToArray();
+        var numberedReviews = reviews.Where(r => r.Task is not null)
+            .OrderBy(r => r.Task).ThenBy(r => r.Attempt).ThenBy(r => r.At).ToArray();
+        var numberedIndex = 0;
+        var displayReviews = reviews.OrderBy(r => r.Task is null && (r.Criteria.Count > 0 || showTasks) ? 1 : 0)
+            .ThenBy(r => r.Attempt).ThenBy(r => r.At)
+            .Select(r => r.Task is null ? r : numberedReviews[numberedIndex++]);
+        foreach (var review in displayReviews)
+        {
+            string? anchor = null;
+            if (review.Task is { } task)
+            {
+                // Old records may have no execution id. Fingerprint their content once on load.
+                var identity = review.ExecutionId != 0 ? review.ExecutionId.ToString() :
+                    Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(review))));
+                var basis = $"task-review-{task}-{review.Attempt}-{identity}";
+                used.TryGetValue(basis, out var occurrence);
+                used[basis] = occurrence + 1;
+                anchor = occurrence == 0 ? basis : $"{basis}-{occurrence}";
+                if (!targets.TryGetValue((task, review.Attempt), out var candidates))
+                    targets[(task, review.Attempt)] = candidates = [];
+                candidates.Add((review.ExecutionId, anchor, review.Outcome == "rejected"));
+            }
+            articles.Add((review, anchor));
+        }
+        return (articles, targets);
+    }
+
+    private static Dictionary<AttemptFeedbackDto, string?> PrepareFeedback(RunDetailDto detail, Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor, bool Rejected)>> targets)
+    {
+        var result = new Dictionary<AttemptFeedbackDto, string?>(ReferenceEqualityComparer.Instance);
+        foreach (var item in detail.Feedback ?? [])
+        {
+            if (item.Reason != "review-rejected" || item.Task is not { } task ||
+                !targets.TryGetValue((task, item.Attempt), out var candidates)) continue;
+            // An explicit formatter reference must be checked before pair-only fallback.
+
+            // The formatter starts with B1. Later lines may be arbitrary quoted problem or fix text.
+            var text = item.Details ?? "";
+            // The opening delimiter distinguishes formatter output from legacy prose
+            // that happens to begin with a checklist-looking token. The rule itself
+            // can contain newlines, so do not require a complete header here.
+            var header = System.Text.RegularExpressions.Regex.Match(text, @"\AR([0-9]+)-B1 \[");
+            if (!header.Success)
+            {
+                if (candidates.Count == 1 && candidates[0].Rejected) result[item] = candidates[0].Anchor;
+                else
+                {
+                    var rejected = candidates.Where(c => c.Rejected).ToList();
+                    if (rejected.Count == 1) result[item] = rejected[0].Anchor;
+                }
+                continue;
+            }
+            if (!long.TryParse(header.Groups[1].Value, out var id) || id == 0) continue;
+            var problem = text.IndexOf("\nProblem:", StringComparison.Ordinal);
+            // Criterion, problem and fix are unescaped multiline fields. Only the leading
+            // formatter header identifies the review; later header-shaped lines may be quotes.
+            if (problem < 0) continue;
+            var resolved = candidates.Where(c => c.Rejected && c.ExecutionId == id).ToList();
+            if (resolved.Count == 1) result[item] = resolved[0].Anchor;
+        }
+        return result;
+    }
+
+    private void OpenReview(string target)
+    {
+        Sections["reviews"] = true;
+        _pendingReview = target;
+    }
     private ScorecardDto? _scorecard;
     private bool _tasksMounted;
     private EvidenceDto? _panelEvidence;
@@ -365,6 +419,12 @@
         if (_currentId == Id) return;
         _currentId = Id;
         Sections = NewSections();
+        _reviewArticles = [];
+        _reviewTargets = [];
+        _feedbackTargets = new(ReferenceEqualityComparer.Instance);
+        _indexedFeedback = null;
+        _indexedReviews = null;
+        _pendingReview = null;
         _tasksMounted = false;
         _panelEvidence = null;
         _detail = null;
@@ -384,6 +444,12 @@
     {
         if (firstRender)
             _ticker = new Timer(_ => Refresh(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+
+        if (_pendingReview is { } target)
+        {
+            _pendingReview = null;
+            Navigation.NavigateTo($"/runs/{Id}#{target}");
+        }
 
         if (_outputOpen && _log.Id is not null && _version != _followedVersion)
         {
@@ -433,6 +499,24 @@
                 }
                 if (detail is not null)
                 {
+                    var showTasks = detail.Tasks?.Count > 1 || detail.Replans?.Count > 0;
+                    var reviewsChanged = !ReferenceEquals(_indexedReviews, detail.Reviews) || _indexedShowTasks != showTasks;
+                    if (reviewsChanged || !ReferenceEquals(_indexedFeedback, detail.Feedback))
+                    {
+                        var oldArticles = _reviewArticles;
+                        var oldTargets = _reviewTargets;
+                        var prepared = await Task.Run(() =>
+                        {
+                            var (articles, targets) = reviewsChanged ? PrepareReviews(detail, showTasks) : (oldArticles, oldTargets);
+                            return (articles, targets, feedback: PrepareFeedback(detail, targets));
+                        });
+                        if (_disposed) return;
+                        if (id != Id) { _reload = true; continue; }
+                        (_reviewArticles, _reviewTargets, _feedbackTargets) = prepared;
+                        _indexedReviews = detail.Reviews;
+                        _indexedFeedback = detail.Feedback;
+                        _indexedShowTasks = showTasks;
+                    }
                     _detail = detail;
                     _tasksMounted |= ShowTasks && detail.Tasks is not null;
                     if (detail.Evidence is { } panelEvidence && HasReviewPanel(panelEvidence))

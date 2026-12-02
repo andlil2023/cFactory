@@ -3,11 +3,7 @@ using System.Text.Json;
 
 namespace CFactory.Core;
 
-/// <summary>
-/// The final-review agent's prompt: the instructions, then the PBI, the specification criteria, the rules, the verify
-/// commands, the tasks, the criteria the re-planner reported as met, and the whole-branch diff (capped like the task
-/// review's). Blocks without content are left out.
-/// </summary>
+/// <summary>Builds the whole-branch review material and reviewer-specific instructions.</summary>
 public static class FinalReviewPrompt
 {
     private const string EndSentence = "End your answer with that JSON object and write nothing after it.";
@@ -18,22 +14,15 @@ public static class FinalReviewPrompt
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    private static readonly string[] InstructionLines =
+    private static readonly string[] CommonInstructions =
     [
         "Review the whole change on the branch in the current directory against the whole PBI and the rules below.",
         "",
         "- The diff block is the whole change of the run: it compares the worktree with the commit the run was cut from. " +
             "It is not the change of one task.",
         "- The change was made as a series of tasks, listed in the tasks block. Every task was reviewed on its own already.",
-        "- Judge, for every criterion in the specification block, whether the whole change meets it. Give a short reason " +
-            "for each. A criterion marked \"manual\" is checked by a person: judge it as met.",
-        "- For every criterion give an evidence list. For a \"test\" criterion, give the test(s) that prove it: the file, " +
-            "the line and the test method name as note. For a \"review\" criterion, give the code that meets it: the file, " +
-            "the line and a short note. Paths are relative to the repository. The list may be empty for a \"manual\" criterion.",
         "- Look for tasks whose changes do not fit together: duplicated or conflicting code, a task that undoes or " +
             "bypasses another, an interface one task changed and another still uses the old way.",
-        "- When a replan_met block is present, it lists criteria the re-planner reported as met by the committed code. " +
-            "That is its own judgement: check it, do not trust it.",
         "- Read surrounding files with the tools when you need them. You can only read files. Read the other " +
             "implementers and callers of every interface, method and class the change touched, and check that their " +
             "behaviour stays as it was.",
@@ -44,6 +33,17 @@ public static class FinalReviewPrompt
             "When a finding breaks a rule, give that rule's id.",
         "- When a diff_omitted block is present, the diff was too long: the files it names are not shown. " +
             "Read them with the tools.",
+    ];
+
+    private static readonly string[] AcceptanceInstructions =
+    [
+        "- When a replan_met block is present, it lists criteria the re-planner reported as met by the committed code. " +
+            "That is its own judgement: check it, do not trust it.",
+        "- Judge, for every criterion in the specification block, whether the whole change meets it. Give a short reason " +
+            "for each. A criterion marked \"manual\" is checked by a person: judge it as met.",
+        "- For every criterion give an evidence list. For a \"test\" criterion, give the test(s) that prove it: the file, " +
+            "the line and the test method name as note. For a \"review\" criterion, give the code that meets it: the file, " +
+            "the line and a short note. Paths are relative to the repository. The list may be empty for a \"manual\" criterion.",
         "",
         "Finish with your verdict: one JSON object in this form.",
         "",
@@ -79,13 +79,17 @@ public static class FinalReviewPrompt
     ];
 
     public static string Build(Run run, IReadOnlyList<Rule> rules, IReadOnlyList<VerifyCommand> verify, string diff,
-        Specification? specification, IReadOnlyList<PlanTask> tasks, IReadOnlyList<string> replanMet)
+        Specification? specification, IReadOnlyList<PlanTask> tasks, IReadOnlyList<string> replanMet, bool acceptance = true)
     {
         var nl = Environment.NewLine;
         var (shown, omitted) = ReviewPrompt.Cap(diff);
+        var instructions = acceptance ? CommonInstructions.Concat(AcceptanceInstructions) : CommonInstructions
+            .Append("Use the PBI and specification as context for your assigned focus. Report findings only within that focus; " +
+                "apply the following shared severity rules only to findings within your assigned focus.")
+            .Append(ReviewPrompt.MustCases);
         var parts = new List<string>
         {
-            string.Join(nl, InstructionLines),
+            string.Join(nl, instructions),
             ReviewPrompt.Block("pbi", run.Snapshot.Text.Replace("</pbi>", @"<\/pbi>", StringComparison.Ordinal), nl),
         };
         if (specification is not null && specification.Criteria.Count > 0)
@@ -113,7 +117,7 @@ public static class FinalReviewPrompt
         if (omitted.Count > 0)
             parts.Add(ReviewPrompt.Block("diff_omitted",
                 "These files are not shown above. Read them with the tools." + nl + string.Join(nl, omitted), nl));
-        parts.Add(EndSentence);
+        if (acceptance) parts.Add(EndSentence);
         return string.Join(nl + nl, parts);
     }
 

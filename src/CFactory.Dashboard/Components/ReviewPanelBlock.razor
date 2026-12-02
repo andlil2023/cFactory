@@ -177,7 +177,7 @@
                     {
                         <input type="checkbox" class="panel-check" checked="@_selected.Contains(f.Ref)" @onchange="e => Toggle(f.Ref, e)" />
                     }
-                    <span class="panel-severity">@(isBlocking ? "Must" : "Should")</span>
+                    <span class="panel-severity">@(isBlocking ? "Must" : "Should")</span> @if (!string.IsNullOrWhiteSpace(f.History)) { <span class="finding-history">@f.History</span> }
                     <code>@Location(f)</code>
                     <span class="panel-problem">@f.Problem</span>
                     @if (!string.IsNullOrWhiteSpace(f.Fix)) { <span class="panel-fix">fix: @f.Fix</span> }

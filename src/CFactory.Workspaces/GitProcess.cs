@@ -71,7 +71,7 @@ internal sealed class GitProcess(string gitPath)
         {
             // Kill is asynchronous. Wait for git to release index handles before callers remove temporary files.
             KillTree(process);
-            if (!process.HasExited) await process.WaitForExitAsync(CancellationToken.None);
+            await process.WaitForExitAsync(CancellationToken.None);
         }
     }
 
@@ -80,7 +80,8 @@ internal sealed class GitProcess(string gitPath)
         // The first bytes may be part of a Git pathname, not a byte-order mark.
         using var buffer = new MemoryStream();
         await source.CopyToAsync(buffer, ct);
-        return StrictUtf8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+        try { return StrictUtf8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length); }
+        catch (DecoderFallbackException) { throw new WorkspaceException("Git returned a filename that is not valid UTF-8."); }
     }
 
     /// <summary>Like <see cref="RunAsync"/>, but a non-zero exit becomes a <see cref="WorkspaceException"/>.</summary>

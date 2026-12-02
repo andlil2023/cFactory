@@ -90,7 +90,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 if (tasks.Count > 0)
                     await store.AddTasksAsync(proceeded.Id, 1,
                         [.. tasks.OrderBy(t => t.Number).Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas,
-                            BlockedOn: t.BlockedOn, BlockedReason: t.BlockedReason))]);
+                            BlockedOn: t.BlockedOn, BlockedReason: t.BlockedReason, Evidence: t.Evidence))]);
             }
             catch (Exception)
             {
@@ -227,8 +227,12 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 var plan = tasks.Count == 0 ? 1 : tasks.Max(t => t.Plan);
                 var specification = await store.GetSpecificationAsync(runId);
                 IReadOnlyList<string> criteria = [.. specification?.Criteria.Select(c => c.Id) ?? []];
+                var checklist = FinalReviewRepairChecklist.Render(toFix.Select(item =>
+                    new FinalReviewRepairChecklist.Item(item.Ref, Describe(item),
+                        item.Finding?.Fix ?? item.Criterion?.Reason, item.Criterion?.Evidence)));
                 var description = $"The review of round {round} found these blocking items:\n" +
                     string.Join("\n", toFix.Select(Describe)) +
+                    $"\n\n## Repair checklist\n{checklist}" +
                     (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
                 await store.AddTasksAsync(runId, plan,
                     [new TaskDraft($"Fix review findings (round {round})", description, criteria, [], FixRound: round)]);
@@ -247,11 +251,13 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
     }
 
     /// <summary>
-    /// Queues a Failed or Stopped repository run again after its worktree is reset to its last commit. Null when the run does
-    /// not exist; throws ProceedRefusedException when it cannot be retried.
+    /// By default queues a Failed or Stopped repository run after a clean reset. An explicit recovery request names one
+    /// failed task execution and chooses validated continuation or clean restart. Null for a missing run; throws
+    /// ProceedRefusedException when the request cannot safely be retried.
     /// </summary>
-    public async Task<Run?> RetryAsync(long runId, string? note)
+    public async Task<Run?> RetryAsync(long runId, string? note, TaskRecoveryRequest? recovery = null)
     {
+        if (recovery is not null) return await RetryRecoveryAsync(runId, note, recovery);
         Run queued;
         AgentExecution execution;
         OutputEvent output;
@@ -305,28 +311,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             {
                 if (latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
                 {
-                    var why = run.State == RunState.Stopped ? "stopped by the developer" : run.FailureReason ?? "it failed";
-                    var drafts = new List<TaskDraft>();
-                    var replaceNumbers = new List<int>();
-                    // Blocked tasks are written again last, unchanged: a retry never unblocks, and they stay after the others.
-                    foreach (var t in latest.Where(t => t.State == TaskState.Blocked))
-                    {
-                        replaceNumbers.Add(t.Number);
-                    }
-                    foreach (var t in latest.Where(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
-                    {
-                        if (t.State == TaskState.Pending)
-                        {
-                            drafts.Add(new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound));
-                            continue;
-                        }
-                        replaceNumbers.Add(t.Number);
-                        var description = $"{t.Description}\n\nAn earlier try of this task ended: {why}." +
-                            (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
-                        drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound));
-                    }
-                    drafts.AddRange(latest.Where(t => t.State == TaskState.Blocked)
-                        .Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason)));
+                    var (replaceNumbers, drafts) = TaskRecoveryPlan.Replacements(latest, run, note);
                     await store.ReplaceTasksAsync(runId, latestPlan, replaceNumbers, drafts);
                 }
                 execution = await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
@@ -346,6 +331,61 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
 
         await NotifyAsync(n => n.ExecutionChangedAsync(execution));
         await NotifyAsync(n => n.OutputAppendedAsync(runId, output));
+        await NotifyAsync(n => n.RunChangedAsync(queued));
+        _wake.Writer.TryWrite(true);
+        return queued;
+    }
+
+    private async Task<Run?> RetryRecoveryAsync(long runId, string? note, TaskRecoveryRequest request)
+    {
+        Run queued;
+        await _gate.WaitAsync();
+        try
+        {
+            var run = await store.GetRunAsync(runId);
+            if (run is null) return null;
+            if (run.State != RunState.Failed)
+                throw new ProceedRefusedException($"Run #{runId} is {run.State}; the recovery source is stale or already handled.");
+            if (await AgentSetupMismatchAsync(run) is { } mismatch) throw new ProceedRefusedException(mismatch);
+            if (run.Repo is null || !config.TryGetRepo(run.Repo, out _, out var repo))
+                throw new ProceedRefusedException("The run's repository is no longer configured.");
+            if (run.WorktreePath is null || run.Branch is null)
+                throw new ProceedRefusedException("The run has no retained registered worktree.");
+            if (!Enum.IsDefined(request.Mode)) throw new ProceedRefusedException("Unknown recovery mode.");
+            if (store is not ITaskRecoveryClaimStore claims || store is not ITaskRecoveryFinalizationStore completion)
+                throw new ProceedRefusedException("The run store does not support atomic task recovery.");
+            if (await TaskRecoveryPlan.SourceAsync(store, run) != request.Source)
+                throw new ProceedRefusedException("The recovery source is stale or does not match the failed task/execution.");
+            var source = request.Source;
+            var claim = await claims.TryClaimTaskRecoveryAsync(runId, source.Plan, source.TaskNumber, source.ExecutionId)
+                ?? throw new ProceedRefusedException("The failed attempt is already claimed or handled.");
+            try
+            {
+                var workspace = await workspaces.OpenAsync(string.IsNullOrEmpty(run.RepoPath) ? repo.Path : run.RepoPath,
+                    string.IsNullOrEmpty(run.BaseCommit) ? repo.BaseBranch : run.BaseCommit, run.WorktreePath, run.Branch, CancellationToken.None);
+                if (request.Mode == TaskRecoveryMode.Resume)
+                {
+                    if (workspaces is not IWorkspaceCheckpointProvider provider || store is not ITaskRecoveryStore checkpoints)
+                        throw new ProceedRefusedException("The workspace provider does not support validated checkpoints.");
+                    var checkpoint = await checkpoints.GetTaskCheckpointAsync(runId, source.Plan, source.TaskNumber, source.ExecutionId)
+                        ?? throw new ProceedRefusedException("The failed attempt has no recorded checkpoint.");
+                    await provider.ValidateCheckpointAsync(workspace, checkpoint.Workspace, CancellationToken.None);
+                }
+                else await workspaces.ResetAsync(workspace, CancellationToken.None);
+                queued = await completion.CompleteTaskRecoveryAsync(claim, request.Mode, note);
+            }
+            catch (Exception ex) when (ex is WorkspaceException or InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                throw new ProceedRefusedException($"Task recovery refused: {ex.Message}");
+            }
+            finally { await claims.ReleaseTaskRecoveryClaimAsync(claim); }
+        }
+        finally { _gate.Release(); }
+        // Publish the transaction's retry execution just like an ordinary retry.
+        var retry = (await store.ListExecutionsAsync(runId)).Last(e => e.Stage == "retry");
+        await NotifyAsync(n => n.ExecutionChangedAsync(retry));
+        foreach (var output in await store.ListOutputAsync(retry.Id))
+            await NotifyAsync(n => n.OutputAppendedAsync(runId, output));
         await NotifyAsync(n => n.RunChangedAsync(queued));
         _wake.Writer.TryWrite(true);
         return queued;
@@ -380,6 +420,31 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
 
         await NotifyAsync(n => n.RunChangedAsync(accepted));
         return accepted;
+    }
+
+    /// <summary>Changes queue eligibility without starting or stopping a run.</summary>
+    public async Task<Run?> SetRunHeldAsync(long runId, bool isHeld)
+    {
+        // Serialize with the scheduler's queued-to-running transition and publish before it can run again.
+        await _gate.WaitAsync();
+        try
+        {
+            var run = await store.GetRunAsync(runId);
+            if (run is null) return null;
+            if (run.State != RunState.Queued)
+                throw new ProceedRefusedException($"Run #{runId} is {run.State}. Only a queued run can be held or unheld.");
+            if (run.IsHeld == isHeld) return run;
+
+            var updated = await store.SetRunHeldAsync(runId, isHeld)
+                ?? throw new ProceedRefusedException($"Run #{runId} is no longer queued.");
+            await NotifyAsync(n => n.RunChangedAsync(updated));
+            if (!isHeld) _wake.Writer.TryWrite(true);
+            return updated;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task<bool> StopAsync(long runId)
@@ -666,7 +731,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             if (all.Any(r => r.State == RunState.Paused)) return;
 
             var queued = all
-                .Where(r => r.State == RunState.Queued)
+                .Where(r => r.State == RunState.Queued && !r.IsHeld)
                 .OrderBy(r => r.Id)
                 .Take(free)
                 .ToList();
@@ -872,8 +937,11 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         // A mixed panel with an error is not a completed, actionable verdict either.
         if (items.Count == 0 || items.Any(i => i.Kind == ReviewItemKind.Error)) return false;
         var selected = items.Select(i => i.Ref).ToList();
+        var checklist = FinalReviewRepairChecklist.Render(items.Select(item =>
+            new FinalReviewRepairChecklist.Item(item.Ref, Describe(item),
+                item.Finding?.Fix ?? item.Criterion?.Reason, item.Criterion?.Evidence)));
         var repair = AutomaticFinalReviewRepair.BuildTask(round, selected, items.Select(Describe),
-            reviews, context.Specification);
+            checklist, reviews, context.Specification);
         ct.ThrowIfCancellationRequested();
         return await repairs.TryAllocateAutomaticFinalReviewRepairAsync(runId, round, config.EffectiveMaxReviewRounds,
             selected, repair, $"Automatic final-review repair: send actionable findings from round {round} through normal task checks and final re-review.");

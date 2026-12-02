@@ -26,7 +26,7 @@ For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-d
 
 ## Continuous integration
 
-The **Windows CI** GitHub Actions workflow runs on every pull request targeting `main` and every push to `main`. Independent **.NET solution tests** and **Pi worker offline tests** jobs run on Windows Server 2022, so Actions shows which suite failed even if the other fails. The workflow uses a read-only GitHub token, does not persist checkout credentials, and needs no provider credentials.
+The **Windows CI** GitHub Actions workflow runs on every pull request targeting `main` and every push to `main`. Independent **.NET solution tests**, **Pi worker offline tests**, and **Offline reliability report tests** jobs run on Windows Server 2022; Pi worker tests also run on Linux. Actions shows which suite failed independently. The report tests use Python 3.11. The workflow uses a read-only GitHub token, does not persist checkout credentials, and needs no provider credentials.
 
 To run the same checks locally, use Windows with the .NET SDK specified in `global.json` (currently 10.0.404) and Node.js 24 with npm. From the repository root:
 
@@ -130,17 +130,50 @@ In interactive Pi, use `/skill:factory-submit 12345 cfactory` (omit the reposito
 Open http://localhost:8080 to follow the run: Queue, then Active, then Finished.
 By default one run is active at a time; the rest wait in the queue.
 
+### Holding queued runs
+
+Open a queued run in the dashboard and click **Hold** to keep it in the queue without letting it start. Held runs are marked **Held** in the queue and **Queued (held)** on the run page. A hold survives factory restarts and does not interrupt an active run or delay other eligible runs.
+
+Click **Unhold** to make the run eligible again under the normal scheduling rules. Use this to wait for a prerequisite to land or to keep queued work from starting before a restart. Holds are manual; the factory does not release them automatically when another run finishes or merges.
+
 ### Following a run in the dashboard
 
 The run page keeps its top information card non-collapsible, with source, repository, hosting, branch, commit, links and other available metadata. Its compact progress overview shows the current task's position in the current plan and title, activity, attempt and execution elapsed time when the data is available. Investigation and final review can appear without a task. Queued, paused, blocked and finished runs show their state rather than treating an unfinished execution as active; missing activity is shown as unavailable.
 
-Compact badges show available implementation, cFactory verification and review status. During parallel final review, each known reviewer in the current round has its own badge, updated independently. **Findings / fail**, **Error** and **Passed by decision** are distinct from **Passed**; an execution completing without a review verdict is **Not judged**, not a pass. Finding text stays in the detail sections, not the top card.
+Compact badges show implementation, verification and review status for only the current task's latest attempt. During final review they are replaced by the current round's reviewer badges, updated independently; earlier attempts remain in the detail sections. **Findings / fail**, **Error** and **Passed by decision** are distinct from **Passed**; an execution completing without a review verdict is **Not judged**, not a pass. Finding text stays in the detail sections, not the top card.
 
 When factory system output identifies a verification command, the activity reads, for example, **cFactory — Verifying: host-tests**. **Verification elapsed** uses the available command start and result boundaries (or the current time while that command is active). **Execution elapsed** and **Attempt execution elapsed** cover the whole execution, including checks: they are not coding time. Verification is part of that lifetime, and review executions may overlap it, so these durations should not be added together. Older, missing or truncated output can leave verification timing **unavailable**; agent text merely mentioning a check does not establish factory verification activity.
 
 Secondary sections start collapsed: PBI snapshot, Tasks, Attempts, Executions, Scorecard (including tokens and cost), Specification, Evidence, Reviews, Review panel, Changed files, Unblocks and Agent output, wherever present. Use the named heading controls to expand or collapse them; counts appear where available. With a keyboard, Tab to a control and press Enter or Space. Sections you open stay open across live updates for the same run; navigating to another run resets them. Some details also have their own disclosure controls inside a section.
 
-Expand **Attempts** for feedback and task-attempt review findings, including advisory findings on approved attempts and findings without a feedback record. Supplied severity, rule, location, criterion, problem and fix remain available. **Reviews** retains the full review summaries, criteria and findings; **Review panel** retains reviewer details and earlier rounds rather than assigning final-panel findings to a task. When a run is in **Review failed**, expand **Review panel** to select blocking items, enter a note, send findings back or accept anyway, subject to the existing round limits and action enablement. Collapsing and reopening the panel preserves an unsent selection and note. Expand **Specification** for its criteria, gaps and available proceed/proposal instructions. Collapsing a section does not change the workflow or submit an action.
+**Attempts** lists feedback entries only and is absent when there is no feedback; its count is the number of distinct task and attempt pairs in that feedback. Review-rejected feedback links to the matching task and attempt in **Reviews** when available, opening that section if necessary. If no review matches, its original Details remain available; other feedback reasons also retain their Details. Expand **Reviews** for review outcomes, summaries, criteria and findings, including advisory findings and reviews without feedback. Blocking task-review findings show the checklist IDs cited in later reviews and implementer feedback; supplied severity, rule, location, criterion, problem, fix and repair origin remain available. **Review panel** retains reviewer details and earlier rounds rather than assigning final-panel findings to a task. When a run is in **Review failed**, expand **Review panel** to select blocking items, enter a note, send findings back or accept anyway, subject to the existing round limits and action enablement. Collapsing and reopening the panel preserves an unsent selection and note. Expand **Specification** for its criteria, gaps and available proceed/proposal instructions. Collapsing a section does not change the workflow or submit an action.
+
+### Comparing task review outcomes
+
+For a lightweight future before/after comparison of planned evidence, select comparable completed repository runs on each side of deployment: similar task mix and complexity, backend and models, review and verification settings, and a three-attempt budget (`maxAttempts: 3`). Record the cohort dates, selection rules, configuration and run IDs. Do not mix in-progress runs with completed outcomes; report excluded runs and differences in mix or settings. This is an observational comparison, not proof that the change caused a difference.
+
+Use the dashboard's Tasks, Attempts, Executions and Reviews sections, or the corresponding records in `factory.db`, to make one row per **run ID and task number**. Keep replacement tasks and tasks in proceed/retry runs under their own run/task keys; do not combine their attempts with the original task. Record each attempt number, task review verdict and feedback, verification outcomes and execution errors. Use task-linked reviews only: exclude final and panel reviews and verdicts, including panel repair decisions. A missing verdict is not an approval or a rejection.
+
+For each cohort report the counts and rates for:
+
+- **First-attempt review rejection:** tasks with a rejected task-review verdict on attempt 1 / tasks with any task-review verdict on attempt 1. Count each task once. For example, a build failure on attempt 1 followed by a rejected review on attempt 2 is not an attempt-one review rejection; without an attempt-one verdict it is outside this denominator. Report started tasks without an attempt-one verdict separately.
+- **Three-attempt exhaustion:** started tasks with the three-attempt budget that exhausted it without success / started tasks with that budget. Count a task once, not once per failed attempt. Identify exhaustion from the original task's implementation attempt executions and feedback: attempts 1, 2 and 3 reached the retryable check-rejection path without success and the budget ended. Do not infer it from the current task state or the number of execution rows. Three such rejected attempts still count if an explicit retry later marks the original task Replaced; the replacement has its own row. Reaching attempt 3 and then aborting on a provider error does not establish exhaustion. Do not call a stopped, blocked, superseded or otherwise unfinished task exhausted merely because it did not succeed; report these outcomes separately unless the records establish earlier exhaustion. Verification repair passes within an attempt are not additional task attempts.
+
+Separately tally causes across **all started tasks**, not only exhausted ones, using each task's attempts, feedback and executions: task-review rejection, build/verification failure and provider error. Report counts and rates over started tasks, as well as a cause breakdown for exhausted tasks. Count all recorded causes for each task, whether they occur in different attempts or within the same attempt, including verification-repair passes. Show mixed causes when more than one occurs, and an unknown/indeterminate category when records do not establish the cause. State whether cause counts overlap or use exclusive mixed categories; do not attribute mixed or unknown cases to review disagreement. For example, a build failure on attempt 1 followed by a provider error on attempt 2 appears under both causes (or in an explicit mixed category), but is neither an attempt-one review rejection nor an exhaustion. Likewise, a build failure followed by a verification-repair provider error within attempt 1 contributes to both cause counts (or the explicit mixed category); the repair is not another attempt and does not imply exhaustion.
+
+Show numerators and denominators alongside percentages, including zero denominators as unavailable, and retain the underlying run/task tally so the comparison can be repeated. The deterministic evidence fixture proves transport to the roles, not a lower rejection or exhaustion rate; only later comparable runs can supply observations for this comparison.
+
+### Reproducing run reliability
+
+For an offline cohort report separating final outcomes, operator retries, terminal failure causes, recovered incidents, repeated task blockers, verification minutes and failed-run cost, see [Run reliability report](docs/run-reliability.md). The standalone Python 3.11+ script reads a SQLite snapshot; it does not run agents or change factory metrics. Optional revision-matched observations support full-suite-only and CI-only comparisons; missing evidence stays unknown.
+
+```powershell
+python scripts/run_reliability.py "$env:LOCALAPPDATA/cFactory/factory.db" --snapshot artifacts/cohort.db
+python scripts/run_reliability.py artifacts/cohort.db --runs '[59,60,61]' > artifacts/reliability.json
+python -m unittest discover -s scripts/tests -p 'test_*.py'
+```
+
+Use a new snapshot destination and explicit IDs for your actual cohort. Preserve that snapshot, the ID list, optional observation file and script revision to reproduce the report. JSON run rates carry numerators, observed denominators and unknown counts; raw event totals, observed minutes and known USD are not run rates.
 
 ## Where things live
 
@@ -170,6 +203,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `models` | `{ "summarise": "haiku", "implement": "sonnet", "review": "sonnet", "investigate": "sonnet" }` | Claude Code model per role |
 | `repos` | `{}` | Repositories a run can target, below |
 | `maxAttempts` | `3` | Attempts per agent step, at least 1. For the implement step they are counted per task |
+| `maxVerifyRepairs` | `3` | File-editing repair passes for failed verification within each implementation attempt; 0 disables them |
 | `maxTasks` | `8` | The most tasks a plan may hold, at least 1. See "Tasks" |
 | `maxReplans` | `1` | How many times one run may be re-planned, at least 0. `0` turns re-planning off |
 | `maxReviewRounds` | `3` | Maximum final review-panel rounds, at least 1; includes manual and automatic send-backs |
@@ -183,6 +217,30 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 
 Both ports listen on loopback only. Restart the factory after changing the file.
 The dashboard container is created with the port it was first started with: after changing `dashboardPort`, run `podman rm -f cfactory-dashboard` so the next `cfactory start` recreates it.
+
+## Interactive repository configuration
+
+From this checkout, run the PowerShell 5.1+ wizard in an interactive terminal:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Configure-Factory.ps1
+```
+
+It adds or edits a named repository, suggests hosting and base branch from Git, and prompts for investigation, review, self-verification, build/test presets or custom commands, panel members and external dependencies. Existing values are the defaults; declining an optional section preserves its settings. Custom verification arguments use a JSON array, not a shell command line. Presets are only configuration: inspect them for your project; they do not install dependencies or run commands.
+
+An optional, clearly labelled **factory-wide** section selects Claude Code or Pi and models for summarise, investigate, implement and review. Claude offers its standard aliases; Pi reads the installed worker's local OpenAI catalog and includes configured IDs. Custom IDs are accepted, but model/account availability is not verified. Existing per-reviewer model overrides remain in effect.
+
+The wizard respects `CFACTORY_HOME`, or uses `%LOCALAPPDATA%\cFactory\config.json`. Use `-ConfigPath <path>` for a different configuration. It previews the changes, asks before saving, preserves unrelated settings, rejects edits made concurrently during the prompts, and creates a timestamped backup before replacing an existing file. The preview may contain private configuration: do not share it.
+
+Nothing is installed, authenticated or restarted. Restart the factory when safe after saving; existing runs keep their original backend and hosting. Backend changes still require finishing or stopping unfinished runs on their original backend.
+
+The optional `skills/factory-configure` skill explains how to launch the wizard. It is not installed automatically: copy it into your Pi or Claude skills directory and provide the cFactory checkout path when requested.
+
+Run its dependency-free smoke tests with:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\tests\Configure-Factory.Tests.ps1
+```
 
 ## Configure GitHub or Azure DevOps
 
@@ -235,7 +293,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
 - `selfVerify` (per repository, `true` by default): whether the implement agent may run the repository's verify commands itself. Pi uses only explicitly named `piQuickChecks`; these do not replace verify commands. See "Self-verify" below.
 - `maxTasks`: the most tasks a plan may hold (default 8, at least 1). A plan with more tasks is not accepted, the log says why (`investigation: task plan not valid: ...`), and the investigation runs once more.
 - `maxReplans`: how many times one run may be re-planned after a failed task (default 1, at least 0). `0` turns re-planning off. See "Tasks".
-- `maxAttempts`: how many times the implement step may run for one task (default 3, at least 1). Attempts are counted again for every task. Another attempt follows when a verify command (below) failed or the review rejected the change. An attempt that changed no file is not repeated: the run fails with `Step 'implement' stopped after attempt <n>: The agent finished without changing any file.`, and the agent's explanation is in the Attempts block of the run page. Asking again would push the agent towards a change it had no reason to make.
+- `maxAttempts`: how many times the implement step may run for one task (default 3, at least 1). Attempts are counted again for every task. Another attempt follows when a verify command (below) failed or the review rejected the change. An attempt that changed no file is not repeated: the run fails with `Step 'implement' stopped after attempt <n>: The agent finished without changing any file.`, and the agent's explanation is in the Attempts block of the run page. Asking again would push the agent towards a change it had no reason to make. The same holds for a later attempt that leaves the worktree exactly as the rejected attempt before it left it: it ends with `The agent finished without changing any file since the previous attempt.`, and no verify command or review runs for it.
 - `rulesPath`: the rules folder, see "Rules". `cfactory start` refuses to start when the rules folder and the worktree root contain each other (the same folder, or one inside the other).
 - `worktreeRoot`: where worktrees are created. `null` means `%LOCALAPPDATA%\cFactory\worktrees`. A short path such as `C:\cf` helps against Windows path limits.
   A plain local folder is recommended. In a OneDrive-style synced folder the run may fail with `workspace tampered`, because such folders can contain placeholder directories that look like directory links.
@@ -268,6 +326,7 @@ The `investigate` step is left out when the repository has `"investigate": false
 - A run fails with `workspace tampered: ...` if the worktree's `.git` file was changed, a nested git repository appeared, or the worktree contains a directory link (junction or symlink).
   So a repository that legitimately contains directory symlinks cannot be committed by the factory.
 - An agent error that is not a temporary usage limit fails the run. It is not retried automatically.
+- With **Pi**, a single OpenAI request that fails for a passing reason (overload, a 5xx answer, a dropped connection, a short rate limit) is run again inside the step: up to 3 times, after 2, 4 and 8 seconds. The run log shows `OpenAI request failed, retry <n> of 3 in <s> s: <reason>`. When the request still fails, or the reason is one a retry cannot cure, the step fails as before and the log shows `OpenAI request failed: <reason>`. The reason is one line of at most 300 characters; credentials, e-mail addresses and local paths are removed from it.
 - A usage limit pauses the run instead of failing it, see "Usage limit".
 
 ### Self-verify
@@ -285,11 +344,11 @@ The implementer selects a name, not a command or arguments. The factory verifies
 
 For Claude Code:
 
-With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may add arguments to them. A command must start with a listed command line exactly (a prefix match), so extra arguments go after the listed line: `dotnet test --nologo ... tests/My.Tests --filter "<expression>"`, not between its parts. The prompt lists the commands and tells the agent so, and tells it to rewrite a denied command rather than stop testing. The agent tests narrowly while working (one test project or a filter) and runs each full listed command once at the end. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
+With `selfVerify` on (the default), the implement agent may run the repository's verify commands itself with the Bash tool, and may add arguments to them. A command must start with a listed command line exactly (a prefix match), so extra arguments go after the listed line: `dotnet test --nologo ... tests/My.Tests --filter "<expression>"`, not between its parts. The prompt lists the commands and tells the agent so, and tells it to rewrite a denied command rather than stop testing. The agent tests narrowly while working (one test project or a filter), then runs every full listed command, fixes failures and reruns all commands until they pass after its final edit. Every other command is denied: no `git`, no network, no write outside the worktree. The factory's own settings (`--safe-mode`) still keep your hooks, plugins and MCP servers out of the agent.
 
 A verify command is offered when it has no `env` and neither its `command` nor any `args` entry contains a space, a quote (`"` or `'`) or one of `` ` $ ; & | < > ( ) ``. A command that is not offered is logged as `self-verify: <name> not offered: <reason>` (`has env` or `unsafe characters`) at the start of each implement execution. It is still run by the factory after the attempt.
 
-The factory runs every verify command after each attempt, offered or not, and judges the attempt by that run. Number of attempts and the review do not change.
+The factory runs every verify command after implementation, offered or not. If a command fails or times out, it sends the diagnostics to an `implement-repair` file-editing pass and reruns all checks from the beginning. This applies to both Pi and Claude Code, including repositories with `selfVerify` off. Review and commit are reached only after all configured verification commands pass. Repair passes stay within the current attempt and use the implement model, rules and task scope. `maxVerifyRepairs` defaults to 3 per attempt; after that, the normal attempt/replan limits apply. Missing executables and agent errors remain blockers, not successful implementations. Repositories need configured verify commands for this gate.
 
 To turn it off, set `"selfVerify": false` on the repository in `config.json`; the agent then has file tools only.
 
@@ -345,12 +404,12 @@ After each attempt the factory checks, in this order:
 3. Each verify command, in the order listed, must exit with code 0.
 4. The review agent finds nothing that must be fixed (see "Review"). It runs only when the repository has `review` on, and only after checks 1 to 3 passed.
 
-The first check that fails ends the attempt. `maxAttempts` counts every rejected attempt of the task, whichever check rejected it. Its result becomes the feedback for the next attempt, and the remaining commands do not run.
+A failed verify command stops that verification pass and enters the repair loop described above. Other rejected checks, or verification that still fails after the repair limit, end the attempt. `maxAttempts` counts every rejected attempt of the task, whichever check rejected it. Its result becomes the feedback for the next attempt.
 The factory commits only after every check passed. When the last attempt fails, the run fails with, for example, `Step 'implement' did not succeed after 3 attempts: build failed with exit code 1.`
 
 - The commands' output streams to the dashboard as `verify` lines. At most 5 000 lines per command are stored, and a line longer than 2 000 characters is cut.
 - A failed .NET build or test gives the next attempt the build errors and failing tests: each error once, failing tests with their messages and worktree stack frames, and the summary lines, limited to 8 000 characters with left-out items counted. Other commands, and timeouts, give the last 8 000 characters of the output.
-- A command that runs longer than `timeoutMinutes` is killed with all its child processes. That counts as a failed attempt.
+- A command that runs longer than `timeoutMinutes` is killed with all its child processes. That triggers verification repair, or a failed attempt when repairs are exhausted.
 - A command that cannot be started (for example, the program is not installed) fails the run at once. It is not retried, because the agent cannot fix it.
 - `cfactory stop <id>` and Ctrl+C kill a running command and its child processes. The run ends `Stopped`.
 - For `dotnet` commands, pass `-nodeReuse:false` and `-p:UseSharedCompilation=false` as in the example. Without them MSBuild and the compiler leave background processes running after the command ends. Those keep the command's output open (the factory then waits up to 10 seconds more per command) and can keep files in the worktree locked, which makes `cfactory clean` fail until they exit.
@@ -422,14 +481,25 @@ It also notes a `repos` name that matches no configured repository, and a glob w
 
 ## Review
 
+Reviewer rules for task reviews and panel rounds:
+
+1. On the first review, report every blocker; each rejection costs a full attempt from a limited budget.
+2. On a later review, first check every earlier `must` against the current code and state in the summary whether each is resolved. Dismissed panel items remain dismissed.
+3. A new later `must` is allowed only for a regression introduced since the previous review, or a concrete evidenced defect: a broken acceptance criterion, security problem, data loss or crash. Provide the regression or concrete evidence for a new blocker. This limit also applies to observations that would have been `must` findings on the first review, including always-`must` cases. Late observations outside these categories are `should`; never downgrade an enumerated defect merely because it was found late.
+4. Do not contradict an earlier finding without showing why it was wrong.
+5. A `must` must trace to an acceptance criterion, a given rule, a recorded specification assumption, or a concrete defect with evidence. Hardening against threats or loads not stated by the PBI is `should`.
+
+The factory's `new` and `repeat` history annotations are informational, not decisions or automatic downgrades. An effective `must` still rejects, and a given rule supplies its severity.
+
 After each attempt that the build and test commands accepted, a second agent reviews the change. It runs only when the repository has `review` on (the default). Set `"review": false` on the repository in `config.json` to turn it off.
 A repository without `verify` commands is reviewed too, right after the check that the agent changed a file. The review agent uses the model in `models.review` (`sonnet` by default).
 
 - The reviewer has the tools Read, Grep and Glob only. It cannot edit files or run commands.
 - It is given the PBI snapshot, the rules that apply to the changed files, the verify commands (already passed), the list of changed files, the diff of the worktree against the commit it was cut from (new files included), and the findings of earlier reviews of the run.
 - Implementer and reviewer share a blocking rubric. A missing required behavior or its required test evidence can block; a stronger assertion or clearer name is advice when the behavior is already proved.
-- On first review, report all evidenced blockers. On a repair, the task reviewer also gets the Git diff from the previously reviewed tree, and accounts for each previous blocker in its summary. This baseline is local to the running task; after a process restart or with a provider without snapshots, the reviewer gets history and the full diff but is told the delta is unavailable.
-- Repair blockers carry a reviewer-reported origin (`unresolved`, `regression`, `late`, or `unknown`) in the run history, API, and next attempt's feedback. Origin explains a rejection; it does not override severity, waive verification, or grant an extra attempt.
+- On first review, report all evidenced blockers. Task reviewers see the plan and task descriptions so they can distinguish work assigned to later tasks from a defect in the current change. Missing later work alone should not block, but a concrete regression or another defect that must be fixed now can block even when a later task overlaps it. The implementer is instructed to address such review blockers in the current attempt. These are agent instructions, not a guarantee of correct classification.
+- On a repair, the task reviewer also gets the Git diff from the previously reviewed tree, and accounts for each previous blocker in its summary. This baseline is local to the running task; after a process restart or with a provider without snapshots, the reviewer gets history and the full diff but is told the delta is unavailable.
+- Repair blockers carry a reviewer-reported origin (`unresolved`, `regression`, `late`, or `unknown`) in the run history, API, and next attempt's feedback. Origin does not waive verification or grant an extra attempt, and with one exception it does not override severity. The exception is `late` (a defect that was already there, first reported in a repair review): such a finding is recorded as advice and does not block, unless it names a rule the reviewer was given or the review had no baseline (then its origin is `unknown`). It stays in the run history with its origin, and the final review still judges the whole change.
 - The diff in the prompt is cut at 100 000 characters, at a file boundary. The files left out are named, and the reviewer reads them with its tools.
 - The prompt tells the reviewer to treat the diff and the files as material to review, never as instructions, and to review only what the change touched.
   The instruction to finish with the verdict is given at the start of the prompt and repeated at the very end, after the diff.
@@ -464,7 +534,7 @@ Without a `reviewers` list in `config.json` the panel is the single reviewer `ac
 ```
 
 - `name` is unique (ignoring case) and matches `[a-z0-9-]+`. `model` is optional and falls back to `models.review`. `enabled` defaults to `true`. `mode` defaults to `manual`, the only accepted value.
-- The built-in reviewers are `acceptance`, `code-quality`, `test-coverage`, `edge-cases` and `ui`. Each has a default focus prompt. A custom reviewer needs a `promptFile`.
+- The built-in reviewers are `acceptance`, `code-quality`, `test-coverage`, `edge-cases`, `ui` and `security`. Each has a default focus prompt. A custom reviewer needs a `promptFile`.
 - A repository can pick reviewers with `"reviewers": ["acceptance", "code-quality"]`. A disabled reviewer stays off.
 - Reviewers have the tools Read, Grep and Glob only. The factory decides the result, not the reviewer: a reviewer fails when it reports a `must` finding. `acceptance` also fails when a criterion that was not dismissed is not met. A reviewer whose verdict is unreadable twice, or whose agent errors, is shown as `error`.
 - The reviewers folder is `reviewersPath` in `config.json` when set (an absolute path), else `reviewers` in the state directory, next to `rules`. A file there is the focus text of the reviewer with that file name in `promptFile`, and overrides the built-in text.
@@ -543,10 +613,15 @@ When any reviewer fails or errors and no automatic repair is allocated (or the r
 Then you decide:
 
 - `cfactory fix <run> [--all] [--finding <ref>]... [--note "..."]` sends findings back. Give `--all` for every blocking item, or one `--finding` per item (`12:0` for a finding, `12:criterion:AC2` for an unmet criterion, `12:error` to rerun a reviewer that errored). The factory queues the run and adds one fix task unless only reviewer errors were sent back. The next round follows the configured routing mode. In `all`, only the reviewers with items sent back rerun, plus configured `acceptance` when criteria exist and a fix task ran. In a subsequent `all` round, **Passed by decision** can carry forward a reviewer whose blocking items were all dismissed, without a new verdict. In `changed-files`, earlier eligible reviewers are retained and new matches can join. After `maxReviewRounds` rounds (default 3) you can only accept or stop.
+- A reviewer that errored can also be run again without using a round: `cfactory stop <run>`, then `cfactory retry <run>`. The retry stays in the same round and runs only the reviewers whose latest review of that round is an error; a reviewer with a verdict keeps it. The evidence then shows the new review in place of the error. This also works in the last round.
 - `cfactory accept <run> [--note "..."]` accepts the run with its open findings. The run becomes Succeeded, and the findings and note are kept in the evidence.
 - The same actions are in the API (`POST /api/runs/{id}/fix` and `/accept`) and on the run page.
 
 A fix task that changes no file is not a failure: the implementer's explanation is stored and shown, and the panel runs.
+
+Manual and automatic send-back carry a repair checklist in the existing fix task. Selected blockers with the same explicit behavioral decision rule are grouped, retaining each original reference, distinguishing case, expected outcome and proof. Grouping never selects a sibling or reopens a dismissal. Older feedback without case metadata remains usable as an individual item.
+
+The next panel receives that round's completed repair checklist, task-review summaries and any no-change explanation alongside the branch diff. Reviewers must check the cases independently and record each selected actionable reference as resolved or unresolved, with a reason, in their saved verdict summary. Repair claims do not prove a pass, and new Must findings or non-dismissed unmet criteria still block success.
 
 The run page has a Review panel block after Evidence: a badge per reviewer for the latest round, earlier rounds collapsed, and for a run in review failed a checkbox per blocking item, a note field and the buttons Send back selected, Send back all blocking and Accept anyway. `cfactory status` shows `review failed` and a line per reviewer. The pull request description has a Reviewers table.
 
@@ -663,7 +738,7 @@ The tasks are ordered. Each has a number, a title, a description and the ids of 
 
 ### When a task fails
 
-A task fails when its attempts are used up, or when an attempt changed no file. The factory then **re-plans** once (`maxReplans`, default 1):
+A task fails when its attempts are used up, or when an attempt changed no file (none at all, or none since the rejected attempt before it). The factory then **re-plans** once (`maxReplans`, default 1):
 
 1. The re-planner is a read-only agent with the `investigate` model. It is an execution with the stage `replan`. It reads the PBI, the plan, the failed task's feedback and the files the failed attempts left in the worktree.
 2. It answers either with a new plan for the rest of the work, or that no plan can work. The failed task and every task after it are replaced. Finished tasks stay.
@@ -773,6 +848,31 @@ How to retry:
 - Endpoint: `POST /api/runs/{id}/retry` with an optional JSON body `{"note": "<text>"}`. It returns 200 with the queued run, 404 for an unknown run and 409 with `{"error": "<message>"}` on a refusal.
 - Button: Retry on the run page, with an optional note field, see "Run page action buttons".
 
+### Resume a failed task without discarding its edits
+
+For newly recorded eligible task failures, the run page offers **Resume failed task** first and **Restart cleanly** separately. Nothing starts until you choose. Resume is available when the factory recorded a safe checkpoint after terminal task-review exhaustion or a reported implementation-provider interruption with partial edits. Usage-limit pauses still use the separate Resume action. Older failures and unrecorded crash-time edits do not acquire a checkpoint on upgrade.
+
+A checkpoint identifies the run, plan, task, failed implementation execution, registered Git worktree, branch, accepted HEAD and tracked/non-ignored untracked content. It is an in-place candidate, not a backup or permission to skip checks. Resume validates it before queueing and again before the first replacement agent request. Missing registration, changed HEAD or bytes, unsafe `.git` or an unsupported provider cause a refusal, never a fallback reset. Ignored untracked build/cache files are not checkpoint content.
+
+The replacement retains accepted commits and Done tasks and receives the source task's structured feedback, latest task review's outstanding Must checklist IDs, failure diagnostic and operator note. Original feedback/executions stay attached to their source task. The replacement uses its own attempt budget and goes through fresh verification, task review, commit and configured final review. Other tasks receive no recovery handoff.
+
+Run detail JSON exposes `recovery.source` (`plan`, `taskNumber`, `executionId`) and `recovery.canResume`. Name that exact source when choosing either explicit recovery mode:
+
+```sh
+cfactory retry <run-id> --mode resume --plan 1 --task 2 --execution 123 --note "Continue here"
+cfactory retry <run-id> --mode clean --plan 1 --task 2 --execution 123
+```
+
+The existing retry endpoint and dashboard hub accept the additive payload:
+
+```json
+{"mode":"resume","source":{"plan":1,"taskNumber":2,"executionId":123},"note":"Continue here"}
+```
+
+Use `"mode":"clean"` for source-bound clean restart. A durable claim precedes any reset; replacement tasks, a resume-only handoff, the successful retry execution and queue state are written in one SQLite transaction. Duplicate or stale requests are refused and cannot reset the winning continuation. Failed recovery requests release their claim; an abrupt process death during the recovery action itself can leave a reservation, rather than automatically risk repeating a reset.
+
+Omitting mode and source retains ordinary clean retry. Clean restart discards uncommitted tracked and non-ignored untracked edits, keeps ignored files and accepted commits, and supplies no checkpoint handoff.
+
 ## Pull request
 
 `cfactory pr <run-id>` opens a draft PR for a successful run. Nothing is pushed or opened automatically. Look at the run first; the factory must be running.
@@ -787,19 +887,19 @@ The command refuses unfinished runs, missing repos or branches, changed destinat
 
 ## Pull request outcome
 
-The factory reads what happened to each pull request it opened (runs with a pull request id). It only reads: **nothing is written to Azure DevOps** (no comments, votes, status changes or completion), and no branch, ref or working tree of your clone changes.
+The factory reads what happened to each pull request it opened (runs with a pull request id) on Azure DevOps or github.com. It only reads: **nothing is written to Azure DevOps or GitHub** (no comments, reviews, labels, status changes or merges). No branch, ref other than `FETCH_HEAD`, or working tree of your clone changes.
 
-Only Azure DevOps pull requests are read. Runs hosted on GitHub are skipped by the sync, and `cfactory pr-sync <run-id>` refuses them.
+GitHub runs require a valid github.com `GitHubRepository` saved on the run. Scheduled and bulk sync skip runs with an unsupported hosting provider or a missing or invalid GitHub repository, and continue with eligible runs. `cfactory pr-sync <run-id>` instead refuses such a run with a message identifying the provider or `GitHubRepository`. GitHub Enterprise hosts are not supported.
 
 ### What is read
 
 For each run with a pull request that is not final yet:
 
-1. `az repos pr show --id <id> --output json` in the run's repository: `status` (`active`, `completed`, `abandoned`), `creationDate`, `closedDate`, `lastMergeSourceCommit.commitId`, `isDraft`.
-2. For a completed pull request, the merge source commit is compared with the run's last commit. If equal, it was **merged as-is**. If different, `git fetch --no-tags origin <commitId>` (writes objects and `FETCH_HEAD` only), then `git rev-list --count` and `git diff --numstat` between the two commits give the **human commits** and **human lines** (added and removed; a binary file counts 0).
-3. For 30 days after `closedDate` of a completed pull request: `az repos pr list --status completed --target-branch <branch> --output json`, looking for a completed pull request into the same branch, closed after the original, whose title starts with `Revert` and contains the original title or id. Its id is stored as a **possible revert**. This is only a guess from titles and is always shown as "possible", never as certain.
+1. Azure DevOps: `az repos pr show --id <id> --output json` reads `status` (`active`, `completed`, `abandoned`), `creationDate`, `closedDate`, `lastMergeSourceCommit.commitId` and `isDraft`. GitHub: `gh pr view <id> --repo github.com/<owner>/<name> --json state,createdAt,closedAt,mergedAt,headRefOid,baseRefName,title` reads the saved repository. `OPEN` maps to `active`, `MERGED` to `completed`, and `CLOSED` to `abandoned`. The stored close time is `mergedAt` for a merge, `closedAt` for an unmerged closure, and empty for an open PR.
+2. For a completed pull request, the merge source commit (GitHub's `headRefOid`) is compared with the run's last commit. If equal, it was **merged as-is**. If different, a ref-safe `git fetch` of that object from origin (disabling ref mappings, pruning, tags, submodule recursion and automatic maintenance; writes objects and `FETCH_HEAD` only), then `git rev-list --count` and `git diff --numstat` between the two commits give the **human commits** and **human lines** (added and removed; a binary file counts 0). Without a saved run commit, these measurements remain unknown.
+3. For 30 days after the merge, Azure uses `az repos pr list --status completed --target-branch <branch> --output json`; GitHub uses `gh pr list --repo github.com/<owner>/<name> --state merged --base <baseRefName> --json number,title,mergedAt`. They look for a different completed pull request into the same branch whose title starts with `Revert` and contains the original title or id (on GitHub, `#<id>`). The candidate must have merged or completed between the original pull request's merge or completion time and 30 days later, inclusive. GitHub CLI returns at most its default 30 results, so older matches can be missed. Its id is stored as a **possible revert**. This is only a guess from titles and is always shown as "possible", never as certain.
 
-A pull request is final, and no longer queried, when it is abandoned, or completed more than 30 days ago. When `az` or `git` fails, nothing is stored for that run, one line with the command and its output is logged, and the run is tried again at the next sync.
+A pull request is final, and no longer queried, when it is abandoned, or completed more than 30 days ago (not exactly 30 days). When `az`, `gh` or `git` fails, or required output cannot be read, no outcome is inserted or updated for that run; one line with the command and diagnostic is logged, and the run is tried again at the next sync.
 
 ### Schedule and commands
 

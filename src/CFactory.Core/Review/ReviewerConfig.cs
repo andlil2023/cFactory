@@ -21,7 +21,7 @@ public static class Reviewers
     public const string Acceptance = "acceptance";
 
     public static readonly IReadOnlyList<string> BuiltIn =
-        [Acceptance, "code-quality", "test-coverage", "edge-cases", "ui"];
+        [Acceptance, "code-quality", "test-coverage", "edge-cases", "ui", "security"];
 
     public static bool IsBuiltIn(string name) =>
         BuiltIn.Any(b => string.Equals(b, name, StringComparison.OrdinalIgnoreCase));

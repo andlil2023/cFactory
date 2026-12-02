@@ -50,6 +50,7 @@
 @code {
     [Parameter, EditorRequired] public RunDto Run { get; set; } = default!;
     [Parameter] public bool Connected { get; set; }
+    [Parameter] public RecoveryCandidateDto? Recovery { get; set; }
 
     private sealed record ActionDef(string Key, string Label, string Working, string? Question, Func<long, Task<RunActionResultDto>> Invoke);
 
@@ -61,6 +62,8 @@
     private static readonly string[] FinishedStates = ["Succeeded", "Failed", "Stopped", "NeedsClarification"];
 
     private ActionDef Stop => new("stop", "Stop", "Stopping…", "Stop this run? The run ends.", Actions.StopRunAsync);
+    private ActionDef Hold => new("hold", "Hold", "Holding…", null, Actions.HoldRunAsync);
+    private ActionDef Unhold => new("unhold", "Unhold", "Unholding…", null, Actions.UnholdRunAsync);
     private ActionDef Resume => new("resume", "Resume", "Resuming…", null, Actions.ResumeRunAsync);
     private ActionDef Proceed => new("proceed", "Proceed", "Proceeding…", null, Actions.ProceedRunAsync);
     private ActionDef Clean => new("clean", "Clean", "Cleaning…",
@@ -73,13 +76,16 @@
 
     private bool ShowRetry => Run.Repo is not null && Run.HasWorktree && Run.State is "Failed" or "Stopped";
 
-    private ActionDef Retry => new("retry", "Retry", "Retrying…", null, async id =>
+    private ActionDef ResumeTask => new("resume-task", "Resume failed task", "Resuming task…", null, id => RetryTaskAsync(id, "resume"));
+    private ActionDef Retry => new("retry", Recovery is null ? "Retry" : "Restart cleanly", "Retrying…", null, id => RetryTaskAsync(id, Recovery is null ? null : "clean"));
+
+    private async Task<RunActionResultDto> RetryTaskAsync(long id, string? mode)
     {
         var note = string.IsNullOrWhiteSpace(_note) ? null : _note.Trim();
-        var result = await Actions.RetryRunAsync(id, new RetryRequest(note));
+        var result = await Actions.RetryRunAsync(id, new RetryRequest(note, mode, mode is null ? null : Recovery?.Source));
         if (result.Success) _note = null;
         return result;
-    });
+    }
 
     private ActionDef Unblock => new("unblock", "Unblock", "Unblocking…", null, async id =>
     {
@@ -97,11 +103,16 @@
             var state = Run.State;
             var repo = Run.Repo is not null;
             if (state is "Queued" or "Running" or "Paused" or "ReviewFailed" or "Blocked") list.Add(Stop);
+            if (state == "Queued") list.Add(Run.IsHeld ? Unhold : Hold);
             if (state == "Blocked") list.Add(Unblock);
             if (state == "Paused") list.Add(Resume);
             if (state == "NeedsClarification") list.Add(Proceed);
+            if (ShowRetry)
+            {
+                if (Run.State == "Failed" && Recovery is { CanResume: true }) list.Add(ResumeTask);
+                list.Add(Retry);
+            }
             if (repo && FinishedStates.Contains(state) && Run.HasWorktree) list.Add(Clean);
-            if (ShowRetry) list.Add(Retry);
             if (repo && state == "Succeeded" && Run.PullRequestId is null) list.Add(Pr);
             return list;
         }

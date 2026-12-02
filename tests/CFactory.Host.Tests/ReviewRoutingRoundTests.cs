@@ -556,7 +556,7 @@ public sealed class ReviewRoutingRoundTests
     }
 
     [Fact]
-    public async Task V18_upgrade_keeps_the_original_dismissal_without_inventing_a_pending_round_pass()
+    public async Task V23_upgrade_keeps_the_original_dismissal_without_inventing_a_pending_round_pass()
     {
         await using var h = new Harness(enabled: false, routing: "all", repairFailure: "implement", maxReplans: 0);
         h.PanelResponse = (name, _) => name == "acceptance" ? AcceptancePass : Must;
@@ -575,12 +575,12 @@ public sealed class ReviewRoutingRoundTests
         await h.StopLoopAsync();
         Assert.Equal(TaskState.Failed, Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound == 1).State);
 
-        // Recreate v18, which kept the decision but did not store its pending destination policy.
+        // Recreate v23, which kept the decision but did not store its pending destination policy.
         await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = h.DatabasePath }.ToString()))
         {
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
-            command.CommandText = "ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; PRAGMA user_version=18;";
+            command.CommandText = "ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; PRAGMA user_version=23;";
             await command.ExecuteNonQueryAsync();
         }
         await h.ReopenAsync();
@@ -600,8 +600,8 @@ public sealed class ReviewRoutingRoundTests
         Assert.Equal((dismissedRef, "dismissed"), (finding.Ref, finding.Decision));
         Assert.DoesNotContain(evidence.Reviewers, r => r.Round == 2);
         var badges = RunProgress.From(detail.Run, detail, DateTimeOffset.UtcNow).Badges;
-        Assert.Equal(new RunProgressBadge("ui · Round 1", "fail"), Assert.Single(badges, b => b.Label.StartsWith("ui ·", StringComparison.Ordinal)));
-        Assert.DoesNotContain(badges, b => b.Status == "passed-by-decision" || b.Label.EndsWith(" · Round 2", StringComparison.Ordinal));
+        // The failed fix task, not the earlier panel, owns the top card. Its original findings remain in Evidence.
+        Assert.DoesNotContain(badges, b => b.Label == "ui" || b.Status == "passed-by-decision");
     }
 
     [Theory]
@@ -816,11 +816,11 @@ public sealed class ReviewRoutingRoundTests
 
         if (upgrade)
         {
-            // V16 had the same stored routing, reviews and decisions but no empty-panel evidence table.
+            // V21 had the same stored routing, reviews and decisions but no empty-panel evidence table.
             await using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = h.DatabasePath }.ToString());
             await conn.OpenAsync();
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; DROP TABLE legacy_review_round_evidence; PRAGMA user_version=16;";
+            cmd.CommandText = "ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; DROP TABLE legacy_review_round_evidence; PRAGMA user_version=21;";
             await cmd.ExecuteNonQueryAsync();
         }
         await h.ReopenAsync(config => restoreOwner

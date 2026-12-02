@@ -6,7 +6,8 @@ namespace CFactory.Core;
 /// a review. The step always returns Ok: the panel reads pass or fail from the store.
 /// </summary>
 internal sealed class ReviewerStep(IRunStore store, ReviewerConfig reviewer, string model, int round, string prompt,
-    IReadOnlyList<Rule> rules, IReadOnlySet<string> dismissedCriteria, IReadOnlyList<string>? replanMet = null) : IJudgedAgentStep
+    IReadOnlyList<Rule> rules, IReadOnlySet<string> dismissedCriteria, IReadOnlyList<string>? replanMet = null,
+    IReadOnlyList<Review>? history = null) : IJudgedAgentStep
 {
     private int _unreadable;
 
@@ -46,8 +47,9 @@ internal sealed class ReviewerStep(IRunStore store, ReviewerConfig reviewer, str
             (summary, findings, passed) = (verdict.Summary, verdict.Findings, verdict.Passed);
         }
 
+        var storedFindings = history is null ? findings : ReviewFindingHistory.Annotate(findings, history);
         await store.AddReviewAsync(context.Run.Id, new Review(_unreadable + 1, executionId, passed, summary,
-            [.. rules.Select(r => r.Id)], findings, Task: null, Criteria: criteria)
+            [.. rules.Select(r => r.Id)], storedFindings, Task: null, Criteria: criteria)
         {
             Reviewer = reviewer.Name,
             Round = round,
