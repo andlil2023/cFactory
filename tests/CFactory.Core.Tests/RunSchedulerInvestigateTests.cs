@@ -394,7 +394,12 @@ public partial class RunSchedulerTests
         var request = Assert.Single(h.Runner.Requests);
         Assert.Equal("implement", request.Role);
         var stored = (await h.Store.GetRunAsync(run.Id))!;
-        Assert.Equal(new ImplementStep([]).BuildPrompt(new RunContext(stored, stored.WorktreePath!), []), request.Prompt);
+        var task = Assert.Single(await h.Store.ListTasksAsync(run.Id)) with { State = TaskState.Running };
+        var context = new RunContext(stored, stored.WorktreePath!)
+        {
+            Scope = new TaskScope(task, 1, 1, [task], null, EvidenceOnly: true)
+        };
+        Assert.Equal(new ImplementStep([]).BuildPrompt(context, []), request.Prompt);
     }
 
     [Fact]

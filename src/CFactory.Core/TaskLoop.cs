@@ -87,15 +87,13 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             var replan = (await store.ListReplansAsync(runId)).LastOrDefault();
             scope = ScopeFor(tasks, running, replan);
             context.TaskNumber = task.Number;
-            context.Scope = scope ?? (running.Evidence is not null
-                ? new TaskScope(running, 1, 1, TaskPlan.Current(tasks), replan, EvidenceOnly: true)
-                : null);
+            context.Scope = scope ?? new TaskScope(running, 1, 1, TaskPlan.Current(tasks), replan, EvidenceOnly: true);
             context.FixRound = running.FixRound;
 
             implemented = await steps.RunAgentStepAsync(step.Implement, context, ct);
             // The accepted attempt's verify results replace those of earlier tasks.
             if (implemented is null) await store.ReplaceVerifyResultsAsync(runId, [.. context.VerifyResults]);
-            context.Scope = scope; // A singleton's evidence scope is only for the implement/review attempt.
+            context.Scope = scope; // A singleton's context scope is only for the implement/review attempt.
             if (implemented is null) committed =await steps.RunFactoryStepAsync(step.Commit, context, ct);
         }
         catch (Exception ex) when (ex is not UsageLimitException && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
