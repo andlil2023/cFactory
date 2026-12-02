@@ -12,7 +12,7 @@ public static class InvestigationPrompt
 
     private const string NoVerifySentence = "This repository has no verify commands, so no criterion can be \"test\".";
 
-    internal const string EvidenceExample = "For a boundary, exception or existing behavior at risk, optionally give that task an evidence object: its criterion id, a distinguishing condition and expected observation grounded in the PBI or repository. Contrast a plausible wrong interpretation; do not invent requirements. For documentation, comparison with a named implementation is valid. Simple tasks need no case. The case illustrates, but does not replace or extend, the criterion. Split independent behaviors.";
+    internal const string EvidenceExample = "Describe each behavior, its tests and any applicable fallback cases and their tests in the same owning task, rather than deferring them as separate work. Split independent behaviors into separate tasks. For a boundary, exception or existing behavior at risk, optionally give that task an evidence object: its criterion id, a distinguishing condition and expected observation grounded in the PBI or repository. Contrast a plausible wrong interpretation; do not invent requirements. For documentation, comparison with a named implementation is valid. Simple tasks need no case. The case illustrates, but does not replace or extend, the criterion.";
 
     private static readonly string[] InstructionLines =
     [
