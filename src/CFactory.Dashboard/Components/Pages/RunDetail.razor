@@ -188,8 +188,8 @@
             {
                 @* Hiding, rather than removing, preserves the unsent selection and note.
                    Retained data is never displayed when the current snapshot has no panel. *@
-                <div class="run-panel-slot" hidden="@(_detail.Evidence?.Reviewers.Count is not > 0)">
-                    <RunDetailSection SectionId="review-panel" Title="Review panel" Count="panelEvidence.Reviewers.Count" @bind-Expanded='Sections["review-panel"]'>
+                <div class="run-panel-slot" hidden="@(!HasReviewPanel(_detail.Evidence))">
+                    <RunDetailSection SectionId="review-panel" Title="Review panel" Count="@(panelEvidence.RoutingRounds.Count == 0 ? panelEvidence.Reviewers.Count : (int?)null)" @bind-Expanded='Sections["review-panel"]'>
                         <ReviewPanelBlock Evidence="panelEvidence" RunId="_run.Id" State="@_run.State" />
                     </RunDetailSection>
                 </div>
@@ -435,7 +435,7 @@
                 {
                     _detail = detail;
                     _tasksMounted |= ShowTasks && detail.Tasks is not null;
-                    if (detail.Evidence is { Reviewers.Count: > 0 } panelEvidence)
+                    if (detail.Evidence is { } panelEvidence && HasReviewPanel(panelEvidence))
                         _panelEvidence = panelEvidence;
                     foreach (var line in detail.Output) AddOutput(line);
                     _output.Sort((x, y) => x.ExecutionId != y.ExecutionId
@@ -542,6 +542,9 @@
             || run.PullRequestId != loaded.PullRequestId
             || run.ExecutionCount != loaded.ExecutionCount || run.FinishedExecutionCount != loaded.FinishedExecutionCount
             || run.TaskCount != loaded.TaskCount || run.TasksDone != loaded.TasksDone);
+
+    private static bool HasReviewPanel(EvidenceDto? evidence) =>
+        evidence is { Reviewers.Count: > 0 } or { RoutingRounds.Count: > 0 };
 
     // The Tasks block, the Task column and the task prefixes appear together: for a run with several tasks or a re-plan.
     private bool ShowTasks => _detail is { } d && (d.Tasks?.Count > 1 || d.Replans?.Count > 0);

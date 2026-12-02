@@ -1,6 +1,12 @@
+using Bunit;
 using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Core.Tests;
+using CFactory.Dashboard;
+using CFactory.Dashboard.Components;
+using CFactory.Storage;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CFactory.Host.Tests;
 
@@ -164,6 +170,81 @@ public class ReviewPanelEvidenceTests
         Assert.Contains($"{prior}:criterion:AC2", Assert.Single(evidence.Decisions).Dismissed);
         var originalUi = Assert.Single(evidence.Reviewers, r => r.Name == "ui");
         Assert.Equal("dismissed", Assert.Single(originalUi.Findings).Decision);
+
+        using var context = new BunitContext();
+        context.Services.AddSingleton<IRunActionSource>(new FactoryStateStore());
+        var panel = context.Render<ReviewPanelBlock>(p => p.Add(c => c.Evidence, evidence));
+        var current = panel.Find(".review-panel > details.panel-reviewer");
+        Assert.Equal("pass", current.QuerySelector(".badge-pass")!.TextContent);
+        Assert.Equal($"Selected: {reason}", current.QuerySelector(".panel-routing-reason")!.TextContent);
+        Assert.Equal("summary", current.QuerySelector(".panel-summary")!.TextContent);
+        var skip = panel.Find(".review-panel > .panel-routing-only");
+        Assert.Equal("Not run (skipped)", skip.QuerySelector(".badge-skipped")!.TextContent);
+        Assert.Equal("No matching UI paths.", skip.QuerySelector(".panel-routing-reason")!.TextContent);
+        Assert.Contains("old UI concern", panel.Find(".earlier-round").TextContent);
+    }
+
+    [Fact]
+    public async Task Migrated_error_only_send_back_leaves_the_skip_current_until_an_empty_round_is_confirmed()
+    {
+        var directory = Directory.CreateTempSubdirectory("cf-routing-evidence-");
+        var database = Path.Combine(directory.FullName, "runs.db");
+        try
+        {
+            await using var store = new SqliteRunStore(database, TimeProvider.System);
+            await store.InitializeAsync();
+            var run = await store.AddRunAsync("text", "title", PbiSnapshot.Create("text"));
+            const string skipReason = "No matching UI paths.";
+            var routing = await store.AddExecutionAsync(run.Id, ReviewerRoutingRound.Stage, "factory", "");
+            await store.AppendOutputAsync(routing.Id, ReviewerRoutingRound.OutputKind,
+                System.Text.Json.JsonSerializer.Serialize(new ReviewerRoutingRound(1,
+                    [new("code-quality", true, "Changed source."), new("ui", false, skipReason)])));
+            await store.FinishExecutionAsync(routing.Id, ExecutionState.Succeeded, 0, 0, null);
+            var reviewer = await store.AddExecutionAsync(run.Id, "review:code-quality#1", "review", "sonnet");
+            await store.FinishExecutionAsync(reviewer.Id, ExecutionState.Failed, 0, 0, "agent failed");
+            var error = await store.AddReviewAsync(run.Id, Panel("code-quality", 1, ReviewStatus.Error) with { ExecutionId = reviewer.Id });
+            await store.AddReviewDecisionAsync(run.Id, new ReviewDecision(1, ReviewAction.SendBack, [$"{error}:error"], [], null));
+            await store.SetRunStateAsync(run.Id, RunState.Stopped);
+
+            // Recreate the v16 database: the send-back was saved, but the next panel never started.
+            await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database }.ToString()))
+            {
+                await connection.OpenAsync();
+                await using var command = connection.CreateCommand();
+                command.CommandText = "DROP TABLE legacy_review_round_evidence; PRAGMA user_version=16;";
+                await command.ExecuteNonQueryAsync();
+            }
+            await store.InitializeAsync();
+            Assert.Equal(new LegacyReviewRoundEvidence(2, false), Assert.Single(await store.ListLegacyReviewRoundEvidenceAsync(run.Id)));
+
+            var mapper = new DtoMapper();
+            var before = (await mapper.BuildDetailAsync(store, run.Id))!;
+            Assert.Null(before.Evidence!.LatestEmptyLegacyReviewRound);
+
+            using var context = new BunitContext();
+            context.Services.AddSingleton<IRunActionSource>(new FactoryStateStore());
+            var progress = context.Render<RunProgressOverview>(p => p.Add(c => c.Progress, RunProgress.From(before.Run, before, T0)));
+            var panel = context.Render<ReviewPanelBlock>(p => p.Add(c => c.Evidence, before.Evidence!));
+            Assert.Equal("ui · Round 1: Not run (skipped)", Assert.Single(progress.FindAll(".progress-badge.badge-skipped")).TextContent);
+            Assert.Contains("round 1 of", panel.Find(".review-panel h2").TextContent);
+            Assert.Equal(skipReason, panel.Find(".review-panel > .panel-routing-only .panel-routing-reason").TextContent);
+            Assert.Empty(panel.FindAll(".earlier-round"));
+            Assert.DoesNotContain("No reviewers ran in this round.", panel.Markup);
+
+            await store.RecordEmptyLegacyReviewRoundAsync(run.Id, 2);
+            var after = (await mapper.BuildDetailAsync(store, run.Id))!;
+            Assert.Equal(2, after.Evidence!.LatestEmptyLegacyReviewRound);
+            progress.Render(p => p.Add(c => c.Progress, RunProgress.From(after.Run, after, T0)));
+            panel.Render(p => p.Add(c => c.Evidence, after.Evidence!));
+            Assert.Empty(progress.FindAll(".progress-badge"));
+            Assert.Contains("round 2 of", panel.Find(".review-panel h2").TextContent);
+            Assert.Contains("No reviewers ran in this round.", panel.Markup);
+            Assert.Equal(skipReason, panel.Find(".earlier-round .panel-routing-only .panel-routing-reason").TextContent);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     private static RunDetailDto Detail(EvidenceDto evidence, string state = "Succeeded")

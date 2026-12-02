@@ -1578,6 +1578,7 @@ public class RunDetailPageTests : BunitContext
             Assert.Contains("other · Round 2: Not judged", top.QuerySelector(".badge-unjudged")!.TextContent);
             Assert.DoesNotContain("private", top.TextContent);
             Assert.Equal(5, top.QuerySelectorAll(".progress-badge").Length);
+            Assert.Null(top.QuerySelector(".badge-skipped"));
             Assert.Equal("true", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
         }
         AssertUnchanged();
@@ -1599,6 +1600,94 @@ public class RunDetailPageTests : BunitContext
             Assert.Empty(cut.FindAll(".progress-badges .badge-running"));
             AssertUnchanged();
         });
+    }
+
+    [Fact]
+    public void Top_card_shows_only_current_routing_skips_alongside_live_and_finished_reviewers()
+    {
+        var run = Run(7) with { ExecutionCount = 3, FinishedExecutionCount = 2 };
+        var routing = ExecOf(1, null) with { Stage = "review-routing" };
+        var quality = ExecOf(2, null) with { Stage = "review:code-quality#1" };
+        var acceptance = ExecOf(3, null) with { Stage = "review:acceptance#1", State = "Running", FinishedAt = null };
+        var first = new ReviewRoutingRoundDto(1,
+            [new("ui", false, "No UI paths matched."), new("security", false, "No security paths matched."),
+             new("code-quality", true, "Changed source."), new("acceptance", true, "Criteria present.")]);
+        var evidence = new EvidenceDto([], [], [new("code-quality", null, 1, "pass", "done", 2, [], [])])
+        {
+            RoutingRounds = [first]
+        };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { Executions = [routing, quality, acceptance], Evidence = evidence };
+        var cut = RenderDetail(7);
+
+        string[] Badges(string selector = "") => cut.FindAll("dl.meta .run-progress .progress-badge" + selector)
+            .Select(b => b.TextContent.Trim()).ToArray();
+        Assert.Equal(4, Badges().Length);
+        Assert.Equal(["ui · Round 1: Not run (skipped)", "security · Round 1: Not run (skipped)"], Badges(".badge-skipped"));
+        Assert.Equal("acceptance · Round 1: Running", Assert.Single(Badges(".badge-running")));
+        Assert.Equal("code-quality · Round 1: Passed", Assert.Single(Badges(".badge-pass")));
+        Assert.Empty(Badges(".badge-passed-by-decision"));
+        Assert.Empty(Badges(".badge-unjudged"));
+
+        // The saved snapshot is enough to advance the card, even before a reviewer launches.
+        var planned = run with { ExecutionCount = 4, FinishedExecutionCount = 4 };
+        var next = new ReviewRoutingRoundDto(2, [new("ui", true, "Changed ui/App.xaml.")]);
+        _source.Detail = Detail(planned) with
+        {
+            Executions = [routing, quality, acceptance with { State = "Succeeded", FinishedAt = T0 }, routing with { Id = 4 }],
+            Evidence = evidence with { RoutingRounds = [first, next] }
+        };
+        _store.Apply(planned);
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("round 2 of 3", cut.Find(".review-panel h2").TextContent);
+            Assert.Empty(Badges());
+        });
+
+        var running = planned with { ExecutionCount = 5 };
+        _source.Detail = _source.Detail with
+        {
+            Run = running,
+            Executions = [.. _source.Detail.Executions, acceptance with { Id = 5, Stage = "review:ui#2" }]
+        };
+        _store.Apply(running);
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal("ui · Round 2: Running", Assert.Single(Badges()));
+            Assert.Single(Badges(".badge-running"));
+            Assert.Empty(Badges(".badge-skipped"));
+        });
+        Disclosure(cut, "review-panel").Click();
+        Assert.Contains("No UI paths matched.", cut.Find(".review-panel .earlier-round").TextContent);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Routing_plan_without_any_verdict_still_exposes_the_review_panel(bool hasSkip)
+    {
+        var cut = RenderWith(d => d with
+        {
+            Evidence = new EvidenceDto([], [])
+            {
+                RoutingRounds = [new(1, hasSkip ? [new("ui", false, "Only documentation changed.")] : [])]
+            }
+        });
+        Assert.False(cut.Find(".run-panel-slot").HasAttribute("hidden"));
+        Disclosure(cut, "review-panel").Click();
+        Assert.Contains("round 1 of 3", cut.Find(".review-panel h2").TextContent);
+        Assert.Empty(cut.FindAll(".review-panel .panel-summary, .review-panel .panel-item, .review-panel .panel-check"));
+        if (hasSkip)
+        {
+            Assert.Equal("Not run (skipped)", cut.Find(".review-panel .badge-skipped").TextContent);
+            Assert.Equal("Only documentation changed.", cut.Find(".review-panel .panel-routing-reason").TextContent);
+            Assert.Equal("ui · Round 1: Not run (skipped)", cut.Find(".run-progress .badge-skipped").TextContent);
+        }
+        else
+        {
+            Assert.Contains("No reviewers were configured", cut.Find(".review-panel .panel-routing-empty").TextContent);
+            Assert.Empty(cut.FindAll(".run-progress .progress-badge"));
+        }
     }
 
     [Fact]

@@ -43,6 +43,72 @@ public class ReviewPanelBlockTests : BunitContext
         var badges = cut.FindAll(".review-panel > .panel-reviewer .reviewer-badge").Select(b => b.TextContent.Trim()).ToArray();
         Assert.Equal(["pass", "fail", "error"], badges);
         Assert.Contains("round 2 of 3", cut.Find("h2").TextContent);
+        Assert.Empty(cut.FindAll(".panel-routing-reason, .badge-skipped, .badge-selected"));
+    }
+
+    [Fact]
+    public void Routing_reasons_stay_in_their_round_and_do_not_replace_verdicts_or_findings()
+    {
+        const string oldReason = "No change under ‘ui/’, including a <preview>.xaml.";
+        var evidence = new EvidenceDto([], [],
+            [Result("UI", 2, "fail", Must("12:0", "Broken layout"))])
+        {
+            RoutingRounds =
+            [
+                new(1, [new("ui", false, oldReason)]),
+                new(2, [new("ui", true, "Changed ui/App.xaml"),
+                        new("security", false, "No matching security paths"),
+                        new("acceptance", true, "Criteria present")])
+            ]
+        };
+        var cut = Render(evidence);
+
+        var history = cut.Find("details.earlier-round");
+        Assert.Contains("Round 1", history.QuerySelector("summary")!.TextContent);
+        Assert.Equal(oldReason, history.QuerySelector(".panel-routing-reason")!.TextContent);
+        Assert.Equal("Not run (skipped)", history.QuerySelector(".badge-skipped")!.TextContent);
+        Assert.Null(history.QuerySelector("preview"));
+
+        var verdict = cut.Find(".review-panel > details.panel-reviewer");
+        Assert.Equal("fail", verdict.QuerySelector(".badge-fail")!.TextContent);
+        Assert.Equal("Selected: Changed ui/App.xaml", verdict.QuerySelector(".panel-routing-reason")!.TextContent);
+        Assert.Equal("summary", verdict.QuerySelector(".panel-summary")!.TextContent);
+        Assert.Equal("Broken layout", verdict.QuerySelector(".panel-problem")!.TextContent);
+
+        var routingOnly = cut.FindAll(".review-panel > .panel-routing-only");
+        Assert.Collection(routingOnly, skip =>
+        {
+            Assert.Equal("Not run (skipped)", skip.QuerySelector(".badge-skipped")!.TextContent);
+            Assert.Equal("security", skip.QuerySelector(".reviewer-name")!.TextContent);
+            Assert.Equal("No matching security paths", skip.QuerySelector(".panel-routing-reason")!.TextContent);
+        }, pending =>
+        {
+            Assert.Equal("Selected", pending.QuerySelector(".badge-selected")!.TextContent);
+            Assert.Equal("acceptance", pending.QuerySelector(".reviewer-name")!.TextContent);
+            Assert.Equal("Criteria present", pending.QuerySelector(".panel-routing-reason")!.TextContent);
+        });
+        Assert.Single(cut.FindAll(".panel-check"));
+        Assert.Single(cut.FindAll(".panel-item"));
+    }
+
+    [Fact]
+    public void Send_back_uses_only_blocking_refs_from_the_current_round()
+    {
+        var first = Evidence();
+        var cut = Render(first);
+        cut.FindAll(".review-panel > .panel-reviewer .panel-check")[0].Change(true);
+        var latest = first with
+        {
+            MaxReviewRounds = 4,
+            Reviewers = [.. first.Reviewers, Result("ui", 3, "fail", Must("21:0", "Broken layout"))],
+            RoutingRounds = [new(3, [new("ui", true, "Changed App.xaml"), new("security", false, "No matching paths")])]
+        };
+        cut.Render(p => p.Add(c => c.Evidence, latest));
+        Assert.True(cut.Find(".panel-send-selected").HasAttribute("disabled"));
+
+        cut.Find(".panel-check").Change(true);
+        cut.Find(".panel-send-selected").Click();
+        Assert.Equal(["21:0"], Assert.Single(_actions.Fixes).Request.Findings);
     }
 
     [Fact]

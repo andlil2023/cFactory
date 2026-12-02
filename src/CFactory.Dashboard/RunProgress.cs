@@ -72,8 +72,10 @@ public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity
         var panel = executions.Select(e => (Execution: e, Reviewer: ParseReviewer(e.Stage)))
             .Where(x => x.Reviewer is not null).ToList();
         var results = detail.Evidence?.Reviewers ?? [];
-        var round = Math.Max(panel.Select(x => x.Reviewer!.Value.Round).DefaultIfEmpty(0).Max(),
-            results.Select(r => r.Round).DefaultIfEmpty(0).Max());
+        var routing = detail.Evidence?.RoutingRounds ?? [];
+        var round = panel.Select(x => x.Reviewer!.Value.Round)
+            .Concat(results.Select(r => r.Round)).Concat(routing.Select(r => r.Round))
+            .Append(detail.Evidence?.LatestEmptyLegacyReviewRound ?? 0).Max();
         var current = panel.Where(x => x.Reviewer!.Value.Round == round).ToList();
         var names = current.Select(x => x.Reviewer!.Value.Name)
             .Concat(results.Where(r => r.Round == round).Select(r => r.Name))
@@ -90,6 +92,9 @@ public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity
                 ? result.Status : execution is null ? "unjudged" : ExecutionStatus(execution, run, true);
             badges.Add(new($"{name} · Round {round}", status));
         }
+        foreach (var skip in routing.Where(r => r.Round == round).SelectMany(r => r.Selections)
+                     .Where(s => !s.Selected).DistinctBy(s => s.Name, StringComparer.OrdinalIgnoreCase))
+            badges.Add(new($"{skip.Name} · Round {round}", "skipped"));
         return badges;
     }
 
@@ -135,6 +140,7 @@ public sealed record RunProgressBadge(string Label, string Status)
         "completed" => "Completed",
         "inactive" => "Inactive",
         "stopped" => "Stopped",
+        "skipped" => "Not run (skipped)",
         _ => "Not judged",
     };
 }

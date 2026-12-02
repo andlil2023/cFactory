@@ -138,7 +138,11 @@ public sealed class DtoMapper
         // Carry-forward belongs to a legacy destination panel, not to the send-back alone. A routed
         // destination has its own selections and only real verdicts, including when it ran nobody.
         var sendBacks = decisions.Where(d => d.Action == ReviewAction.SendBack && d.Dismissed.Count > 0).ToList();
-        IReadOnlyList<LegacyReviewRoundEvidence> legacyEvidence = sendBacks.Count == 0
+        // Look for later empty legacy panels as well as evidence needed for carry-forward.
+        var latestRoutingRound = routingRounds.Select(r => (int?)r.Round).Max();
+        var mayHaveLaterLegacyRound = latestRoutingRound is { } routedRound
+            && decisions.Any(d => d.Action == ReviewAction.SendBack && d.Round >= routedRound);
+        IReadOnlyList<LegacyReviewRoundEvidence> legacyEvidence = sendBacks.Count == 0 && !mayHaveLaterLegacyRound
             ? [] : await store.ListLegacyReviewRoundEvidenceAsync(runId);
         foreach (var d in sendBacks)
         {
@@ -176,6 +180,10 @@ public sealed class DtoMapper
         return new EvidenceDto(rows, verify, reviewers, decisionDtos, Config?.EffectiveMaxReviewRounds ?? 3)
         {
             RoutingRounds = [.. routingRounds.OrderBy(r => r.Round)],
+            // Migration-only evidence preserves carry-forward but does not prove that a panel ran.
+            LatestEmptyLegacyReviewRound = latestRoutingRound is { } latest
+                ? legacyEvidence.Where(r => r.Completed && r.Round > latest).Select(r => (int?)r.Round).Max()
+                : null,
         };
     }
 

@@ -109,6 +109,8 @@ public sealed record EvidenceDto(IReadOnlyList<EvidenceCriterionDto> Criteria, I
     public IReadOnlyList<ReviewerResultDto> Reviewers { get; init; } = ReviewerResults ?? [];
     public IReadOnlyList<ReviewDecisionDto> Decisions { get; init; } = DecisionList ?? [];
     public IReadOnlyList<ReviewRoutingRoundDto> RoutingRounds { get; init; } = [];
+    /// <summary>In mixed-mode history, the latest recorded empty legacy panel, if any.</summary>
+    public int? LatestEmptyLegacyReviewRound { get; init; }
 }
 
 public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList<ExecutionDto> Executions,
