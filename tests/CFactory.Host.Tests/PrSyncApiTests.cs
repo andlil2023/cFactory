@@ -47,13 +47,14 @@ public class PrSyncSchedulerTests
 
     private sealed class TimerRegistrationTimeProvider(FakeTimeProvider inner) : TimeProvider
     {
-        private readonly TaskCompletionSource registered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Task Registered => registered.Task;
+        public TaskCompletionSource Registered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             var timer = inner.CreateTimer(callback, state, dueTime, period);
-            registered.TrySetResult();
+            Registered.TrySetResult();
             return timer;
         }
     }
@@ -92,7 +93,7 @@ public class PrSyncSchedulerTests
         var scheduler = new PrSyncScheduler(store, sync, gate, config, observedTime);
 
         await scheduler.StartAsync(CancellationToken.None);
-        await observedTime.Registered.WaitAsync(TimeSpan.FromSeconds(15));
+        await observedTime.Registered.Task.WaitAsync(TimeSpan.FromSeconds(15));
         time.Advance(TimeSpan.FromMinutes(4));
         await Task.Delay(100);
         Assert.Equal(0, ShowCalls(commands));
