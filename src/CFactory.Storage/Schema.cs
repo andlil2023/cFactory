@@ -41,6 +41,11 @@ internal static class Schema
         ALTER TABLE legacy_review_round_evidence ADD COLUMN completed INTEGER NOT NULL DEFAULT 0;
         """;
 
+    /// <summary>User_version 18 to 19: save pending-round display policy with the send-back itself.</summary>
+    public const string UpgradeToV19 = """
+        ALTER TABLE review_decisions ADD COLUMN carry_pending_dismissals INTEGER NULL;
+        """;
+
     public const string Create = """
         CREATE TABLE IF NOT EXISTS runs (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,

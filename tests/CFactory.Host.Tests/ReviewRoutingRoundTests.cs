@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CFactory.Core;
+using CFactory.Dashboard;
 using Microsoft.Data.Sqlite;
 using Harness = CFactory.Host.Tests.AutomaticFinalReviewRepairTests.Harness;
 
@@ -37,16 +38,22 @@ public sealed class ReviewRoutingRoundTests
         string outcome, RunState expectedState, ReviewStatus expectedStatus)
     {
         const string skipped = "ops, 'release': audit";
-        const string path = "src/Order's (next), draft.cs";
+        const string firstMatch = "src/Order's (next), draft.cs";
+        const string laterMatch = "src/Another.cs";
+        const string textReason = "Mentioned in specification summary or criterion text.";
+        const string investigation = """
+            {"summary":"Ask acceptance to check the requirements.","criteria":[{"id":"AC2","text":"Repair is verified","check":"test","how":"Exercise the repaired path"}],"gaps":[],
+            "tasks":[{"title":"Initial work","description":"Implement","criteria":["AC2"]}]}
+            """;
         const string ruleText = "Task-path rule for task and final review.";
         const string finalRuleText = "Current status rule for final review.";
         await using var h = new Harness(enabled: false, routing: "changed-files", reviewers:
-            [new() { Name = "acceptance" }, new() { Name = "code-quality", Model = "opus", Paths = ["src/**/*.cs"] },
+            [new() { Name = "acceptance", Paths = [] }, new() { Name = "code-quality", Model = "opus", Paths = ["src/**/*.cs"] },
              new() { Name = skipped, PromptFile = "unused.md", Paths = ["ops/**"] }]);
         await h.WriteRuleAsync("task-path", $"---\nkind: review\npaths: a.cs\n---\n{ruleText}");
         await h.WriteRuleAsync("status-path", $"---\nkind: review\npaths: current.cs\n---\n{finalRuleText}");
         h.Workspaces.ChangedFiles = [["a.cs"], ["a.cs"], ["a.cs"], ["current.cs"]];
-        h.Workspaces.BaseChangedFiles = [[path]];
+        h.Workspaces.BaseChangedFiles = [[firstMatch, laterMatch]];
         h.Workspaces.BaseDiff = "whole-branch-diff-marker";
         h.Workspaces.Diff = "task-diff-marker";
         var answer = h.Runner.Handler!;
@@ -57,6 +64,7 @@ public sealed class ReviewRoutingRoundTests
         var qualityCalls = 0;
         h.Runner.Handler = async (call, index, ct) =>
         {
+            if (call.Request.Role == "investigate") return Result(investigation);
             if (!IsPanel(call.Request)) return await answer(call, index, ct);
             if (h.Notifier.Outputs.Any(o => o.Output.Kind == "system"
                 && o.Output.Text.StartsWith("Review panel round 1 routing:", StringComparison.Ordinal)))
@@ -85,7 +93,9 @@ public sealed class ReviewRoutingRoundTests
             Assert.Equal(1, snapshot.Round);
             Assert.Equal(new[] { ("acceptance", true), ("code-quality", true), (skipped, false) },
                 snapshot.Decisions.Select(d => (d.Name, d.Selected)));
-            Assert.Contains($"Changed file '{path}' matches pattern 'src/**/*.cs'", snapshot.Decisions[1].Reason);
+            Assert.Equal(textReason, snapshot.Decisions[0].Reason);
+            Assert.Equal($"Changed file '{firstMatch}' matches pattern 'src/**/*.cs'.", snapshot.Decisions[1].Reason);
+            Assert.DoesNotContain(laterMatch, log.Text);
             foreach (var decision in snapshot.Decisions)
                 Assert.Contains($"{decision.Name}: {(decision.Selected ? "selected" : "not run")} — {decision.Reason}", log.Text);
             Assert.Contains(h.Notifier.Outputs, o => o.RunId == run.Id && o.Output == log);
@@ -468,6 +478,132 @@ public sealed class ReviewRoutingRoundTests
     }
 
     [Theory]
+    [InlineData(null, true, "changed-files", true)]
+    [InlineData("all", true, "all", false)]
+    [InlineData("changed-files", true, "all", true)]
+    [InlineData("all", false, "all", true)]
+    public async Task Failed_fix_preserves_the_send_back_dismissal_policy_after_reopening_with_different_settings(
+        string? sendBackMode, bool reviewAtSendBack, string reopenMode, bool reviewOnReopen)
+    {
+        await using var h = new Harness(enabled: false, repairFailure: "implement", maxReplans: 0);
+        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
+        h.PanelResponse = (name, _) => name == "acceptance" ? AcceptancePass : Must;
+        var answer = h.Runner.Handler!;
+        var fixStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var implementationCalls = 0;
+        h.Runner.Handler = async (call, index, ct) =>
+        {
+            if (call.Request.Role == "implement" && Interlocked.Increment(ref implementationCalls) == 2)
+            {
+                fixStarted.TrySetResult();
+                await release.Task.WaitAsync(ct);
+            }
+            return await answer(call, index, ct);
+        };
+
+        var run = await h.ExecuteAsync(RunState.ReviewFailed);
+        var before = await h.Store.ListReviewsAsync(run.Id);
+        var sent = Assert.Single(before, r => r.Reviewer == "code-quality" && r.Round == 1);
+        var dismissed = Assert.Single(before, r => r.Reviewer == "ui" && r.Round == 1);
+        h.Config.Repos["r"] = h.Config.Repos["r"] with { ReviewRouting = sendBackMode, Review = reviewAtSendBack };
+        var expectCarry = reviewAtSendBack && sendBackMode != "changed-files";
+
+        async Task AssertDismissalAsync()
+        {
+            var stored = Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
+            Assert.Equal((bool?)expectCarry, stored.CarryDismissalsIntoPendingRound);
+            var detail = (await new DtoMapper { Config = h.Config }.BuildDetailAsync(h.Store, run.Id))!;
+            var evidence = detail.Evidence!;
+            Assert.Empty(evidence.RoutingRounds);
+            var decision = Assert.Single(evidence.Decisions);
+            Assert.Equal(new[] { $"{sent.Id}:0" }, decision.Selected);
+            Assert.Equal(new[] { $"{dismissed.Id}:0" }, decision.Dismissed);
+            if (!expectCarry)
+                Assert.DoesNotContain(evidence.Reviewers, r => r.Round == 2);
+            else
+            {
+                var carried = Assert.Single(evidence.Reviewers, r => r.Round == 2);
+                Assert.Equal(("ui", "passed-by-decision", dismissed.ExecutionId), (carried.Name, carried.Status, carried.ExecutionId));
+                Assert.Empty(carried.Findings);
+            }
+            Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => ReviewPanelStep.IsReviewerExecution(e, 2));
+            Assert.DoesNotContain(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 2);
+            Assert.Empty(await h.Store.ListLegacyReviewRoundEvidenceAsync(run.Id));
+        }
+
+        try
+        {
+            await h.Scheduler.FixAsync(run.Id, [$"{sent.Id}:0"], false, "Fix only the quality finding");
+            await fixStarted.Task.WaitAsync(Timeout);
+            await AssertDismissalAsync();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        Assert.Equal(TaskState.Failed, Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound == 1).State);
+        await AssertDismissalAsync();
+        await h.ReopenAsync(config => config with
+        {
+            Repos = new() { ["r"] = config.Repos["r"] with { ReviewRouting = reopenMode, Review = reviewOnReopen } },
+        });
+        await AssertDismissalAsync();
+        await AutomaticFinalReviewRepairTests.AssertNoRoutingAsync(h, run.Id);
+    }
+
+    [Fact]
+    public async Task V18_upgrade_keeps_the_original_dismissal_without_inventing_a_pending_round_pass()
+    {
+        await using var h = new Harness(enabled: false, routing: "all", repairFailure: "implement", maxReplans: 0);
+        h.PanelResponse = (name, _) => name == "acceptance" ? AcceptancePass : Must;
+        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
+        var run = await h.ExecuteAsync(RunState.ReviewFailed);
+        var reviews = await h.Store.ListReviewsAsync(run.Id);
+        var sent = Assert.Single(reviews, r => r.Reviewer == "code-quality" && r.Round == 1);
+        var dismissed = Assert.Single(reviews, r => r.Reviewer == "ui" && r.Round == 1);
+        var dismissedRef = $"{dismissed.Id}:0";
+
+        // The source ran in all mode, but the next round would route if the fix reached it.
+        await h.ReopenAsync(config => config with { ReviewRouting = "changed-files" });
+        await h.StartLoopAsync();
+        await h.Scheduler.FixAsync(run.Id, [$"{sent.Id}:0"], false, "Fix only the quality finding");
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        await h.StopLoopAsync();
+        Assert.Equal(TaskState.Failed, Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound == 1).State);
+
+        // Recreate v18, which kept the decision but did not store its pending destination policy.
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = h.DatabasePath }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; PRAGMA user_version=18;";
+            await command.ExecuteNonQueryAsync();
+        }
+        await h.ReopenAsync();
+
+        var decision = Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
+        Assert.Null(decision.CarryDismissalsIntoPendingRound);
+        Assert.Equal(new[] { dismissedRef }, decision.Dismissed);
+        Assert.Empty(await h.Store.ListLegacyReviewRoundEvidenceAsync(run.Id));
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => ReviewPanelStep.IsReviewerExecution(e, 2));
+        await AutomaticFinalReviewRepairTests.AssertNoRoutingAsync(h, run.Id);
+
+        var detail = (await new DtoMapper { Config = h.Config }.BuildDetailAsync(h.Store, run.Id))!;
+        var evidence = detail.Evidence!;
+        var originalUi = Assert.Single(evidence.Reviewers, r => r.Name == "ui");
+        Assert.Equal((1, "fail"), (originalUi.Round, originalUi.Status));
+        var finding = Assert.Single(originalUi.Findings);
+        Assert.Equal((dismissedRef, "dismissed"), (finding.Ref, finding.Decision));
+        Assert.DoesNotContain(evidence.Reviewers, r => r.Round == 2);
+        var badges = RunProgress.From(detail.Run, detail, DateTimeOffset.UtcNow).Badges;
+        Assert.Equal(new RunProgressBadge("ui · Round 1", "fail"), Assert.Single(badges, b => b.Label.StartsWith("ui ·", StringComparison.Ordinal)));
+        Assert.DoesNotContain(badges, b => b.Status == "passed-by-decision" || b.Label.EndsWith(" · Round 2", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData("r")]
     [InlineData(null)]
     public async Task Review_disabled_and_summary_only_runs_do_not_route_or_launch_a_panel(string? repo)
@@ -683,7 +819,7 @@ public sealed class ReviewRoutingRoundTests
             await using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = h.DatabasePath }.ToString());
             await conn.OpenAsync();
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "DROP TABLE legacy_review_round_evidence; PRAGMA user_version=16;";
+            cmd.CommandText = "ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; DROP TABLE legacy_review_round_evidence; PRAGMA user_version=16;";
             await cmd.ExecuteNonQueryAsync();
         }
         await h.ReopenAsync(config => restoreOwner

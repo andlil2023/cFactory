@@ -8,6 +8,7 @@ namespace CFactory.Storage.Tests;
 public sealed class SchemaUpgradeTests : IDisposable
 {
     private const string DropV16 = """
+        ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals;
         DROP TABLE legacy_review_round_evidence;
         DROP TABLE automatic_final_review_repairs;
 
@@ -232,7 +233,7 @@ public sealed class SchemaUpgradeTests : IDisposable
             hostingProvider: GitHosting.GitHub, githubRepository: "acme/widgets");
         Assert.Equal(added, await store.GetRunAsync(added.Id));
         Assert.Equal("acme/widgets", added.GitHubRepository);
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
     }
 
     private async Task<long> UserVersionAsync()
@@ -267,7 +268,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         await OpenAsync();
         var store = await OpenAsync();
 
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         Assert.Single(await store.ListRunsAsync());
     }
 
@@ -291,7 +292,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         Assert.Equal("Old run", (await store.GetRunAsync(1))!.Title);
         var feedback = Assert.Single(await store.ListFeedbackAsync(1));
         Assert.Equal("implement", feedback.Step);
@@ -307,7 +308,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         await CreateSlice1DatabaseAsync();
         var store = await OpenAsync();
 
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         Assert.Empty(await store.ListReviewsAsync(1));
         await store.AddReviewAsync(1, new Review(1, 1, false, "no", ["r"],
             [new ReviewFinding(RuleSeverity.Must, "r", null, null, "p", null)]));
@@ -334,7 +335,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         var run = (await store.GetRunAsync(1))!;
         Assert.Equal("Old run", run.Title);
         Assert.Null(run.ProceedsFrom);
@@ -388,7 +389,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         Assert.Equal("Old run", (await store.GetRunAsync(1))!.Title);
         var execution = Assert.Single(await store.ListExecutionsAsync(1));
         Assert.Equal("summarise", execution.Stage);
@@ -443,7 +444,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         await Task.WhenAll(Task.Run(a.InitializeAsync), Task.Run(b.InitializeAsync));
 
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         Assert.Equal("Old run", (await a.GetRunAsync(1))!.Title);
         Assert.Single(await b.ListRunsAsync());
     }
@@ -478,7 +479,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         _stores.Add(store);
         await store.InitializeAsync();
 
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         var run = Assert.Single(await store.ListRunsAsync());
         Assert.Equal("Six", run.Title);
         Assert.Null(run.PullRequestId);
@@ -504,7 +505,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         _stores.Add(store);
         await store.InitializeAsync();
 
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         var run = Assert.Single(await store.ListRunsAsync());
         Assert.Equal("Seven", run.Title);
         Assert.Null(run.ResumeAt);
@@ -517,10 +518,10 @@ public sealed class SchemaUpgradeTests : IDisposable
     }
 
     [Fact]
-    public async Task A_fresh_database_is_at_version_18()
+    public async Task A_fresh_database_is_at_version_19()
     {
         await OpenAsync();
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
     }
 
     [Fact]
@@ -546,7 +547,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         Assert.Equal(2, (await store.ListRunsAsync()).Count);
         Assert.All(await store.ListRunsAsync(), r => Assert.False(r.MetricsRecorded));
         var execution = Assert.Single(await store.ListExecutionsAsync(origin.Id));
@@ -587,7 +588,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         var read = Assert.Single(await store.ListRunsAsync());
         Assert.Equal(run.Id, read.Id);
         Assert.Equal("Old", read.Title);
@@ -633,7 +634,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         Assert.Equal("Eleven", (await store.GetRunAsync(run.Id))!.Title);
         var task = Assert.Single(await store.ListTasksAsync(run.Id));
         Assert.Equal("Old task", task.Title);
@@ -662,7 +663,7 @@ public sealed class SchemaUpgradeTests : IDisposable
 
         var store = await OpenAsync();
 
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         Assert.Equal("Fourteen", (await store.GetRunAsync(run.Id))!.Title);
         Assert.Null(await store.GetPrOutcomeAsync(run.Id));
         await using var check = RawConnection();
@@ -694,7 +695,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         }
 
         var store = await OpenAsync();
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         Assert.Equal(outcome, await store.GetPrOutcomeAsync(run.Id));
         await using var check = RawConnection();
         await check.OpenAsync();
@@ -722,12 +723,12 @@ public sealed class SchemaUpgradeTests : IDisposable
         {
             await conn.OpenAsync();
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "DROP TABLE legacy_review_round_evidence; PRAGMA user_version = 16;";
+            cmd.CommandText = "ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; DROP TABLE legacy_review_round_evidence; PRAGMA user_version = 16;";
             await cmd.ExecuteNonQueryAsync();
         }
 
         var upgraded = await OpenAsync();
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         Assert.Equal(new[] { new LegacyReviewRoundEvidence(2, false), new LegacyReviewRoundEvidence(4, false) },
             await upgraded.ListLegacyReviewRoundEvidenceAsync(run.Id));
         await upgraded.RecordEmptyLegacyReviewRoundAsync(run.Id, 4);
@@ -748,6 +749,7 @@ public sealed class SchemaUpgradeTests : IDisposable
             await conn.OpenAsync();
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = """
+                ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals;
                 ALTER TABLE legacy_review_round_evidence DROP COLUMN completed;
                 INSERT INTO legacy_review_round_evidence (run_id, round) VALUES ($run, 2);
                 PRAGMA user_version = 17;
@@ -757,7 +759,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         }
 
         var upgraded = await OpenAsync();
-        Assert.Equal(18, await UserVersionAsync());
+        Assert.Equal(19, await UserVersionAsync());
         Assert.Equal(new LegacyReviewRoundEvidence(2, false),
             Assert.Single(await upgraded.ListLegacyReviewRoundEvidenceAsync(run.Id)));
     }

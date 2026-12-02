@@ -98,18 +98,23 @@ public static class ReviewerRouting
         if (reviewer.Paths is { } paths) return FirstPattern(paths, file);
         var name = reviewer.Name.ToLowerInvariant();
         var doc = FirstPattern(Docs, file) is not null;
-        var source = SourceExtensions.Contains(Path.GetExtension(file));
+        var extension = Path.GetExtension(file);
+        var source = SourceExtensions.Contains(extension);
         var normalized = file.Replace('\\', '/');
+        var basename = Path.GetFileNameWithoutExtension(normalized);
         var test = normalized.Split('/').Any(s => s.Equals("test", StringComparison.OrdinalIgnoreCase) || s.Equals("tests", StringComparison.OrdinalIgnoreCase) || s.EndsWith(".Tests", StringComparison.OrdinalIgnoreCase))
-            || Regex.IsMatch(Path.GetFileNameWithoutExtension(normalized), @"(?:^|[._-])tests?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
-            || Regex.IsMatch(Path.GetFileNameWithoutExtension(normalized), @"(?<=[a-zA-Z0-9])Tests?$", RegexOptions.CultureInvariant);
+            || Regex.IsMatch(basename, @"(?:^|[._-])tests?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            || Regex.IsMatch(basename, @"(?<=[a-zA-Z0-9])Tests?$", RegexOptions.CultureInvariant)
+            || (extension.Equals(".py", StringComparison.OrdinalIgnoreCase) && basename.StartsWith("test_", StringComparison.OrdinalIgnoreCase))
+            || (basename.EndsWith(".spec", StringComparison.OrdinalIgnoreCase)
+                && extension.ToLowerInvariant() is ".js" or ".mjs" or ".cjs" or ".jsx" or ".ts" or ".tsx");
         return name switch
         {
             "code-quality" when !doc => "non-documentation",
             "test-coverage" when !doc && (source || test) => test ? "test file" : "source file",
             "edge-cases" when !doc && source && !test => "non-test source file",
             "ui" => FirstPattern(Ui, file),
-            "security" => SecurityMatch(file) ?? (!source && !OtherKnownExtensions.Contains(Path.GetExtension(file)) ? "unknown file type" : null),
+            "security" => SecurityMatch(file) ?? (!source && !OtherKnownExtensions.Contains(extension) ? "unknown file type" : null),
             _ => null,
         };
     }

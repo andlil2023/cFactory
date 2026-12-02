@@ -46,6 +46,8 @@ public sealed class DtoMapper
         // Read verdicts once, before their prerequisites. A verdict committed during this request must not
         // appear without the execution, routing snapshot or preceding human decision that was already saved.
         var allReviews = await store.ListReviewsAsync(runId);
+        // Read send-backs before executions so their destination's committed routing can override a pending policy.
+        var decisions = (await store.ListReviewDecisionsAsync(runId)).OrderBy(d => d.At).ToList();
         var executions = await store.ListExecutionsAsync(runId);
         var routingRounds = new List<ReviewRoutingRoundDto>();
         var output = new List<OutputEventDto>();
@@ -82,13 +84,13 @@ public sealed class DtoMapper
             run.WorktreePath, run.ChangedFiles ?? [], feedback, reviews,
             specification is null ? null : ToDto(specification, Proposal.For(run, specification).Proposal is not null),
             [.. tasks.Select(t => ToDto(t, executions))], [.. replans.Select(r => ToDto(r))],
-            await BuildEvidenceAsync(store, runId, specification, allReviews, executions, routingRounds))
+            await BuildEvidenceAsync(store, runId, specification, allReviews, executions, routingRounds, decisions))
         {
             Unblocks = [.. (await store.ListUnblocksAsync(runId)).OrderBy(u => u.At).Select(u => new UnblockDto(u.Note, u.At))],
         };
     }
 
-    /// <summary>The configuration that gives the reviewer order and maxReviewRounds; without it the defaults apply.</summary>
+    /// <summary>The display order for reviewers and the maxReviewRounds setting.</summary>
     public FactoryConfig? Config { get; set; }
 
     private const string AcceptanceName = "acceptance";
@@ -96,9 +98,9 @@ public sealed class DtoMapper
     private sealed record Entry(Review Review, string Name, int Round, string Status);
 
     private async Task<EvidenceDto?> BuildEvidenceAsync(IRunStore store, long runId, Specification? specification,
-        IReadOnlyList<Review> allReviews, IReadOnlyList<AgentExecution> executions, IReadOnlyList<ReviewRoutingRoundDto> routingRounds)
+        IReadOnlyList<Review> allReviews, IReadOnlyList<AgentExecution> executions, IReadOnlyList<ReviewRoutingRoundDto> routingRounds,
+        IReadOnlyList<ReviewDecision> decisions)
     {
-        var decisions = (await store.ListReviewDecisionsAsync(runId)).OrderBy(d => d.At).ToList();
         // Without a specification (investigate off), panel evidence can still exist, even if nobody ran.
         if (specification is null
             && routingRounds.Count == 0
@@ -135,8 +137,8 @@ public sealed class DtoMapper
             reviewers.Add(ToDto(e, decision, previousDismissed));
         }
 
-        // Carry-forward belongs to a legacy destination panel, not to the send-back alone. A routed
-        // destination has its own selections and only real verdicts, including when it ran nobody.
+        // A send-back's dismissals take effect immediately in a legacy destination, even if its repair
+        // never reaches the panel. A committed routed destination has only real verdicts.
         var sendBacks = decisions.Where(d => d.Action == ReviewAction.SendBack && d.Dismissed.Count > 0).ToList();
         // Look for later empty legacy panels as well as evidence needed for carry-forward.
         var latestRoutingRound = routingRounds.Select(r => (int?)r.Round).Max();
@@ -148,8 +150,11 @@ public sealed class DtoMapper
         {
             var next = d.Round + 1;
             if (routingRounds.Any(r => r.Round == next)) continue;
-            if (!legacyEvidence.Any(r => r.Round == next) && !entries.Any(e => e.Round == next)
-                && !executions.Any(e => ReviewPanelStep.IsReviewerExecution(e, next))) continue;
+            var legacyDestination = legacyEvidence.Any(r => r.Round == next) || entries.Any(e => e.Round == next)
+                || executions.Any(e => ReviewPanelStep.IsReviewerExecution(e, next));
+            // Before the destination panel exists, only a saved legacy policy supports carry-forward.
+            // Neither today's config nor the source round establishes the destination policy of an older decision.
+            if (!legacyDestination && d.CarryDismissalsIntoPendingRound is not true) continue;
             var dismissed = new HashSet<string>(d.Dismissed, StringComparer.OrdinalIgnoreCase);
             foreach (var e in entries.Where(x => x.Round == d.Round && x.Status is "fail" or "error")
                          .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.MaxBy(x => x.Review.Id)!))

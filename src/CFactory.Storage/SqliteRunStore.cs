@@ -82,6 +82,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 16) await ExecAsync(conn, Schema.UpgradeToV16 + "\nPRAGMA user_version = 16;");
             if (current < 17) await ExecAsync(conn, Schema.UpgradeToV17 + "\nPRAGMA user_version = 17;");
             if (current < 18) await ExecAsync(conn, Schema.UpgradeToV18 + "\nPRAGMA user_version = 18;");
+            if (current < 19) await ExecAsync(conn, Schema.UpgradeToV19 + "\nPRAGMA user_version = 19;");
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -912,8 +913,8 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
         {
             await using var cmd = Cmd(conn,
                 """
-                INSERT INTO review_decisions (run_id, round, action, selected, dismissed, note, created_at)
-                VALUES ($run, $round, $action, $selected, $dismissed, $note, $now)
+                INSERT INTO review_decisions (run_id, round, action, selected, dismissed, note, created_at, carry_pending_dismissals)
+                VALUES ($run, $round, $action, $selected, $dismissed, $note, $now, $carry)
                 """);
             cmd.Parameters.AddWithValue("$run", runId);
             cmd.Parameters.AddWithValue("$round", decision.Round);
@@ -921,6 +922,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             cmd.Parameters.AddWithValue("$selected", JsonSerializer.Serialize(decision.Selected));
             cmd.Parameters.AddWithValue("$dismissed", JsonSerializer.Serialize(decision.Dismissed));
             cmd.Parameters.AddWithValue("$note", (object?)decision.Note ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$carry", (object?)decision.CarryDismissalsIntoPendingRound ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$now", Now());
             try { await cmd.ExecuteNonQueryAsync(); }
             catch (SqliteException e) when (e.SqliteErrorCode == 19)
@@ -957,14 +959,17 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
     {
         await using var conn = await OpenAsync();
         await using var cmd = Cmd(conn,
-            "SELECT round, action, selected, dismissed, note, created_at FROM review_decisions WHERE run_id = $run ORDER BY id");
+            "SELECT round, action, selected, dismissed, note, created_at, carry_pending_dismissals FROM review_decisions WHERE run_id = $run ORDER BY id");
         cmd.Parameters.AddWithValue("$run", runId);
         var list = new List<ReviewDecision>();
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync())
             list.Add(new ReviewDecision(r.GetInt32(0), Enum.Parse<ReviewAction>(r.GetString(1)),
                 JsonSerializer.Deserialize<string[]>(r.GetString(2))!, JsonSerializer.Deserialize<string[]>(r.GetString(3))!,
-                Text(r, 4), ParseTime(r.GetString(5))));
+                Text(r, 4), ParseTime(r.GetString(5)))
+            {
+                CarryDismissalsIntoPendingRound = r.IsDBNull(6) ? null : r.GetBoolean(6),
+            });
         return list;
     }
 

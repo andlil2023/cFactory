@@ -186,7 +186,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             if (run is null) return null;
             if (run.State != RunState.ReviewFailed)
                 throw new ProceedRefusedException($"Run #{runId} is {run.State}. Only a run whose review failed can be sent back.");
-            if (run.Repo is null || !config.TryGetRepo(run.Repo, out _, out _))
+            if (run.Repo is null || !config.TryGetRepo(run.Repo, out _, out var repo))
                 throw new ProceedRefusedException($"Repository '{run.Repo}' is no longer configured.");
 
             var decisions = await store.ListReviewDecisionsAsync(runId);
@@ -214,7 +214,10 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     $"Round {round} is the last review round (maxReviewRounds {config.EffectiveMaxReviewRounds}). Accept or stop the run.");
 
             await store.AddReviewDecisionAsync(runId, new ReviewDecision(round, ReviewAction.SendBack,
-                [.. selected.Select(i => i.Ref)], [.. items.Except(selected).Select(i => i.Ref)], note));
+                [.. selected.Select(i => i.Ref)], [.. items.Except(selected).Select(i => i.Ref)], note)
+            {
+                CarryDismissalsIntoPendingRound = repo.Review && config.ReviewRoutingFor(repo) == "all",
+            });
 
             var toFix = selected.Where(i => i.Kind != ReviewItemKind.Error).ToList();
             if (toFix.Count > 0)

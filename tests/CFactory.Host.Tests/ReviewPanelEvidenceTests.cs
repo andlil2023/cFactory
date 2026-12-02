@@ -144,7 +144,11 @@ public class ReviewPanelEvidenceTests
         {
             await read.Entered.WaitAsync(TimeSpan.FromSeconds(10));
             await store.AddReviewDecisionAsync(run.Id, new ReviewDecision(1, ReviewAction.SendBack,
-                [$"{prior}:0"], [$"{prior}:criterion:AC2", $"{ui}:0"], "Dismiss AC2 and UI"));
+                [$"{prior}:0"], [$"{prior}:criterion:AC2", $"{ui}:0"], "Dismiss AC2 and UI")
+            {
+                // A later committed routing snapshot overrides the policy saved while this destination was pending.
+                CarryDismissalsIntoPendingRound = true,
+            });
             var routing = await store.AddExecutionAsync(run.Id, ReviewerRoutingRound.Stage, "factory", "");
             await store.AppendOutputAsync(routing.Id, ReviewerRoutingRound.OutputKind,
                 System.Text.Json.JsonSerializer.Serialize(new ReviewerRoutingRound(2,
@@ -211,7 +215,7 @@ public class ReviewPanelEvidenceTests
             {
                 await connection.OpenAsync();
                 await using var command = connection.CreateCommand();
-                command.CommandText = "DROP TABLE legacy_review_round_evidence; PRAGMA user_version=16;";
+                command.CommandText = "ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; DROP TABLE legacy_review_round_evidence; PRAGMA user_version=16;";
                 await command.ExecuteNonQueryAsync();
             }
             await store.InitializeAsync();
