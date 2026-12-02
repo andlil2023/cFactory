@@ -271,8 +271,76 @@ public sealed class AutomaticFinalReviewRepairTests
             Assert.Contains("Missing evidence", individual);
             Assert.DoesNotContain(criterionRef, group);
         }
+        var rereviews = h.Runner.Calls.Where(c => c.Request.Prompt.Contains("<repair_material>", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, rereviews.Count);
+        foreach (var call in rereviews)
+        {
+            var frame = call.Request.Prompt;
+            var start = frame.IndexOf("<repair_material>", StringComparison.Ordinal) + "<repair_material>".Length;
+            var end = frame.IndexOf("</repair_material>", StringComparison.Ordinal);
+            using var material = JsonDocument.Parse(frame[start..end]);
+            var carried = Assert.Single(material.RootElement.EnumerateArray());
+            Assert.Equal(repair.Description, carried.GetProperty("description").GetString());
+            Assert.Contains(carried.GetProperty("taskReviews").EnumerateArray(), r => r.GetProperty("Approved").GetBoolean());
+            Assert.Contains("original ID, resolved or unresolved disposition", frame);
+        }
         Assert.Equal(2, (await h.Store.ListTasksAsync(run.Id)).Count);
         Assert.NotNull(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
+    }
+
+    [Theory]
+    [InlineData(false, "none")]
+    [InlineData(true, "none")]
+    [InlineData(false, "must")]
+    [InlineData(true, "must")]
+    [InlineData(false, "criterion")]
+    [InlineData(true, "criterion")]
+    [InlineData(false, "mixed")]
+    [InlineData(true, "mixed")]
+    public async Task Rereview_saves_individual_dispositions_without_waiving_new_blockers(bool automatic, string outcome)
+    {
+        await using var h = new Harness(enabled: automatic);
+        h.PanelResponse = (owner, _) => owner == "code-quality" ? QualityFail : owner == "acceptance" ? Acceptance(true) : Pass;
+        var handler = h.Runner.Handler!;
+        h.Runner.Handler = async (call, index, ct) =>
+        {
+            var prompt = call.Request.Prompt;
+            if (!prompt.Contains("<repair_material>", StringComparison.Ordinal)) return await handler(call, index, ct);
+            var currentRun = Assert.Single(await h.Store.ListRunsAsync());
+            var decision = Assert.Single(await h.Store.ListReviewDecisionsAsync(currentRun.Id));
+            var ids = decision.Selected;
+            Assert.Equal(2, ids.Count);
+            var summary = $"{ids[0]} resolved: first case proved by repaired branch test; " +
+                $"{ids[1]} {(outcome == "mixed" ? "unresolved: second case still fails" : "resolved: second case proved by branch inspection")}";
+            var acceptance = prompt.Contains("You are the acceptance reviewer", StringComparison.Ordinal);
+            var findings = !acceptance && outcome is "must" or "mixed"
+                ? new[] { new { severity = "must", file = "a.cs", line = 9, problem = outcome == "mixed" ? "Second case still fails" : "New concrete failure", fix = "Correct failing branch" } }
+                : [];
+            var response = acceptance
+                ? JsonSerializer.Serialize(new { summary, findings, criteria = new[] { new { id = "AC2", met = outcome != "criterion", reason = outcome == "criterion" ? "New missing required evidence" : "proved" } } })
+                : JsonSerializer.Serialize(new { summary, findings });
+            return new AgentResult(true, null, 4, 2, response);
+        };
+        var run = await h.BeginAsync();
+        if (!automatic)
+        {
+            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.ReviewFailed);
+            await h.Scheduler.FixAsync(run.Id, [], true, "check both cases");
+        }
+        var expected = outcome == "none" ? RunState.Succeeded : RunState.ReviewFailed;
+        if (!automatic && expected == RunState.ReviewFailed)
+            await h.WaitForStateOccurrenceAsync(run.Id, expected, 2);
+        else await h.Notifier.WaitForRunStateAsync(run.Id, expected);
+        var decision = Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
+        var reviews = await h.Store.ListReviewsAsync(run.Id);
+        var saved = Assert.Single(reviews, r => r.Round == 2 && r.Reviewer == "code-quality");
+        Assert.Contains($"{decision.Selected[0]} resolved: first case proved", saved.Summary);
+        Assert.Contains($"{decision.Selected[1]} {(outcome == "mixed" ? "unresolved" : "resolved")}", saved.Summary);
+        Assert.Equal(outcome is "must" or "mixed" ? ReviewStatus.Fail : ReviewStatus.Pass, saved.Status);
+        if (outcome == "criterion")
+            Assert.Equal(ReviewStatus.Fail, Assert.Single(reviews, r => r.Round == 2 && r.Reviewer == "acceptance").Status);
+        Assert.Equal(2, (await h.Store.ListTasksAsync(run.Id)).Count);
+        Assert.Equal(2, reviews.Max(r => r.Round));
     }
 
     [Fact]

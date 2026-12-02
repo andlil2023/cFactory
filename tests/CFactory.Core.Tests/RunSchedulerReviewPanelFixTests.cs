@@ -109,13 +109,27 @@ public partial class RunSchedulerTests
         Assert.Equal(RunState.Queued, (await h.Store.GetRunAsync(run.Id))!.State);
 
         string? prompt = null;
+        var panelPrompts = new System.Collections.Concurrent.ConcurrentBag<string>();
         Answer(h, Investigation("Only task"), (call, _, _) =>
         {
             if (call.Request.Role == "implement") prompt = call.Request.Prompt;
+            if (call.Request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal))
+                panelPrompts.Add(call.Request.Prompt);
             return Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve);
         });
         h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        var panelPrompt = Assert.Single(panelPrompts);
+        var materialStart = panelPrompt.IndexOf("<repair_material>", StringComparison.Ordinal) + "<repair_material>".Length;
+        var materialEnd = panelPrompt.IndexOf("</repair_material>", StringComparison.Ordinal);
+        using var material = JsonDocument.Parse(panelPrompt[materialStart..materialEnd]);
+        var carriedDescription = Assert.Single(material.RootElement.EnumerateArray()).GetProperty("description").GetString();
+        Assert.Equal(fix.Description, carriedDescription);
+        for (var i = 0; i < cases.Length; i++)
+        {
+            if (all || i == 0) Assert.Contains(cases[i], carriedDescription);
+            else Assert.DoesNotContain(cases[i], carriedDescription);
+        }
         Assert.NotNull(prompt);
         using var task = JsonDocument.Parse(TaskBlockOf(prompt)["<task>".Length..]);
         var description = task.RootElement.GetProperty("description").GetString()!;
