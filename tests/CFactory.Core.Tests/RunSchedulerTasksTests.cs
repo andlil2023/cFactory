@@ -50,14 +50,14 @@ public partial class RunSchedulerTests
         var executions = await h.Store.ListExecutionsAsync(run.Id);
         Assert.Equal(["load-rules", "prepare-workspace", "investigate", "implement", "commit"], executions.Select(e => e.Stage));
         Assert.Equal([null, null, null, 1, 1], executions.Select(e => e.Task));
-        Assert.DoesNotContain("<task>", Assert.Single(RequestsOf(h, "implement")).Prompt);
+        Assert.Contains("\"title\": \"Only task\"", TaskBlockOf(Assert.Single(RequestsOf(h, "implement")).Prompt));
         Assert.Equal("cfactory run 1: title\n\nSource: pbi:42", Assert.Single(h.Workspaces.CommitMessages));
         var task = Assert.Single(await h.Store.ListTasksAsync(run.Id));
         Assert.Equal(TaskState.Done, task.State);
     }
 
     [Fact]
-    public async Task Case_free_singleton_keeps_implement_and_task_review_unscoped()
+    public async Task Case_free_singleton_supplies_whole_pbi_context_to_both_roles()
     {
         await using var h = new Harness(review: true);
         Answer(h, Investigation("Only task"),
@@ -66,10 +66,35 @@ public partial class RunSchedulerTests
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
-        Assert.DoesNotContain("<task>", Assert.Single(RequestsOf(h, "implement")).Prompt);
-        var taskReview = Assert.Single(RequestsOf(h, "review"), r => !IsFinalReview(r));
-        Assert.DoesNotContain("<task>", taskReview.Prompt);
+        var implement = Assert.Single(RequestsOf(h, "implement")).Prompt;
+        var review = Assert.Single(RequestsOf(h, "review"), r => !IsFinalReview(r)).Prompt;
+        var task = Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        foreach (var prompt in new[] { implement, review })
+        {
+            using var json = JsonDocument.Parse(TaskBlockOf(prompt)["<task>".Length..]);
+            Assert.Equal(task.Title, json.RootElement.GetProperty("title").GetString());
+            Assert.Equal(task.Description, json.RootElement.GetProperty("description").GetString());
+            Assert.False(json.RootElement.TryGetProperty("evidence", out _));
+            Assert.Contains("<pbi>", prompt);
+            Assert.DoesNotContain("planned evidence", prompt);
+        }
+        Assert.Contains("does not limit the required work", implement);
+        Assert.DoesNotContain("Implement only the task", implement);
+        Assert.DoesNotContain("Judge it against the task", review);
+        Assert.DoesNotContain("Criteria covered by other tasks are not missing", review);
         Assert.Equal("cfactory run 1: title\n\nSource: pbi:42", Assert.Single(h.Workspaces.CommitMessages));
+    }
+
+    [Fact]
+    public async Task Singleton_exhausted_rejection_keeps_step_failure_reason()
+    {
+        await using var h = new Harness(verify: BuildAndTest, maxReplans: 0);
+        Answer(h, Investigation("Only task"));
+        h.Commands.On(Build, FakeCommand.Fail(1));
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        Assert.Equal("Step 'implement' did not succeed after 3 attempts: build failed with exit code 1.",
+            (await h.Store.GetRunAsync(run.Id))!.FailureReason);
     }
 
     [Fact]
@@ -174,9 +199,18 @@ public partial class RunSchedulerTests
             Assert.Equal(new TaskEvidence("AC1", "otherwise qualifying candidate merged exactly 30 days later", "included"), stored.Evidence);
             var implement = RequestsOf(h, "implement").Last().Prompt;
             var review = Assert.Single(RequestsOf(h, "review"), r => !IsFinalReview(r)).Prompt;
+            Assert.Contains("Implement only the task", implement);
+            Assert.Contains("<replan>", implement);
+            Assert.Contains("\"reason\": \"replace\"", implement);
+            Assert.Contains("Judge it against the task in the task block and the criteria that task covers", review);
+            Assert.Contains("Criteria covered by other tasks are not missing", review);
             foreach (var prompt in new[] { implement, review })
             {
                 using var json = JsonDocument.Parse(TaskBlockOf(prompt)["<task>".Length..]);
+                Assert.Equal("Replacement", json.RootElement.GetProperty("title").GetString());
+                Assert.Equal(1, json.RootElement.GetProperty("position").GetInt32());
+                Assert.Equal(1, json.RootElement.GetProperty("of").GetInt32());
+                Assert.Contains("\"state\": \"current\"", prompt);
                 var evidence = json.RootElement.GetProperty("evidence");
                 Assert.Equal("AC1", evidence.GetProperty("criterion").GetString());
                 Assert.Equal("otherwise qualifying candidate merged exactly 30 days later", evidence.GetProperty("condition").GetString());

@@ -79,7 +79,9 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
     private static string TaskSection(TaskScope scope, string nl)
     {
         var section =
-            (scope.EvidenceOnly ? "The task block provides planned evidence for the whole PBI; it does not limit the required work. " :
+            (scope.EvidenceOnly ? (scope.Task.Evidence is not null
+                ? "The task block provides planned evidence for the whole PBI; it does not limit the required work. "
+                : "The task block provides context for the whole PBI; it does not limit the required work. ") :
             "This PBI is implemented as a series of tasks. Implement only the task in the task block. " +
             "Earlier tasks are already committed in this directory; do not redo them. " +
             "Do not do unrelated work of later tasks; fix any blocking regression or review blocker in the current change even if a later task overlaps it. The build and the tests must pass after your task. " +

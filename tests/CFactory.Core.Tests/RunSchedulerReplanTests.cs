@@ -457,7 +457,16 @@ public partial class RunSchedulerTests
 
         var prompts = RequestsOf(h, "implement").Select(r => r.Prompt).ToList();
         Assert.Equal(5, prompts.Count);
-        Assert.All(prompts.Take(3), p => Assert.DoesNotContain("<task>", p));
+        Assert.All(prompts.Take(3), p =>
+        {
+            Assert.Contains("\"title\": \"Only\"", TaskBlockOf(p));
+            Assert.DoesNotContain("Implement only the task", p);
+        });
+        Assert.All(prompts.Skip(3), p =>
+        {
+            Assert.Contains("Implement only the task", p);
+            Assert.Contains("<replan>", p);
+        });
         Assert.Contains("\"title\": \"Part A\"", TaskBlockOf(prompts[3]));
         Assert.Contains("\"title\": \"Part B\"", TaskBlockOf(prompts[4]));
         Assert.Equal(
