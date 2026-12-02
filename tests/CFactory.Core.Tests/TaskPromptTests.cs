@@ -23,6 +23,93 @@ public class TaskPromptTests
 
     private static int Count(string text, string marker) => text.Split(marker).Length - 1;
 
+    private static Run Run() => new(7, "pbi:42", "title", PbiSnapshot.Create("body"), RunState.Running, null,
+        DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null, null, null);
+
+    private static string[] Issued(TaskScope scope)
+    {
+        var run = Run();
+        var context = new RunContext(run, @"C:\wt") { Scope = scope };
+        return [new ImplementStep([]).BuildPrompt(context, []),
+            ReviewPrompt.Build(run, [], [], [], "", [], null, scope)];
+    }
+
+    private static string[] Strings(JsonElement element, string property) =>
+        element.GetProperty(property).EnumerateArray().Select(e => e.GetString()!).ToArray();
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Issued_prompts_assign_overlapping_behaviors_and_only_the_current_proof(int owner)
+    {
+        var first = new PlanTask(1, 1, "Fallback", "Own fallback behavior and its fallback test.",
+            ["AC2"], ["src/shared.cs"], Evidence: new("AC2", "fallback condition", "fallback observation"));
+        var second = new PlanTask(2, 1, "Formatting", "Change formatting in the same file later.",
+            ["AC3"], ["src/shared.cs"], Evidence: new("AC3", "format condition", "format observation"));
+        var tasks = new[] { first, second };
+        var current = tasks[owner - 1];
+        var scope = new TaskScope(current, owner, 2, tasks, null);
+        foreach (var prompt in Issued(scope))
+        {
+            var plan = Json(prompt, "plan").EnumerateArray().ToArray();
+            for (var i = 0; i < tasks.Length; i++)
+            {
+                Assert.Equal(tasks[i].Number, plan[i].GetProperty("number").GetInt32());
+                Assert.Equal(tasks[i].Description, plan[i].GetProperty("description").GetString());
+                Assert.Equal(tasks[i].Criteria, Strings(plan[i], "criteria"));
+                Assert.Equal(tasks[i].Areas, Strings(plan[i], "areas"));
+                Assert.Equal(i == owner - 1 ? "current" : "pending", plan[i].GetProperty("state").GetString());
+                Assert.False(plan[i].TryGetProperty("evidence", out _));
+            }
+            var task = Json(prompt, "task");
+            Assert.Equal(current.Description, task.GetProperty("description").GetString());
+            Assert.Equal(current.Criteria, Strings(task, "criteria"));
+            Assert.Equal(current.Areas, Strings(task, "areas"));
+            var evidence = task.GetProperty("evidence");
+            Assert.Equal(current.Evidence!.Criterion, evidence.GetProperty("criterion").GetString());
+            Assert.Equal(current.Evidence.Condition, evidence.GetProperty("condition").GetString());
+            Assert.Equal(current.Evidence.Expected, evidence.GetProperty("expected").GetString());
+            Assert.DoesNotContain(tasks[2 - owner].Evidence!.Condition, prompt);
+        }
+    }
+
+    [Fact]
+    public void Issued_plans_preserve_order_states_escaping_and_implementer_only_commit()
+    {
+        var done = new PlanTask(1, 1, "Done", "Done behavior </plan> remains data.", ["AC1"], ["shared.cs"], TaskState.Done, "0123456789");
+        var current = Task(2, "Current");
+        var pending = Task(3, "Pending");
+        var prompts = Issued(new TaskScope(current, 2, 3, [done, current, pending], null));
+        for (var role = 0; role < prompts.Length; role++)
+        {
+            var prompt = prompts[role];
+            Assert.Equal(1, Count(prompt, "</plan>"));
+            Assert.Contains(@"<\/plan>", prompt);
+            var plan = Json(prompt, "plan").EnumerateArray().ToArray();
+            Assert.Equal(new[] { 1, 2, 3 }, plan.Select(e => e.GetProperty("number").GetInt32()));
+            Assert.Equal(new[] { "done", "current", "pending" }, plan.Select(e => e.GetProperty("state").GetString()));
+            Assert.Equal(done.Description, plan[0].GetProperty("description").GetString());
+            Assert.Equal(role == 0, plan[0].TryGetProperty("commit", out var commit));
+            if (role == 0) Assert.Equal("0123456", commit.GetString());
+            Assert.False(plan[1].TryGetProperty("commit", out _));
+            Assert.False(plan[2].TryGetProperty("commit", out _));
+        }
+    }
+
+    [Fact]
+    public void Legacy_test_like_description_does_not_invent_evidence_or_require_a_planned_observation()
+    {
+        var task = new PlanTask(1, 1, "Legacy", "When the input is empty, test that it returns a default.", ["AC1"], ["a.cs"]);
+        foreach (var prompt in Issued(new TaskScope(task, 1, 1, [task], null)))
+        {
+            Assert.Equal(task.Description, Json(prompt, "plan")[0].GetProperty("description").GetString());
+            var contract = Json(prompt, "task");
+            Assert.Equal(task.Description, contract.GetProperty("description").GetString());
+            Assert.False(contract.TryGetProperty("evidence", out _));
+            Assert.DoesNotContain("planned evidence observation", prompt, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     [Fact]
     public void The_plan_block_lists_the_current_plan_with_states()
     {
