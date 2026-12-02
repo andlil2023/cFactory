@@ -894,6 +894,22 @@ public class RunDetailPageTests : BunitContext
         Assert.Empty(card.QuerySelectorAll("a"));
     }
 
+    [Theory]
+    [InlineData("Original rejection details\nSecond line")]
+    [InlineData("R43-B1 [rule] file\nProblem: original finding")]
+    public void Approval_for_same_pair_does_not_replace_rejection_details(string details)
+    {
+        var cut = RenderWith(d => d with
+        {
+            Reviews = [Review(1, "approved", "Later approval") with { Task = 2, ExecutionId = 43 }],
+            Feedback = [new AttemptFeedbackDto("implement", 1, "review", "review-rejected", "Rejected", details, [], 2)],
+        });
+        var card = cut.Find(".attempt");
+        Assert.Equal("Rejected", card.QuerySelector(".attempt-summary")!.TextContent.Trim());
+        Assert.Equal(details, card.QuerySelector("details pre")!.TextContent);
+        Assert.Empty(card.QuerySelectorAll("a"));
+    }
+
     [Fact]
     public void Legacy_prose_starting_with_checklist_token_links_to_only_rejection()
     {

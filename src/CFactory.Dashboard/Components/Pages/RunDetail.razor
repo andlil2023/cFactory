@@ -342,7 +342,7 @@
             var header = System.Text.RegularExpressions.Regex.Match(text, @"\AR([0-9]+)-B1 \[");
             if (!header.Success)
             {
-                if (candidates.Count == 1) result[item] = candidates[0].Anchor;
+                if (candidates.Count == 1 && candidates[0].Rejected) result[item] = candidates[0].Anchor;
                 else
                 {
                     var rejected = candidates.Where(c => c.Rejected).ToList();
@@ -355,7 +355,7 @@
             // Criterion, problem and fix are unescaped multiline fields. Only the leading
             // formatter header identifies the review; later header-shaped lines may be quotes.
             if (problem < 0) continue;
-            var resolved = candidates.Where(c => c.ExecutionId == id).ToList();
+            var resolved = candidates.Where(c => c.Rejected && c.ExecutionId == id).ToList();
             if (resolved.Count == 1) result[item] = resolved[0].Anchor;
         }
         return result;
