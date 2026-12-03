@@ -134,7 +134,7 @@ public partial class RunSchedulerTests
         {
             if (index == 0) return Ok;
             if (index == 1) return new AgentResult(true, null, 0, 0, JsonSerializer.Serialize(new { summary = "four defects",
-                findings = Enumerable.Range(1, 4).Select(i => new { severity = "must", problem = "problem " + i }) }));
+                findings = Enumerable.Range(1, 4).Select(i => new { severity = "must", problem = "problem " + i, origin = "regression", regression = TestRegression(i) }) }));
             if (index == 2)
             {
                 var review = (await Reviews(h.Store, 1))[0];

@@ -89,8 +89,10 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var baseline = context.LastReviewedTree is { } last && previous.LastOrDefault()?.ExecutionId == last.Execution
             ? last.Tree : null;
         var diff = await workspaces.ReviewDiffAsync(workspace, baseline, ct);
+        var repair = previous.Count > 0;
+        var finalFix = context.FixRound is not null;
         var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff.Full, previous, context.Specification, context.Scope, diff.Repair,
-            claims is null ? attempt.FinalText : null);
+            claims is null ? attempt.FinalText : null, firstOrdinaryReview: !finalFix && !repair);
         if (claims is not null)
         {
             // Never clip structured claims at the legacy 4000-character summary limit. Default JSON escaping
@@ -110,8 +112,12 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 "A complete handoff does not imply approval. Finish with the normal review verdict.\n<task_repair_claims>\n" + json + "\n</task_repair_claims>";
         }
 
+        var criteria = finalFix || repair ? null : ApplicableCriteria(context.Specification, context.Scope);
+        ReviewVerdict? Parse(CheckAgentRun result) => finalFix
+            ? ReviewVerdict.ParseFinalFix(result.FinalText, rules, repair, diff.Repair is not null)
+            : ReviewVerdict.Parse(result.FinalText, rules, repair, diff.Repair is not null, criteria);
+
         var review = await ReviewAsync(services, prompt, rules, ct);
-        ReviewVerdict? Parse(CheckAgentRun result) => ReviewVerdict.Parse(result.FinalText, rules, previous.Count > 0, diff.Repair is not null);
         var verdict = Parse(review);
         if (verdict is null)
         {
@@ -131,6 +137,16 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var outcome = verdict.Approved ? "approved" : "rejected";
         await services.WriteAsync("system", $"review: {outcome} ({blocking} blocking, {advisory} advisory)");
         return verdict.Approved ? null : ReviewFeedback.Create(attempt.Number, verdict, changed, review.ExecutionId);
+    }
+
+    private static IReadOnlyCollection<string> ApplicableCriteria(Specification? specification, TaskScope? scope)
+    {
+        if (specification is null) return [];
+        var ids = specification.Criteria.Select(c => c.Id);
+        // The singleton EvidenceOnly scope carries a handoff, not a restriction on the PBI criteria.
+        if (scope is { EvidenceOnly: false })
+            ids = ids.Intersect(scope.Task.Criteria, StringComparer.OrdinalIgnoreCase);
+        return ids.ToArray();
     }
 
     private static Task<CheckAgentRun> ReviewAsync(IAttemptServices services, string prompt, IReadOnlyList<Rule> rules,

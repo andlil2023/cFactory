@@ -22,8 +22,8 @@ public class ReviewVerdictTests
             "{\"summary\":\"s\",\"findings\":[{\"severity\":\"must\",\"rule\":null,\"file\":\"a.cs\",\"line\":3,\"problem\":\"p\",\"fix\":\"f\"}]}");
 
         Assert.Equal("s", verdict.Summary);
-        Assert.Equal(new ReviewFinding(RuleSeverity.Must, null, "a.cs", 3, "p", "f"), Assert.Single(verdict.Findings));
-        Assert.False(verdict.Approved);
+        Assert.Equal(new ReviewFinding(RuleSeverity.Should, null, "a.cs", 3, "p", "f"), Assert.Single(verdict.Findings));
+        Assert.True(verdict.Approved);
     }
 
     [Fact]
@@ -52,32 +52,50 @@ public class ReviewVerdictTests
             "The diff contains {\"findings\":[]} which is odd.\n{\"summary\":\"s\",\"findings\":[{\"severity\":\"must\",\"problem\":\"p\"}]}");
 
         Assert.Equal("p", Assert.Single(verdict.Findings).Problem);
-        Assert.False(verdict.Approved);
+        Assert.True(verdict.Approved);
     }
 
-    [Fact]
-    public void A_rule_s_severity_wins_over_the_reviewer_s()
+    [Theory]
+    [InlineData(false, "must", "NAMING", "naming", true)]
+    [InlineData(false, "should", "SERVER/grpc", "server/grpc", false)]
+    [InlineData(true, "must", "NAMING", "naming", true)]
+    [InlineData(true, "should", "SERVER/grpc", "server/grpc", false)]
+    public void A_supplied_rule_wins_even_with_a_scoped_criterion_or_late_label(
+        bool repair, string severity, string cited, string canonical, bool approved)
     {
-        var lowered = Parse(WithFinding("{\"severity\":\"must\",\"rule\":\"NAMING\",\"problem\":\"p\"}"));
-        var finding = Assert.Single(lowered.Findings);
-        Assert.Equal(RuleSeverity.Should, finding.Severity);
-        Assert.Equal("naming", finding.Rule);
-        Assert.True(lowered.Approved);
-
-        var raised = Parse(WithFinding("{\"severity\":\"should\",\"rule\":\"server/grpc\",\"problem\":\"p\"}"));
-        Assert.Equal(RuleSeverity.Must, Assert.Single(raised.Findings).Severity);
-        Assert.False(raised.Approved);
+        var verdict = ReviewVerdict.Parse(WithFinding(
+            $$"""{"severity":"{{severity}}","rule":"{{cited}}","criterion":"AC1","origin":"late","problem":"p"}"""),
+            Given, repair, hasBaseline: true, criteria: ["AC1"])!;
+        var finding = Assert.Single(verdict.Findings);
+        Assert.Equal(approved ? RuleSeverity.Should : RuleSeverity.Must, finding.Severity);
+        Assert.Equal(canonical, finding.Rule);
+        Assert.Equal(approved, verdict.Approved);
     }
 
     [Fact]
-    public void An_unknown_rule_id_keeps_the_reviewer_s_severity_and_the_id_as_written()
+    public void An_unknown_rule_id_does_not_ground_a_must_but_is_kept_as_written()
     {
         var verdict = Parse(WithFinding("{\"severity\":\"Must\",\"rule\":\"Server/Other\",\"problem\":\"p\"}"));
 
         var finding = Assert.Single(verdict.Findings);
-        Assert.Equal(RuleSeverity.Must, finding.Severity);
+        Assert.Equal(RuleSeverity.Should, finding.Severity);
         Assert.Equal("Server/Other", finding.Rule);
-        Assert.False(verdict.Approved);
+        Assert.True(verdict.Approved);
+    }
+
+    [Theory]
+    [InlineData("regression", """{"trigger":"Save an edited order","failure":"Reload shows the old total instead of the saved total"}""", false)]
+    [InlineData("regression", "null", true)]
+    [InlineData("regression", """{"trigger":"Save an edited order","failure":" "}""", true)]
+    [InlineData("regression", """{"failure":"Reload shows the old total"}""", true)]
+    [InlineData("late", """{"trigger":"Save an edited order","failure":"Reload shows the old total"}""", true)]
+    public void A_first_review_regression_requires_a_trigger_and_a_failure(string origin, string scenario, bool approved)
+    {
+        var verdict = Parse(WithFinding(
+            $$"""{"severity":"must","problem":"The edit is lost","origin":"{{origin}}","regression":{{scenario}} }"""));
+
+        Assert.Equal(approved ? RuleSeverity.Should : RuleSeverity.Must, Assert.Single(verdict.Findings).Severity);
+        Assert.Equal(approved, verdict.Approved);
     }
 
     [Fact]

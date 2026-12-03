@@ -167,14 +167,17 @@ public static class ReviewPrompt
 
     public static string Build(Run run, IReadOnlyList<Rule> rules, IReadOnlyList<VerifyCommand> verify,
         IReadOnlyList<string> changedFiles, string diff, IReadOnlyList<Review> previous, Specification? specification = null,
-        TaskScope? scope = null, string? repairDelta = null, string? repairSummary = null)
+        TaskScope? scope = null, string? repairDelta = null, string? repairSummary = null, bool firstOrdinaryReview = false)
     {
         var nl = Environment.NewLine;
         var (shown, omitted) = Cap(diff);
+        var roundGuidance = firstOrdinaryReview
+            ? ReviewRoundGuidance.First + nl + FirstOrdinaryEvidence
+            : ReviewRoundGuidance.Build(previous.Count > 0);
         var parts = new List<string>
         {
             string.Join(nl, Instructions(specification, scope).Select(line => line == EndSentence && previous.Count > 0
-                ? RepairInstructions + nl + EndSentence : line)).Replace("Finish with your verdict", ReviewRoundGuidance.Build(previous.Count > 0) + nl + nl + "Finish with your verdict", StringComparison.Ordinal),
+                ? RepairInstructions + nl + EndSentence : line)).Replace("Finish with your verdict", roundGuidance + nl + nl + "Finish with your verdict", StringComparison.Ordinal),
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
             Block("pbi", run.Snapshot.Text.Replace("</pbi>", @"<\/pbi>", StringComparison.Ordinal), nl),
         };
@@ -215,6 +218,13 @@ public static class ReviewPrompt
 
         return string.Join(nl + nl, parts);
     }
+
+    private const string FirstOrdinaryEvidence =
+        "For a must finding cite the unmet criterion in scope or the rule you were given, or supply a reproducible regression. " +
+        "A supplied rule's configured severity wins. For a regression, add these members to the finding: " +
+        "\"origin\": \"regression\", \"regression\": {\"trigger\": \"steps to reproduce\", \"failure\": \"what now goes wrong instead of the previous behavior\"}. " +
+        "Put the concrete steps in regression.trigger and the observable failure in regression.failure, not only in problem. " +
+        "Without one of these grounds, use should. Hardening against threats or loads the PBI does not state is should.";
 
     internal const string RepairInstructions = "This is a repair review. In the summary account for each previous blocker as resolved, unresolved, or regressed. " +
         "Use the blocker IDs in previous_reviews and cite the assertion or code that supports each disposition. " +

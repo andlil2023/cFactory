@@ -100,8 +100,8 @@ public sealed class TaskRecoveryTests
                     else if (_title == "Partial" && (!Recovering || GateFailure == "review"))
                     {
                         _partialReviews++;
-                        response = JsonSerializer.Serialize(new { summary = "rejected case", findings = new[] {
-                            new { severity = "must", file = "seed.txt", line = 1, problem = _partialReviews == 1 ? "old blocker" : "remaining blocker", fix = "Prove the missing case" },
+                        response = JsonSerializer.Serialize(new { summary = "rejected case", findings = new object[] {
+                            new { severity = "must", criterion = "AC1", file = "seed.txt", line = 1, problem = _partialReviews == 1 ? "old blocker" : "remaining blocker", fix = "Prove the missing case" },
                             new { severity = "should", file = "seed.txt", line = 2, problem = "advice only", fix = "optional" } } });
                     }
                     else response = Pass;

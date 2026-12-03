@@ -15,9 +15,19 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
     /// Null when the text is unreadable. The verdict is one JSON object at the end of the text: text before it is
     /// allowed, after it only white space and one closing code fence. A finding naming a rule in
     /// <paramref name="given"/> (ignoring case) takes that rule's severity and its id as written in the rule file.
+    /// On a first ordinary review, a must without a supplied rule needs an applicable criterion or a regression
+    /// scenario (origin "regression" and a regression object with trigger and failure strings).
     /// In a repair review with a baseline, a "must" finding of origin "late" that names no given rule becomes "should".
     /// </summary>
-    public static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given, bool repair = false, bool hasBaseline = false)
+    public static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given, bool repair = false,
+        bool hasBaseline = false, IReadOnlyCollection<string>? criteria = null) =>
+        Parse(finalText, given, repair, hasBaseline, criteria, groundFirstReview: true);
+
+    internal static ReviewVerdict? ParseFinalFix(string? finalText, IReadOnlyList<Rule> given, bool repair, bool hasBaseline) =>
+        Parse(finalText, given, repair, hasBaseline, null, groundFirstReview: false);
+
+    private static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given, bool repair, bool hasBaseline,
+        IReadOnlyCollection<string>? criteria, bool groundFirstReview)
     {
         using var document = FinalJson.LastObject(finalText);
         if (document is null) return null;
@@ -44,9 +54,46 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
                 if (origin == "late" && !given.Any(r => r.Id == finding.Rule))
                     finding = finding with { Severity = RuleSeverity.Should };
             }
+            else if (!repair && groundFirstReview && finding.Severity == RuleSeverity.Must)
+            {
+                if (ReadRegressionEvidence(item) is { } scenario)
+                {
+                    // Keep the concrete failure in the stored finding and authoritative repair checklist.
+                    finding = finding with
+                    {
+                        Problem = $"{finding.Problem}\nRegression trigger: {scenario.Trigger}\nObservable failure: {scenario.Failure}",
+                    };
+                }
+                else if (!given.Any(r => r.Id == finding.Rule) &&
+                    (finding.Criterion is not { } criterion || criteria?.Contains(criterion, StringComparer.OrdinalIgnoreCase) != true))
+                {
+                    finding = finding with { Severity = RuleSeverity.Should };
+                }
+            }
             findings.Add(finding);
         }
         return new ReviewVerdict(Text(root, "summary") ?? "", findings);
+    }
+
+    // Presence is checkable here; the reviewer remains responsible for verifying the scenario against the code.
+    private static (string Trigger, string Failure)? ReadRegressionEvidence(JsonElement item)
+    {
+        try
+        {
+            if (Text(item, "origin") != "regression" ||
+                !item.TryGetProperty("regression", out var scenario) || scenario.ValueKind != JsonValueKind.Object)
+                return null;
+
+            var trigger = Text(scenario, "trigger");
+            var failure = Text(scenario, "failure");
+            return string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(failure) ? null : (trigger, failure);
+        }
+        catch (InvalidOperationException)
+        {
+            // GetString can reject an unpaired surrogate after the JSON document parsed successfully.
+            // Malformed optional evidence cannot establish a regression or invalidate an independent ground.
+            return null;
+        }
     }
 
     internal static ReviewFinding? ReadFinding(JsonElement item, IReadOnlyList<Rule> given)

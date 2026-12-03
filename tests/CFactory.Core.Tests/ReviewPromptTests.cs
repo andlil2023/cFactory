@@ -381,9 +381,9 @@ End your answer with that JSON object and write nothing after it.
     // Without a baseline the reviewer cannot know the defect was already there: it stays a blocker.
     [InlineData(true, false, "late", "unknown", false)]
     [InlineData(true, true, "invalid", "unknown", false)]
-    // A first review has no earlier review to be late against.
-    [InlineData(false, true, "late", null, false)]
-    public void Only_a_late_repair_origin_stops_a_finding_from_blocking(bool repair, bool baseline, string origin, string? expected, bool approved)
+    // A first review ignores a late label, but the finding has no other grounds to block.
+    [InlineData(false, true, "late", null, true)]
+    public void Origin_guidance_applies_to_repair_reviews(bool repair, bool baseline, string origin, string? expected, bool approved)
     {
         var verdict = ReviewVerdict.Parse($$"""{"findings":[{"severity":"must","problem":"broken","origin":"{{origin}}"}]}""", [], repair, baseline)!;
         Assert.Equal(approved, verdict.Approved);
