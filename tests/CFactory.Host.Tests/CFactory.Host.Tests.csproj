@@ -20,6 +20,7 @@
     <Compile Include="..\CFactory.Dashboard.Tests\RunDetailPageTests.cs" Link="Dashboard\RunDetailPageTests.cs" />
     <Compile Include="..\CFactory.Dashboard.Tests\RunProgressTests.cs" Link="Dashboard\RunProgressTests.cs" />
     <Compile Include="..\CFactory.Dashboard.Tests\TasksBlockTests.cs" Link="Dashboard\TasksBlockTests.cs" />
+    <Compile Include="..\CFactory.Core.Tests\PiQuickCheckTests.cs" Link="Core\PiQuickCheckTests.cs" />
   </ItemGroup>
 
   <ItemGroup>

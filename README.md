@@ -280,7 +280,7 @@ For Pi, `selfVerify` permits an optional `factory_check` tool **only** when the 
 }
 ```
 
-The implementer selects a name, not a command or arguments. The factory verifies the worktree, runs `dotnet` directly and returns bounded diagnostics. At most two invocations per implementation attempt, 90 seconds each. The execution log records the result of each invocation. These checks execute repository build/test code under the factory account, just like verification: enable only on trusted repositories. Omit the mapping (default) or set `selfVerify` false to disable. The full configured verification still runs independently after handoff.
+The implementer selects a configured name, not a project or command. For a test check, an optional `filter` replaces the configured filter for that call only. Use `FullyQualifiedName~Name` or `FullyQualifiedName=Name` (case-sensitive, up to 256 characters total); `Name` must contain one or more ASCII letters, digits, dots or underscores. If omitted, the configured filter is used unchanged. Build checks do not accept a filter. The factory verifies the worktree, runs `dotnet` directly and returns bounded diagnostics. At most two invocations per implementation attempt, 90 seconds each. The execution log records only the status of each invocation. These checks execute repository build/test code under the factory account, just like verification: enable only on trusted repositories. Omit the mapping (default) or set `selfVerify` false to disable. The full configured verification still runs independently after handoff.
 
 For Claude Code:
 

@@ -51,7 +51,7 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
         var result = await InvokeAsync(new
         {
             command = "run", agentDirectory = AgentDirectory, request.Model, request.Prompt,
-            workingDirectory = Path.GetFullPath(request.WorkingDirectory), tools, checks = request.QuickCheckNames,
+            workingDirectory = Path.GetFullPath(request.WorkingDirectory), tools, checks = check is null ? Array.Empty<string>() : request.QuickCheckNames,
         }, onOutput, ct, check);
         return result.Success && string.IsNullOrWhiteSpace(result.FinalText)
             ? result with { Success = false, Error = "Pi stopped without a complete final answer." }
@@ -95,7 +95,7 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
     }
 
     private async Task<AgentResult> InvokeAsync(object request, Func<AgentOutput, Task> onOutput, CancellationToken ct,
-        Func<string, CancellationToken, Task<string>>? check = null)
+        Func<string, string?, CancellationToken, Task<string>>? check = null)
     {
         ct.ThrowIfCancellationRequested();
         var info = StartInfo(out var error);
@@ -138,36 +138,100 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
     }
 
     private static async Task<AgentResult?> PumpAsync(Process process, Func<AgentOutput, Task> onOutput,
-        Func<string, CancellationToken, Task<string>>? check, CancellationToken ct)
+        Func<string, string?, CancellationToken, Task<string>>? check, CancellationToken ct)
     {
         try
         {
-            AgentResult? result = null;
-            while (await process.StandardOutput.ReadLineAsync(ct) is { } line)
-            {
-                var message = JsonSerializer.Deserialize<WorkerMessage>(line, Json);
-                if (message is null || result is not null) throw new JsonException();
-                if (message is { Type: "output", Kind: "text" or "tool" or "error" or "system", Text: not null })
-                    await onOutput(new AgentOutput(message.Kind, message.Text));
-                else if (message is { Type: "check", Text: { Length: > 0 and <= 64 } name } && check is not null)
-                {
-                    var reply = await check(name, ct);
-                    // Only the status is logged; the bounded diagnostic goes back to the current session.
-                    await onOutput(new AgentOutput("system", "quick check: " + reply.Split('\n')[0]));
-                    await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new { diagnostic = reply }, Json).AsMemory(), ct);
-                    await process.StandardInput.FlushAsync(ct);
-                }
-                else if (message is { Type: "result", Success: not null })
-                    result = ToResult(message);
-                else throw new JsonException();
-            }
-            return result;
+            return await PumpMessagesAsync(process.StandardOutput, process.StandardInput, onOutput, check, ct);
         }
         catch
         {
             KillTree(process); // Unblock a stdin write if the child wasn't reading.
             throw;
         }
+    }
+
+    internal static async Task<AgentResult?> PumpMessagesAsync(TextReader stdout, TextWriter stdin, Func<AgentOutput, Task> onOutput,
+        Func<string, string?, CancellationToken, Task<string>>? check, CancellationToken ct)
+    {
+        AgentResult? result = null;
+        while (await stdout.ReadLineAsync(ct) is { } line)
+        {
+            if (result is not null) throw new JsonException();
+            using var document = JsonDocument.Parse(line);
+            var root = document.RootElement;
+            if (check is not null && IsQuickCheckMessage(root))
+            {
+                var reply = await DispatchQuickCheckAsync(root, check, onOutput, ct);
+                await stdin.WriteLineAsync(reply.AsMemory(), ct);
+                await stdin.FlushAsync(ct);
+                continue;
+            }
+            var message = root.Deserialize<WorkerMessage>(Json);
+            if (message is { Type: "output", Kind: "text" or "tool" or "error" or "system", Text: not null })
+                await onOutput(new AgentOutput(message.Kind, message.Text));
+            else if (message is { Type: "result", Success: not null })
+                result = ToResult(message);
+            else throw new JsonException();
+        }
+        return result;
+    }
+
+    private static bool IsQuickCheckMessage(JsonElement message)
+    {
+        try
+        {
+            return message.ValueKind == JsonValueKind.Object && message.TryGetProperty("type", out var type) &&
+                type.ValueKind == JsonValueKind.String && type.GetString() == "check";
+        }
+        catch (InvalidOperationException ex)
+        {
+            // JsonDocument defers decoding escaped strings, which may contain lone surrogates.
+            throw new JsonException("Invalid worker message discriminator.", ex);
+        }
+    }
+
+    internal static async Task<string> DispatchQuickCheckAsync(JsonElement message,
+        Func<string, string?, CancellationToken, Task<string>> check, Func<AgentOutput, Task> onOutput, CancellationToken ct)
+    {
+        var reply = TryReadQuickCheck(message, out var name, out var filter)
+            ? await check(name, filter, ct)
+            : "Denied: expected only a quick check name and optional test filter.";
+        // Only the status is logged; the bounded diagnostic goes back to the current session.
+        var newline = reply.IndexOfAny(['\r', '\n']);
+        await onOutput(new AgentOutput("system", "quick check: " + (newline < 0 ? reply : reply[..newline])));
+        return JsonSerializer.Serialize(new { diagnostic = reply }, Json);
+    }
+
+    private static bool TryReadQuickCheck(JsonElement message, out string name, out string? filter)
+    {
+        name = "";
+        filter = null;
+        if (message.ValueKind != JsonValueKind.Object) return false;
+        var hasType = false;
+        try
+        {
+            foreach (var field in message.EnumerateObject())
+            {
+                if (field.Value.ValueKind != JsonValueKind.String) return false;
+                switch (field.Name)
+                {
+                    case "type" when !hasType && field.Value.ValueEquals("check"):
+                        hasType = true;
+                        break;
+                    case "text" when name.Length == 0 && field.Value.GetString() is { Length: > 0 and <= 64 } text:
+                        name = text;
+                        break;
+                    case "filter" when filter is null:
+                        filter = field.Value.GetString();
+                        break;
+                    default:
+                        return false;
+                }
+            }
+        }
+        catch (InvalidOperationException) { return false; } // E.g. an unpaired surrogate in an escaped string.
+        return hasType && name.Length > 0;
     }
 
     private static AgentResult ToResult(WorkerMessage m)

@@ -34,12 +34,12 @@ async function main() {
         || typeof request.prompt !== "string" || !["none", "read", "edit"].includes(request.tools))
         return reject("request");
     let busy = false;
-    const check = request.tools === "edit" && Array.isArray(request.checks) && request.checks.length ? async name => {
+    const check = request.tools === "edit" && Array.isArray(request.checks) && request.checks.length ? async (name, filter) => {
         if (!request.checks.includes(name)) return "Unknown check.";
         if (busy) return "A check is already running.";
         busy = true;
         try {
-            emit({ type: "check", text: name });
+            emit({ type: "check", text: name, filter }); // JSON omits an undefined filter.
             return JSON.parse((await lines.next()).value).diagnostic;
         } finally { busy = false; }
     } : undefined;

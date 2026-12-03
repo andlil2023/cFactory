@@ -56,11 +56,26 @@ test("traversal, absolute paths, metadata, alternate streams, special names and 
 
 test("factory_check exists only for edit with a host callback and returns its diagnostic", async t => {
     const { cwd } = fixture(t);
-    const check = async name => `result for ${name}`;
+    const calls = [];
+    const diagnostic = "unit: failed\nregression failed";
+    const check = async (name, filter) => { calls.push([name, filter]); return diagnostic; };
     for (const [profile, callback] of [["read", check], ["none", check], ["edit", undefined]])
         assert.ok(!workspaceTools(profile, cwd, undefined, callback).some(t => t.name === "factory_check"));
-    const tool = workspaceTools("edit", cwd, undefined, check).find(t => t.name === "factory_check");
-    assert.equal((await tool.execute("id", { name: "unit" })).content[0].text, "result for unit");
+    const tools = workspaceTools("edit", cwd, undefined, check);
+    assert.deepEqual(tools.map(t => t.name), ["workspace_read", "workspace_list", "workspace_search",
+        "workspace_edit", "workspace_write", "factory_check"]);
+    const tool = tools.find(t => t.name === "factory_check");
+    const filters = [undefined, "FullyQualifiedName~Suite.New_Regression2", "FullyQualifiedName=Suite.New_Regression2"];
+    for (const filter of filters) {
+        const input = filter === undefined ? { name: "unit" } : { name: "unit", filter };
+        assert.equal((await tool.execute("id", input)).content[0].text, diagnostic);
+    }
+    for (const input of [{}, { name: "unit", project: "Other.csproj" }, { name: "unit", args: [] }])
+        await assert.rejects(() => tool.execute("id", input), /configured check name/);
+    for (const filter of [undefined, null, 2, "", "FullyQualifiedName~", "FullyQualifiedName=Extra\n",
+        "FullyQualifiedName=One|FullyQualifiedName=Two", "FullyQualifiedName=" + "A".repeat(238)])
+        await assert.rejects(() => tool.execute("id", { name: "unit", filter }), /Use FullyQualifiedName/);
+    assert.deepEqual(calls, filters.map(filter => ["unit", filter]));
 });
 
 test("SDK loads exactly the allowed tools and does not discover resources", async t => {
