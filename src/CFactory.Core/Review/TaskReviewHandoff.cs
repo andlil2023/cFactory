@@ -10,11 +10,16 @@ internal static class TaskReviewHandoff
         if (task is null) return "";
         var rejection = feedback.LastOrDefault(f => f.Source == ReviewFeedback.Source && f.Reason == ReviewFeedback.Reason);
         if (rejection is null) return "";
-        var review = rejection.ReviewExecutionId is { } id
-            ? reviews.SingleOrDefault(r => r.ExecutionId == id && r.Task == task && r.Round is null && r.Reviewer is null && !r.Approved)
-            : null;
+        // A link or recognizable legacy citation is authoritative, even if its review is missing.
+        var execution = rejection.ReviewExecutionId ?? ReviewFeedback.LeadingExecutionId(rejection.Details);
+        var candidates = reviews.Where(r => r.Task == task && r.Round is null && r.Reviewer is null && !r.Approved &&
+            (execution is { } id ? r.ExecutionId == id : r.Attempt == rejection.Attempt)).Take(2).ToList();
+        var review = candidates.Count == 1 ? candidates[0] : null;
         if (review is null)
-            return "\n\n<task_review_unavailable>The authoritative task review for the latest rejection is unavailable; completeness cannot be checked. Previous feedback remains visible as history.</task_review_unavailable>";
+        {
+            var source = execution is { } id ? $"execution {id}" : $"attempt {rejection.Attempt}";
+            return $"\n\n<task_review_unavailable>The authoritative task review for {source} is unavailable or ambiguous; completeness cannot be checked. Previous feedback remains visible as history.</task_review_unavailable>";
+        }
 
         var items = ReviewFeedback.Checklist(review.ExecutionId, review.Findings)
             .Where(item => item.Id is not null)
