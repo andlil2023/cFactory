@@ -52,6 +52,90 @@ public static class ReviewFeedback
         return string.Join(separator, shown);
     }
 
+    /// <summary>
+    /// Recognizes a leading formatted citation in legacy display text, not an authoritative checklist.
+    /// Finding fields can themselves contain newlines and formatter markers, so this only establishes
+    /// that the first displayed block could have been emitted by <see cref="Details"/>.
+    /// </summary>
+    internal static long? LeadingExecutionId(string? details)
+    {
+        if (string.IsNullOrEmpty(details) || details.Length > AttemptFeedback.MaxDetails || details[0] != 'R') return null;
+        var endId = details.IndexOf("-B1 [", StringComparison.Ordinal);
+        if (endId <= 1 || !long.TryParse(details.AsSpan(1, endId - 1), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var executionId) ||
+            executionId.ToString(System.Globalization.CultureInfo.InvariantCulture) != details[1..endId]) return null;
+
+        // Fields are unescaped and may contain formatter markers. Consider possible whole-block
+        // boundaries, but only accept a following header if the rest is itself formatted blocks.
+        var footer = details.LastIndexOf("\n\n(", StringComparison.Ordinal);
+        bool HasBlocks(int contentEnd)
+        {
+        var memo = new Dictionary<(int Start, int Ordinal), bool>();
+        bool Blocks(int start, int ordinal)
+        {
+            if (memo.TryGetValue((start, ordinal), out var cached)) return cached;
+            var prefix = FormattableString.Invariant($"R{executionId}-B{ordinal} [");
+            if (!details.AsSpan(start, contentEnd - start).StartsWith(prefix, StringComparison.Ordinal))
+                return memo[(start, ordinal)] = false;
+            var header = start + prefix.Length;
+            var close = details.IndexOf("] ", header, StringComparison.Ordinal);
+            if (close < 0 || close >= contentEnd) return memo[(start, ordinal)] = false;
+
+            var boundary = contentEnd;
+            var nextPrefix = FormattableString.Invariant($"\n\nR{executionId}-B{ordinal + 1} [");
+            while (true)
+            {
+                if ((boundary == contentEnd || Blocks(boundary + 2, ordinal + 1)) && ValidBlock(header, close, boundary))
+                    return memo[(start, ordinal)] = true;
+                if (boundary == contentEnd)
+                    boundary = details.IndexOf(nextPrefix, header, StringComparison.Ordinal);
+                else
+                    boundary = details.IndexOf(nextPrefix, boundary + 2, StringComparison.Ordinal);
+                if (boundary < 0 || boundary >= contentEnd) break;
+            }
+            return memo[(start, ordinal)] = false;
+        }
+        return Blocks(0, 1);
+        }
+
+        bool ValidBlock(int header, int close, int end)
+        {
+            var problem = details.IndexOf("\nProblem: ", header, StringComparison.Ordinal);
+            while (problem >= 0 && problem < end)
+            {
+                if (close < problem)
+                {
+                    var value = problem + "\nProblem: ".Length;
+                    if (value <= end && end - value <= MaxText) return true;
+                    var fix = details.IndexOf("\nFix: ", value, StringComparison.Ordinal);
+                    while (fix >= 0 && fix < end)
+                    {
+                        var fixValue = fix + "\nFix: ".Length;
+                        if (fix - value <= MaxText && fixValue <= end && end - fixValue <= MaxText &&
+                            !string.IsNullOrWhiteSpace(details[fixValue..end])) return true;
+                        fix = details.IndexOf("\nFix: ", fixValue, StringComparison.Ordinal);
+                    }
+                }
+                problem = details.IndexOf("\nProblem: ", problem + 1, StringComparison.Ordinal);
+            }
+            return false;
+        }
+
+        // A footer-shaped suffix may also be literal finding text (notably a Fix).
+        // Accept either complete interpretation; never discard the suffix unconditionally.
+        return HasBlocks(details.Length) ||
+            (footer >= 0 && IsClosing(details[(footer + 2)..]) && HasBlocks(footer))
+            ? executionId : null;
+    }
+
+    private static bool IsClosing(string text)
+    {
+        if (!text.StartsWith('(') || !text.EndsWith(')')) return false;
+        var space = text.IndexOf(' ');
+        if (space <= 1 || !int.TryParse(text.AsSpan(1, space - 1), out var count) || count <= 0) return false;
+        return text == Closing(count);
+    }
+
     private static string Closing(int hidden) =>
         hidden == 1 ? "(1 more blocking finding not shown)" : $"({hidden} more blocking findings not shown)";
 
