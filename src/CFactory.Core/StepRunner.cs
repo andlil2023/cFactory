@@ -23,7 +23,7 @@ public sealed class UsageLimitException(long executionId, DateTimeOffset? resets
 /// step failed for another reason (an agent error, say), which is never a rejection.
 /// </summary>
 internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = null, int Attempt = 0, bool Final = false,
-    long? ExecutionId = null, bool ProviderFailure = false, bool RequiresOperatorInput = false);
+    long? ExecutionId = null, bool ProviderFailure = false);
 
 /// <summary>
 /// Executes one step of a run and records its executions and output. Run state belongs to the scheduler:
@@ -365,9 +365,6 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             }
 
             if (feedback is null) return null;
-            if (feedback is { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason })
-                return new AgentStepEnd($"Task repair stopped for operator decision after attempt {attempt}: {feedback.Details}",
-                    feedback, attempt, Final: true, RequiresOperatorInput: true);
             // A final rejection is not retried, however many attempts are left.
             if (final) return new AgentStepEnd($"Step '{step.Name}' stopped after attempt {attempt}: {feedback.Summary}", feedback, attempt, true);
             if (attempt >= maxAttempts)
@@ -499,8 +496,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             // reject, never accept; all other responses still traverse the normal ordered checks.
             if (await review.DeclaredBlockageAsync(context, attempt, ct) is { } blocked)
             {
-                await services.WriteAsync("system", "task repair: declared blocked; skipping further verification and review, operator decision required");
-                return (blocked, true, false);
+                await services.WriteAsync("system", "task repair: skipping verification and review. " + blocked.Feedback.Summary);
+                return (blocked.Feedback, blocked.Final, false);
             }
         }
         foreach (var check in step.Checks)

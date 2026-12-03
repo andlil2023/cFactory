@@ -45,8 +45,8 @@ internal static class TaskReviewHandoff
             "Do not invent evidence. Missing/invalid dispositions consume the existing attempt budget without dispatching a reviewer. " +
             "Use blocked only to identify a specific dependency, unavailable permission/resource, or unresolved operator decision preventing the work; " +
             "'not implemented', 'tests missing', and an exhausted quick-check allowance describe remaining work, not an external impediment. " +
-            "Continue implementing that work with available file tools. A complete final response containing a blocked disposition stops for an operator decision " +
-            "before full verification, with no automatic retry or replan; the factory does not certify the reported impediment as external. " +
+            "Continue implementing that work with available file tools. A complete blocked handoff skips full verification and review. " +
+            "If budget remains, implement the listed items on the next attempt. Two consecutive rejections with the same blocked IDs end retries for this task. " +
             "A response-only correction may reuse already changed, snapshot-validated files; normal verification still runs.";
     }
 }

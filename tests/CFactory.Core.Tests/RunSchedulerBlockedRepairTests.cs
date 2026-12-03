@@ -10,34 +10,47 @@ public partial class RunSchedulerTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task Declared_blockage_stops_before_verification_without_retry_replan_reset_or_commit(bool pi, bool unchanged)
+    public async Task Repeated_blocked_ids_stop_before_verification_with_budget_left(bool pi, bool unchanged)
     {
         await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest,
-            maxAttempts: 4, maxReplans: 2, pi: pi ? new PiConfig { DefaultModel = "model" } : null);
+            maxAttempts: 4, pi: pi ? new PiConfig { DefaultModel = "model" } : null);
         h.Workspaces.Snapshots = unchanged ? ["A", "A"] : ["A", "B"];
         h.Runner.Handler = async (call, index, _) =>
         {
             if (index == 0) return Ok;
-            if (index == 1) return Reject;
-            Assert.Equal(2, index); // No identical blocked attempt or replanner is allowed.
-            var id = $"R{(await Reviews(h.Store, 1))[0].Id}-B1";
+            if (index == 1) return Ok with { FinalText = JsonSerializer.Serialize(new { summary = "three findings",
+                findings = Enumerable.Range(1, 3).Select(i => new { severity = "must", problem = $"problem {i}" }) }) };
+            Assert.InRange(index, 2, 3);
+            var prefix = $"R{(await Reviews(h.Store, 1))[0].Id}-B";
             Assert.Contains("'not implemented', 'tests missing'", call.Request.Prompt);
             Assert.Contains("Continue implementing that work", call.Request.Prompt);
-            return Ok with { FinalText = Claim(id, "blocked") };
+            if (index == 3)
+            {
+                var history = call.Request.Prompt.Split("<previous_attempts>")[1].Split("</previous_attempts>")[0];
+                using var json = JsonDocument.Parse(history);
+                var rejection = json.RootElement.EnumerateArray().Last();
+                Assert.Contains("Implement", rejection.GetProperty("summary").GetString());
+                Assert.Equal([prefix + "1", prefix + "3"], rejection.GetProperty("blockedIds").EnumerateArray().Select(e => e.GetString()));
+            }
+            int[] order = index == 2 ? [1, 2, 3] : [3, 2, 1];
+            return Ok with { FinalText = JsonSerializer.Serialize(new { dispositions = order.Select(i => new
+            {
+                id = prefix + i, status = i == 2 ? "disputed" : "blocked", justification = "Already handled",
+                impediment = $"Decision unavailable (report {index})"
+            }) }) };
         };
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
-        Assert.Equal(["implement", "review", "implement"], h.Runner.Requests.Select(r => r.Role));
-        Assert.Equal(2, (await Implements(h.Store, run.Id)).Count);
+        Assert.Equal(["implement", "review", "implement", "implement"], h.Runner.Requests.Select(r => r.Role));
+        Assert.Equal(3, (await Implements(h.Store, run.Id)).Count);
         Assert.Single(await Reviews(h.Store, run.Id));
         // Only the first implementation was verified. The blocked response gets no full checks.
         Assert.Equal(2, h.Commands.Requests.Count);
-        var gate = Assert.Single(await h.Store.ListFeedbackAsync(run.Id), f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason).Feedback;
-        Assert.Equal(2, gate.Attempt);
-        Assert.Contains("Required schema decision unavailable", gate.Details);
+        var gates = (await h.Store.ListFeedbackAsync(run.Id)).Where(f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason).ToArray();
+        Assert.Equal([2, 3], gates.Select(f => f.Feedback.Attempt));
+        Assert.Contains("Decision unavailable", gates[0].Feedback.Details);
         var failed = (await h.Store.GetRunAsync(run.Id))!;
-        Assert.Contains("Operator question:", failed.FailureReason);
-        Assert.Contains("reported impediment", failed.FailureReason);
+        Assert.Contains("same blocked IDs", failed.FailureReason);
         Assert.Null(failed.CommitSha);
         Assert.Empty(await h.Store.ListReplansAsync(run.Id));
         Assert.DoesNotContain("reset", h.Workspaces.Calls);
@@ -47,7 +60,7 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task Operator_stop_preserves_completed_tasks_and_the_existing_rejected_review()
+    public async Task Repeated_blockage_reaches_configured_replanner_without_reopening_completed_tasks()
     {
         await using var h = new Harness(startLoop: false, review: true, investigate: false, verify: BuildAndTest,
             maxAttempts: 4, maxReplans: 2);
@@ -60,18 +73,23 @@ public partial class RunSchedulerTests
         await h.Store.AddReviewAsync(run.Id, source);
         var savedReview = Assert.Single(await h.Store.ListReviewsAsync(run.Id));
         await h.Store.AddFeedbackAsync(run.Id, "implement", ReviewFeedback.Create(1, new ReviewVerdict("reject", [finding]), [], 9001), 2);
-        h.Runner.Script(Ok with { FinalText = Claim("R9001-B1", "blocked") });
+        // A report on another task must not count towards this task's consecutive rejections.
+        await h.Store.AddFeedbackAsync(run.Id, "implement", AttemptFeedback.Create(1, ReviewCheck.HandoffSource,
+            ReviewCheck.BlockedHandoffReason, "Prior report", "", []) with { BlockedIds = ["R9001-B1"] }, 1);
+        var blocked = Ok with { FinalText = Claim("R9001-B1", "blocked") };
+        h.Runner.AnswersInvestigation = false;
+        h.Runner.Script(blocked, blocked, Replanned("""{"solvable":false,"reason":"Needs a decision."}"""));
         h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
         Assert.Equal(done, (await h.Store.ListTasksAsync(run.Id))[0]);
         Assert.Equal(savedReview, Assert.Single(await h.Store.ListReviewsAsync(run.Id)));
-        Assert.Equal("implement", Assert.Single(h.Runner.Requests).Role);
+        Assert.Equal(2, h.Runner.Requests.Count(r => r.Role == "implement"));
         Assert.Empty(h.Commands.Requests);
-        Assert.Empty(await h.Store.ListReplansAsync(run.Id));
+        Assert.False(Assert.Single(await h.Store.ListReplansAsync(run.Id)).Solvable);
         Assert.DoesNotContain("reset", h.Workspaces.Calls);
         Assert.DoesNotContain("commit", h.Workspaces.Calls);
-        var gate = Assert.Single(await h.Store.ListStoredFeedbackAsync(run.Id), f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason);
-        Assert.Equal(2, gate.Task);
+        Assert.Equal([1, 2, 2], (await h.Store.ListStoredFeedbackAsync(run.Id))
+            .Where(f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason).Select(f => f.Task));
     }
 
     [Fact]
@@ -79,26 +97,53 @@ public partial class RunSchedulerTests
     {
         await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest,
             maxAttempts: 4, maxVerifyRepairs: 3, maxReplans: 2);
-        h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1, "compiler failure"));
+        h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1, "compiler failure"), FakeCommand.Pass());
         h.Runner.Handler = async (call, index, _) =>
         {
             if (index == 0) return Ok;
             if (index == 1) return Reject;
             if (index == 2) return CompleteRepairClaims(call.Request, Ok);
+            if (index == 4) return CompleteRepairClaims(call.Request, Ok);
+            if (index == 5) return Approve;
             Assert.Equal(3, index);
             var id = $"R{(await Reviews(h.Store, 1))[0].Id}-B1";
             return Ok with { FinalText = Claim(id, "blocked") };
         };
         var run = await h.SubmitRepoRunAsync();
-        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
-        Assert.Equal(4, h.Runner.Requests.Count);
-        Assert.Equal(3, h.Commands.Requests.Count); // First build/test; second build failed. No rerun after blockage.
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        Assert.Equal(6, h.Runner.Requests.Count);
+        Assert.Equal(5, h.Commands.Requests.Count); // First build/test; second build failed; successful outer retry build/test.
         var feedback = await h.Store.ListFeedbackAsync(run.Id);
         Assert.Single(feedback, f => f.Feedback.Source == "build");
         Assert.Single(feedback, f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason);
-        Assert.Single(await Reviews(h.Store, run.Id));
+        Assert.Equal([1, 3], (await Reviews(h.Store, run.Id)).Select(r => r.Attempt));
         Assert.Empty(await h.Store.ListReplansAsync(run.Id));
-        Assert.Null((await h.Store.GetRunAsync(run.Id))!.CommitSha);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Changed_blocked_set_or_intervening_malformed_rejection_allows_retry(bool malformed)
+    {
+        await using var h = new Harness(review: true, investigate: false, maxAttempts: 6);
+        h.Runner.Handler = async (call, index, _) =>
+        {
+            if (index == 0) return Ok;
+            if (index == 1) return Ok with { FinalText = """{"summary":"two findings","findings":[{"severity":"must","problem":"A"},{"severity":"must","problem":"B"}]}""" };
+            if (index == 3 && malformed) return Ok with { FinalText = "{}" };
+            if (index == 5) return CompleteRepairClaims(call.Request, Ok);
+            if (index == 6) return Approve;
+            var prefix = $"R{(await Reviews(h.Store, 1))[0].Id}-B";
+            return Ok with { FinalText = JsonSerializer.Serialize(new { dispositions = new object[]
+            {
+                new { id = prefix + "1", status = "blocked", impediment = "Missing decision" },
+                new { id = prefix + "2", status = index == 3 ? "blocked" : "disputed", justification = "Already handled", impediment = "Missing decision" }
+            } }) };
+        };
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        Assert.Equal([1, 5], (await Reviews(h.Store, run.Id)).Select(r => r.Attempt));
+        Assert.Equal(malformed ? 2 : 3, (await h.Store.ListFeedbackAsync(run.Id)).Count(f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason));
     }
 
     [Theory]

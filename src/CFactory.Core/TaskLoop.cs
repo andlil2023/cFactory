@@ -121,9 +121,6 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         ct.ThrowIfCancellationRequested();
         await SetTaskStateAsync(store, runId, task.Number, TaskState.Failed);
         await TryShowRunAsync(context);
-        // A declared impediment needs a human decision, not an automatic plan reset. Preserve the
-        // current worktree, feedback and completed commits; do not certify the agent's claim as fact.
-        if (implemented is { RequiresOperatorInput: true }) return StepEnd.FailedWith(implemented.Reason);
         if (implemented is { Rejection: { } rejection })
         {
             // A fix task is never re-planned: the developer's send back is the plan.
