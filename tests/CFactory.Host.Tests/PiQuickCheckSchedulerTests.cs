@@ -1,5 +1,6 @@
 using CFactory.Core;
 using CFactory.Core.Tests;
+using CFactory.Storage;
 using ScriptedRunner = CFactory.Core.Tests.FakeAgentRunner;
 
 namespace CFactory.Host.Tests;
@@ -74,6 +75,88 @@ public sealed class PiQuickCheckSchedulerTests
         {
             stop.Cancel();
             await loop.WaitAsync(TimeSpan.FromSeconds(5));
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public async Task Failed_Pi_quick_check_is_diagnostic_and_does_not_replace_verification_or_review()
+    {
+        const string quickName = "diagnose-regression";
+        const string quickFailure = "The regression reproduced in the focused check.";
+        const string quickCommand = "dotnet test ./tests/Focused.csproj --nologo --disable-build-servers --filter FullyQualifiedName~NewRegression";
+        const string verifyName = "repository-verification";
+        const string verifyCommand = "dotnet test tests/All.csproj";
+        const string reviewSummary = "Task review approved after verification.";
+        var root = Path.Combine(Path.GetTempPath(), "cf-quick-check-verification-" + Guid.NewGuid().ToString("N"));
+        var repo = new RepoConfig
+        {
+            Path = Path.Combine(root, "repo"), Investigate = false, Review = true, SelfVerify = true,
+            Verify = [new() { Name = verifyName, Command = "dotnet", Args = ["test", "tests/All.csproj"] }],
+        };
+        repo.PiQuickChecks.Add(quickName, new("tests/Focused.csproj", "test", "FullyQualifiedName~NewRegression"));
+        var config = new FactoryConfig
+        {
+            AgentBackend = AgentBackends.Pi, Pi = new() { DefaultModel = "gpt" },
+            Repos = new() { ["r"] = repo }, MaxAttempts = 1, Reviewers = [],
+        };
+        var commands = new FakeCommandRunner()
+            .On(quickCommand, FakeCommand.Fail(7, quickFailure))
+            .On(verifyCommand, FakeCommand.Pass());
+        var workspaces = new FakeWorkspaceProvider();
+        var notifier = new RecordingNotifier();
+        var runner = new ScriptedRunner();
+        runner.Handler = async (call, index, ct) =>
+        {
+            if (index == 0)
+            {
+                Assert.Equal("implement", call.Request.Role);
+                var check = Assert.IsType<Func<string, string?, CancellationToken, Task<string>>>(call.Request.RunQuickCheck);
+                var diagnostic = await check(quickName, null, ct);
+                Assert.StartsWith($"{quickName}: failed (exit 7)", diagnostic);
+                Assert.Contains(quickFailure, diagnostic);
+                Assert.Equal([quickCommand], commands.CommandLines); // Verification has not run before handoff.
+                return new AgentResult(true, null, 1, 1);
+            }
+
+            Assert.Equal(1, index);
+            Assert.Equal("review", call.Request.Role);
+            Assert.Equal([quickCommand, verifyCommand], commands.CommandLines);
+            Assert.Contains(notifier.Outputs, entry => entry.Output.Text.StartsWith(
+                $"verify {verifyName}: passed in ", StringComparison.Ordinal));
+            return new AgentResult(true, null, 1, 1, $$"""{"summary":"{{reviewSummary}}","findings":[]}""");
+        };
+
+        try
+        {
+            await using var store = new SqliteRunStore(Path.Combine(root, "runs.db"), TimeProvider.System);
+            await store.InitializeAsync();
+            var pipeline = new PipelineSelector(store, workspaces, config, Path.Combine(root, "trees"), commands,
+                new RulesLocation(Path.Combine(root, "rules"), false));
+            var scheduler = new RunScheduler(store, runner, pipeline, workspaces, config, notifier, root);
+            var run = await scheduler.SubmitAsync("text", "title", "Implement the change.", "r", repo.Path);
+            using var stop = new CancellationTokenSource();
+            var loop = scheduler.RunLoopAsync(stop.Token);
+            try
+            {
+                await notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+                Assert.Equal([quickCommand, verifyCommand], commands.CommandLines);
+                Assert.Equal(new VerifyResult(verifyName, true, 0, TimeSpan.FromSeconds(65)),
+                    Assert.Single(await store.ListVerifyResultsAsync(run.Id)));
+                var review = Assert.Single(await store.ListReviewsAsync(run.Id));
+                Assert.NotNull(review.Task);
+                Assert.Null(review.Round);
+                Assert.True(review.Approved);
+                Assert.Equal(reviewSummary, review.Summary);
+            }
+            finally
+            {
+                stop.Cancel();
+                await loop.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+        finally
+        {
             if (Directory.Exists(root)) Directory.Delete(root, true);
         }
     }
