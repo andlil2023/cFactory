@@ -22,7 +22,8 @@ public static class ReviewFeedback
             : $"Review found {blocking.Count} blocking findings.";
         if (blocking.Any(f => f.Origin is not null))
             summary += " Repair blockers: " + string.Join(", ", blocking.GroupBy(f => f.Origin ?? "unknown").Select(g => $"{g.Count()} {g.Key}")) + ".";
-        return AttemptFeedback.Create(attempt, Source, Reason, summary, Details(executionId, blocking), changedFiles);
+        return AttemptFeedback.Create(attempt, Source, Reason, summary, Details(executionId, blocking), changedFiles)
+            with { ReviewExecutionId = executionId };
     }
 
     /// <summary>

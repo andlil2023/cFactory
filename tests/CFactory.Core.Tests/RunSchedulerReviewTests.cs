@@ -81,13 +81,76 @@ public partial class RunSchedulerTests
         var blockerId = $"R{(await Reviews(h.Store, run.Id))[0].Id}-B1";
         Assert.Contains(blockerId, feedback.Details);
         Assert.Contains(blockerId, secondImplement);
-        Assert.Contains("one short line per blocker", secondImplement);
+        Assert.Equal((await Reviews(h.Store, run.Id))[0].Id, feedback.ReviewExecutionId);
+        Assert.Contains("<task_review_checklist>", secondImplement);
+        Assert.Contains("\"problem\": \"P\"", secondImplement);
+        Assert.DoesNotContain("<task_review_checklist>", h.Runner.Requests[0].Prompt);
+        Assert.Contains("provide specific evidence or a reason for dispute for each current ID", secondImplement);
+        Assert.DoesNotContain("Use the review blockers below as a repair checklist", secondImplement);
         Assert.Contains($"\"blockerId\": \"{blockerId}\"", repair);
         Assert.Contains("TestWidget asserts the saved value", repair);
         Assert.Equal(2, repair.Split("</implementer_evidence>").Length);
         Assert.DoesNotContain("<implementer_evidence>", h.Runner.Requests[1].Prompt);
 
         Assert.Equal([false, true], (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Task is not null).Select(r => r.Approved));
+    }
+
+    [Fact]
+    public async Task Full_saved_checklist_survives_verification_repair_and_display_caps()
+    {
+        await using var h = new Harness(review: true, verify: BuildAndTest, investigate: false, maxAttempts: 2, maxVerifyRepairs: 1);
+        var longText = new string('x', 2200);
+        var findings = new List<object>();
+        for (var i = 0; i < 4; i++)
+        {
+            findings.Add(new { severity = "must", rule = "security", criterion = "AC" + i, file = "src/a.cs", line = i + 1,
+                problem = longText + i, fix = longText + " assert exact saved value " + i });
+            if (i == 0) findings.Add(new { severity = "should", problem = "advice" });
+        }
+        var verdict = new AgentResult(true, null, 0, 0, System.Text.Json.JsonSerializer.Serialize(new { summary = "no", findings }));
+        h.Runner.Script(Ok, verdict, Ok, Ok, Reject);
+        h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1, "synthetic compiler error"), FakeCommand.Pass());
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        var saved = (await h.Store.ListReviewsAsync(run.Id)).First(r => r.Task is not null);
+        var feedback = (await h.Store.ListFeedbackAsync(run.Id)).First(f => f.Feedback.Reason == ReviewFeedback.Reason).Feedback;
+        Assert.DoesNotContain("assert exact saved value 3", feedback.Details);
+        Assert.Equal(5, h.Runner.Requests.Count);
+        foreach (var prompt in new[] { h.Runner.Requests[2].Prompt, h.Runner.Requests[3].Prompt })
+        {
+            var json = prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0];
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var entries = doc.RootElement.EnumerateArray().ToArray();
+            var expected = saved.Findings.Where(f => f.Severity == RuleSeverity.Must).ToArray();
+            Assert.Equal(expected.Length, entries.Length);
+            var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+            for (var i = 0; i < entries.Length; i++)
+            {
+                Assert.Equal($"R{saved.ExecutionId}-B{i + 1}", entries[i].GetProperty("id").GetString());
+                Assert.Equal(expected[i], System.Text.Json.JsonSerializer.Deserialize<ReviewFinding>(entries[i].GetProperty("finding").GetRawText(), options));
+            }
+        }
+        Assert.Contains("synthetic compiler error", h.Runner.Requests[3].Prompt);
+        Assert.Null((await h.Store.GetRunAsync(run.Id))!.CommitSha);
+    }
+
+    [Fact]
+    public async Task Latest_rejection_supersedes_earlier_review_but_keeps_history()
+    {
+        await using var h = new Harness(review: true, investigate: false, maxAttempts: 3);
+        h.Runner.Script(Ok, Reject, Ok, Reject, Ok, Reject);
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        var reviews = (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Task is not null).ToArray();
+        var prompt = h.Runner.Requests[4].Prompt;
+        Assert.Contains($"R{reviews[0].ExecutionId}-B1", prompt.Split("<previous_attempts>")[1].Split("</previous_attempts>")[0]);
+        var checklist = prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0];
+        Assert.DoesNotContain($"R{reviews[0].ExecutionId}-B1", checklist);
+        Assert.Contains($"R{reviews[1].ExecutionId}-B1", checklist);
+        Assert.DoesNotContain("Use the review blockers below", prompt);
+        Assert.Contains("not superseded review findings", prompt);
+        Assert.Equal(6, h.Runner.Requests.Count);
     }
 
     [Fact]

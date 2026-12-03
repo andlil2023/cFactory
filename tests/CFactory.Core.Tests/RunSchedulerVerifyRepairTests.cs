@@ -24,6 +24,11 @@ public partial class RunSchedulerTests
         Assert.Equal(2, repairs.Count);
         Assert.All(repairs, e => Assert.Equal(1, e.Attempt));
         Assert.Equal([Build, Build, Test, Build, Test], h.Commands.CommandLines);
+        Assert.All(h.Runner.Requests, r =>
+        {
+            Assert.DoesNotContain("<task_review_checklist>", r.Prompt);
+            Assert.DoesNotContain("<task_review_unavailable>", r.Prompt);
+        });
         var requests = h.Runner.Requests.Skip(1).ToList();
         Assert.Equal(2, requests.Count);
         Assert.All(requests, r =>
@@ -38,6 +43,29 @@ public partial class RunSchedulerTests
         Assert.Contains("Assertion failed", requests[1].Prompt);
         Assert.All(await h.Store.ListVerifyResultsAsync(run.Id), r => Assert.True(r.Passed));
         Assert.Single(h.Workspaces.CommitMessages);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Outer_verification_retry_has_no_task_review_handoff(bool pi)
+    {
+        await using var h = new Harness(verify: BuildAndTest, investigate: false, maxAttempts: 2,
+            maxVerifyRepairs: 0, pi: pi ? new() { DefaultModel = "gpt-code" } : null);
+        h.Runner.Script(Ok, Ok);
+        h.Commands.On(Build, FakeCommand.Fail(1, "outer compiler error"), FakeCommand.Pass());
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        Assert.Equal(2, h.Runner.Requests.Count);
+        Assert.Contains("outer compiler error", h.Runner.Requests[1].Prompt);
+        Assert.Equal(h.Runner.Requests[0].Tools, h.Runner.Requests[1].Tools);
+        Assert.Equal(h.Runner.Requests[0].AllowedCommands, h.Runner.Requests[1].AllowedCommands);
+        Assert.All(h.Runner.Requests, r =>
+        {
+            Assert.DoesNotContain("<task_review_checklist>", r.Prompt);
+            Assert.DoesNotContain("<task_review_unavailable>", r.Prompt);
+        });
+        Assert.Equal([Build, Build, Test], h.Commands.CommandLines);
     }
 
     [Fact]

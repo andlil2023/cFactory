@@ -244,7 +244,11 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
                         var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
                         var checks = (step as ImplementStep)?.QuickChecks;
-                        var prompt = step.BuildPrompt(context, previous);
+                        var reviewHandoff = step is ImplementStep && context.TaskNumber is not null
+                            ? TaskReviewHandoff.Prompt(context.TaskNumber, previous, await store.ListReviewsAsync(runId)) : "";
+                        var prompt = step is ImplementStep implement
+                            ? implement.BuildPrompt(context, previous, reviewHandoff.Length > 0) + reviewHandoff
+                            : step.BuildPrompt(context, previous);
                         if (step is ImplementStep && context.TaskNumber is { } task && store is ITaskRecoveryFinalizationStore recovery
                             && await recovery.GetTaskRecoveryHandoffAsync(runId, task) is { } handoff
                             && (await store.ListExecutionsAsync(runId)).Count(e => e.Task == task && e.Stage == step.Name) == 1)
@@ -277,11 +281,14 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
                             // Repairs use file tools only on both backends. The factory owns the verification loop.
                             var repairStep = new ImplementStep([], ((ImplementStep)step).Verify);
-                            var prompt = repairStep.BuildPrompt(context, previous) + Environment.NewLine + Environment.NewLine +
+                            var reviewHandoff = context.TaskNumber is not null
+                                ? TaskReviewHandoff.Prompt(context.TaskNumber, previous, await store.ListReviewsAsync(runId)) : "";
+                            var prompt = repairStep.BuildPrompt(context, previous, reviewHandoff.Length > 0) + Environment.NewLine + Environment.NewLine +
                                 "This is a verification repair pass, not a new task. Fix the reported compiler, build or test failures " +
                                 "in the existing changes. Do not weaken tests or verification to make them pass. " +
                                 "The factory will rerun every verification command after your edits. " +
                                 "If an external blocker prevents a fix, explain the exact blocker; do not claim verification passed.";
+                            prompt += reviewHandoff;
                             var repaired = await services.RunAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
                                 prompt, repairStep.Notes(context), ct);
                             if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);

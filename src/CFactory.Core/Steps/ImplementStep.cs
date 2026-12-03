@@ -23,7 +23,10 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             .. (factoryOnlyVerify && Verify.Count > 0 ? new[] { "Pi has no shell access: cFactory runs verification after implementation." } : []),
             .. selection.Refused.Select(r => $"self-verify: {r.Name} not offered: {r.Reason}")];
 
-    public string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts)
+    public string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts) =>
+        BuildPrompt(context, previousAttempts, false);
+
+    internal string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts, bool taskReviewHandoff)
     {
         var run = context.Run;
         var nl = Environment.NewLine;
@@ -62,13 +65,14 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
 
         if (previousAttempts.Count == 0) return prompt;
 
-        if (previousAttempts.Any(a => a.Reason == ReviewFeedback.Reason))
+        if (!taskReviewHandoff && previousAttempts.Any(a => a.Reason == ReviewFeedback.Reason))
             prompt += nl + nl + "Use the review blockers below as a repair checklist. Fix each evidenced blocker in this attempt even if related work is assigned to a later task: this task cannot pass while a blocker remains. Do not implement unrelated later work. Before handoff, check each open item. " +
                 "Start your final answer with one short line per blocker: blocker ID → requested behavior → test name and assertion, or other concrete evidence. " +
                 "If an item remains unresolved or you dispute it, say why. For older feedback without IDs, identify it by file and problem.";
 
         return prompt + nl + nl +
-            "Earlier attempts at this PBI were rejected; the feedback below says why. Address it in this attempt." +
+            (taskReviewHandoff ? "Earlier attempts are history; address current verification failures and the current task review checklist, not superseded review findings." :
+                "Earlier attempts at this PBI were rejected; the feedback below says why. Address it in this attempt.") +
             nl + nl +
             "<previous_attempts>" + nl +
             AttemptFeedback.ToJsonArray(previousAttempts) + nl +
