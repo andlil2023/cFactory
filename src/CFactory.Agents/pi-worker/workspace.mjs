@@ -308,7 +308,22 @@ export function workspaceTools(profile, cwd, workerArea, check) {
             Type.Object({ path: pathParam, content: Type.String() }),
             p => workspace.write(p.path, p.content)),
     );
-    if (profile === "edit" && check) tools.push(tool("factory_check", "Request a named factory quick check (no command or arguments).",
-        Type.Object({ name: Type.String({ minLength: 1, maxLength: 64 }) }), p => check(p.name)));
+    const selector = /^FullyQualifiedName[~=][A-Za-z0-9._]+(?![\s\S])/;
+    if (profile === "edit" && check) tools.push(tool("factory_check",
+        "Request a named factory quick check. For a test check, optionally replace its configured filter with FullyQualifiedName~Name or FullyQualifiedName=Name. No project, command or other arguments.",
+        Type.Object({
+            name: Type.String({ minLength: 1, maxLength: 64 }),
+            filter: Type.Optional(Type.String({ maxLength: 256, pattern: selector.source })),
+        }, { additionalProperties: false }), p => {
+            if (!p || typeof p !== "object" || Array.isArray(p) ||
+                Object.keys(p).some(key => key !== "name" && key !== "filter") ||
+                !Object.hasOwn(p, "name") || typeof p.name !== "string" || p.name.length < 1 || p.name.length > 64)
+                fail("Use a configured check name and optional test filter only.");
+            const filter = Object.hasOwn(p, "filter") ? p.filter : undefined;
+            if (Object.hasOwn(p, "filter") &&
+                (typeof filter !== "string" || filter.length > 256 || !selector.test(filter)))
+                fail("Use FullyQualifiedName~Name or FullyQualifiedName=Name with only ASCII letters, digits, dots and underscores in Name.");
+            return check(p.name, filter);
+        }));
     return tools;
 }

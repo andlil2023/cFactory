@@ -21,6 +21,7 @@
     <Compile Include="..\CFactory.Dashboard.Tests\RunProgressTests.cs" Link="Dashboard\RunProgressTests.cs" />
     <Compile Include="..\CFactory.Dashboard.Tests\ReviewPanelBlockTests.cs" Link="Dashboard\ReviewPanelBlockTests.cs" />
     <Compile Include="..\CFactory.Dashboard.Tests\TasksBlockTests.cs" Link="Dashboard\TasksBlockTests.cs" />
+    <Compile Include="..\CFactory.Core.Tests\PiQuickCheckTests.cs" Link="Core\PiQuickCheckTests.cs" />
     <Compile Include="..\CFactory.Workspaces.Tests\TempRepo.cs" Link="Workspaces\TempRepo.cs" />
   </ItemGroup>
 
