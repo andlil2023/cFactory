@@ -577,6 +577,10 @@ Then you decide:
 
 A fix task that changes no file is not a failure: the implementer's explanation is stored and shown, and the panel runs.
 
+Manual and automatic send-back carry a repair checklist in the existing fix task. Selected blockers with the same explicit behavioral decision rule are grouped, retaining each original reference, distinguishing case, expected outcome and proof. Grouping never selects a sibling or reopens a dismissal. Older feedback without case metadata remains usable as an individual item.
+
+The next panel receives that round's completed repair checklist, task-review summaries and any no-change explanation alongside the branch diff. Reviewers must check the cases independently and record each selected actionable reference as resolved or unresolved, with a reason, in their saved verdict summary. Repair claims do not prove a pass, and new Must findings or non-dismissed unmet criteria still block success.
+
 The run page has a Review panel block after Evidence: a badge per reviewer for the latest round, earlier rounds collapsed, and for a run in review failed a checkbox per blocking item, a note field and the buttons Send back selected, Send back all blocking and Accept anyway. `cfactory status` shows `review failed` and a line per reviewer. The pull request description has a Reviewers table.
 
 ## Investigation
@@ -801,6 +805,31 @@ How to retry:
 - Command: `cfactory retry <run-id> [--note "<text>"]`. It prints `Retrying run #<id>.`, or the refusal message.
 - Endpoint: `POST /api/runs/{id}/retry` with an optional JSON body `{"note": "<text>"}`. It returns 200 with the queued run, 404 for an unknown run and 409 with `{"error": "<message>"}` on a refusal.
 - Button: Retry on the run page, with an optional note field, see "Run page action buttons".
+
+### Resume a failed task without discarding its edits
+
+For newly recorded eligible task failures, the run page offers **Resume failed task** first and **Restart cleanly** separately. Nothing starts until you choose. Resume is available when the factory recorded a safe checkpoint after terminal task-review exhaustion or a reported implementation-provider interruption with partial edits. Usage-limit pauses still use the separate Resume action. Older failures and unrecorded crash-time edits do not acquire a checkpoint on upgrade.
+
+A checkpoint identifies the run, plan, task, failed implementation execution, registered Git worktree, branch, accepted HEAD and tracked/non-ignored untracked content. It is an in-place candidate, not a backup or permission to skip checks. Resume validates it before queueing and again before the first replacement agent request. Missing registration, changed HEAD or bytes, unsafe `.git` or an unsupported provider cause a refusal, never a fallback reset. Ignored untracked build/cache files are not checkpoint content.
+
+The replacement retains accepted commits and Done tasks and receives the source task's structured feedback, latest task review's outstanding Must checklist IDs, failure diagnostic and operator note. Original feedback/executions stay attached to their source task. The replacement uses its own attempt budget and goes through fresh verification, task review, commit and configured final review. Other tasks receive no recovery handoff.
+
+Run detail JSON exposes `recovery.source` (`plan`, `taskNumber`, `executionId`) and `recovery.canResume`. Name that exact source when choosing either explicit recovery mode:
+
+```sh
+cfactory retry <run-id> --mode resume --plan 1 --task 2 --execution 123 --note "Continue here"
+cfactory retry <run-id> --mode clean --plan 1 --task 2 --execution 123
+```
+
+The existing retry endpoint and dashboard hub accept the additive payload:
+
+```json
+{"mode":"resume","source":{"plan":1,"taskNumber":2,"executionId":123},"note":"Continue here"}
+```
+
+Use `"mode":"clean"` for source-bound clean restart. A durable claim precedes any reset; replacement tasks, a resume-only handoff, the successful retry execution and queue state are written in one SQLite transaction. Duplicate or stale requests are refused and cannot reset the winning continuation. Failed recovery requests release their claim; an abrupt process death during the recovery action itself can leave a reservation, rather than automatically risk repeating a reset.
+
+Omitting mode and source retains ordinary clean retry. Clean restart discards uncommitted tracked and non-ignored untracked edits, keeps ignored files and accepted commits, and supplies no checkpoint handoff.
 
 ## Pull request
 

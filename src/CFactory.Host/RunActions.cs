@@ -94,11 +94,23 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         }
     }
 
-    public async Task<RunActionOutcome> RetryAsync(long id, string? note)
+    public async Task<RunActionOutcome> RetryAsync(long id, string? note, string? mode = null, RecoverySourceDto? source = null)
     {
         try
         {
-            var run = await scheduler.RetryAsync(id, note);
+            TaskRecoveryRequest? recovery = null;
+            if (mode is not null || source is not null)
+            {
+                if (source is null) throw new ProceedRefusedException("Explicit task recovery requires plan, task number and execution ID.");
+                var choice = mode?.ToLowerInvariant() switch
+                {
+                    null or "clean" => TaskRecoveryMode.Clean,
+                    "resume" => TaskRecoveryMode.Resume,
+                    _ => throw new ProceedRefusedException("Recovery mode must be 'resume' or 'clean'."),
+                };
+                recovery = new(choice, new(source.Plan, source.TaskNumber, source.ExecutionId));
+            }
+            var run = await scheduler.RetryAsync(id, note, recovery);
             return run is null ? NotFound(id) : await RecordAsync(new(RunActionKind.Ok, $"Retrying run #{id}.", run), id, "retry");
         }
         catch (ProceedRefusedException ex)

@@ -276,6 +276,23 @@ class ReliabilityTests(unittest.TestCase):
         self.run_row(2, state="Succeeded")  # missing all command output is unknown, not zero
         self.assertEqual(2, self.build()["verification"]["unknown_or_incomplete_runs"])
 
+    def test_failed_run_verification_excludes_recovered_and_stopped_cost(self):
+        for rid, state in [(1, "Failed"), (2, "Succeeded"), (3, "Stopped"), (4, "Failed")]:
+            self.run_row(rid, state=state)
+            x = self.execution(rid, state="Succeeded", cost_usd=1)
+            self.event(x, "verify test: dotnet test")
+            if rid != 4:  # interrupted command: no estimated tail
+                self.event(x, "verify test: passed in 1:00", at="2026-01-01T00:01:00+00:00")
+        result = self.build()
+        self.assertEqual(3, result["verification"]["observed_minutes"])
+        self.assertEqual(dict(unit="minutes", eligible_population=2, complete_runs=1,
+                              unknown_or_incomplete_runs=1, observed_minutes=1,
+                              incomplete_starts=1, unpaired_results=0), result["failed_run_verification"])
+        empty = self.build([2])["failed_run_verification"]
+        self.assertEqual(0, empty["eligible_population"])
+        self.assertIsNone(empty["observed_minutes"])
+        self.assertEqual(2, result["failed_run_cost"]["known_usd"])
+
     def test_failed_run_cost_preserves_partial_unknown_zero_and_recovery(self):
         for rid in range(1, 5):
             self.run_row(rid, state="Succeeded" if rid == 4 else "Failed")

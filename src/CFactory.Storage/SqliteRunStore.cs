@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, IAsyncDisposable
+public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
@@ -84,6 +84,9 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             if (current < 16) await ExecAsync(conn, Schema.UpgradeToV16 + "\nPRAGMA user_version = 16;");
             if (current < 17) await ExecAsync(conn, Schema.UpgradeToV17 + "\nPRAGMA user_version = 17;");
             if (current < 18) await ExecAsync(conn, Schema.UpgradeToV18 + "\nPRAGMA user_version = 18;");
+            if (current < 19) await ExecAsync(conn, Schema.UpgradeToV19 + "\nPRAGMA user_version = 19;");
+            if (current < 20) await ExecAsync(conn, Schema.UpgradeToV20 + "\nPRAGMA user_version = 20;");
+            if (current < 21) await ExecAsync(conn, Schema.UpgradeToV21 + "\nPRAGMA user_version = 21;");
 
             await ExecAsync(conn, "COMMIT");
         }
@@ -92,6 +95,89 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
             await ExecAsync(conn, "ROLLBACK");
             throw;
         }
+    }
+
+    public async Task<TaskRecoveryClaim?> TryClaimTaskRecoveryAsync(long runId, int plan, int taskNumber, long executionId)
+    {
+        var claim = new TaskRecoveryClaim(runId, plan, taskNumber, executionId, Guid.NewGuid().ToString("N"));
+        return await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn, """
+                INSERT INTO task_recovery_claims (run_id, plan, task_number, execution_id, owner)
+                SELECT $run, $plan, $task, $execution, $owner
+                WHERE EXISTS (SELECT 1 FROM runs WHERE id = $run AND state = 'Failed')
+                  AND EXISTS (SELECT 1 FROM tasks WHERE run_id = $run AND number = $task AND plan = $plan AND state = 'Failed')
+                  AND $plan = (SELECT MAX(plan) FROM tasks WHERE run_id = $run)
+                  AND EXISTS (SELECT 1 FROM executions WHERE id = $execution AND run_id = $run AND task = $task AND stage = 'implement' AND state = 'Failed')
+                  AND $execution = (SELECT MAX(id) FROM executions WHERE run_id = $run AND task = $task AND stage = 'implement')
+                ON CONFLICT(run_id) DO NOTHING
+                """);
+            cmd.Parameters.AddWithValue("$run", runId);
+            cmd.Parameters.AddWithValue("$plan", plan);
+            cmd.Parameters.AddWithValue("$task", taskNumber);
+            cmd.Parameters.AddWithValue("$execution", executionId);
+            cmd.Parameters.AddWithValue("$owner", claim.Owner);
+            return await cmd.ExecuteNonQueryAsync() == 1 ? claim : null;
+        });
+    }
+
+    public async Task<bool> ReleaseTaskRecoveryClaimAsync(TaskRecoveryClaim claim)
+    {
+        return await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn, """
+                DELETE FROM task_recovery_claims
+                WHERE run_id = $run AND plan = $plan AND task_number = $task AND execution_id = $execution AND owner = $owner
+                """);
+            cmd.Parameters.AddWithValue("$run", claim.RunId);
+            cmd.Parameters.AddWithValue("$plan", claim.Plan);
+            cmd.Parameters.AddWithValue("$task", claim.TaskNumber);
+            cmd.Parameters.AddWithValue("$execution", claim.ExecutionId);
+            cmd.Parameters.AddWithValue("$owner", claim.Owner);
+            return await cmd.ExecuteNonQueryAsync() == 1;
+        });
+    }
+
+    public async Task SaveTaskCheckpointAsync(TaskCheckpoint checkpoint)
+    {
+        await WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn, """
+                INSERT INTO task_checkpoints (run_id, plan, task_number, execution_id, workspace_json, failure_kind, diagnostic)
+                SELECT $run, $plan, $task, $execution, $workspace, $kind, $diagnostic
+                WHERE EXISTS (SELECT 1 FROM tasks WHERE run_id = $run AND number = $task AND plan = $plan)
+                  AND EXISTS (SELECT 1 FROM executions WHERE id = $execution AND run_id = $run AND task = $task)
+                """);
+            cmd.Parameters.AddWithValue("$run", checkpoint.RunId);
+            cmd.Parameters.AddWithValue("$plan", checkpoint.Plan);
+            cmd.Parameters.AddWithValue("$task", checkpoint.TaskNumber);
+            cmd.Parameters.AddWithValue("$execution", checkpoint.ExecutionId);
+            cmd.Parameters.AddWithValue("$workspace", JsonSerializer.Serialize(checkpoint.Workspace));
+            cmd.Parameters.AddWithValue("$kind", checkpoint.FailureKind);
+            cmd.Parameters.AddWithValue("$diagnostic", (object?)checkpoint.Diagnostic ?? DBNull.Value);
+            if (await cmd.ExecuteNonQueryAsync() != 1)
+                throw new InvalidOperationException("Checkpoint source task, plan or execution does not match.");
+            return 0;
+        });
+    }
+
+    public async Task<TaskCheckpoint?> GetTaskCheckpointAsync(long runId, int plan, int taskNumber, long executionId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, """
+            SELECT workspace_json, failure_kind, diagnostic FROM task_checkpoints
+            WHERE run_id = $run AND plan = $plan AND task_number = $task AND execution_id = $execution
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$plan", plan);
+        cmd.Parameters.AddWithValue("$task", taskNumber);
+        cmd.Parameters.AddWithValue("$execution", executionId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        if (!await reader.ReadAsync()) return null;
+        var workspace = JsonSerializer.Deserialize<WorkspaceCheckpoint>(reader.GetString(0))
+            ?? throw new InvalidOperationException("Invalid checkpoint workspace identity.");
+        return new TaskCheckpoint(runId, plan, taskNumber, executionId, workspace, reader.GetString(1),
+            reader.IsDBNull(2) ? null : reader.GetString(2));
     }
 
     public async Task<Run> AddRunAsync(string source, string title, PbiSnapshot snapshot,
@@ -582,9 +668,18 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
     {
         return await WriteAsync(async conn =>
         {
-            var now = Now();
             await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+            var numbers = await WriteTaskRowsAsync(conn, tx, runId, plan, drafts, replacePending, replaceNumbers, replaceBlocked);
+            await tx.CommitAsync();
+            return (IReadOnlyList<PlanTask>)[.. (await ListTasksAsync(conn, runId)).Where(t => numbers.Contains(t.Number))];
+        });
+    }
 
+    private async Task<IReadOnlyList<int>> WriteTaskRowsAsync(SqliteConnection conn, SqliteTransaction tx,
+        long runId, int plan, IReadOnlyList<TaskDraft> drafts, bool replacePending,
+        IReadOnlyList<int>? replaceNumbers, bool replaceBlocked)
+    {
+            var now = Now();
             if (replacePending)
             {
                 await using var replace = Cmd(conn,
@@ -645,9 +740,7 @@ public sealed class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore
                 }
             }
 
-            await tx.CommitAsync();
-            return (IReadOnlyList<PlanTask>)[.. (await ListTasksAsync(conn, runId)).Where(t => numbers.Contains(t.Number))];
-        });
+            return numbers;
     }
 
     public async Task<Run> UnblockTasksAsync(long runId, string? note)

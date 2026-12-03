@@ -61,6 +61,8 @@ The total includes valid measured intervals from incomplete runs but reports com
 
 ## Finally failed run cost
 
+`failed_run_verification` uses the same interval accounting and coverage fields as `verification`, restricted to finally Failed runs. It exposes wasted verification minutes even when provider USD charges are unavailable. Recovered successes and stopped runs remain in the all-run timing tally but not this failed-run subtotal; interrupted command tails remain unknown, not estimated.
+
 `failed_run_cost` uses USD charges on non-`factory` executions, matching scorecard conventions. It includes all attempts for finally Failed run IDs, not the spend of recovered successes, stopped runs or benchmark exclusions. `known_usd` sums recorded charges (including partial histories); `complete_run_usd` includes only runs with at least one non-factory execution and every charge known. Coverage shows complete runs and unknown/incomplete runs. Known zero is 0; a missing charge is never converted to zero. With no known charge, the total is `null`. Per-run `cost` gives priced and unknown execution counts. These totals have unit USD, not run-rate numerators.
 
 ## Optional regression observations

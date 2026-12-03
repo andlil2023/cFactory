@@ -219,6 +219,18 @@ def verification(executions, events):
                 complete=bool(intervals) and not incomplete and not unpaired)
 
 
+def verification_summary(runs):
+    """Sum command intervals only; never add enclosing execution durations."""
+    complete = sum(r["verification"]["complete"] for r in runs)
+    minutes = [r["verification"]["observed_minutes"] for r in runs
+               if r["verification"]["observed_minutes"] is not None]
+    return dict(unit="minutes", eligible_population=len(runs), complete_runs=complete,
+                unknown_or_incomplete_runs=len(runs) - complete,
+                observed_minutes=sum(minutes) if minutes else None,
+                incomplete_starts=sum(len(r["verification"]["incomplete_starts"]) for r in runs),
+                unpaired_results=sum(len(r["verification"]["unpaired_results"]) for r in runs))
+
+
 def blockers(reviews, tasks):
     groups = defaultdict(list)
     for task in tasks:
@@ -374,8 +386,6 @@ def build_report(data, run_ids, observations=()):
     known_tasks = [t for t in logical_tasks if t["repeat_indicator"] is not None]
     figures.append(figure("task with repeated blocking findings", "logical tasks", len(logical_tasks), len(known_tasks),
                           sum(t["repeat_indicator"] for t in known_tasks)))
-    timing_known = [r for r in runs if r["verification"]["complete"]]
-    minutes = [r["verification"]["observed_minutes"] for r in runs if r["verification"]["observed_minutes"] is not None]
     cost_complete = [r for r in failed_runs if r["cost"]["complete"]]
     charges = [r["cost"]["known_usd"] for r in failed_runs if r["cost"]["known_usd"] is not None]
     return dict(schema_version=1, selection=selection, runs=runs, figures=figures,
@@ -385,11 +395,8 @@ def build_report(data, run_ids, observations=()):
                             failed_executions_by_kind=dict(sorted(Counter(i["kind"] for r in runs for i in r["failed_executions"]).items())),
                             pi_retry_output_events=sum(len(r["pi_retry_output"]) for r in runs),
                             runs_with_retained_restart_after_retry=sum(r["retained_restart_after_retry"] for r in runs)),
-                verification=dict(unit="minutes", eligible_population=len(runs), complete_runs=len(timing_known),
-                                  unknown_or_incomplete_runs=len(runs) - len(timing_known),
-                                  observed_minutes=sum(minutes) if minutes else None,
-                                  incomplete_starts=sum(len(r["verification"]["incomplete_starts"]) for r in runs),
-                                  unpaired_results=sum(len(r["verification"]["unpaired_results"]) for r in runs)),
+                verification=verification_summary(runs),
+                failed_run_verification=verification_summary(failed_runs),
                 failed_run_cost=dict(unit="USD", eligible_population=len(failed_runs), complete_runs=len(cost_complete),
                                      unknown_or_incomplete_runs=len(failed_runs) - len(cost_complete),
                                      known_usd=sum(charges) if charges else None,

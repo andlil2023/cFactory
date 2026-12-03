@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CFactory.Core;
 using Microsoft.Extensions.Time.Testing;
 
@@ -57,6 +58,132 @@ public partial class RunSchedulerTests
         Assert.Equal("please", decision.Note);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Manual_checklist_contains_only_selected_replay_cases(bool all)
+    {
+        await using var h = new Harness(startLoop: false, review: true, reviewers: Panel(("code-quality", null)));
+        var (run, _) = await SeedReviewFailedAsync(h);
+        var cases = new[]
+        {
+            "Case: unique rejection then approval without citation\nExpected: link rejection\nProof: Older_feedback_prefers_the_only_rejection_over_a_later_approval",
+            "Case: two rejections without citation\nExpected: retain details without link, never pick latest\nProof: Repeated_attempt_feedback_resolves_each_review_or_preserves_ambiguous_details",
+            "Case: two rejections with valid citation\nExpected: link cited rejection\nProof: Repeated_attempt_feedback_resolves_each_review_or_preserves_ambiguous_details",
+            "Case: missing structured citation with another rejection\nExpected: retain details without link or fallback\nProof: Missing_cited_execution_preserves_details",
+            "Case: approval only, matching pair or cited approval\nExpected: retain details without link in both cases\nProof: Approval_for_same_pair_does_not_replace_rejection_details",
+            "Case: checklist-like legacy prose with one rejection\nExpected: link rejection\nProof: Legacy_prose_starting_with_checklist_token_links_to_only_rejection"
+        };
+        var id = await h.Store.AddReviewAsync(run.Id, new Review(1, 0, false, "bad", [],
+            [.. cases.Select((c, i) => new ReviewFinding(RuleSeverity.Must, null, "a.cs", i + 1, $"Replay {i}", "Decision rule: Resolve rejection feedback\n" + c))], Task: null)
+        { Reviewer = "code-quality", Round = 1, Status = ReviewStatus.Fail });
+
+        await h.Scheduler.FixAsync(run.Id, all ? [] : [$"{id}:0"], all, "operator note");
+
+        var decision = Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
+        Assert.Equal(all ? cases.Length : 1, decision.Selected.Count);
+        Assert.Equal(all ? 0 : cases.Length - 1, decision.Dismissed.Count);
+        var tasks = await h.Store.ListTasksAsync(run.Id);
+        Assert.Equal(2, tasks.Count);
+        var fix = Assert.Single(tasks, t => t.State == TaskState.Pending);
+        Assert.Equal(1, fix.FixRound);
+        Assert.Contains("AC1", fix.Criteria);
+        Assert.Contains("Developer's note: operator note", fix.Description);
+        Assert.Contains("### Decision rule: Resolve rejection feedback", fix.Description);
+        for (var i = 0; i < cases.Length; i++)
+        {
+            var reference = $"{id}:{i}";
+            if (all || i == 0)
+            {
+                Assert.Contains(reference, decision.Selected);
+                Assert.Contains(reference, fix.Description);
+                Assert.Contains(cases[i], fix.Description);
+            }
+            else
+            {
+                Assert.Contains(reference, decision.Dismissed);
+                Assert.DoesNotContain(reference, fix.Description);
+                Assert.DoesNotContain(cases[i], fix.Description);
+            }
+        }
+        Assert.Equal(RunState.Queued, (await h.Store.GetRunAsync(run.Id))!.State);
+
+        string? prompt = null;
+        var panelPrompts = new System.Collections.Concurrent.ConcurrentBag<string>();
+        Answer(h, Investigation("Only task"), (call, _, _) =>
+        {
+            if (call.Request.Role == "implement") prompt = call.Request.Prompt;
+            if (call.Request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal))
+                panelPrompts.Add(call.Request.Prompt);
+            return Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve);
+        });
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        var panelPrompt = Assert.Single(panelPrompts);
+        var materialStart = panelPrompt.IndexOf("<repair_material>", StringComparison.Ordinal) + "<repair_material>".Length;
+        var materialEnd = panelPrompt.IndexOf("</repair_material>", StringComparison.Ordinal);
+        using var material = JsonDocument.Parse(panelPrompt[materialStart..materialEnd]);
+        var carriedDescription = Assert.Single(material.RootElement.EnumerateArray()).GetProperty("description").GetString();
+        Assert.Equal(fix.Description, carriedDescription);
+        for (var i = 0; i < cases.Length; i++)
+        {
+            if (all || i == 0) Assert.Contains(cases[i], carriedDescription);
+            else Assert.DoesNotContain(cases[i], carriedDescription);
+        }
+        Assert.NotNull(prompt);
+        using var task = JsonDocument.Parse(TaskBlockOf(prompt)["<task>".Length..]);
+        var description = task.RootElement.GetProperty("description").GetString()!;
+        Assert.Contains("Developer's note: operator note", prompt);
+        Assert.Contains("AC1", prompt);
+        Assert.Contains("### Decision rule: Resolve rejection feedback", prompt);
+        for (var i = 0; i < cases.Length; i++)
+        {
+            if (all || i == 0)
+            {
+                Assert.Contains($"{id}:{i}", prompt);
+                Assert.Contains(cases[i], description);
+            }
+            else
+            {
+                Assert.DoesNotContain($"{id}:{i}", prompt);
+                Assert.DoesNotContain(cases[i], description);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Selected_legacy_unmet_criterion_reaches_fix_task_and_implementer()
+    {
+        await using var h = new Harness(startLoop: false, review: true, reviewers: Panel(("acceptance", null)));
+        var (run, _) = await SeedReviewFailedAsync(h);
+        const string reason = "Legacy reason: logout still fails on expired sessions.";
+        var id = await h.Store.AddReviewAsync(run.Id, new Review(1, 0, false, "bad", [], [], Task: null, Criteria: [new CriterionResult("AC1", false, reason)])
+        { Reviewer = "acceptance", Round = 1, Status = ReviewStatus.Fail });
+        var reference = $"{id}:criterion:AC1";
+        await h.Scheduler.FixAsync(run.Id, [reference], false, "check expiry");
+        var decision = Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
+        Assert.Equal([reference], decision.Selected);
+        var fix = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.State == TaskState.Pending);
+        Assert.Equal(1, fix.FixRound);
+        Assert.Contains(reference, fix.Description);
+        Assert.Contains(reason, fix.Description);
+        Assert.DoesNotContain("Proof:", fix.Description);
+        string? prompt = null;
+        Answer(h, Investigation("Only task"), (call, _, _) =>
+        {
+            if (call.Request.Role == "implement") prompt = call.Request.Prompt;
+            return Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve);
+        });
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        Assert.NotNull(prompt);
+        Assert.Contains(reference, prompt);
+        Assert.Contains(reason, prompt);
+        Assert.Contains("AC1", prompt);
+        Assert.Contains("check expiry", prompt);
+        Assert.DoesNotContain("Proof:", prompt);
+    }
+
     [Fact]
     public async Task Send_back_of_a_missing_run_gives_null()
     {
@@ -70,8 +197,11 @@ public partial class RunSchedulerTests
     {
         await using var h = new Harness(review: true, reviewers: Panel(("acceptance", null), ("code-quality", null)));
         var cqCalls = 0;
+        string? fixPrompt = null;
         Answer(h, Investigation("Only task"), (call, _, _) =>
         {
+            if (call.Request.Role == "implement" && call.Request.Prompt.Contains("review round 1", StringComparison.Ordinal))
+                fixPrompt = call.Request.Prompt;
             if (call.Request.Role != "review") return Task.FromResult(Ok);
             if (IsFinalReview(call.Request)) return Task.FromResult(FinalApprove);
             if (IsPanelReviewer(call.Request, "code-quality"))
@@ -94,6 +224,10 @@ public partial class RunSchedulerTests
         var tasks = await h.Store.ListTasksAsync(run.Id);
         Assert.Equal([TaskState.Done, TaskState.Done], tasks.Select(t => t.State));
         Assert.Equal(1, tasks[1].FixRound);
+        Assert.NotNull(fixPrompt);
+        Assert.Contains("Repair checklist", fixPrompt);
+        Assert.Contains($"{id}:0", fixPrompt);
+        Assert.Contains("Individual blocker", fixPrompt);
         Assert.Equal(2, h.Workspaces.CommitMessages.Count);
         Assert.Null((await h.Store.GetRunAsync(run.Id))!.FailureReason);
     }
