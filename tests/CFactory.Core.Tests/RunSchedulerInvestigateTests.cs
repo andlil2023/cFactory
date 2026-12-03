@@ -73,6 +73,34 @@ public partial class RunSchedulerTests
         Assert.Equal(ToolProfile.WorktreeRead, request.Tools);
         Assert.Equal(stored.WorktreePath, request.WorkingDirectory);
         Assert.Contains("the PBI body", request.Prompt);
+        Assert.Contains("one coherent owned behavior, scoped acceptance criteria and an observable proof strategy", request.Prompt);
+        Assert.Contains("different failure modes or test harness needs", request.Prompt);
+        Assert.Contains("new primary path and ambiguous legacy compatibility", request.Prompt);
+        Assert.Contains("suitable automated unit test run by the verify commands", request.Prompt);
+        Assert.Contains("dispatch for dispatch behavior, durable storage for persistence behavior", request.Prompt);
+        Assert.Contains("persisted lookup through dispatch when the obligation spans both", request.Prompt);
+        Assert.Contains("plan that proof as well as any necessary production-path integration test, not a helper-only substitute", request.Prompt);
+        Assert.Contains("When an explicitly required integration test can be reviewed as written, retain it and its production-path assertions in the owning task", request.Prompt);
+        Assert.Contains("use a review criterion if appropriate, including when there are no verify commands", request.Prompt);
+        Assert.Contains("Do not ask for a policy change merely because integration proof is needed", request.Prompt);
+        Assert.Contains("If the required proof cannot be represented faithfully under the existing contract and a material decision remains open, raise a blocking clarification with alternatives and trade-offs", request.Prompt);
+        Assert.Contains("necessary wiring and tests together", request.Prompt);
+        Assert.Contains("unbuildable or unsafe intermediate state", request.Prompt);
+        Assert.Contains("as a ceiling, not a target", request.Prompt);
+        Assert.Contains("Do not infer behavioral non-progress from matching prose or a model's label alone", request.Prompt);
+        Assert.Contains("identical review text can conceal a partial repair", request.Prompt);
+        Assert.Contains("If a defensible reading preserves the requirement, record the assumption as a note", request.Prompt);
+        Assert.Contains("If satisfying a material requirement needs a decision the evidence cannot settle, report a blocking gap with a specific clarification question, alternatives and their trade-offs", request.Prompt);
+        Assert.Contains("Do not silently weaken or replace the requirement or invent certainty", request.Prompt);
+        Assert.Contains("implementable code obligations and deployment-only operational observations explicit as separate criteria with separate proof strategies", request.Prompt);
+        Assert.Contains("manual criterion to say what to measure later", request.Prompt);
+        Assert.Contains("passing repository checks does not prove that the later outcome occurred", request.Prompt);
+        Assert.Contains("Do not claim a measurement result before it exists", request.Prompt);
+        Assert.Contains("A deployment-only follow-up that is not a prerequisite for implementation does not by itself require a blocking gap", request.Prompt);
+        Assert.Contains("keep blocking clarification for unresolved decisions or prerequisites that prevent implementation", request.Prompt);
+        Assert.Contains("work this run must deliver outside this repository, even when local implementation can start", request.Prompt);
+        Assert.Contains("a gateway route this run must deliver in another repository", request.Prompt);
+        Assert.Contains("A deployment-only follow-up observation that is not an implementation prerequisite is not itself required delivery work", request.Prompt);
         Assert.Equal("implement", h.Runner.Requests[1].Role);
         Assert.Contains("<specification>", h.Runner.Requests[1].Prompt);
         Assert.Equal(h.Workspaces.CommitSha, stored.CommitSha);
@@ -128,6 +156,31 @@ public partial class RunSchedulerTests
             lines);
         Assert.Equal(RunState.NeedsClarification, h.Notifier.StatesOf(run.Id)[^1]);
         Assert.Null(h.Notifier.Runs.Last(r => r.Id == run.Id).WorktreePath);
+    }
+
+    [Fact]
+    public async Task Unsupported_non_progress_claim_is_preserved_with_a_blocking_decision()
+    {
+        await using var h = Investigating();
+        const string claim = "Confirm behavioral non-progress only when obligations are actually unchanged.";
+        const string question = "Identical review text may conceal a partial repair. Is authoritative evidence of unchanged obligations available, or is an indeterminate outcome acceptable? Authoritative evidence supports confirmation but requires a reliable source; indeterminate avoids false confirmation but cannot always decide.";
+        h.Runner.Script(new AgentResult(true, null, 5, 3,
+            """{"summary":"S","criteria":[{"id":"AC1","text":"Confirm behavioral non-progress only when obligations are actually unchanged.","check":"review"}],"gaps":[{"severity":"blocking","criterion":"AC1","problem":"Identical review text may conceal a partial repair. Is authoritative evidence of unchanged obligations available, or is an indeterminate outcome acceptable? Authoritative evidence supports confirmation but requires a reliable source; indeterminate avoids false confirmation but cannot always decide."}]}"""));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.NeedsClarification);
+
+        var specification = (await h.Store.GetSpecificationAsync(run.Id))!;
+        Assert.Equal(SpecificationOutcome.NeedsClarification, specification.Outcome);
+        var criterion = Assert.Single(specification.Criteria);
+        Assert.Equal("AC1", criterion.Id);
+        Assert.Equal(claim, criterion.Text);
+        var gap = Assert.Single(specification.Gaps);
+        Assert.Equal(GapSeverity.Blocking, gap.Severity);
+        Assert.Equal(criterion.Id, gap.Criterion);
+        Assert.Equal(question, gap.Problem);
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "implement");
+        Assert.DoesNotContain(h.Runner.Requests, r => r.Role == "implement");
     }
 
     [Fact]
@@ -231,6 +284,32 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Uncovered_review_is_logged_and_corrected_plan_is_accepted_on_retry()
+    {
+        await using var h = Investigating();
+        const string invalid = """
+            {"criteria":[{"id":"AC1","text":"Record latency","check":"review"},
+                         {"id":"AC2","text":"Review wiring","check":"review"}],
+             "gaps":[],"tasks":[{"title":"Record latency","criteria":["AC1"]}]}
+            """;
+        const string corrected = """
+            {"criteria":[{"id":"AC1","text":"Record latency","check":"review"},
+                         {"id":"AC2","text":"Review wiring","check":"review"}],
+             "gaps":[],"tasks":[{"title":"Record latency","criteria":["AC1","AC2"]}]}
+            """;
+        h.Runner.Script(new AgentResult(true, null, 5, 3, invalid), new AgentResult(true, null, 5, 3, corrected), Ok);
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        var investigations = await Investigations(h.Store, run.Id);
+        Assert.Equal(2, investigations.Count);
+        Assert.Equal(new[] { ExecutionState.Failed, ExecutionState.Succeeded }, investigations.Select(e => e.State));
+        Assert.Contains(("system", "investigation: task plan not valid: criterion AC2 is not covered by any task"),
+            await OutputOf(h.Store, investigations[0]));
+        Assert.Equal(investigations[1].Id, (await h.Store.GetSpecificationAsync(run.Id))!.ExecutionId);
+        Assert.Equal(h.Runner.Requests[0].Prompt, h.Runner.Requests[1].Prompt);
+    }
+
+    [Fact]
     public async Task Two_rejected_task_plans_log_their_reasons_and_fail_the_run()
     {
         await using var h = Investigating();
@@ -278,6 +357,8 @@ public partial class RunSchedulerTests
         Assert.Equal(TaskState.Blocked, task.State);
         Assert.Equal("serverAPI", task.BlockedOn);
         Assert.Equal("Not published yet", task.BlockedReason);
+        Assert.Contains("put the wait on the dependent task using blockedOn, not a blocking gap solely because the prerequisite has not arrived", h.Runner.Requests[0].Prompt);
+        Assert.Contains("This applies even when every task waits; a separate unresolved material decision still needs clarification", h.Runner.Requests[0].Prompt);
         Assert.Contains("serverAPI", h.Runner.Requests[0].Prompt);
         Assert.Contains("The serverAPI NuGet package", h.Runner.Requests[0].Prompt);
     }
