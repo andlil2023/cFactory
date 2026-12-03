@@ -101,7 +101,9 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
 
         return section + nl + nl +
             "The plan was changed after a task failed. The replan block says why. " +
-            "The failed attempt's changes were discarded; start from the code as it is." +
+            "The failed attempt's changes were discarded; start from the code as it is. " +
+            "A file described in failed-attempt feedback may no longer exist. Recreate missing implementation/tests required by your task; " +
+            "do not report their absence alone as an external impediment." +
             nl + nl + TaskPrompt.ReplanBlock(scope);
     }
 

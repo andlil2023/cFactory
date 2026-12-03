@@ -89,11 +89,18 @@ public partial class RunSchedulerTests
         Assert.Equal((2, "investigate", 1, ExecutionState.Succeeded), (replan.Task, replan.Role, replan.Attempt, replan.State));
         var request = Assert.Single(h.Runner.Requests, IsReplan);
         Assert.Equal(ToolProfile.WorktreeRead, request.Tools);
+        Assert.Contains("resets the worktree to its last committed task", request.Prompt);
+        Assert.Contains("new files you can inspect now will not survive that reset", request.Prompt);
+        Assert.Contains("explicitly assign recreation", request.Prompt);
+        Assert.Contains("unless it is committed or an earlier replacement task will create it", request.Prompt);
 
         Assert.Single(h.Workspaces.Calls, c => c == "reset");
         var index = seen.FindIndex(s => s.Replan);
         Assert.Equal(0, seen[index].Resets);
         Assert.Equal(("implement", 1), (seen[index + 1].Role, seen[index + 1].Resets));
+        Assert.Contains(h.Runner.Requests, r => r.Role == "implement" &&
+            r.Prompt.Contains("Recreate missing implementation/tests required by your task", StringComparison.Ordinal) &&
+            r.Prompt.Contains("do not report their absence alone as an external impediment", StringComparison.Ordinal));
 
         Assert.Equal(
             [

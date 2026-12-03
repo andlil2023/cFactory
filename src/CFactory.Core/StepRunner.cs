@@ -23,7 +23,7 @@ public sealed class UsageLimitException(long executionId, DateTimeOffset? resets
 /// step failed for another reason (an agent error, say), which is never a rejection.
 /// </summary>
 internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = null, int Attempt = 0, bool Final = false,
-    long? ExecutionId = null, bool ProviderFailure = false);
+    long? ExecutionId = null, bool ProviderFailure = false, bool RequiresOperatorInput = false);
 
 /// <summary>
 /// Executes one step of a run and records its executions and output. Run state belongs to the scheduler:
@@ -365,6 +365,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             }
 
             if (feedback is null) return null;
+            if (feedback is { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason })
+                return new AgentStepEnd($"Task repair stopped for operator decision after attempt {attempt}: {feedback.Details}",
+                    feedback, attempt, Final: true, RequiresOperatorInput: true);
             // A final rejection is not retried, however many attempts are left.
             if (final) return new AgentStepEnd($"Step '{step.Name}' stopped after attempt {attempt}: {feedback.Summary}", feedback, attempt, true);
             if (attempt >= maxAttempts)
@@ -487,9 +490,19 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     }
 
     /// <summary>The first rejection and whether its check makes it final, or null when every check accepts the attempt.</summary>
-    private static async Task<(AttemptFeedback? Feedback, bool Final, bool VerificationFailed)> CheckAsync(IAgentStep step, RunContext context,
+    private async Task<(AttemptFeedback? Feedback, bool Final, bool VerificationFailed)> CheckAsync(IAgentStep step, RunContext context,
         AttemptInfo attempt, IAttemptServices services, CancellationToken ct)
     {
+        if (step is ImplementStep && step.Checks.OfType<ReviewCheck>().FirstOrDefault() is { } review)
+        {
+            // Preflight validates workspace safety before rejecting a declared blockage. It can only
+            // reject, never accept; all other responses still traverse the normal ordered checks.
+            if (await review.DeclaredBlockageAsync(context, attempt, ct) is { } blocked)
+            {
+                await services.WriteAsync("system", "task repair: declared blocked; skipping further verification and review, operator decision required");
+                return (blocked, true, false);
+            }
+        }
         foreach (var check in step.Checks)
         {
             if (await check.CheckAsync(context, attempt, services, ct) is { } feedback)
