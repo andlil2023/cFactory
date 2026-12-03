@@ -22,7 +22,8 @@ public sealed class UsageLimitException(long executionId, DateTimeOffset? resets
 /// the checks rejected the step for good (attempts used up, or a final rejection at attempt Attempt); null when the
 /// step failed for another reason (an agent error, say), which is never a rejection.
 /// </summary>
-internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = null, int Attempt = 0, bool Final = false);
+internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = null, int Attempt = 0, bool Final = false,
+    long? ExecutionId = null, bool ProviderFailure = false);
 
 /// <summary>
 /// Executes one step of a run and records its executions and output. Run state belongs to the scheduler:
@@ -105,6 +106,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             return StepEnd.FailedWith(Failed(panel, ex.Message));
         }
 
+        if (plan.Routing is { } routing && plan.RecordRouting)
+        {
+            var end = await RecordRoutingAsync(context, routing, ct);
+            if (end is not null) return end;
+        }
+        if (plan.Routing is not null) ct.ThrowIfCancellationRequested();
+
         var results = await Task.WhenAll(plan.Entries.Select(async entry =>
         {
             try
@@ -142,10 +150,56 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             .Where(r => r.Round == plan.Round && r.Reviewer is not null)
             .GroupBy(r => r.Reviewer!, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.MaxBy(r => r.Id)!, StringComparer.OrdinalIgnoreCase);
-        var failed = plan.Configured.Where(n => reviews.TryGetValue(n, out var r) && r.Status != ReviewStatus.Pass).ToList();
-        return failed.Count == 0
-            ? null
-            : new StepEnd(RunState.ReviewFailed, $"review panel round {plan.Round}: {string.Join(", ", failed)} failed");
+        var failed = plan.Routing is { } snapshot
+            ? snapshot.Decisions.Where(d => d.Selected && (!reviews.TryGetValue(d.Name, out var r) || r.Status != ReviewStatus.Pass))
+                .Select(d => d.Name).ToList()
+            : plan.Configured.Where(n => reviews.TryGetValue(n, out var r) && r.Status != ReviewStatus.Pass).ToList();
+        if (failed.Count > 0)
+            return new StepEnd(RunState.ReviewFailed, $"review panel round {plan.Round}: {string.Join(", ", failed)} failed");
+
+        // The panel itself, not eventual run success, supplies proof of an execution-free legacy round.
+        if (plan.RecordEmptyLegacyCompletion)
+        {
+            ct.ThrowIfCancellationRequested();
+            await store.RecordEmptyLegacyReviewRoundAsync(runId, plan.Round);
+        }
+        return null;
+    }
+
+    private async Task<StepEnd?> RecordRoutingAsync(RunContext context, ReviewerRoutingRound routing, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var runId = context.Run.Id;
+        const string stage = ReviewerRoutingRound.Stage;
+        var execution = await StartExecutionAsync(runId, stage, FactoryRole, "", 1, context.TaskNumber);
+        OutputEvent payload;
+        OutputEvent log;
+        try
+        {
+            payload = await store.AppendOutputAsync(execution.Id, ReviewerRoutingRound.OutputKind,
+                System.Text.Json.JsonSerializer.Serialize(routing));
+            var details = routing.Decisions.Count == 0 ? "no enabled reviewers" : string.Join("; ",
+                routing.Decisions.Select(d => $"{d.Name}: {(d.Selected ? "selected" : "not run")} — {d.Reason}"));
+            log = await store.AppendOutputAsync(execution.Id, "system", $"Review panel round {routing.Round} routing: {details}");
+            ct.ThrowIfCancellationRequested();
+            await FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
+        }
+        catch (Exception) when (ct.IsCancellationRequested)
+        {
+            await FinishOrRetryAsync(execution.Id, ExecutionState.Stopped, 0, 0, null);
+            ct.ThrowIfCancellationRequested();
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
+            return StepEnd.FailedWith($"Step '{stage}' failed: {ex.Message}");
+        }
+
+        // Execution success is the commit boundary. Don't announce a draft if either append failed.
+        await notify(n => n.OutputAppendedAsync(runId, payload));
+        await notify(n => n.OutputAppendedAsync(runId, log));
+        return null;
     }
 
     /// <summary>
@@ -243,7 +297,21 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
                         var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
                         var checks = (step as ImplementStep)?.QuickChecks;
-                        return new AgentRequest(step.Role, model, step.BuildPrompt(context, previous),
+                        var reviewHandoff = step is ImplementStep && context.TaskNumber is not null && context.FixRound is null
+                            ? TaskReviewHandoff.Prompt(context.TaskNumber, previous, await store.ListReviewsAsync(runId)) : "";
+                        var prompt = step is ImplementStep implement
+                            ? implement.BuildPrompt(context, previous, reviewHandoff.Length > 0) + reviewHandoff
+                            : step.BuildPrompt(context, previous);
+                        if (step is ImplementStep && context.TaskNumber is { } task && store is ITaskRecoveryFinalizationStore recovery
+                            && await recovery.GetTaskRecoveryHandoffAsync(runId, task) is { } handoff
+                            && (await store.ListExecutionsAsync(runId)).Count(e => e.Task == task && e.Stage == step.Name) == 1)
+                        {
+                            if (workspaces is not IWorkspaceCheckpointProvider provider || context.Workspace is not { } resumedWorkspace)
+                                throw new WorkspaceException("Cannot validate the resumed task checkpoint before dispatch.");
+                            prompt += await TaskRecoveryPlan.HandoffPromptAsync(store, handoff);
+                            await provider.ValidateCheckpointAsync(resumedWorkspace, handoff.Checkpoint.Workspace, ct);
+                        }
+                        return new AgentRequest(step.Role, model, prompt,
                             context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes)
                         {
                             QuickCheckNames = checks?.Names ?? [],
@@ -254,7 +322,33 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     {
                         context.VerifyResults.Clear();
                         var services = new AttemptServices(this, context, execution.Id, current, maxAttempts);
-                        var (rejection, isFinal) = await CheckAsync(step, context, new AttemptInfo(current, output, agent.FinalText), services, ct);
+                        var info = new AttemptInfo(current, output, agent.FinalText);
+                        var (rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, ct);
+                        for (var repair = 1; step is ImplementStep && verificationFailed &&
+                             repair <= Math.Max(0, config.MaxVerifyRepairs); repair++)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            await store.AddFeedbackAsync(runId, step.Name, rejection!, context.TaskNumber);
+                            await services.WriteAsync("system", $"verification failed: repairing {repair} of {config.MaxVerifyRepairs} before ending this attempt");
+                            if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
+                            var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
+                            // Repairs use file tools only on both backends. The factory owns the verification loop.
+                            var repairStep = new ImplementStep([], ((ImplementStep)step).Verify);
+                            var reviewHandoff = context.TaskNumber is not null && context.FixRound is null
+                                ? TaskReviewHandoff.Prompt(context.TaskNumber, previous, await store.ListReviewsAsync(runId)) : "";
+                            var prompt = repairStep.BuildPrompt(context, previous, reviewHandoff.Length > 0) + Environment.NewLine + Environment.NewLine +
+                                "This is a verification repair pass, not a new task. Fix the reported compiler, build or test failures " +
+                                "in the existing changes. Do not weaken tests or verification to make them pass. " +
+                                "The factory will rerun every verification command after your edits. " +
+                                "If an external blocker prevents a fix, explain the exact blocker; do not claim verification passed.";
+                            prompt += reviewHandoff;
+                            var repaired = await services.RunAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
+                                prompt, repairStep.Notes(context), ct);
+                            if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);
+                            context.VerifyResults.Clear();
+                            info = new AttemptInfo(current, repaired.Output, repaired.FinalText);
+                            (rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, ct);
+                        }
                         ct.ThrowIfCancellationRequested();
 
                         if (rejection is null) return ((null, false), ExecutionState.Succeeded, null);
@@ -267,7 +361,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             {
                 // The agent of this step or of a check failed. An agent error is not a rejected attempt: it is not
                 // retried. The message already names the step that failed.
-                return new AgentStepEnd(ex.Message);
+                return new AgentStepEnd(ex.Message, ExecutionId: ex.ExecutionId, ProviderFailure: ex.ProviderFailure);
             }
 
             if (feedback is null) return null;
@@ -307,6 +401,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var (inputTokens, outputTokens) = (0, 0);
         ExecutionUsage? usage = null;
         string? error;
+        var providerFailure = false;
 
         // Every failure after the execution row exists finishes it: it is never left Running.
         try
@@ -338,6 +433,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 return value;
             }
             error = result.Error;
+            providerFailure = true;
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
@@ -370,7 +466,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         }
 
         await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, error, usage);
-        throw new StepFailedException(stage, error ?? "");
+        throw new StepFailedException(stage, error ?? "", execution.Id, providerFailure && stage == "implement");
     }
 
     /// <summary>
@@ -391,14 +487,25 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     }
 
     /// <summary>The first rejection and whether its check makes it final, or null when every check accepts the attempt.</summary>
-    private static async Task<(AttemptFeedback? Feedback, bool Final)> CheckAsync(IAgentStep step, RunContext context,
+    private async Task<(AttemptFeedback? Feedback, bool Final, bool VerificationFailed)> CheckAsync(IAgentStep step, RunContext context,
         AttemptInfo attempt, IAttemptServices services, CancellationToken ct)
     {
+        if (step is ImplementStep && step.Checks.OfType<ReviewCheck>().FirstOrDefault() is { } review)
+        {
+            // Preflight validates workspace safety before rejecting a declared blockage. It can only
+            // reject, never accept; all other responses still traverse the normal ordered checks.
+            if (await review.DeclaredBlockageAsync(context, attempt, ct) is { } blocked)
+            {
+                await services.WriteAsync("system", "task repair: skipping verification and review. " + blocked.Feedback.Summary);
+                return (blocked.Feedback, blocked.Final, false);
+            }
+        }
         foreach (var check in step.Checks)
         {
-            if (await check.CheckAsync(context, attempt, services, ct) is { } feedback) return (feedback, check.Final);
+            if (await check.CheckAsync(context, attempt, services, ct) is { } feedback)
+                return (feedback, check.Final, check is VerifyCommandCheck);
         }
-        return (null, false);
+        return (null, false, false);
     }
 
     /// <summary>What the checks of one attempt can do: write to its execution, run an agent as an execution of its own.</summary>

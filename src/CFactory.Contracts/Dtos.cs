@@ -11,7 +11,7 @@ public sealed record RunDto(long Id, string Source, string Title, string State, 
     int ExecutionCount = 0, int FinishedExecutionCount = 0, int TaskCount = 0, int TasksDone = 0,
     long? PullRequestId = null, string? PullRequestUrl = null, DateTimeOffset? ResumeAt = null,
     bool HasWorktree = false, IReadOnlyList<string>? BlockedOnNames = null, string AgentBackend = "claude-code",
-    string HostingProvider = "azure-devops", string? GitHubRepository = null)
+    string HostingProvider = "azure-devops", string? GitHubRepository = null, bool IsHeld = false)
 {
     /// <summary>The distinct dependency names of the run's Blocked tasks; empty when none.</summary>
     public IReadOnlyList<string> BlockedOn { get; init; } = BlockedOnNames ?? [];
@@ -26,7 +26,9 @@ public sealed record RunActionResultDto(bool Success, string Message, string? Pu
 public sealed record FixRequest(IReadOnlyList<string> Findings, string? Note = null, bool All = false);
 
 public sealed record AcceptRequest(string? Note = null);
-public sealed record RetryRequest(string? Note = null);
+public sealed record RecoverySourceDto(int Plan, int TaskNumber, long ExecutionId);
+public sealed record RecoveryCandidateDto(RecoverySourceDto Source, bool CanResume);
+public sealed record RetryRequest(string? Note = null, string? Mode = null, RecoverySourceDto? Source = null);
 public sealed record UnblockRequest(string? Note = null);
 
 public sealed record UnblockDto(string? Note, DateTimeOffset At);
@@ -48,7 +50,7 @@ public sealed record AttemptFeedbackDto(string Step, int Attempt, string Source,
     string Details, IReadOnlyList<string> ChangedFiles, int? Task = null);
 
 public sealed record ReviewFindingDto(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
-    string? Criterion = null, string? Origin = null); // origin is reviewer-reported for repair blockers
+    string? Criterion = null, string? History = null, string? Origin = null); // origin is reviewer-reported for repair blockers
 
 public sealed record ReviewDto(int Attempt, long ExecutionId, string Outcome, string Summary,
     IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset At, int? Task = null, IReadOnlyList<ReviewCriterionDto>? CriteriaResults = null) // "approved" | "rejected"
@@ -81,7 +83,7 @@ public sealed record VerifyResultDto(string Name, bool Passed, int? ExitCode, lo
 
 /// <summary>Decision is "sent-back" | "dismissed" | "accepted-open" | "".</summary>
 public sealed record ReviewerFindingDto(string Ref, string Severity, string? File, int? Line, string Problem, string? Fix,
-    string Decision);
+    string Decision, string? History = null);
 
 /// <summary>Status is "pass" | "fail" | "error" | "passed-by-decision".</summary>
 public sealed record ReviewerResultDto(string Name, string? Model, int Round, string Status, string Summary, long ExecutionId,
@@ -97,12 +99,20 @@ public sealed record ReviewerResultDto(string Name, string? Model, int Round, st
 public sealed record ReviewDecisionDto(int Round, string Action, IReadOnlyList<string> Selected, IReadOnlyList<string> Dismissed,
     string? Note, DateTimeOffset At);
 
+public sealed record ReviewerSelectionDto(string Name, bool Selected, string Reason);
+
+/// <summary>A saved routing snapshot, independent of reviewer results. A round can have no eligible reviewers.</summary>
+public sealed record ReviewRoutingRoundDto(int Round, IReadOnlyList<ReviewerSelectionDto> Selections);
+
 public sealed record EvidenceDto(IReadOnlyList<EvidenceCriterionDto> Criteria, IReadOnlyList<VerifyResultDto> Verify,
     IReadOnlyList<ReviewerResultDto>? ReviewerResults = null, IReadOnlyList<ReviewDecisionDto>? DecisionList = null,
     int MaxReviewRounds = 3)
 {
     public IReadOnlyList<ReviewerResultDto> Reviewers { get; init; } = ReviewerResults ?? [];
     public IReadOnlyList<ReviewDecisionDto> Decisions { get; init; } = DecisionList ?? [];
+    public IReadOnlyList<ReviewRoutingRoundDto> RoutingRounds { get; init; } = [];
+    /// <summary>In mixed-mode history, the latest recorded empty legacy panel, if any.</summary>
+    public int? LatestEmptyLegacyReviewRound { get; init; }
 }
 
 public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList<ExecutionDto> Executions,
@@ -114,6 +124,7 @@ public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList
 {
     /// <summary>The run's unblocks, oldest first.</summary>
     public IReadOnlyList<UnblockDto> Unblocks { get; init; } = [];
+    public RecoveryCandidateDto? Recovery { get; init; }
 }
 
 public sealed record SubmitRequest(string Source, string Title, string SnapshotText, string? Repo = null);

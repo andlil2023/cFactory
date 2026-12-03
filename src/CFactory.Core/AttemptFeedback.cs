@@ -5,6 +5,14 @@ namespace CFactory.Core;
 public sealed record AttemptFeedback(int Attempt, string Source, string Reason, string Summary, string Details,
     IReadOnlyList<string> ChangedFiles)
 {
+    /// <summary>Execution of the ordinary task review that produced this rejection, when known.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? ReviewExecutionId { get; init; }
+
+    /// <summary>Validated IDs for a complete blocked handoff; absent on legacy feedback.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? BlockedIds { get; init; }
+
     public const int MaxDetails = 8000;
 
     private static readonly JsonSerializerOptions Compact = new(JsonSerializerDefaults.Web);

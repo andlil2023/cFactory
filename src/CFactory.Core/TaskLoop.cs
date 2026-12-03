@@ -87,12 +87,13 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             var replan = (await store.ListReplansAsync(runId)).LastOrDefault();
             scope = ScopeFor(tasks, running, replan);
             context.TaskNumber = task.Number;
-            context.Scope = scope;
+            context.Scope = scope ?? new TaskScope(running, 1, 1, TaskPlan.Current(tasks), replan, EvidenceOnly: true);
             context.FixRound = running.FixRound;
 
             implemented = await steps.RunAgentStepAsync(step.Implement, context, ct);
             // The accepted attempt's verify results replace those of earlier tasks.
             if (implemented is null) await store.ReplaceVerifyResultsAsync(runId, [.. context.VerifyResults]);
+            context.Scope = scope; // A singleton's context scope is only for the implement/review attempt.
             if (implemented is null) committed =await steps.RunFactoryStepAsync(step.Commit, context, ct);
         }
         catch (Exception ex) when (ex is not UsageLimitException && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
@@ -129,7 +130,10 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             {
                 try
                 {
-                    return await ReplanAsync(step, context, running, rejection, ct);
+                    var end = await ReplanAsync(step, context, running, rejection, ct);
+                    if (end?.State == RunState.Failed)
+                        await CaptureCheckpointAsync(context, running, implemented, ct);
+                    return end;
                 }
                 catch (UsageLimitException)
                 {
@@ -139,11 +143,42 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                     throw;
                 }
             }
+            await CaptureCheckpointAsync(context, running, implemented, ct);
             return RejectedForGood(tasks, running, scope, implemented);
         }
         // An agent error, a review without a verdict, a tampered worktree or a failed commit is not a problem of the
         // plan: the run fails with the step's reason.
+        if (implemented is not null) await CaptureCheckpointAsync(context, running, implemented, ct);
         return committed ?? StepEnd.FailedWith(implemented!.Reason);
+    }
+
+    private async Task CaptureCheckpointAsync(RunContext context, PlanTask task, AgentStepEnd failed, CancellationToken ct)
+    {
+        if ((!failed.ProviderFailure && failed.Rejection?.Source != ReviewFeedback.Source)
+            || context.Workspace is not { } workspace || workspaces is not IWorkspaceCheckpointProvider provider
+            || store is not ITaskRecoveryStore checkpoints) return;
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            var current = (await store.ListTasksAsync(context.Run.Id)).First(t => t.Number == task.Number);
+            if (current.State != TaskState.Failed || current.Plan != task.Plan) return;
+            var execution = (await store.ListExecutionsAsync(context.Run.Id))
+                .Where(e => e.Task == task.Number && e.Stage == "implement").MaxBy(e => e.Id);
+            if (execution is not { State: ExecutionState.Failed }
+                || (failed.ExecutionId is { } failureExecution && failureExecution != execution.Id)) return;
+            // A provider error with no validated partial edit is not a continuation candidate.
+            if ((await workspaces.ChangedFilesAsync(workspace, ct)).Count == 0) return;
+            var checkpoint = await provider.ProbeCheckpointAsync(workspace, ct);
+            var acceptedHead = context.Run.CommitSha ?? workspace.BaseCommit;
+            if (string.IsNullOrEmpty(acceptedHead) || !string.Equals(checkpoint.Head, acceptedHead, StringComparison.OrdinalIgnoreCase)) return;
+            ct.ThrowIfCancellationRequested();
+            await checkpoints.SaveTaskCheckpointAsync(new TaskCheckpoint(context.Run.Id, task.Plan, task.Number,
+                execution.Id, checkpoint, failed.ProviderFailure ? "provider-interruption" : "review-exhaustion", failed.Reason));
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            // Recovery is optional: probing/storage errors must not replace the original task failure.
+        }
     }
 
     /// <summary>

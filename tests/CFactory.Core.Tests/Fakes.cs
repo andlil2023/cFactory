@@ -64,7 +64,7 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public sealed class InMemoryRunStore : IRunStore
+public class InMemoryRunStore : IRunStore
 {
     private readonly object _lock = new();
     private readonly List<Run> _runs = [];
@@ -72,6 +72,19 @@ public sealed class InMemoryRunStore : IRunStore
     private readonly List<OutputEvent> _outputs = [];
     private readonly List<(long RunId, StoredFeedback Feedback)> _feedback = [];
     private readonly List<(long RunId, Review Review)> _reviews = [];
+    private readonly HashSet<(long RunId, int Round)> _legacyReviewRounds = [];
+
+    public Task RecordEmptyLegacyReviewRoundAsync(long runId, int round)
+    {
+        lock (_lock) _legacyReviewRounds.Add((runId, round));
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<LegacyReviewRoundEvidence>> ListLegacyReviewRoundEvidenceAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<LegacyReviewRoundEvidence>>(
+            [.. _legacyReviewRounds.Where(r => r.RunId == runId).OrderBy(r => r.Round).Select(r => new LegacyReviewRoundEvidence(r.Round, true))]);
+    }
     private readonly Dictionary<long, Specification> _specifications = [];
     private readonly List<(long RunId, PlanTask Task)> _tasks = [];
     private readonly List<(long RunId, Replan Replan)> _replans = [];
@@ -150,6 +163,16 @@ public sealed class InMemoryRunStore : IRunStore
         lock (_lock) return Task.FromResult<IReadOnlyList<Run>>([.. _runs.OrderBy(r => r.Id)]);
     }
 
+    public Task<Run?> SetRunHeldAsync(long id, bool isHeld)
+    {
+        lock (_lock)
+        {
+            var index = _runs.FindIndex(r => r.Id == id && r.State == RunState.Queued);
+            if (index < 0) return Task.FromResult<Run?>(null);
+            return Task.FromResult<Run?>(_runs[index] = _runs[index] with { IsHeld = isHeld });
+        }
+    }
+
     public Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null)
     {
         lock (_lock)
@@ -159,6 +182,8 @@ public sealed class InMemoryRunStore : IRunStore
             var run = _runs[index];
             if (!RunTransitions.CanTransition(run.State, state))
                 throw new InvalidOperationException($"Illegal transition {run.State} -> {state}.");
+            if (state == RunState.Running && run.IsHeld)
+                throw new InvalidOperationException($"Held run {id} cannot start until it is unheld.");
 
             var now = DateTimeOffset.UtcNow;
             var updated = run with
@@ -168,6 +193,7 @@ public sealed class InMemoryRunStore : IRunStore
                 StartedAt = state == RunState.Running ? run.StartedAt ?? now : run.StartedAt,
                 FinishedAt = state is RunState.Succeeded or RunState.Failed or RunState.Stopped or RunState.NeedsClarification ? now : run.FinishedAt,
                 ResumeAt = null,
+                IsHeld = false,
             };
             _runs[index] = updated;
             if (run.State == RunState.Paused && state != RunState.Paused)
@@ -388,7 +414,7 @@ public sealed class InMemoryRunStore : IRunStore
         var next = _tasks.Where(t => t.RunId == runId).Select(t => t.Task.Number).DefaultIfEmpty(0).Max() + 1;
         var added = drafts.Select((d, i) => new PlanTask(next + i, plan, d.Title, d.Description, [.. d.Criteria], [.. d.Areas],
                 d.BlockedOn is null ? TaskState.Pending : TaskState.Blocked, FixRound: d.FixRound,
-                BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason))
+                BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason, Evidence: d.Evidence))
             .ToList();
         _tasks.AddRange(added.Select(t => (runId, t)));
         return added;
@@ -472,7 +498,7 @@ public sealed class InMemoryRunStore : IRunStore
 
     private readonly Dictionary<long, PrOutcome> _prOutcomes = [];
 
-    public Task<PrOutcome?> GetPrOutcomeAsync(long runId)
+    public virtual Task<PrOutcome?> GetPrOutcomeAsync(long runId)
     {
         lock (_lock) return Task.FromResult(_prOutcomes.GetValueOrDefault(runId));
     }
@@ -664,8 +690,11 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
     private readonly List<string> _calls = [];
     private readonly Dictionary<string, TaskCompletionSource> _entered = [];
     private int _changedCalls;
+    private int _changedFromBaseCalls;
 
     public List<IReadOnlyList<string>> ChangedFiles { get; set; } = [["a.cs"]];
+    /// <summary>Independent routing responses (call key "changed-base"); repeats the last entry, or null if not scripted.</summary>
+    public List<IReadOnlyList<string>?> BaseChangedFiles { get; set; } = [];
     /// <summary>Thrown by the named method once it is called.</summary>
     public Dictionary<string, Exception> Throws { get; } = [];
     /// <summary>Thrown by the named method on its Call-th call (1-based) only.</summary>
@@ -724,6 +753,17 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         }
     }
 
+    public async Task<IReadOnlyList<string>?> ChangedFilesFromBaseAsync(Workspace workspace, CancellationToken ct)
+    {
+        await EnterAsync("changed-base", ct);
+        lock (_lock)
+        {
+            if (BaseChangedFiles.Count == 0) return null;
+            var index = Math.Min(_changedFromBaseCalls++, BaseChangedFiles.Count - 1);
+            return BaseChangedFiles[index] is { } files ? [.. files] : null;
+        }
+    }
+
     public async Task<string> CommitAllAsync(Workspace workspace, string message, CancellationToken ct)
     {
         await EnterAsync("commit", ct);
@@ -750,6 +790,16 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
     {
         await EnterAsync("diff-base", ct);
         return BaseDiff;
+    }
+
+    /// <summary>Returned by SnapshotAsync: Snapshots[i] on call i, repeating the last entry. Empty means the provider cannot tell (null).</summary>
+    public List<string?> Snapshots { get; set; } = [];
+    private int _snapshotCalls;
+
+    public Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct)
+    {
+        lock (_lock)
+            return Task.FromResult(Snapshots.Count == 0 ? null : Snapshots[Math.Min(_snapshotCalls++, Snapshots.Count - 1)]);
     }
 
     public Task ResetAsync(Workspace workspace, CancellationToken ct) => EnterAsync("reset", ct);
@@ -892,7 +942,7 @@ public sealed class FakeAttemptServices : IAttemptServices
 
 public sealed class RecordingNotifier : IRunNotifier
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+    public TimeSpan WaitTimeout { get; init; } = TimeSpan.FromSeconds(5);
     private readonly object _lock = new();
     private readonly List<Run> _runs = [];
     private readonly List<AgentExecution> _executions = [];
@@ -937,7 +987,7 @@ public sealed class RecordingNotifier : IRunNotifier
             if (condition()) return Task.CompletedTask;
             var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _waiters.Add((condition, signal));
-            return signal.Task.WaitAsync(Timeout);
+            return signal.Task.WaitAsync(WaitTimeout);
         }
     }
 }
@@ -979,6 +1029,8 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
         return inner.ListRunsAsync();
     }
 
+    public Task<Run?> SetRunHeldAsync(long id, bool isHeld) => inner.SetRunHeldAsync(id, isHeld);
+
     public Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null)
     {
         if (state == FailSetStateTo) throw new InvalidOperationException("cannot write state");
@@ -993,6 +1045,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     /// <summary>The stage of every execution added, by id; AppendOutputAsync throws for the stage in FailAppendForStage.</summary>
     private readonly Dictionary<long, string> _stages = [];
     public string? FailAppendForStage { get; set; }
+    public string? FailAppendTextPrefix { get; set; }
 
     public async Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null)
     {
@@ -1016,7 +1069,8 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     {
         if (Interlocked.Decrement(ref _appendFailures) >= 0) throw new InvalidOperationException("cannot append output");
         lock (_stages)
-            if (FailAppendForStage is { } stage && _stages.TryGetValue(executionId, out var s) && s == stage)
+            if (FailAppendForStage is { } stage && _stages.TryGetValue(executionId, out var s) && s == stage
+                && (FailAppendTextPrefix is null || text.StartsWith(FailAppendTextPrefix, StringComparison.Ordinal)))
                 throw new InvalidOperationException("cannot append output");
         return inner.AppendOutputAsync(executionId, kind, text);
     }
@@ -1050,6 +1104,8 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<long> AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
     public Task AddReviewDecisionAsync(long runId, ReviewDecision decision) => inner.AddReviewDecisionAsync(runId, decision);
     public Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId) => inner.ListReviewDecisionsAsync(runId);
+    public Task RecordEmptyLegacyReviewRoundAsync(long runId, int round) => inner.RecordEmptyLegacyReviewRoundAsync(runId, round);
+    public Task<IReadOnlyList<LegacyReviewRoundEvidence>> ListLegacyReviewRoundEvidenceAsync(long runId) => inner.ListLegacyReviewRoundEvidenceAsync(runId);
     public Task<PlanTask> SetTaskExplanationAsync(long runId, int number, string explanation) => inner.SetTaskExplanationAsync(runId, number, explanation);
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
     public Task ReplaceVerifyResultsAsync(long runId, IReadOnlyList<VerifyResult> results) => inner.ReplaceVerifyResultsAsync(runId, results);

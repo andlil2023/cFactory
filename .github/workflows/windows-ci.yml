@@ -25,9 +25,32 @@ jobs:
       - name: Build and test solution
         run: dotnet test CFactory.slnx --nologo -nodeReuse:false -p:UseSharedCompilation=false
 
-  pi-worker:
-    name: Pi worker offline tests
+  reliability-report:
+    name: Offline reliability report tests
     runs-on: windows-2022
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test standalone report
+        run: python -m unittest discover -s scripts/tests -p 'test_*.py'
+
+  pi-worker:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            label: Pi worker offline tests
+          - os: ubuntu-latest
+            label: Pi worker offline tests (Linux)
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: src/CFactory.Agents/pi-worker

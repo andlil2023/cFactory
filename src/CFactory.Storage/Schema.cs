@@ -2,6 +2,49 @@ namespace CFactory.Storage;
 
 internal static class Schema
 {
+    /// <summary>User_version 20 to 21: source-bound continuation material for replacement tasks.</summary>
+    public const string UpgradeToV21 = """
+        CREATE TABLE task_recovery_handoffs (
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            task_number INTEGER NOT NULL,
+            handoff_json TEXT NOT NULL,
+            PRIMARY KEY (run_id, task_number),
+            FOREIGN KEY (run_id, task_number) REFERENCES tasks(run_id, number)
+        );
+        """;
+    /// <summary>User_version 19 to 20: exclusive, durable failed-task recovery reservations.</summary>
+    public const string UpgradeToV20 = """
+        CREATE TABLE task_recovery_claims (
+            run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+            plan INTEGER NOT NULL,
+            task_number INTEGER NOT NULL,
+            execution_id INTEGER NOT NULL REFERENCES executions(id),
+            owner TEXT NOT NULL,
+            FOREIGN KEY (run_id, task_number) REFERENCES tasks(run_id, number)
+        );
+        """;
+
+    /// <summary>User_version 18 to 19: factory-recorded task checkpoint candidates.</summary>
+    public const string UpgradeToV19 = """
+        CREATE TABLE task_checkpoints (
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            plan INTEGER NOT NULL,
+            task_number INTEGER NOT NULL,
+            execution_id INTEGER NOT NULL REFERENCES executions(id),
+            workspace_json TEXT NOT NULL,
+            failure_kind TEXT NOT NULL,
+            diagnostic TEXT NULL,
+            PRIMARY KEY (run_id, plan, task_number, execution_id),
+            FOREIGN KEY (run_id, task_number) REFERENCES tasks(run_id, number)
+        );
+        """;
+
+    /// <summary>User_version 16 to 17: optional task-local planned evidence.</summary>
+    public const string UpgradeToV17 = "ALTER TABLE tasks ADD COLUMN evidence TEXT NULL;";
+
+    /// <summary>User_version 17 to 18: persisted manual queue holds; existing runs are unheld.</summary>
+    public const string UpgradeToV18 = "ALTER TABLE runs ADD COLUMN is_held INTEGER NOT NULL DEFAULT 0;";
+
     /// <summary>User_version 15 to 16: one durable automatic final-review repair allocation per run.</summary>
     public const string UpgradeToV16 = """
         CREATE TABLE automatic_final_review_repairs (
@@ -12,6 +55,38 @@ internal static class Schema
             created_at TEXT NOT NULL,
             FOREIGN KEY (run_id, task_number) REFERENCES tasks(run_id, number)
         );
+        """;
+
+    /// <summary>User_version 21 to 22: preserve legacy carry-forward without inventing a verdict.</summary>
+    public const string UpgradeToV22 = """
+        CREATE TABLE legacy_review_round_evidence (
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            round INTEGER NOT NULL,
+            PRIMARY KEY (run_id, round)
+        );
+
+        -- V16 projected each send-back's dismissals into its destination round, even without a verdict there.
+        -- Preserve that display unless that specific round has committed routing. This is not proof the panel ran.
+        INSERT INTO legacy_review_round_evidence (run_id, round)
+        SELECT DISTINCT d.run_id, d.round + 1
+        FROM review_decisions AS d
+        WHERE d.action = 'SendBack' AND NOT EXISTS (
+            SELECT 1 FROM executions AS e
+            JOIN output_events AS o ON o.execution_id = e.id
+            WHERE e.run_id = d.run_id AND e.stage = 'review-routing' AND e.role = 'factory'
+              AND e.state = 'Succeeded' AND o.kind = 'review-routing'
+              AND CASE WHEN json_valid(o.text) THEN json_extract(o.text, '$.Round') END = d.round + 1
+        );
+        """;
+
+    /// <summary>User_version 22 to 23: old evidence cannot distinguish carry-forward from actual completion.</summary>
+    public const string UpgradeToV23 = """
+        ALTER TABLE legacy_review_round_evidence ADD COLUMN completed INTEGER NOT NULL DEFAULT 0;
+        """;
+
+    /// <summary>User_version 23 to 24: save pending-round display policy with the send-back itself.</summary>
+    public const string UpgradeToV24 = """
+        ALTER TABLE review_decisions ADD COLUMN carry_pending_dismissals INTEGER NULL;
         """;
 
     public const string Create = """

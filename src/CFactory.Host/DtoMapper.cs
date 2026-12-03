@@ -17,7 +17,7 @@ public sealed class DtoMapper
         tasks?.Count(t => t.State == TaskState.Done) ?? 0,
         run.PullRequestId, run.PullRequestUrl, run.ResumeAt,
         !string.IsNullOrEmpty(run.WorktreePath), AgentBackend: run.AgentBackend,
-        HostingProvider: run.HostingProvider, GitHubRepository: run.GitHubRepository)
+        HostingProvider: run.HostingProvider, GitHubRepository: run.GitHubRepository, IsHeld: run.IsHeld)
     {
         BlockedOn = tasks is null ? [] : [.. tasks.Where(t => t.State == TaskState.Blocked && !string.IsNullOrEmpty(t.BlockedOn))
             .Select(t => t.BlockedOn!).Distinct(StringComparer.OrdinalIgnoreCase)],
@@ -37,16 +37,31 @@ public sealed class DtoMapper
 
     public OutputEventDto ToDto(OutputEvent o) => new(o.ExecutionId, o.Seq, o.At, o.Kind, o.Text);
 
-    /// <summary>Run, snapshot text, executions and all their output; null when the run does not exist.</summary>
+    /// <summary>Run, snapshot text, executions and their published output; null when the run does not exist.</summary>
     public async Task<RunDetailDto?> BuildDetailAsync(IRunStore store, long runId)
     {
         var run = await store.GetRunAsync(runId);
         if (run is null) return null;
 
+        // Read verdicts once, before their prerequisites. A verdict committed during this request must not
+        // appear without the execution, routing snapshot or preceding human decision that was already saved.
+        var allReviews = await store.ListReviewsAsync(runId);
+        // Read send-backs before executions so their destination's committed routing can override a pending policy.
+        var decisions = (await store.ListReviewDecisionsAsync(runId)).OrderBy(d => d.At).ToList();
         var executions = await store.ListExecutionsAsync(runId);
+        var routingRounds = new List<ReviewRoutingRoundDto>();
         var output = new List<OutputEventDto>();
         foreach (var execution in executions.OrderBy(e => e.Id))
-            output.AddRange((await store.ListOutputAsync(execution.Id)).OrderBy(o => o.Seq).Select(ToDto));
+        {
+            // Keep the failed execution and its error visible, but never publish its uncommitted routing plan.
+            if (ReviewerRoutingRound.IsRoutingExecution(execution) && execution.State != ExecutionState.Succeeded)
+                continue;
+            var events = await store.ListOutputAsync(execution.Id);
+            if (ReviewerRoutingRound.ReadCommitted(execution, events) is { } snapshot)
+                routingRounds.Add(new ReviewRoutingRoundDto(snapshot.Round,
+                    [.. snapshot.Decisions.Select(d => new ReviewerSelectionDto(d.Name, d.Selected, d.Reason))]));
+            output.AddRange(events.OrderBy(o => o.Seq).Select(ToDto));
+        }
 
         var tasks = await store.ListTasksAsync(runId);
         var replans = await store.ListReplansAsync(runId);
@@ -56,38 +71,47 @@ public sealed class DtoMapper
                 f.Feedback.Summary, f.Feedback.Details, f.Feedback.ChangedFiles, f.Task))
             .ToList();
 
-        var reviews = (await store.ListReviewsAsync(runId))
+        var reviews = allReviews
             .Select(r => new ReviewDto(r.Attempt, r.ExecutionId, r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
                 [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
-                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.Origin))],
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.History, f.Origin))],
                 r.At, r.Task, [.. r.Criteria.Select(c => new ReviewCriterionDto(c.Id, c.Met, c.Reason))]))
             .ToList();
 
         var specification = await store.GetSpecificationAsync(runId);
+        RecoveryCandidateDto? recovery = null;
+        if (store is ITaskRecoveryStore checkpoints && store is ITaskRecoveryFinalizationStore
+            && await TaskRecoveryPlan.SourceAsync(store, run) is { } source)
+        {
+            var checkpoint = await checkpoints.GetTaskCheckpointAsync(runId, source.Plan, source.TaskNumber, source.ExecutionId);
+            recovery = new RecoveryCandidateDto(new(source.Plan, source.TaskNumber, source.ExecutionId), checkpoint is not null);
+        }
 
         return new RunDetailDto(ToDto(run, executions, tasks), run.Snapshot.Text, [.. executions.Select(e => ToDto(e))], output,
             run.WorktreePath, run.ChangedFiles ?? [], feedback, reviews,
             specification is null ? null : ToDto(specification, Proposal.For(run, specification).Proposal is not null),
             [.. tasks.Select(t => ToDto(t, executions))], [.. replans.Select(r => ToDto(r))],
-            await BuildEvidenceAsync(store, runId, specification))
+            await BuildEvidenceAsync(store, runId, specification, allReviews, executions, routingRounds, decisions))
         {
             Unblocks = [.. (await store.ListUnblocksAsync(runId)).OrderBy(u => u.At).Select(u => new UnblockDto(u.Note, u.At))],
+            Recovery = recovery,
         };
     }
 
-    /// <summary>The configuration that gives the reviewer order and maxReviewRounds; without it the defaults apply.</summary>
+    /// <summary>The display order for reviewers and the maxReviewRounds setting.</summary>
     public FactoryConfig? Config { get; set; }
 
     private const string AcceptanceName = "acceptance";
 
     private sealed record Entry(Review Review, string Name, int Round, string Status);
 
-    private async Task<EvidenceDto?> BuildEvidenceAsync(IRunStore store, long runId, Specification? specification)
+    private async Task<EvidenceDto?> BuildEvidenceAsync(IRunStore store, long runId, Specification? specification,
+        IReadOnlyList<Review> allReviews, IReadOnlyList<AgentExecution> executions, IReadOnlyList<ReviewRoutingRoundDto> routingRounds,
+        IReadOnlyList<ReviewDecision> decisions)
     {
-        var allReviews = await store.ListReviewsAsync(runId);
-        var decisions = (await store.ListReviewDecisionsAsync(runId)).OrderBy(d => d.At).ToList();
-        // Without a specification (investigate off) the evidence exists only to carry panel results and decisions.
+        // Without a specification (investigate off), panel evidence can still exist, even if nobody ran.
         if (specification is null
+            && routingRounds.Count == 0
             && decisions.Count == 0
             && !allReviews.Any(r => r.Reviewer is not null || (r.Task is null && r.Reviewer is null && r.Criteria.Count > 0)))
             return null;
@@ -112,6 +136,10 @@ public sealed class DtoMapper
                 entries.Add(new Entry(r, AcceptanceName, 1, r.Approved ? "pass" : "fail"));
         }
 
+        // A retry runs an errored reviewer again in the same round: its later review replaces the error.
+        entries.RemoveAll(e => e.Status == "error" && entries.Any(x => x.Round == e.Round && x.Review.Id > e.Review.Id
+            && string.Equals(x.Name, e.Name, StringComparison.OrdinalIgnoreCase)));
+
         var reviewers = new List<ReviewerResultDto>();
         foreach (var e in entries.OrderBy(x => x.Round).ThenBy(x => order.TryGetValue(x.Name, out var i) ? i : int.MaxValue)
                      .ThenBy(x => x.Review.Id))
@@ -121,10 +149,24 @@ public sealed class DtoMapper
             reviewers.Add(ToDto(e, decision, previousDismissed));
         }
 
-        // A reviewer whose blocking items were all dismissed in a send back passes the next round by decision.
-        foreach (var d in decisions.Where(x => x.Action == ReviewAction.SendBack))
+        // A send-back's dismissals take effect immediately in a legacy destination, even if its repair
+        // never reaches the panel. A committed routed destination has only real verdicts.
+        var sendBacks = decisions.Where(d => d.Action == ReviewAction.SendBack && d.Dismissed.Count > 0).ToList();
+        // Look for later empty legacy panels as well as evidence needed for carry-forward.
+        var latestRoutingRound = routingRounds.Select(r => (int?)r.Round).Max();
+        var mayHaveLaterLegacyRound = latestRoutingRound is { } routedRound
+            && decisions.Any(d => d.Action == ReviewAction.SendBack && d.Round >= routedRound);
+        IReadOnlyList<LegacyReviewRoundEvidence> legacyEvidence = sendBacks.Count == 0 && !mayHaveLaterLegacyRound
+            ? [] : await store.ListLegacyReviewRoundEvidenceAsync(runId);
+        foreach (var d in sendBacks)
         {
             var next = d.Round + 1;
+            if (routingRounds.Any(r => r.Round == next)) continue;
+            var legacyDestination = legacyEvidence.Any(r => r.Round == next) || entries.Any(e => e.Round == next)
+                || executions.Any(e => ReviewPanelStep.IsReviewerExecution(e, next));
+            // Before the destination panel exists, only a saved legacy policy supports carry-forward.
+            // Neither today's config nor the source round establishes the destination policy of an older decision.
+            if (!legacyDestination && d.CarryDismissalsIntoPendingRound is not true) continue;
             var dismissed = new HashSet<string>(d.Dismissed, StringComparer.OrdinalIgnoreCase);
             foreach (var e in entries.Where(x => x.Round == d.Round && x.Status is "fail" or "error")
                          .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.MaxBy(x => x.Review.Id)!))
@@ -152,7 +194,14 @@ public sealed class DtoMapper
             .ToList();
         var decisionDtos = decisions.Select(x => new ReviewDecisionDto(x.Round, x.Action == ReviewAction.Accept ? "accept" : "send-back",
             x.Selected, x.Dismissed, x.Note, x.At)).ToList();
-        return new EvidenceDto(rows, verify, reviewers, decisionDtos, Config?.EffectiveMaxReviewRounds ?? 3);
+        return new EvidenceDto(rows, verify, reviewers, decisionDtos, Config?.EffectiveMaxReviewRounds ?? 3)
+        {
+            RoutingRounds = [.. routingRounds.OrderBy(r => r.Round)],
+            // Migration-only evidence preserves carry-forward but does not prove that a panel ran.
+            LatestEmptyLegacyReviewRound = latestRoutingRound is { } latest
+                ? legacyEvidence.Where(r => r.Completed && r.Round > latest).Select(r => (int?)r.Round).Max()
+                : null,
+        };
     }
 
     private Dictionary<string, int> ReviewerOrder()
@@ -207,7 +256,7 @@ public sealed class DtoMapper
         {
             var reference = new ReviewItemRef(review.Id, ReviewItemKind.Finding, i, null).ToString();
             return new ReviewerFindingDto(reference, f.Severity.ToString().ToLowerInvariant(), f.File, f.Line, f.Problem, f.Fix,
-                DecisionFor(reference));
+                DecisionFor(reference), f.History);
         }).ToList();
         var unmet = review.Criteria.Where(c => !c.Met && !previousDismissed.Contains(c.Id)).ToList();
         return new ReviewerResultDto(e.Name, review.Model, e.Round, e.Status, review.Summary, review.ExecutionId, findings,

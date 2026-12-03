@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import childProcess from "node:child_process";
 import path from "node:path";
 import { Type } from "typebox";
 
@@ -43,13 +44,13 @@ export function createWorkspace(cwd, workerArea) {
         if (contained(root, workerRoot) || contained(workerRoot, root)) fail("Invalid worktree directory.");
     }
 
-    function resolve(name, { allowRoot = false, create = false } = {}) {
+    function resolve(name, { allowRoot = false, create = false, onLeaf } = {}) {
         if (allowRoot && name === ".") return root;
         const parts = components(name);
         let current = root;
         for (let i = 0; i < parts.length; i++) {
             current = path.join(current, parts[i]);
-            let entry = fs.lstatSync(current, { throwIfNoEntry: false });
+            let entry = fs.lstatSync(current, { throwIfNoEntry: false, bigint: Boolean(onLeaf) });
             const leaf = i === parts.length - 1;
             if (!entry && create && !leaf) {
                 fs.mkdirSync(current);
@@ -61,22 +62,24 @@ export function createWorkspace(cwd, workerArea) {
             }
             if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile()))
                 fail("Links and special files are not allowed.");
-            if (entry.isFile() && (entry.nlink !== 1 || !leaf))
+            if (entry.isFile() && (Number(entry.nlink) !== 1 || !leaf))
                 fail("Hard links and non-directory parent paths are not allowed.");
             const real = fs.realpathSync.native(current);
             if (!contained(root, real) || real === root) fail("Path escapes the worktree.");
             // Recheck the canonical name as well (e.g. Windows short-name aliases).
             components(path.relative(root, real));
+            if (leaf && onLeaf) onLeaf(entry);
             current = real;
         }
         return current;
     }
 
-    function readText(file) {
-        const fd = fs.openSync(file, fs.constants.O_RDONLY | noFollow);
+    function readText(file, verifyOpened) {
+        const fd = fs.openSync(file, fs.constants.O_RDONLY | noFollow | (verifyOpened ? (fs.constants.O_NONBLOCK ?? 0) : 0));
         try {
             const stats = fs.fstatSync(fd);
             if (!stats.isFile() || stats.nlink !== 1) fail("Only regular, singly linked files can be read.");
+            if (verifyOpened) verifyOpened(fd);
             if (stats.size > fileLimit) fail("File is too large to read.");
             const buffer = Buffer.alloc(stats.size);
             let read = 0;
@@ -110,14 +113,30 @@ export function createWorkspace(cwd, workerArea) {
         }
     }
 
-    function *walk(name, recursive, budget) {
+    function searchRootOperation(operation) {
+        try { return operation(); }
+        catch (error) {
+            if (error instanceof ToolError) throw error;
+            if (error?.code === "ENOENT") fail("Search root does not exist. Check the relative path.");
+            if (error?.code === "ENOTDIR") fail("A directory is required in the search root path. Check the relative path.");
+            fail("Cannot access the search root. Check the relative path and readability.");
+        }
+    }
+
+    function *walk(name, recursive, budget, startingDirectory) {
+        let first = true;
         const queue = [name];
         while (queue.length && budget.remaining > 0) {
             const relative = queue.pop();
-            const directory = fs.opendirSync(resolve(relative, { allowRoot: true }));
+            const open = () => fs.opendirSync(resolve(relative, { allowRoot: true }));
+            const strategy = first ? startingDirectory : undefined;
+            const directory = strategy ? strategy.open() : open();
+            first = false;
             try {
+                if (strategy) strategy.probe();
                 let entry;
-                while (budget.remaining > 0 && (entry = directory.readSync())) {
+                const read = () => directory.readSync();
+                while (budget.remaining > 0 && (entry = strategy ? strategy.read(read) : read())) {
                     budget.remaining--;
                     const child = relative === "." ? entry.name : relative + "/" + entry.name;
                     if (!entry.isDirectory() && !entry.isFile()) continue;
@@ -155,7 +174,68 @@ export function createWorkspace(cwd, workerArea) {
             const budget = { remaining: scanLimit };
             const needle = query.toLowerCase();
             let bytes = 0;
-            for (const entry of walk(name, true, budget)) {
+            searchRootOperation(() => {
+                const entry = fs.lstatSync(root);
+                if (entry.isSymbolicLink()) fail("Links and special files are not allowed for the worktree root.");
+                if (!entry.isDirectory()) fail("A directory is required for the worktree root. Check the relative path.");
+            });
+            let classified;
+            const rootPath = searchRootOperation(() => resolve(name, { allowRoot: true, onLeaf: entry => { classified = entry; } }));
+            const rootStats = searchRootOperation(() => fs.statSync(rootPath, { bigint: true }));
+            if (name === "." && !rootStats.isDirectory())
+                fail("A directory is required for the worktree root. Check the relative path.");
+            function scan(contents, relative) {
+                const lines = contents.split("\n");
+                for (let i = 0; i < lines.length; i++) {
+                    if (!lines[i].toLowerCase().includes(needle)) continue;
+                    matches.push(relative + ":" + (i + 1) + ": " + lines[i].slice(0, 400).toWellFormed());
+                    if (matches.length === 100) break;
+                }
+            }
+            if (name !== "." && rootStats.isFile()) {
+                scan(searchRootOperation(() => readText(rootPath, fd => {
+                    // Validate the opened object before reading, not only the path before open.
+                    const opened = fs.fstatSync(fd, { bigint: true });
+                    if (!opened.ino || opened.dev !== classified.dev || opened.ino !== classified.ino ||
+                        opened.dev !== rootStats.dev || opened.ino !== rootStats.ino ||
+                        resolve(name) !== rootPath)
+                        fail("Search target changed or is outside the worktree.");
+                })), name.replaceAll("\\", "/"));
+            } else for (const entry of walk(name, true, budget, {
+                open: () => searchRootOperation(() => {
+                    const checked = resolve(name, { allowRoot: true });
+                    const entry = fs.lstatSync(checked, { bigint: true });
+                    if (entry.isSymbolicLink() || !entry.isDirectory() || checked !== rootPath
+                        || entry.dev !== rootStats.dev || entry.ino !== rootStats.ino)
+                        fail("Search root changed. Check the relative path.");
+                    return fs.opendirSync(checked);
+                }),
+                probe: () => {
+                if (process.platform === "win32") return;
+                searchRootOperation(() => {
+                    // Do not normalize the suffix: resolving "/." requires directory traversal.
+                    try { fs.statSync(rootPath + "/."); }
+                    catch (error) {
+                        if (error?.code !== "ENAMETOOLONG") throw error;
+                        // chdir uses effective credentials and does not extend the path.
+                        // Only the child changes cwd. No shell, inherited Node options or repo code.
+                        const probe = childProcess.spawnSync(process.execPath, ["-e", ""], {
+                            cwd: rootPath, env: {}, stdio: "ignore", timeout: 5000,
+                        });
+                        if (probe.error || probe.status !== 0) fail("Cannot access the search root. Check the relative path and readability.");
+                    }
+                });
+            }, read: read => {
+                try { return read(); }
+                catch (error) {
+                    // A directory read can also perform metadata lookups for children.
+                    // Translate only errors explicitly attributed to this directory stream.
+                    if ((error?.syscall === "readdir" || error?.syscall === "scandir")
+                        && (error?.path === undefined || error.path === rootPath))
+                        return searchRootOperation(() => { throw error; });
+                    throw error;
+                }
+            } })) {
                 if (entry.directory) continue;
                 let contents;
                 try {
@@ -165,12 +245,7 @@ export function createWorkspace(cwd, workerArea) {
                     if (bytes > 32 * 1024 * 1024) break;
                     contents = readText(entry.full);
                 } catch { continue; }
-                const lines = contents.split("\n");
-                for (let i = 0; i < lines.length; i++) {
-                    if (!lines[i].toLowerCase().includes(needle)) continue;
-                    matches.push(entry.child + ":" + (i + 1) + ": " + lines[i].slice(0, 400).toWellFormed());
-                    if (matches.length === 100) break;
-                }
+                scan(contents, entry.child);
                 if (matches.length === 100) break;
             }
             return truncate(matches.join("\n") + (budget.remaining === 0 || matches.length === 100 || bytes > 32 * 1024 * 1024 ? "\n[search limited]" : ""));
@@ -221,7 +296,7 @@ export function workspaceTools(profile, cwd, workerArea, check) {
         tool("workspace_list", "List worktree files. Use '.' for the root; match is an optional case-insensitive substring.",
             Type.Object({ path: Type.Optional(pathParam), match: Type.Optional(Type.String({ maxLength: 200 })), recursive: Type.Optional(Type.Boolean()) }),
             p => workspace.list(p.path, p.match, p.recursive)),
-        tool("workspace_search", "Search UTF-8 text under a directory for a literal, case-insensitive substring.",
+        tool("workspace_search", "Search a worktree-relative file or recursively search a directory for a literal, case-insensitive substring in UTF-8 text. Omit path to search the worktree root.",
             Type.Object({ query: Type.String({ minLength: 1, maxLength: 200 }), path: Type.Optional(pathParam) }),
             p => workspace.search(p.query, p.path)),
     ];

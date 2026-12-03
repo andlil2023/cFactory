@@ -13,12 +13,17 @@ public static class TaskPrompt
     private static readonly JsonSerializerOptions Indented = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    /// <summary>The &lt;plan&gt; block: the current plan in order, with number, title and state (done, current, pending).</summary>
+    /// <summary>The current plan's ownership assignments and states, with completed commits for the implementer.</summary>
     public static string PlanBlock(TaskScope scope) => Block("plan", JsonSerializer.Serialize(
-        scope.Plan.Select(t => new PlanEntry(t.Number, t.Title, StateOf(t, scope), CommitOf(t, scope))), Indented));
+        scope.Plan.Select(t => Entry(t, scope, includeCommit: true)), Indented));
+
+    /// <summary>The plan for a task reviewer, including descriptions to distinguish deferred work from regressions.</summary>
+    public static string ReviewPlanBlock(TaskScope scope) => Block("plan", JsonSerializer.Serialize(
+        scope.Plan.Select(t => Entry(t, scope, includeCommit: false)), Indented));
 
     /// <summary>The &lt;task&gt; block: the task in scope with its position in the plan.</summary>
     public static string TaskBlock(TaskScope scope) => Block("task", JsonSerializer.Serialize(new
@@ -30,6 +35,7 @@ public static class TaskPrompt
         description = scope.Task.Description,
         criteria = scope.Task.Criteria,
         areas = scope.Task.Areas,
+        evidence = scope.Task.Evidence,
     }, Indented));
 
     /// <summary>
@@ -63,9 +69,19 @@ public static class TaskPrompt
     {
         var nl = Environment.NewLine;
         var escaped = json.Replace($"</{name}>", $@"<\/{name}>", StringComparison.Ordinal);
+        // Plan values precede other prompt blocks; no tag in them may become a delimiter.
+        // Preserve the established spelling of the escaped closing plan tag.
+        if (name == "plan")
+            escaped = escaped.Replace("<", @"\u003c", StringComparison.Ordinal)
+                .Replace(@"\u003c\/plan>", @"<\/plan>", StringComparison.Ordinal);
         return $"<{name}>{nl}{escaped}{nl}</{name}>";
     }
 
-    private sealed record PlanEntry(int Number, string Title, string State,
+    private static PlanEntry Entry(PlanTask task, TaskScope scope, bool includeCommit) =>
+        new(task.Number, task.Title, task.Description, task.Criteria, task.Areas, StateOf(task, scope),
+            includeCommit ? CommitOf(task, scope) : null);
+
+    private sealed record PlanEntry(int Number, string Title, string Description, IReadOnlyList<string> Criteria,
+        IReadOnlyList<string> Areas, string State,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Commit);
 }

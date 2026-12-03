@@ -84,6 +84,12 @@ public class ReplanPromptTests
     [Fact]
     public void The_prompt_names_the_limit()
     {
+        var prompt = Build(Spec);
+        Assert.Contains("Describe each behavior, its tests and any applicable fallback cases and their tests in the same owning task, rather than deferring them as separate work.", prompt);
+        Assert.Contains("Split independent behaviors into separate tasks.", prompt);
+        Assert.Contains("optionally give that task an evidence object", prompt);
+        Assert.Contains("Simple tasks need no case.", prompt);
+        Assert.Contains("do not invent requirements", prompt);
         Assert.Contains("Use at most 3 tasks.", Build(limit: 3));
         Assert.Contains("Use at most 1 task.", Build(limit: 1));
         Assert.DoesNotContain("<limit>", Build(limit: 3));

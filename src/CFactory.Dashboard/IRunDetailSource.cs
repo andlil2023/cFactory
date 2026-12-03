@@ -19,6 +19,8 @@ public interface IMetricsSource
 public interface IRunActionSource
 {
     Task<RunActionResultDto> StopRunAsync(long runId);
+    Task<RunActionResultDto> HoldRunAsync(long runId);
+    Task<RunActionResultDto> UnholdRunAsync(long runId);
     Task<RunActionResultDto> ResumeRunAsync(long runId);
     Task<RunActionResultDto> FixRunAsync(long runId, FixRequest request);
     Task<RunActionResultDto> AcceptRunAsync(long runId, AcceptRequest request);

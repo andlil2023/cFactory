@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\CFactory.Core\CFactory.Core.csproj" />
+    <ProjectReference Include="..\..\src\CFactory.Storage\CFactory.Storage.csproj" />
   </ItemGroup>
 
 </Project>

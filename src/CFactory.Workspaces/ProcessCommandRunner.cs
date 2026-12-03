@@ -9,8 +9,10 @@ namespace CFactory.Workspaces;
 /// Runs a verify command as a child process: no shell, the file name resolved on PATH (a .cmd/.bat goes through
 /// <c>cmd.exe /s /c</c>), stdin closed, stdout and stderr forwarded line by line.
 /// </summary>
-public sealed class ProcessCommandRunner : ISeparatedCommandRunner
+public sealed class ProcessCommandRunner(TimeProvider clock) : ISeparatedCommandRunner
 {
+    public ProcessCommandRunner() : this(TimeProvider.System) { }
+
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
     /// <summary>
@@ -33,7 +35,7 @@ public sealed class ProcessCommandRunner : ISeparatedCommandRunner
         ct.ThrowIfCancellationRequested();
 
         var process = new Process { StartInfo = BuildStartInfo(request) };
-        var stopwatch = Stopwatch.StartNew();
+        var started = clock.GetTimestamp();
         try
         {
             process.Start();
@@ -44,8 +46,8 @@ public sealed class ProcessCommandRunner : ISeparatedCommandRunner
             throw new CommandStartException($"'{request.FileName}' could not be started: {ex.Message}");
         }
 
-        using var timeout = new CancellationTokenSource();
-        if (request.Timeout < MaxTimeout) timeout.CancelAfter(request.Timeout);
+        using var timeout = request.Timeout < MaxTimeout
+            ? new CancellationTokenSource(request.Timeout, clock) : new CancellationTokenSource();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
         var forwarder = new LineForwarder(onStdout, onStderr);
         Task pumps = Task.CompletedTask;
@@ -73,10 +75,10 @@ public sealed class ProcessCommandRunner : ISeparatedCommandRunner
                 // Forward what the killed tree had already written.
                 try { await pumps.WaitAsync(OutputGrace, CancellationToken.None); }
                 catch (Exception) { /* a pipe still held by an orphan, or onLine failed after the timeout */ }
-                return new CommandResult(null, true, stopwatch.Elapsed);
+                return new CommandResult(null, true, clock.GetElapsedTime(started));
             }
 
-            return new CommandResult(process.ExitCode, false, stopwatch.Elapsed);
+            return new CommandResult(process.ExitCode, false, clock.GetElapsedTime(started));
         }
         finally
         {

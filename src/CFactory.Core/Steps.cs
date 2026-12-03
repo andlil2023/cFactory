@@ -14,6 +14,9 @@ public sealed class RunContext(Run run, string workingDirectory)
     // Only compare to the exact review whose findings we are repairing. No stale baseline after restart/replan.
     internal (long Execution, string Tree)? LastReviewedTree { get; set; }
 
+    // The worktree as the last checked implement attempt left it. In memory only: no stale baseline after a restart.
+    internal (int? Task, int Attempt, string Tree)? LastAttemptTree { get; set; }
+
     /// <summary>Set by LoadRulesStep; empty for a run without a repository.</summary>
     public RuleSet Rules { get; set; } = RuleSet.Empty;
 
@@ -34,7 +37,12 @@ public sealed class RunContext(Run run, string workingDirectory)
 }
 
 /// <summary>A step other than the one running failed the run: StepRunner returns Message as the run's failure reason.</summary>
-public sealed class StepFailedException(string step, string error) : Exception($"Step '{step}' failed: {error}");
+public sealed class StepFailedException(string step, string error, long? executionId = null, bool providerFailure = false)
+    : Exception($"Step '{step}' failed: {error}")
+{
+    public long? ExecutionId { get; } = executionId;
+    public bool ProviderFailure { get; } = providerFailure;
+}
 
 /// <summary>
 /// How a step ended: Ok, Fail (the run fails with Error), or Clarify (the step succeeded, but the run ends as

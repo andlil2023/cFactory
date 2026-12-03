@@ -27,6 +27,16 @@ public interface IWorkspaceProvider
     Task<bool> CommitExistsAsync(string repoPath, string commit, CancellationToken ct) => Task.FromResult(true);
     /// <summary>Verifies the worktree first (see <see cref="VerifyAsync"/>).</summary>
     Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace workspace, CancellationToken ct);
+    /// <summary>
+    /// Optional net changed paths from <see cref="Workspace.BaseCommit"/> to the current worktree, including nonignored
+    /// untracked files. Null means unavailable; an empty list means no changes. Implementations must not turn workspace
+    /// verification failures or cancellation into an unavailable result. This is separate from task/commit status.
+    /// </summary>
+    Task<IReadOnlyList<string>?> ChangedFilesFromBaseAsync(Workspace workspace, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult<IReadOnlyList<string>?>(null);
+    }
     /// <summary>Verifies the worktree first (see <see cref="VerifyAsync"/>); returns the commit id.</summary>
     Task<string> CommitAllAsync(Workspace workspace, string message, CancellationToken ct);
     /// <summary>
@@ -42,6 +52,11 @@ public interface IWorkspaceProvider
     Task<string> DiffAsync(Workspace workspace, CancellationToken ct);
     async Task<ReviewDiff> ReviewDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
         new(await DiffAsync(workspace, ct));
+    /// <summary>
+    /// An id of the worktree's current content (tracked changes and untracked files): equal ids mean equal content.
+    /// Null when the provider cannot tell. Same checks and temporary index as <see cref="DiffAsync"/>.
+    /// </summary>
+    Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct) => Task.FromResult<string?>(null);
     /// <summary>
     /// The whole branch as a unified diff against <see cref="Workspace.BaseCommit"/>: every commit on the branch plus
     /// uncommitted and untracked files. Same checks and temporary index as <see cref="DiffAsync"/>.

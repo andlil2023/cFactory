@@ -200,6 +200,7 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
 
     public Task<IReadOnlyList<Run>> ListRunsAsync() => inner.ListRunsAsync();
     public Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null) => inner.SetRunStateAsync(id, state, failureReason);
+    public Task<Run?> SetRunHeldAsync(long id, bool isHeld) => inner.SetRunHeldAsync(id, isHeld);
     public Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt) => inner.PauseRunAsync(id, resumeAt);
     public Task<IReadOnlyList<RunPause>> ListPausesAsync(long runId) => inner.ListPausesAsync(runId);
     public Task AddInterventionAsync(long runId, string kind, string? note = null) => inner.AddInterventionAsync(runId, kind, note);
@@ -226,7 +227,16 @@ public sealed class GatedRunStore(InMemoryRunStore inner) : IRunStore
     public Task AddReviewDecisionAsync(long runId, ReviewDecision decision) => inner.AddReviewDecisionAsync(runId, decision);
     public Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId) => inner.ListReviewDecisionsAsync(runId);
     public Task<PlanTask> SetTaskExplanationAsync(long runId, int number, string explanation) => inner.SetTaskExplanationAsync(runId, number, explanation);
-    public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
+    public Task RecordEmptyLegacyReviewRoundAsync(long runId, int round) => inner.RecordEmptyLegacyReviewRoundAsync(runId, round);
+    public Task<IReadOnlyList<LegacyReviewRoundEvidence>> ListLegacyReviewRoundEvidenceAsync(long runId) => inner.ListLegacyReviewRoundEvidenceAsync(runId);
+
+    public Func<Task>? BeforeListReviews { get; set; }
+
+    public async Task<IReadOnlyList<Review>> ListReviewsAsync(long runId)
+    {
+        if (BeforeListReviews is { } before) await before();
+        return await inner.ListReviewsAsync(runId);
+    }
     public Task ReplaceVerifyResultsAsync(long runId, IReadOnlyList<VerifyResult> results) => inner.ReplaceVerifyResultsAsync(runId, results);
     public Task<IReadOnlyList<VerifyResult>> ListVerifyResultsAsync(long runId) => inner.ListVerifyResultsAsync(runId);
     public Task AddSpecificationAsync(long runId, Specification specification) => inner.AddSpecificationAsync(runId, specification);

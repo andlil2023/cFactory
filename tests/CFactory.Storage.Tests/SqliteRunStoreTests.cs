@@ -305,6 +305,21 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Blocked_handoff_ids_survive_storage_independently_of_clipped_details()
+    {
+        var store = await OpenAsync();
+        var run = (await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"))).Id;
+        string[] ids = ["R12-B1", "R12-B3"];
+        var feedback = AttemptFeedback.Create(2, ReviewCheck.HandoffSource, ReviewCheck.BlockedHandoffReason,
+            "Implement the blocked items", ids[0] + new string('x', AttemptFeedback.MaxDetails), []) with { BlockedIds = ids };
+        await store.AddFeedbackAsync(run, "implement", feedback, task: 1);
+
+        var stored = Assert.Single(await store.ListFeedbackAsync(run, "implement", task: 1)).Feedback;
+        Assert.DoesNotContain(ids[0], stored.Details);
+        Assert.Equal(ids, stored.BlockedIds);
+    }
+
+    [Fact]
     public async Task Feedback_for_an_unknown_run_throws()
     {
         var store = await OpenAsync();

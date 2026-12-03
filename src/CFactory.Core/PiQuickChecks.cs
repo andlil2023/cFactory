@@ -18,7 +18,7 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
     // A new budget per implementation attempt. These calls never create or replace authoritative VerifyResults.
     public Func<string, string?, CancellationToken, Task<string>> Bind(Workspace workspace)
     {
-        const string exhausted = "Denied: quick-check budget exhausted. Continue any needed edits with file tools.";
+        const string exhausted = "Denied: no more quick checks are available this attempt. Continue any needed implementation and test edits with the available file tools. Configured authoritative factory verification and review still follow under the normal attempt rules.";
         int calls = 0;
         return async (name, filterOverride, ct) =>
         {

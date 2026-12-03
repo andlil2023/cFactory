@@ -23,6 +23,7 @@ public sealed record RepoConfig
     public int PiQuickCheckMaxCalls { get; init; } = DefaultPiQuickCheckMaxCalls;
     /// <summary>Names of the reviewers this repo runs; null runs every enabled reviewer.</summary>
     public List<string>? Reviewers { get; init; }
+    public string? ReviewRouting { get; init; }
     /// <summary>Things outside the repository a task may wait for; null or missing means no task can be blocked.</summary>
     public List<ExternalDependency>? ExternalDependencies { get; init; }
 }
@@ -77,6 +78,8 @@ public sealed record FactoryConfig
 
     public Dictionary<string, RepoConfig> Repos { get; init; } = [];
     public int MaxAttempts { get; init; } = 3;
+    /// <summary>Verification repair passes within each implementation attempt; 0 disables repairs.</summary>
+    public int MaxVerifyRepairs { get; init; } = 3;
     /// <summary>The most tasks a plan may hold.</summary>
     public int MaxTasks { get; init; } = 8;
     /// <summary>How many times one run may be re-planned; 0 turns re-planning off.</summary>
@@ -95,6 +98,8 @@ public sealed record FactoryConfig
     public string? RulesPath { get; init; }
     /// <summary>The review panel's reviewers; null gives only "acceptance".</summary>
     public List<ReviewerConfig>? Reviewers { get; init; }
+    public string? ReviewRouting { get; init; }
+    public string ReviewRoutingFor(RepoConfig repo) => repo.ReviewRouting ?? ReviewRouting ?? "all";
     public int MaxReviewRounds { get; init; } = 3;
     /// <summary>Opt in to one automatic repair of actionable final-panel findings per run.</summary>
     public bool AutoFinalReviewRepair { get; init; } = false;

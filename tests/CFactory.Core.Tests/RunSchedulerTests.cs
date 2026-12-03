@@ -47,7 +47,7 @@ public partial class RunSchedulerTests
             bool investigate = true, int? maxReplans = 0, int? maxTasks = null, string? reviewModel = null,
             TimeProvider? time = null, Action<string>? log = null, int? usageLimitWaitMinutes = null,
             List<ReviewerConfig>? reviewers = null, int? maxReviewRounds = null, IBenchGrader? grader = null,
-            List<ExternalDependency>? dependencies = null, bool selfVerify = true, PiConfig? pi = null)
+            List<ExternalDependency>? dependencies = null, bool selfVerify = true, PiConfig? pi = null, int maxVerifyRepairs = 0)
         {
             seed?.Invoke(Store);
             var config = new FactoryConfig
@@ -56,6 +56,8 @@ public partial class RunSchedulerTests
                 Pi = pi,
                 MaxActiveRuns = maxActiveRuns,
                 MaxAttempts = maxAttempts,
+                // Existing attempt/replan tests exercise exhausted verification without inner repair passes.
+                MaxVerifyRepairs = maxVerifyRepairs,
                 Models = new() { ["summarise"] = "haiku", ["implement"] = "sonnet" },
                 Repos = new()
                 {
@@ -226,6 +228,35 @@ public partial class RunSchedulerTests
         var notified = h.Notifier.Outputs;
         Assert.Equal(["summarise", "one", "two", "three"], notified.Select(o => o.Output.Text));
         Assert.All(notified, o => Assert.Equal(run.Id, o.RunId));
+    }
+
+    [Fact]
+    public async Task Held_queue_head_does_not_interrupt_active_run_or_block_the_next_run()
+    {
+        await using var h = new Harness();
+        var active = await h.Scheduler.SubmitAsync("text", "active", "first");
+        var first = await h.Runner.WaitForCallAsync(0);
+        var held = await h.Scheduler.SubmitAsync("text", "held", "second");
+        var other = await h.Scheduler.SubmitAsync("text", "other", "third");
+
+        await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.SetRunHeldAsync(active.Id, true));
+        Assert.Null(await h.Scheduler.SetRunHeldAsync(999, true));
+        Assert.Equal(held with { IsHeld = true }, await h.Scheduler.SetRunHeldAsync(held.Id, true));
+        Assert.Equal(RunState.Running, (await h.Store.GetRunAsync(active.Id))!.State);
+        first.Complete(Ok);
+
+        var second = await h.Runner.WaitForCallAsync(1);
+        Assert.Equal(RunState.Running, (await h.Store.GetRunAsync(other.Id))!.State);
+        second.Complete(Ok);
+        await h.Notifier.WaitForRunStateAsync(other.Id, RunState.Succeeded);
+        Assert.Equal(RunState.Succeeded, (await h.Store.GetRunAsync(active.Id))!.State);
+        Assert.Equal(held with { IsHeld = true }, await h.Store.GetRunAsync(held.Id));
+        Assert.Empty(await h.Store.ListExecutionsAsync(held.Id));
+
+        Assert.Equal(held, await h.Scheduler.SetRunHeldAsync(held.Id, false));
+        var third = await h.Runner.WaitForCallAsync(2);
+        third.Complete(Ok);
+        await h.Notifier.WaitForRunStateAsync(held.Id, RunState.Succeeded);
     }
 
     [Fact]
@@ -599,6 +630,61 @@ public partial class RunSchedulerTests
         Assert.Single(h.Runner.Requests);
         Assert.DoesNotContain("commit", h.Workspaces.Calls);
         await AssertNoExecutionRunningAsync(h.Store, run.Id);
+    }
+
+    [Fact]
+    public async Task An_attempt_that_leaves_the_worktree_as_the_rejected_attempt_left_it_ends_the_step()
+    {
+        // The worktree is still dirty from attempt 1, so it is never empty: only the snapshot shows attempt 2 did nothing.
+        await using var h = new Harness(maxAttempts: 3, verify: BuildAndTest);
+        h.Runner.Script(Ok);
+        h.Commands.On(Build, FakeCommand.Fail(1, "error"));
+        h.Workspaces.Snapshots = ["tree-1", "tree-1"];
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal($"Step 'implement' stopped after attempt 2: {NoChangesCheck.UnchangedSummary}",
+            (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Equal(2, h.Runner.Calls.Count);
+        // Verify ran for attempt 1 only: the unchanged attempt is rejected before any command.
+        Assert.Equal([Build], h.Commands.CommandLines);
+        var feedback = (await h.Store.ListFeedbackAsync(run.Id, "implement")).Select(f => f.Feedback).ToList();
+        Assert.Equal(["exit-code", "no-changes"], feedback.Select(f => f.Reason));
+        Assert.Equal(["a.cs"], feedback[1].ChangedFiles);
+        Assert.DoesNotContain("commit", h.Workspaces.Calls);
+    }
+
+    [Fact]
+    public async Task An_attempt_that_changes_the_worktree_again_is_checked_as_before()
+    {
+        await using var h = new Harness(maxAttempts: 3, verify: BuildAndTest);
+        h.Runner.Script(Ok);
+        h.Commands.On(Build, FakeCommand.Fail(1, "error"));
+        h.Workspaces.Snapshots = ["tree-1", "tree-2", "tree-3"];
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Step 'implement' did not succeed after 3 attempts: build failed with exit code 1.",
+            (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        Assert.Equal(3, h.Runner.Calls.Count);
+    }
+
+    [Fact]
+    public async Task A_verify_repair_that_changes_nothing_is_not_an_unchanged_attempt()
+    {
+        // The repair pass is checked inside the same attempt: its snapshot is not compared with that attempt's own.
+        await using var h = new Harness(maxAttempts: 1, verify: BuildAndTest, maxVerifyRepairs: 1);
+        h.Runner.Script(Ok);
+        h.Commands.On(Build, FakeCommand.Fail(1, "error"));
+        h.Workspaces.Snapshots = ["tree-1", "tree-1"];
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal("Step 'implement' did not succeed after 1 attempts: build failed with exit code 1.",
+            (await h.Store.GetRunAsync(run.Id))!.FailureReason);
     }
 
     [Fact]

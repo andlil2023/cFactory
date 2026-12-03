@@ -35,6 +35,8 @@ public interface IRunStore
     Task<IReadOnlyList<Run>> ListRunsAsync();
     /// <summary>Sets StartedAt/FinishedAt as appropriate.</summary>
     Task<Run> SetRunStateAsync(long id, RunState state, string? failureReason = null);
+    /// <summary>Sets the hold on a queued run; returns null if the run is missing or not queued.</summary>
+    Task<Run?> SetRunHeldAsync(long id, bool isHeld);
     /// <summary>Running to Paused with the resume time; SetRunStateAsync to any other state clears it.</summary>
     Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt);
     /// <summary>The pauses of a run, oldest first. An open pause has no ResumedAt.</summary>
@@ -65,6 +67,10 @@ public interface IRunStore
     Task AddReviewDecisionAsync(long runId, ReviewDecision decision);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId);
+    /// <summary>Idempotently confirms that a legacy panel round completed without reviewer work.</summary>
+    Task RecordEmptyLegacyReviewRoundAsync(long runId, int round);
+    /// <summary>Legacy carry-forward evidence, distinguishing actual completions from display-only upgrade rows.</summary>
+    Task<IReadOnlyList<LegacyReviewRoundEvidence>> ListLegacyReviewRoundEvidenceAsync(long runId);
     Task<PlanTask> SetTaskExplanationAsync(long runId, int number, string explanation);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<Review>> ListReviewsAsync(long runId);

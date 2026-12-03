@@ -26,6 +26,9 @@ public static class ReplanPrompt
         "",
         "- The repository in the current directory holds the finished tasks as commits and, not committed, the changes " +
             "of the failed task's last attempt. You may read both.",
+        "- After your plan is accepted, the factory resets the worktree to its last committed task before the replacement tasks run. " +
+            "Uncommitted edits and new files you can inspect now will not survive that reset. Plan from the committed baseline: " +
+            "explicitly assign recreation of any required uncommitted implementation or tests. Do not tell a task to finish an existing file unless it is committed or an earlier replacement task will create it.",
         "- Your tasks replace the failed task and every task after it. The finished tasks stay and cannot be changed.",
         "- Split a task that was too large, put a missing step first, or drop a task that is not needed. A task is one " +
             "change a developer would make in one commit, that builds and passes the tests on its own. " +
@@ -51,7 +54,8 @@ public static class ReplanPrompt
         "      \"title\": \"Filter old orders out of ListOrders\",",
         "      \"description\": \"Add the age limit to the query and a unit test with orders on both sides of it.\",",
         "      \"criteria\": [\"AC1\"],",
-        "      \"areas\": [\"src/orders/order_query\"]",
+        "      \"areas\": [\"src/orders/order_query\"],",
+        "      \"evidence\": { \"criterion\": \"AC1\", \"condition\": \"An order exactly 90 days old\", \"expected\": \"ListOrders returns it; only older orders are excluded.\" }", 
         "    }",
         "  ],",
         "  \"met\": [\"AC2\"]",

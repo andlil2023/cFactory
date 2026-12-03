@@ -726,6 +726,8 @@ table.findings tr.finding-should td:first-child { color: var(--muted); font-weig
 .run-progress .badge-fail { color: var(--bad); background: var(--bad-bg); }
 .run-progress .badge-error { color: var(--stop); background: var(--stop-bg); }
 .run-progress .badge-running { color: var(--accent); }
+.run-progress .badge-skipped, .review-panel .badge-skipped { color: var(--muted); border-style: dashed; }
+.review-panel .panel-routing-reason, .review-panel .panel-routing-only { overflow-wrap: anywhere; }
 
 /* ---------- Narrow windows: one column, the page scrolls ---------- */
 

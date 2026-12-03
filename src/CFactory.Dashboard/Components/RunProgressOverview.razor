@@ -37,7 +37,7 @@
         <div class="progress-badges" aria-label="Implementation, verification and review status">
             @foreach (var badge in Progress.Badges)
             {
-                <span class="progress-badge badge-@badge.Status">@badge.Label: @badge.StatusLabel</span>
+                <span class="progress-badge badge-@badge.Status" aria-label="@($"{badge.Label}: {badge.StatusLabel}")"><span aria-hidden="true">@badge.Symbol</span> @badge.Label</span>
             }
         </div>
     }
