@@ -16,7 +16,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
 
     // Preflight rejects only a complete, explicitly blocked ordinary repair response. It never accepts
     // work or infers impediments from prose. Workspace safety validation still precedes rejection.
-    internal async Task<AttemptFeedback?> DeclaredBlockageAsync(RunContext context, AttemptInfo attempt, CancellationToken ct)
+    internal async Task<(AttemptFeedback Feedback, bool Final)?> DeclaredBlockageAsync(RunContext context, AttemptInfo attempt, CancellationToken ct)
     {
         if (context.TaskNumber is null || context.FixRound is not null) return null;
         ct.ThrowIfCancellationRequested();
@@ -28,15 +28,25 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var workspace = context.Workspace ?? throw new InvalidOperationException("The run has no workspace to check.");
         await workspaces.VerifyAsync(workspace, ct);
         var changed = await workspaces.ChangedFilesAsync(workspace, ct);
-        return BlockedFeedback(attempt.Number, claims, changed);
+        return BlockedFeedback(attempt.Number, claims, changed, previous.LastOrDefault());
     }
 
-    private static AttemptFeedback BlockedFeedback(int attempt, TaskReviewDispositionResult claims, IReadOnlyList<string> changed) =>
-        AttemptFeedback.Create(attempt, HandoffSource, BlockedHandoffReason,
-            "The agent reports a blocked task repair; operator decision required. Review was not dispatched.",
-            string.Join("\n", claims.Dispositions.Where(d => d.Status == "blocked").Select(d => $"{d.Id}: reported impediment: {d.Impediment}")) +
-            "\nOperator question: provide the missing decision/resource, arrange a smaller implementation task, or finish the remaining work externally? " +
-            "The reported impediment is unverified; unfinished implementation alone is not an external dependency. Inspect retained changes before choosing retry/recovery.", changed);
+    private static (AttemptFeedback Feedback, bool Final) BlockedFeedback(int attempt, TaskReviewDispositionResult claims,
+        IReadOnlyList<string> changed, AttemptFeedback? previous)
+    {
+        var blocked = claims.Dispositions.Where(d => d.Status == "blocked").ToArray();
+        var ids = blocked.Select(d => d.Id).ToArray();
+        // Compare validated IDs, not possibly clipped (and agent-supplied) impediment text.
+        var repeated = previous is { Source: HandoffSource, Reason: BlockedHandoffReason, BlockedIds: { } prior }
+            && prior.ToHashSet(StringComparer.Ordinal).SetEquals(ids);
+        var listed = string.Join(", ", ids);
+        var summary = repeated
+            ? $"Consecutive task repairs reported the same blocked IDs ({listed}); stopping retries for this task."
+            : $"Implement the blocked items ({listed}); unfinished work is not an external impediment.";
+        var details = string.Join("\n", blocked.Select(d => $"{d.Id}: reported impediment: {d.Impediment}"));
+        return (AttemptFeedback.Create(attempt, HandoffSource, BlockedHandoffReason, summary, details, changed)
+            with { BlockedIds = ids }, repeated);
+    }
 
     public async Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt, IAttemptServices services,
         CancellationToken ct)
@@ -62,7 +72,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
             {
                 claims = TaskReviewDispositions.Parse(attempt.FinalText, handoff.Ids);
                 if (claims.Complete && !claims.Reviewable)
-                    return BlockedFeedback(attempt.Number, claims, changed);
+                    return BlockedFeedback(attempt.Number, claims, changed, feedback.LastOrDefault()).Feedback;
                 corrections.AddRange(claims.Corrections);
             }
             if (corrections.Count > 0)

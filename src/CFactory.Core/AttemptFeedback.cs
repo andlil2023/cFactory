@@ -9,6 +9,10 @@ public sealed record AttemptFeedback(int Attempt, string Source, string Reason, 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public long? ReviewExecutionId { get; init; }
 
+    /// <summary>Validated IDs for a complete blocked handoff; absent on legacy feedback.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? BlockedIds { get; init; }
+
     public const int MaxDetails = 8000;
 
     private static readonly JsonSerializerOptions Compact = new(JsonSerializerDefaults.Web);
