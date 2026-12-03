@@ -73,6 +73,15 @@ public partial class RunSchedulerTests
         Assert.Equal(ToolProfile.WorktreeRead, request.Tools);
         Assert.Equal(stored.WorktreePath, request.WorkingDirectory);
         Assert.Contains("the PBI body", request.Prompt);
+        Assert.Contains("one coherent owned behavior, scoped acceptance criteria and an observable proof strategy", request.Prompt);
+        Assert.Contains("different failure modes or test harness needs", request.Prompt);
+        Assert.Contains("new primary path and ambiguous legacy compatibility", request.Prompt);
+        Assert.Contains("suitable automated unit or integration test run by the verify commands", request.Prompt);
+        Assert.Contains("dispatch for dispatch behavior, durable storage for persistence behavior", request.Prompt);
+        Assert.Contains("persisted lookup through dispatch when the obligation spans both", request.Prompt);
+        Assert.Contains("necessary wiring and tests together", request.Prompt);
+        Assert.Contains("unbuildable or unsafe intermediate state", request.Prompt);
+        Assert.Contains("as a ceiling, not a target", request.Prompt);
         Assert.Equal("implement", h.Runner.Requests[1].Role);
         Assert.Contains("<specification>", h.Runner.Requests[1].Prompt);
         Assert.Equal(h.Workspaces.CommitSha, stored.CommitSha);

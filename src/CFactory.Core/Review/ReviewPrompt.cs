@@ -81,7 +81,7 @@ public static class ReviewPrompt
         "- Do not raise a finding against an assumption recorded in the specification. The developer sees those on " +
             "the run page. The \"must\" cases named below are the exception: report them even when an assumption or a " +
             "criterion asks for the behaviour that causes them.",
-        "- A criterion marked \"test\" that no unit test proves is a \"must\" finding.",
+        "- A criterion marked \"test\" that no suitable automated unit or integration test proves is a \"must\" finding. When verification commands are configured, the test must run in those commands. A suitable integration test does not require a separate unit test.",
         "- Do not raise findings about whether a \"manual\" criterion is met. A person checks those.",
     ];
 

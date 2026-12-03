@@ -307,7 +307,7 @@ End your answer with that JSON object and write nothing after it.
         Assert.Contains("Do not raise a finding against an assumption recorded in the specification.", instructions);
         Assert.Contains("The \"must\" cases named below are the exception", instructions);
         Assert.True(At(instructions, "The \"must\" cases named below") < At(instructions, "These are always \"must\""));
-        Assert.Contains("A criterion marked \"test\" that no unit test proves is a \"must\" finding.", instructions);
+        Assert.Contains("A criterion marked \"test\" that no suitable automated unit or integration test proves is a \"must\" finding. When verification commands are configured, the test must run in those commands. A suitable integration test does not require a separate unit test.", instructions);
         Assert.Contains("Do not raise findings about whether a \"manual\" criterion is met", instructions);
         Assert.DoesNotContain("accepted gaps", instructions);
         Assert.Contains("\"criterion\": \"AC1\"", instructions);

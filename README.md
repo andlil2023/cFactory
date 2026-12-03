@@ -629,12 +629,16 @@ The run page has a Review panel block after Evidence: a badge per reviewer for t
 
 Before any code is written, a repository run is investigated. A read-only agent, the investigator, reads the PBI and the repository and restates every acceptance criterion so that it can be checked.
 The result is the run's **specification**. The implement agent and the review agent both work from it. The investigator uses the model in `models.investigate` (`sonnet` by default).
+`InvestigateStep` builds the read-only request with `InvestigationPrompt.Build`; `StepRunner.RunJudgedStepAsync` dispatches it and passes the final reply to `InvestigateStep.JudgeAsync`. `InvestigationResult.Parse` reads the specification and delegates task structure and coverage checks to `TaskPlan.Read`. The judge stores the accepted specification and initial ordered tasks, including for clarification. On a plan rejection it logs the reason; the runner rebuilds the request for at most one retry, without inserting that reason into the request. A blocking gap ends the run for human clarification, not implementation.
+
+The request asks for coherent task ownership, scoped criteria and observable proof, splitting different failure modes or test harness needs while keeping unsafe-to-separate wiring and tests together. In particular, helper tests alone cannot establish persisted feedback reaching dispatch. These are instructions to the investigator, not guarantees about its reply: structural validation checks coverage and declared dependencies, not semantic independence or the adequacy of a proof strategy. The configured `maxTasks` remains a ceiling.
+
 The run page has an Executions block, above the Specification block, with one row per execution: stage, attempt, role, model, state and input and output tokens. When the run has a Tasks block (see "Tasks"), the table also has a Task column. The investigation is the `investigate` row before `implement`, with its own model and token counts.
 
 - The investigator has the tools Read, Grep and Glob only, in the run's worktree. It cannot edit files or run commands. It is given the PBI snapshot and the repository's verify commands, and no rules.
 - It lists every acceptance criterion. When the PBI states none, it derives them from the description.
 - It checks each criterion in one of three ways:
-  - `test`: a unit test run by the verify commands can prove it, whether the test exists or has to be written. The implement agent must write such a test, and the reviewer treats a `test` criterion without one as a `must` finding.
+  - `test`: a suitable automated unit or integration test run by the verify commands can prove it, whether the test exists or has to be written. The implement agent must write such a test, and the reviewer treats a `test` criterion without one as a `must` finding.
   - `review`: a reviewer can judge it by reading the change.
   - `manual`: a person must look, for example because it needs a running application or hardware. Nothing in the factory checks it, and the reviewer raises no finding about it. The run page lists these under "For you to check".
 - A repository without verify commands has no `test` criteria: the factory stores such a criterion as `review` and adds a note that it did.

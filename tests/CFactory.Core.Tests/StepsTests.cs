@@ -103,7 +103,7 @@ public class StepsTests
         Assert.True(block < prompt.IndexOf("<previous_attempts>", StringComparison.Ordinal));
         Assert.Contains(SpecificationPrompt.Block(context.Specification), prompt);
         Assert.Contains("The specification restates the PBI in checkable form. Work to its criteria. Where the two conflict, the PBI wins.", prompt);
-        Assert.Contains("Every criterion marked \"test\" needs a unit test that proves it.", prompt);
+        Assert.Contains("Every criterion marked \"test\" needs a suitable automated unit or integration test that proves it. When verification commands are configured, the test must run in those commands.", prompt);
         Assert.Contains("The expected areas are a starting point, not a limit.", prompt);
         Assert.DoesNotContain("known to the developer", prompt);
     }

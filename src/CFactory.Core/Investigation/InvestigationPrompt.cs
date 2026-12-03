@@ -21,7 +21,7 @@ public static class InvestigationPrompt
         "",
         "- List every acceptance criterion of the PBI. When the PBI states none, derive them from its description.",
         "- Restate each criterion so that it can be checked, and say how with \"check\": " +
-            "\"test\" when a unit test run by the verify commands can prove it (whether the test exists or has to be written), " +
+            "\"test\" when a suitable automated unit or integration test run by the verify commands can prove it (whether the test exists or has to be written), " +
             "\"review\" when a reviewer can judge it by reading the change, " +
             "\"manual\" when a person must look, for example because it needs a running application or hardware.",
         "- Before you design the change, read every implementer and every caller of each interface, method and class " +
@@ -39,7 +39,11 @@ public static class InvestigationPrompt
         "- List the files and folders you expect to change, each with a reason. " +
             "Give each path as it is in the repository, relative to its root, with the file's extension.",
         "- Split the work into tasks. A task is one change a developer would make in one commit, that builds and passes " +
-            "the tests on its own. Name the observable behavior and how to prove it in each task. Split independent behaviors with different evidence; keep a behavior and its tests together. Use at most <maxTasks>; " +
+            "the tests on its own. Give each task one coherent owned behavior, scoped acceptance criteria and an observable proof strategy. " +
+            "Separate independently deliverable concerns with different failure modes or test harness needs, such as a new primary path and ambiguous legacy compatibility. " +
+            "When helper tests cannot prove the path, test the production boundaries the behavior crosses: dispatch for dispatch behavior, durable storage for persistence behavior, and persisted lookup through dispatch when the obligation spans both. " +
+            "Keep necessary wiring and tests together when splitting would leave an unbuildable or unsafe intermediate state. " +
+            "Use at most <maxTasks>; treat this as a ceiling, not a target; " +
             "for a large PBI make the tasks larger. Put the tasks in the order they must be done. Every test and review " +
             "criterion must be covered by at least one task. A manual criterion for work outside the repository " +
             "(documentation, test documents) may be left out of the tasks.",

@@ -190,6 +190,61 @@ public class InvestigationResultTests
         Assert.Equal(SpecificationOutcome.NeedsClarification, blocked.Outcome);
     }
 
+    [Fact]
+    public void Synthetic_transport_and_legacy_plan_preserves_owned_proof()
+    {
+        const string reply = """
+            {"criteria":[
+              {"id":"AC1","text":"Deliver execution-keyed feedback","check":"test"},
+              {"id":"AC2","text":"Handle ambiguous legacy reconstruction","check":"test"}],
+             "gaps":[],"tasks":[
+              {"title":"Transport","description":"Test persisted feedback lookup reaching dispatch for the right execution, not just a helper.","criteria":["AC1"],
+               "evidence":{"criterion":"AC1","condition":"Feedback exists for two executions","expected":"Dispatch receives the selected execution checklist"}},
+              {"title":"Legacy reconstruction","description":"Test ambiguous legacy records independently.","criteria":["AC2"],
+               "evidence":{"criterion":"AC2","condition":"Legacy records are ambiguous","expected":"The ambiguity is handled without inventing a match"}}]}
+            """;
+        var result = Parse(reply);
+        Assert.Equal(new[] { "Transport", "Legacy reconstruction" }, result.Tasks.Select(t => t.Title));
+        Assert.Equal(new[] { "AC1" }, result.Tasks[0].Criteria);
+        Assert.Equal(new[] { "AC2" }, result.Tasks[1].Criteria);
+        Assert.Contains("persisted feedback lookup reaching dispatch", result.Tasks[0].Description);
+        Assert.Contains("ambiguous legacy", result.Tasks[1].Description);
+        Assert.Equal(new TaskEvidence("AC1", "Feedback exists for two executions", "Dispatch receives the selected execution checklist"), result.Tasks[0].Evidence);
+        Assert.Equal(new TaskEvidence("AC2", "Legacy records are ambiguous", "The ambiguity is handled without inventing a match"), result.Tasks[1].Evidence);
+        Assert.All(result.Tasks, task => Assert.Null(task.BlockedOn));
+    }
+
+    [Fact]
+    public void Synthetic_coherent_change_stays_one_explicit_task_without_evidence()
+    {
+        const string reply = """
+            {"criteria":[{"id":"AC1","text":"Display the setting","check":"test"}],"gaps":[],
+             "tasks":[{"title":"Display setting","description":"Wire the setting to the view and test it.","criteria":["AC1"]}]}
+            """;
+        var task = Assert.Single(Parse(reply).Tasks);
+        Assert.Equal("Display setting", task.Title);
+        Assert.Equal("Wire the setting to the view and test it.", task.Description);
+        Assert.Equal(new[] { "AC1" }, task.Criteria);
+        Assert.Null(task.Evidence);
+    }
+
+    [Fact]
+    public void Synthetic_plan_preserves_declared_external_dependency_and_evidence()
+    {
+        const string reply = """
+            {"criteria":[{"id":"AC1","text":"Use published API","check":"review"}],"gaps":[],
+             "tasks":[{"title":"Use API","criteria":["ac1"],"blockedOn":"serverapi","blockedReason":"Await publication",
+               "evidence":{"criterion":"ac1","condition":"API is published","expected":"The caller uses it"}}]}
+            """;
+        var result = InvestigationResult.Parse(reply, true, 8, "T", ["serverAPI"], out var rejection);
+        Assert.Null(rejection);
+        var task = Assert.Single(Assert.IsType<InvestigationResult>(result).Tasks);
+        Assert.Equal(new[] { "AC1" }, task.Criteria);
+        Assert.Equal("serverAPI", task.BlockedOn);
+        Assert.Equal("Await publication", task.BlockedReason);
+        Assert.Equal(new TaskEvidence("AC1", "API is published", "The caller uses it"), task.Evidence);
+    }
+
     private const string TwoCriteria = "[{\"id\":\"AC1\",\"text\":\"t\",\"check\":\"review\"},{\"id\":\"AC2\",\"text\":\"u\",\"check\":\"review\"}]";
 
     private const string BlockingGap = "[{\"severity\":\"blocking\",\"problem\":\"p\"}]";
