@@ -199,6 +199,41 @@ public class ReviewCheckTests
         Assert.Equal(3, stored.Task);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Repair_claims_never_attest_to_unrun_checks_and_fix_rounds_keep_their_existing_contract(bool fixRound)
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "title", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
+        var finding = new ReviewFinding(RuleSeverity.Must, null, "a.cs", 1, "Missing evidence", "Prove it");
+        await store.AddReviewAsync(run.Id, new Review(1, 77, false, "reject", [], [finding], Task: 1));
+        await store.AddFeedbackAsync(run.Id, "implement", ReviewFeedback.Create(1, new ReviewVerdict("reject", [finding]), [], 77), 1);
+        var context = new RunContext(run, @"C:\wt\run-7")
+        {
+            Workspace = new Workspace(@"C:\repos\r", @"C:\wt\run-7", "b", @"C:\repos\r\.git", "gitdir: fake"),
+            TaskNumber = 1,
+            FixRound = fixRound ? 1 : null,
+        };
+        var services = new RecordingServices();
+        var final = fixRound ? "existing free-text fix explanation" :
+            """{"dispositions":[{"id":"R77-B1","status":"disputed","justification":"Inspect the existing guard"}]}""";
+        var command = new VerifyCommand { Name = "configured-only", Command = "check", Env = new() { ["TOKEN"] = "private-sentinel-not-for-review" } };
+        var feedback = await new ReviewCheck(store, new FakeWorkspaceProvider(), [command])
+            .CheckAsync(context, new AttemptInfo(2, [], final), services, CancellationToken.None);
+        Assert.Null(feedback);
+        Assert.NotNull(services.Prompt);
+        Assert.DoesNotContain("private-sentinel-not-for-review", services.Prompt);
+        if (fixRound) Assert.DoesNotContain("<task_repair_claims>", services.Prompt);
+        else
+        {
+            using var claims = System.Text.Json.JsonDocument.Parse(services.Prompt.Split("<task_repair_claims>")[1].Split("</task_repair_claims>")[0]);
+            Assert.Empty(claims.RootElement.GetProperty("factoryVerification").EnumerateArray());
+            Assert.Equal("disputed", Assert.Single(claims.RootElement.GetProperty("dispositions").EnumerateArray()).GetProperty("status").GetString());
+            Assert.Contains("an empty list supplies no verification proof", services.Prompt);
+        }
+    }
+
     [Fact]
     public async Task The_review_gets_the_specification_of_the_run()
     {

@@ -17,7 +17,7 @@ public partial class RunSchedulerTests
     {
         await using var h = new Harness(startLoop: false, review: true, investigate: false,
             verify: BuildAndTest, maxAttempts: 2);
-        h.Runner.Script(Ok, Ok, Reject);
+        ScriptWithCompleteRepairClaims(h, Ok, Ok, Reject);
         h.Commands.On(Build, FakeCommand.Fail(1, "retry build"), FakeCommand.Pass());
         var run = await h.SubmitRepoRunAsync();
         var other = h.Store.SeedRun("other", "other", RunState.Succeeded);
@@ -43,8 +43,10 @@ public partial class RunSchedulerTests
         h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal(3, h.Runner.Requests.Count);
-        Assert.Equal(["implement", "implement", "review"], h.Runner.Requests.Select(r => r.Role));
+        Assert.Equal(linkedExecution == 9001 ? 3 : 2, h.Runner.Requests.Count);
+        Assert.Equal(linkedExecution == 9001 ? new[] { "implement", "implement", "review" } : ["implement", "implement"], h.Runner.Requests.Select(r => r.Role));
+        if (linkedExecution != 9001)
+            Assert.Single(await h.Store.ListFeedbackAsync(run.Id), f => f.Feedback.Source == ReviewCheck.HandoffSource);
         var tasks = await h.Store.ListTasksAsync(run.Id);
         Assert.Equal(TaskState.Failed, tasks.Single(t => t.Number == 1).State);
         Assert.Equal(TaskState.Done, tasks.Single(t => t.Number == 2).State);

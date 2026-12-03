@@ -926,9 +926,20 @@ public sealed class AutomaticFinalReviewRepairTests
         var answer = h.Runner.Handler!;
         var taskReviews = 0;
         h.PanelResponse = (owner, _) => owner == "acceptance" ? Acceptance(true) : Pass;
-        h.Runner.Handler = (call, index, ct) => call.Request.Role == "review" && !IsPanel(call.Request)
-            ? Task.FromResult(new AgentResult(true, null, 1, 1,
-                Interlocked.Increment(ref taskReviews) == 1 || !retryPasses ? QualityFail : Pass)) : answer(call, index, ct);
+        h.Runner.Handler = async (call, index, ct) =>
+        {
+            if (call.Request.Role == "review" && !IsPanel(call.Request))
+                return new AgentResult(true, null, 1, 1,
+                    Interlocked.Increment(ref taskReviews) == 1 || !retryPasses ? QualityFail : Pass);
+            var result = await answer(call, index, ct);
+            if (call.Request.Role == "implement" && call.Request.Prompt.Contains("<task_review_checklist>"))
+            {
+                using var checklist = JsonDocument.Parse(call.Request.Prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0]);
+                result = result with { FinalText = JsonSerializer.Serialize(new { dispositions = checklist.RootElement.EnumerateArray().Select(e => new
+                { id = e.GetProperty("id").GetString(), status = "addressed", change = "Synthetic repair", reference = "TaskTest asserts repair" }).ToArray() }) };
+            }
+            return result;
+        };
         var run = await h.ExecuteAsync(retryPasses ? RunState.Succeeded : RunState.Failed);
         Assert.Null(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
         Assert.Empty(await h.Store.ListReviewDecisionsAsync(run.Id));

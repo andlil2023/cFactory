@@ -26,6 +26,16 @@ public sealed class NoChangesCheck(IWorkspaceProvider workspaces, IRunStore stor
             // A verify repair is checked again under its attempt's number: it is never compared with that attempt.
             var unchanged = tree is not null && last is { } earlier && earlier.Task == context.TaskNumber
                 && earlier.Attempt < attempt.Number && earlier.Tree == tree;
+            if (unchanged && context.FixRound is null && context.TaskNumber is { } currentTask)
+            {
+                var feedback = (await store.ListFeedbackAsync(context.Run.Id, "implement", currentTask)).Select(f => f.Feedback).ToArray();
+                // Only a handoff correction may reuse the exact previously checked dirty tree. Clean work,
+                // unknown snapshots and ordinary code/review rejections retain normal no-change behavior.
+                if (feedback.LastOrDefault() is { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.HandoffReason } lastFeedback
+                    && lastFeedback.Attempt == last!.Value.Attempt
+                    && TaskReviewHandoff.Resolve(currentTask, feedback, await store.ListReviewsAsync(context.Run.Id))?.Review is not null)
+                    return null;
+            }
             return unchanged
                 ? AttemptFeedback.Create(attempt.Number, "implement", "no-changes", UnchangedSummary, Details(attempt.Output), changed)
                 : null;

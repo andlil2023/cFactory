@@ -86,6 +86,12 @@ public sealed class TaskRecoveryTests
                         success = Recovering || !_providerFailure || _partialCalls < (immediate ? 1 : 2);
                     }
                     response = "implementation edited files";
+                    if (request.Prompt.Contains("<task_review_checklist>"))
+                    {
+                        using var checklist = JsonDocument.Parse(request.Prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0]);
+                        response = JsonSerializer.Serialize(new { dispositions = checklist.RootElement.EnumerateArray().Select(e => new
+                        { id = e.GetProperty("id").GetString(), status = "addressed", change = "Synthetic repair", reference = "RecoveryTest asserts partial bytes" }).ToArray() });
+                    }
                 }
                 else if (request.Role == "review")
                 {

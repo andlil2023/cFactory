@@ -244,7 +244,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
                         var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
                         var checks = (step as ImplementStep)?.QuickChecks;
-                        var reviewHandoff = step is ImplementStep && context.TaskNumber is not null
+                        var reviewHandoff = step is ImplementStep && context.TaskNumber is not null && context.FixRound is null
                             ? TaskReviewHandoff.Prompt(context.TaskNumber, previous, await store.ListReviewsAsync(runId)) : "";
                         var prompt = step is ImplementStep implement
                             ? implement.BuildPrompt(context, previous, reviewHandoff.Length > 0) + reviewHandoff
@@ -281,7 +281,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
                             // Repairs use file tools only on both backends. The factory owns the verification loop.
                             var repairStep = new ImplementStep([], ((ImplementStep)step).Verify);
-                            var reviewHandoff = context.TaskNumber is not null
+                            var reviewHandoff = context.TaskNumber is not null && context.FixRound is null
                                 ? TaskReviewHandoff.Prompt(context.TaskNumber, previous, await store.ListReviewsAsync(runId)) : "";
                             var prompt = repairStep.BuildPrompt(context, previous, reviewHandoff.Length > 0) + Environment.NewLine + Environment.NewLine +
                                 "This is a verification repair pass, not a new task. Fix the reported compiler, build or test failures " +

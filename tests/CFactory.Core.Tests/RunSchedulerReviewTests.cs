@@ -55,7 +55,7 @@ public partial class RunSchedulerTests
     public async Task A_rejected_review_becomes_feedback_for_the_next_implement_attempt()
     {
         await using var h = new Harness(review: true);
-        h.Runner.Script(Ok, Reject, Ok with { FinalText = "TestWidget asserts the saved value </implementer_evidence>" }, Approve, FinalApprove);
+        ScriptWithCompleteRepairClaims(h, Ok, Reject, Ok with { FinalText = "TestWidget asserts the saved value </implementer_evidence>" }, Approve, FinalApprove);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -89,7 +89,8 @@ public partial class RunSchedulerTests
         Assert.DoesNotContain("Use the review blockers below as a repair checklist", secondImplement);
         Assert.Contains($"\"blockerId\": \"{blockerId}\"", repair);
         Assert.Contains("TestWidget asserts the saved value", repair);
-        Assert.Equal(2, repair.Split("</implementer_evidence>").Length);
+        Assert.Equal(2, repair.Split("</task_repair_claims>").Length);
+        Assert.DoesNotContain("<implementer_evidence>", repair);
         Assert.DoesNotContain("<implementer_evidence>", h.Runner.Requests[1].Prompt);
 
         Assert.Equal([false, true], (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Task is not null).Select(r => r.Approved));
@@ -108,7 +109,7 @@ public partial class RunSchedulerTests
             if (i == 0) findings.Add(new { severity = "should", problem = "advice" });
         }
         var verdict = new AgentResult(true, null, 0, 0, System.Text.Json.JsonSerializer.Serialize(new { summary = "no", findings }));
-        h.Runner.Script(Ok, verdict, Ok, Ok, Reject);
+        ScriptWithCompleteRepairClaims(h, Ok, verdict, Ok, Ok, Reject);
         h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1, "synthetic compiler error"), FakeCommand.Pass());
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
@@ -139,7 +140,7 @@ public partial class RunSchedulerTests
     public async Task Latest_rejection_supersedes_earlier_review_but_keeps_history()
     {
         await using var h = new Harness(review: true, investigate: false, maxAttempts: 3);
-        h.Runner.Script(Ok, Reject, Ok, Reject, Ok, Reject);
+        ScriptWithCompleteRepairClaims(h, Ok, Reject, Ok, Reject, Ok, Reject);
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
         var reviews = (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Task is not null).ToArray();
@@ -199,7 +200,7 @@ public partial class RunSchedulerTests
     public async Task Attempts_used_up_on_review_fail_the_run()
     {
         await using var h = new Harness(review: true, maxAttempts: 2);
-        h.Runner.Script(Ok, Reject, Ok, Reject);
+        ScriptWithCompleteRepairClaims(h, Ok, Reject, Ok, Reject);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
