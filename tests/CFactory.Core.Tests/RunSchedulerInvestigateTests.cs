@@ -76,9 +76,14 @@ public partial class RunSchedulerTests
         Assert.Contains("one coherent owned behavior, scoped acceptance criteria and an observable proof strategy", request.Prompt);
         Assert.Contains("different failure modes or test harness needs", request.Prompt);
         Assert.Contains("new primary path and ambiguous legacy compatibility", request.Prompt);
-        Assert.Contains("suitable automated unit or integration test run by the verify commands", request.Prompt);
+        Assert.Contains("suitable automated unit test run by the verify commands", request.Prompt);
         Assert.Contains("dispatch for dispatch behavior, durable storage for persistence behavior", request.Prompt);
         Assert.Contains("persisted lookup through dispatch when the obligation spans both", request.Prompt);
+        Assert.Contains("plan that proof as well as any necessary production-path integration test, not a helper-only substitute", request.Prompt);
+        Assert.Contains("When an explicitly required integration test can be reviewed as written, retain it and its production-path assertions in the owning task", request.Prompt);
+        Assert.Contains("use a review criterion if appropriate, including when there are no verify commands", request.Prompt);
+        Assert.Contains("Do not ask for a policy change merely because integration proof is needed", request.Prompt);
+        Assert.Contains("If the required proof cannot be represented faithfully under the existing contract and a material decision remains open, raise a blocking clarification with alternatives and trade-offs", request.Prompt);
         Assert.Contains("necessary wiring and tests together", request.Prompt);
         Assert.Contains("unbuildable or unsafe intermediate state", request.Prompt);
         Assert.Contains("as a ceiling, not a target", request.Prompt);
@@ -93,8 +98,8 @@ public partial class RunSchedulerTests
         Assert.Contains("Do not claim a measurement result before it exists", request.Prompt);
         Assert.Contains("A deployment-only follow-up that is not a prerequisite for implementation does not by itself require a blocking gap", request.Prompt);
         Assert.Contains("keep blocking clarification for unresolved decisions or prerequisites that prevent implementation", request.Prompt);
-        Assert.Contains("required delivery work outside this repository, even when local implementation can start", request.Prompt);
-        Assert.Contains("a required gateway route in another repository", request.Prompt);
+        Assert.Contains("work this run must deliver outside this repository, even when local implementation can start", request.Prompt);
+        Assert.Contains("a gateway route this run must deliver in another repository", request.Prompt);
         Assert.Contains("A deployment-only follow-up observation that is not an implementation prerequisite is not itself required delivery work", request.Prompt);
         Assert.Equal("implement", h.Runner.Requests[1].Role);
         Assert.Contains("<specification>", h.Runner.Requests[1].Prompt);
@@ -352,6 +357,8 @@ public partial class RunSchedulerTests
         Assert.Equal(TaskState.Blocked, task.State);
         Assert.Equal("serverAPI", task.BlockedOn);
         Assert.Equal("Not published yet", task.BlockedReason);
+        Assert.Contains("put the wait on the dependent task using blockedOn, not a blocking gap solely because the prerequisite has not arrived", h.Runner.Requests[0].Prompt);
+        Assert.Contains("This applies even when every task waits; a separate unresolved material decision still needs clarification", h.Runner.Requests[0].Prompt);
         Assert.Contains("serverAPI", h.Runner.Requests[0].Prompt);
         Assert.Contains("The serverAPI NuGet package", h.Runner.Requests[0].Prompt);
     }

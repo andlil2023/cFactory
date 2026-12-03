@@ -938,7 +938,7 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
-    public void Rejection_links_to_matching_article_and_opens_reviews_without_repeating_findings()
+    public async Task Rejection_links_to_matching_article_and_opens_reviews_without_repeating_findings()
     {
         var navigation = Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
         navigation.NavigateTo("/runs/7");
@@ -951,7 +951,7 @@ public class RunDetailPageTests : BunitContext
                     new ReviewFindingDto("must", null, null, null, "Unique second problem", null)) with { Task = 2, ExecutionId = 41 },
                 Review(1, "rejected", "Legacy", new ReviewFindingDto("must", "legacy-rule", "legacy.cs", 3, "Legacy problem", "Legacy fix"))],
         });
-        cut.InvokeAsync(() => Disclosure(cut, "attempts").Click());
+        await cut.InvokeAsync(() => Disclosure(cut, "attempts").Click());
         var cards = cut.FindAll(".attempt");
         Assert.Equal("Attempt 1 · implement · review-rejected", cards[0].QuerySelector(".attempt-head")!.TextContent.Trim());
         Assert.Equal("Rejected", cards[0].QuerySelector(".attempt-summary")!.TextContent.Trim());
@@ -972,7 +972,7 @@ public class RunDetailPageTests : BunitContext
         Assert.Contains("Target", target.QuerySelector(".review-summary")!.TextContent);
         Assert.DoesNotContain("Decoy", target.TextContent);
         Assert.Equal("false", Disclosure(cut, "reviews").GetAttribute("aria-expanded"));
-        cut.InvokeAsync(() => cut.Find(".attempt a.review-link").Click());
+        await cut.InvokeAsync(() => cut.Find(".attempt a.review-link").Click());
         Assert.Equal("true", Disclosure(cut, "reviews").GetAttribute("aria-expanded"));
         Assert.Null(cut.Find(fragment).Closest("[hidden]"));
         Assert.Equal("/runs/7", new Uri(navigation.Uri).AbsolutePath);
@@ -982,7 +982,7 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
-    public void Older_feedback_prefers_the_only_rejection_over_a_later_approval()
+    public async Task Older_feedback_prefers_the_only_rejection_over_a_later_approval()
     {
         var cut = RenderWith(d => d with
         {
@@ -995,7 +995,7 @@ public class RunDetailPageTests : BunitContext
         Assert.Equal(1, cut.Markup.Split("Old unique finding").Length - 1);
         var fragment = "#" + card.QuerySelector("a.review-link")!.GetAttribute("href")!.Split('#')[1];
         Assert.Contains("Rejected review", cut.Find(fragment).TextContent);
-        cut.InvokeAsync(() => cut.Find(".attempt a.review-link").Click());
+        await cut.InvokeAsync(() => cut.Find(".attempt a.review-link").Click());
         Assert.Equal("true", Disclosure(cut, "reviews").GetAttribute("aria-expanded"));
         Assert.Null(cut.Find(fragment).Closest("[hidden]"));
     }

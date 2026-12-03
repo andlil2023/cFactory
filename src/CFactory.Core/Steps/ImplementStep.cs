@@ -107,7 +107,7 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         var sentences = new List<string>
         {
             "The specification restates the PBI in checkable form. Work to its criteria. Where the two conflict, the PBI wins.",
-            "Every criterion marked \"test\" needs a suitable automated unit or integration test that proves it. When verification commands are configured, the test must run in those commands.",
+            "Every criterion marked \"test\" needs a unit test that proves it.",
             "The expected areas are a starting point, not a limit.",
         };
         if (specification.Outcome == SpecificationOutcome.Proceeded)

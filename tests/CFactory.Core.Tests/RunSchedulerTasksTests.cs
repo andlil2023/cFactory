@@ -39,11 +39,11 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task Persisted_feedback_dispatch_integration_proof_is_accepted_in_both_requests()
+    public async Task Persisted_feedback_dispatch_proof_strategy_reaches_both_requests()
     {
         await using var h = new Harness(review: true, verify: BuildAndTest);
         Answer(h, new AgentResult(true, null, 5, 3,
-            """{"summary":"Transport","criteria":[{"id":"AC1","text":"Deliver execution-keyed feedback through dispatch","check":"test","how":"Integration test from persisted feedback lookup through dispatch"}],"gaps":[],"tasks":[{"title":"Transport","description":"Test persisted feedback lookup through dispatch","criteria":["AC1"]}]}"""),
+            """{"summary":"Transport","criteria":[{"id":"AC1","text":"Deliver execution-keyed feedback through dispatch","check":"test","how":"Unit test proving delivery and integration test from persisted feedback lookup through dispatch"}],"gaps":[],"tasks":[{"title":"Transport","description":"Test persisted feedback lookup through dispatch","criteria":["AC1"]}]}"""),
             (call, _, _) => Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve));
 
         var run = await h.SubmitRepoRunAsync();
@@ -52,13 +52,11 @@ public partial class RunSchedulerTests
         var review = Assert.Single(RequestsOf(h, "review"), r => !IsFinalReview(r)).Prompt;
         foreach (var prompt in new[] { implement, review })
         {
-            Assert.Contains("Integration test from persisted feedback lookup through dispatch", prompt);
-            Assert.Contains("automated unit or integration test", prompt);
-            Assert.Contains("When verification commands are configured, the test must run in those commands", prompt);
-            Assert.DoesNotContain("no unit test proves", prompt);
-            Assert.DoesNotContain("needs a unit test", prompt);
+            Assert.Contains("Unit test proving delivery and integration test from persisted feedback lookup through dispatch", prompt);
+            Assert.DoesNotContain("When verification commands are configured, the test must run in those commands", prompt);
         }
-        Assert.Contains("A suitable integration test does not require a separate unit test", review);
+        Assert.Contains("needs a unit test that proves it", implement);
+        Assert.Contains("no unit test proves is a \"must\" finding", review);
     }
 
     [Fact]
@@ -555,9 +553,15 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task Proceed_with_stored_test_criterion_and_no_verify_commands_keeps_test_evidence_requirement()
+    public async Task Proceed_with_stored_test_criterion_keeps_test_evidence_requirement()
     {
-        await using var h = new Harness(startLoop: false, review: true, verify: []);
+        await CheckStoredCriterionAsync(false);
+        await CheckStoredCriterionAsync(true);
+    }
+
+    private static async Task CheckStoredCriterionAsync(bool buildOnly)
+    {
+        await using var h = new Harness(startLoop: false, review: true, verify: buildOnly ? [BuildAndTest[0]] : []);
         var original = await h.Store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("the PBI body"), "r", h.RepoPath);
         await h.Store.SetRunStateAsync(original.Id, RunState.Running);
         await h.Store.SetRunStateAsync(original.Id, RunState.NeedsClarification);
@@ -577,11 +581,11 @@ public partial class RunSchedulerTests
         foreach (var prompt in new[] { implement, review })
         {
             Assert.Contains("Deliver persisted feedback through dispatch.", prompt);
-            Assert.Contains("suitable automated unit or integration test", prompt);
-            Assert.Contains("When verification commands are configured, the test must run in those commands", prompt);
+            Assert.DoesNotContain("When verification commands are configured, the test must run in those commands", prompt);
             Assert.DoesNotContain("run by the configured verification commands proves", prompt);
         }
-        Assert.Contains("is a \"must\" finding", review);
+        Assert.Contains("needs a unit test that proves it", implement);
+        Assert.Contains("no unit test proves is a \"must\" finding", review);
     }
 
     [Fact]

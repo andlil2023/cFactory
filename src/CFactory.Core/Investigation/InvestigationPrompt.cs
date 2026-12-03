@@ -21,12 +21,12 @@ public static class InvestigationPrompt
         "",
         "- List every acceptance criterion of the PBI. When the PBI states none, derive them from its description.",
         "- Restate each criterion so that it can be checked, and say how with \"check\": " +
-            "\"test\" when a suitable automated unit or integration test run by the verify commands can prove it (whether the test exists or has to be written), " +
+            "\"test\" when a suitable automated unit test run by the verify commands can prove it (whether the test exists or has to be written), " +
             "\"review\" when a reviewer can judge it by reading the change, " +
             "\"manual\" when a person must look, for example because it needs a running application or hardware.",
         "- Keep implementable code obligations and deployment-only operational observations explicit as separate criteria with separate proof strategies. " +
             "Use a manual criterion to say what to measure later when appropriate; passing repository checks does not prove that the later outcome occurred. Do not claim a measurement result before it exists. " +
-            "A deployment-only follow-up that is not a prerequisite for implementation does not by itself require a blocking gap; keep blocking clarification for unresolved decisions or prerequisites that prevent implementation.",
+            "A deployment-only follow-up that is not a prerequisite for implementation does not by itself require a blocking gap; keep blocking clarification for unresolved decisions or prerequisites that prevent implementation, except a known wait for a declared external dependency.",
         "- Before you design the change, read every implementer and every caller of each interface, method and class " +
             "you plan to change. Name the behaviour the change could reach that the PBI does not ask to change: other " +
             "implementers or providers, other callers, values that are saved, the thread work runs on. Add a criterion " +
@@ -41,13 +41,14 @@ public static class InvestigationPrompt
             "If a defensible reading preserves the requirement, record the assumption as a note. If satisfying a material requirement needs a decision the evidence cannot settle, report a blocking gap with a specific clarification question, alternatives and their trade-offs. " +
             "Do not silently weaken or replace the requirement or invent certainty.",
         "- Also report a gap with severity \"blocking\" when no defensible reading exists: criteria that contradict each " +
-            "other, no criteria and nothing to derive them from, or required delivery work outside this repository, even when local implementation can start (for example a required gateway route in another repository). A deployment-only follow-up observation that is not an implementation prerequisite is not itself required delivery work.",
+            "other, no criteria and nothing to derive them from, or work this run must deliver outside this repository, even when local implementation can start (for example a gateway route this run must deliver in another repository). A deployment-only follow-up observation that is not an implementation prerequisite is not itself required delivery work.",
         "- List the files and folders you expect to change, each with a reason. " +
             "Give each path as it is in the repository, relative to its root, with the file's extension.",
         "- Split the work into tasks. A task is one change a developer would make in one commit, that builds and passes " +
             "the tests on its own. Give each task one coherent owned behavior, scoped acceptance criteria and an observable proof strategy. " +
             "Separate independently deliverable concerns with different failure modes or test harness needs, such as a new primary path and ambiguous legacy compatibility. " +
             "When helper tests cannot prove the path, test the production boundaries the behavior crosses: dispatch for dispatch behavior, durable storage for persistence behavior, and persisted lookup through dispatch when the obligation spans both. " +
+            "A test criterion still needs a unit test that proves it; plan that proof as well as any necessary production-path integration test, not a helper-only substitute. When an explicitly required integration test can be reviewed as written, retain it and its production-path assertions in the owning task; use a review criterion if appropriate, including when there are no verify commands. Do not ask for a policy change merely because integration proof is needed. If the required proof cannot be represented faithfully under the existing contract and a material decision remains open, raise a blocking clarification with alternatives and trade-offs; do not silently substitute weaker proof or change that contract. " +
             "Keep necessary wiring and tests together when splitting would leave an unbuildable or unsafe intermediate state. " +
             "Use at most <maxTasks>; treat this as a ceiling, not a target; " +
             "for a large PBI make the tasks larger. Put the tasks in the order they must be done. Every test and review " +
@@ -102,6 +103,7 @@ public static class InvestigationPrompt
     [
         "This repository declares external dependencies: things outside the repository that a task may have to wait for. " +
             "They are listed in the external_dependencies block below.",
+        "- Waiting for a declared external dependency is different from work this run must deliver: put the wait on the dependent task using blockedOn, not a blocking gap solely because the prerequisite has not arrived. This applies even when every task waits; a separate unresolved material decision still needs clarification.",
         "- Give a task \"blockedOn\" (the name of one of those dependencies, exactly as listed) and \"blockedReason\" " +
             "(why the task needs it) only when the task cannot be done until that thing exists outside the repository. " +
             "Do not block a task that can be done now.",
