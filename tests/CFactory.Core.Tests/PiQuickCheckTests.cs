@@ -26,7 +26,7 @@ public class PiQuickCheckTests
         Assert.Single(commands.Requests);
         Assert.Contains("passed", await run("unit", default));
         Assert.Equal(2, commands.Requests.Count);
-        Assert.Equal("Denied: no more quick checks are available this attempt. Continue any needed implementation and test edits with the available file tools. Authoritative factory verification and any configured review still follow.", await run("unit", default));
+        Assert.Equal("Denied: no more quick checks are available this attempt. Continue any needed implementation and test edits with the available file tools. Configured authoritative factory verification and review still follow under the normal attempt rules.", await run("unit", default));
         Assert.Equal(2, commands.Requests.Count);
         var fresh = checks.Bind(workspace);
         Assert.Contains("passed", await fresh("unit", default));
