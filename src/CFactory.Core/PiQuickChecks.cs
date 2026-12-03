@@ -21,7 +21,7 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
         return async (name, ct) =>
         {
             if (!checks.TryGetValue(name, out var check) || !Valid(name, check)) return "Denied: unknown quick check.";
-            if (Interlocked.Increment(ref calls) > 2) return "Denied: two-check budget exhausted. Finish the attempt.";
+            if (Interlocked.Increment(ref calls) > 2) return "Denied: no more quick checks are available this attempt. Continue any needed implementation and test edits with the available file tools. Configured authoritative factory verification and review still follow under the normal attempt rules.";
             await workspaces.VerifyAsync(workspace, ct);
             var args = new List<string> { check.Operation, "./" + check.Project, "--nologo", "--disable-build-servers" };
             if (check.Filter is { } filter) args.AddRange(["--filter", filter]);
