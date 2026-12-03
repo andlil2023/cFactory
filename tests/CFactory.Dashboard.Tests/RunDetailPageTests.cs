@@ -2267,7 +2267,7 @@ public class RunDetailPageTests : BunitContext
         cut.Find($"[data-detail-section='{id}'] .detail-section-toggle");
 
     [Fact]
-    public void Secondary_sections_start_collapsed_with_named_controls_and_retained_content()
+    public async Task Secondary_sections_start_collapsed_with_named_controls_and_retained_content()
     {
         Services.AddSingleton<IMetricsSource>(new FakeMetricsSource(SomeScorecard()));
         var run = RepoRun(7);
@@ -2281,6 +2281,10 @@ public class RunDetailPageTests : BunitContext
             Evidence = new([], [], [new ReviewerResultDto("security", null, 1, "pass", "panel summary", 1, [], [])])
         };
         var cut = RenderDetail(7);
+        // Keep the live DOM reads and clicks on the renderer dispatcher so the page's
+        // periodic refresh cannot interleave with a disclosure interaction.
+        await cut.InvokeAsync(() =>
+        {
         var sections = new[] { "snapshot", "attempts", "unblocks", "executions", "scorecard", "specification", "evidence", "review-panel", "reviews", "changed-files" };
         Assert.Equal(sections.Length, cut.FindAll(".detail-section-toggle").Count);
         foreach (var id in sections)
@@ -2306,6 +2310,7 @@ public class RunDetailPageTests : BunitContext
         Assert.Empty(cut.FindAll(".tasks table"));
         Assert.False(cut.Find("dl.meta").HasAttribute("hidden"));
         Assert.Null(cut.Find("dl.meta").Closest(".run-detail-section"));
+        });
     }
 
     [Fact]
