@@ -14,6 +14,25 @@ public class PiQuickCheckTests
         Assert.False(PiQuickChecks.Valid("check", new(project, operation, filter)));
 
     [Fact]
+    public async Task Refused_start_restores_only_slot_but_nonzero_exit_spends_it()
+    {
+        var commands = new FakeCommandRunner().On(
+            "dotnet test ./tests/Unit.csproj --nologo --disable-build-servers --filter FullyQualifiedName~Case",
+            new FakeCommand(Throws: new CommandStartException("No direct executable on PATH.")),
+            FakeCommand.Fail(1));
+        var workspace = new Workspace("repo", "work", "branch", "git", "gitfile");
+        var checks = new PiQuickChecks(new Dictionary<string, PiQuickCheck> { ["unit"] = new("tests/Unit.csproj", "test", "FullyQualifiedName~Case") }, new FakeWorkspaceProvider(), commands, maxCalls: 1);
+        var run = checks.Bind(workspace);
+
+        Assert.Equal("unit: could not start dotnet.", await run("unit", null, default));
+        Assert.Single(commands.Requests);
+        Assert.StartsWith("unit: failed (exit 1)", await run("unit", null, default));
+        Assert.Equal(2, commands.Requests.Count);
+        Assert.StartsWith("Denied: quick-check budget exhausted.", await run("unit", null, default));
+        Assert.Equal(2, commands.Requests.Count);
+    }
+
+    [Fact]
     public async Task Check_runs_only_fixed_arguments_and_budget_resets_per_attempt()
     {
         var commands = new FakeCommandRunner();

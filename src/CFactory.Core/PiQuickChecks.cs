@@ -57,7 +57,12 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
                 var digest = VerifyOutputDigest.Build(lines, workspace.Path, 3000) ?? string.Join('\n', lines.TakeLast(6));
                 return summary + "\n" + digest;
             }
-            catch (CommandStartException) { return $"{name}: could not start dotnet."; }
+            catch (CommandStartException)
+            {
+                // No process started, so return the reserved slot to this attempt.
+                Interlocked.Decrement(ref calls);
+                return $"{name}: could not start dotnet.";
+            }
         };
     }
 }
