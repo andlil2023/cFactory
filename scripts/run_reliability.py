@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""Deterministic, offline reliability report. Python 3.11+, standard library only."""
+import argparse
+from collections import Counter, defaultdict
+from contextlib import closing
+from datetime import datetime
+import json
+from pathlib import Path
+import re
+import sqlite3
+
+PI_ERROR = "Pi could not complete the OpenAI request. Check provider availability and the Pi setup."
+INTERRUPTION = re.compile(r"ECONNRESET|connection reset|connection interrupted", re.I)
+PI_RETRY = re.compile(r"OpenAI request failed(?::)?[,]? retry \d+ of \d+ in .+\Z")
+VERIFY_END = re.compile(r"verify (.+): (passed in \d+:\d+|failed with exit code -?\d+ after \d+:\d+|timed out after .+ min)\Z")
+FINAL_STATES = {"Succeeded", "Failed", "Stopped", "NeedsClarification"}
+TABLES = ("runs", "executions", "tasks", "attempt_feedback", "reviews", "replans",
+          "output_events", "interventions", "review_decisions", "automatic_final_review_repairs", "run_unblocks")
+
+
+def utf16_prefix(text, length=500):
+    # TaskLoop truncates .NET strings in UTF-16 code units, not Unicode code points.
+    # A bisected surrogate is replaced when persisted as UTF-8 by .NET.
+    return text.encode("utf-16-le")[:length * 2].decode("utf-16-le", errors="replace")
+
+
+def figure(label, unit, eligible, observed, numerator, *, total=False):
+    return dict(label=label, unit=unit, eligible_population=eligible,
+                observed_denominator=observed, unknown_count=eligible - observed,
+                numerator=numerator, value=(numerator if total else numerator / observed) if observed else None)
+
+
+def document(value, expected):
+    try:
+        result = json.loads(value or "null")
+        return result if isinstance(result, expected) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def snapshot(path, destination):
+    """Use SQLite backup (including WAL), never a raw copy of a live database."""
+    target = Path(destination).resolve()
+    if target.exists():
+        raise ValueError("snapshot destination already exists")
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as source:
+        # Exclusive creation prevents a concurrent report from overwriting a snapshot.
+        with target.open("xb"):
+            pass
+        try:
+            with closing(sqlite3.connect(target)) as output:
+                source.backup(output)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+
+
+def load(path):
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")  # one consistent view across all tables, even if passed a live DB
+        return {name: [dict(row) for row in db.execute(f'SELECT * FROM "{name}"')]
+                for name in TABLES}
+
+
+def task_label(tasks, task):
+    latest = max(t["plan"] for t in tasks)
+    current = [t for t in tasks if t["number"] != task["number"] and
+               (t["state"] == "Done" or (t["plan"] == latest and t["state"] in {"Pending", "Running", "Blocked"}))]
+    current.append(task)
+    current.sort(key=lambda t: t["number"])
+    return f"Task {current.index(task) + 1} of {len(current)} '{task['title']}'"
+
+
+def rejection_kind(feedback):
+    body = document(feedback["json"], dict) or {}
+    if body.get("reason") == "review-rejected":
+        return "review exhaustion"
+    if body.get("reason") in {"exit-code", "timeout"}:
+        return "command failure"
+    return None
+
+
+def terminal_rejection(run, tasks, feedback, replans, executions):
+    reason = run.get("failure_reason") or ""
+    candidates = []
+    for f in feedback:
+        kind = rejection_kind(f)
+        body = document(f["json"], dict) or {}
+        summary = body.get("summary")
+        if not kind or not isinstance(summary, str) or not summary:
+            continue
+        attempt = f["attempt"]
+        numbered = f.get("task")
+        task = next((t for t in tasks if t["number"] == numbered), None)
+        # Never substitute another task's title for a numbered feedback record.
+        if numbered is not None and task is None:
+            continue
+        later = [a for a in feedback if a.get("task") == numbered and a["step"] == f["step"]]
+        if max(later, key=lambda a: (a["created_at"], a["id"]))["id"] != f["id"]:
+            continue
+        labels = [task_label(tasks, task)] if task else [f"Step '{f['step']}'"]
+        if task and len(tasks) == 1 and not replans:
+            labels.append(f"Step '{f['step']}'")  # singleton TaskLoop retains StepRunner's reason
+        if numbered is None:
+            # Old unnumbered histories are usable only if the task label is unique.
+            labels += list({task_label(tasks, t) for t in tasks
+                            if sum(task_label(tasks, a) == task_label(tasks, t) for a in tasks) == 1})
+        exact = any(reason in (f"{label} did not succeed after {attempt} attempts: {summary}",
+                               f"{label} stopped after attempt {attempt}: {summary}") for label in labels)
+        # Identical labels across replans cannot disambiguate a direct task rejection.
+        if task and sum(task_label(tasks, t) == labels[0] for t in tasks) != 1:
+            exact = False
+        unsolvable = False
+        for p in replans:
+            if p is not max(replans, key=lambda a: a["execution_id"]):
+                continue
+            if p["solvable"] or (numbered is not None and p["failed_task"] != numbered):
+                continue
+            failed_task = next((t for t in tasks if t["number"] == p["failed_task"]), None)
+            if failed_task is None or reason != (f"{task_label(tasks, failed_task)} failed and cannot be solved by a new plan: "
+                                                 + utf16_prefix(p["reason"])):
+                continue
+            # The persisted replan and its execution identify the numbered task that ended the run.
+            x = next((x for x in executions if x["id"] == p["execution_id"]), None)
+            if (not x or x.get("task") != failed_task["number"] or x["stage"] != "replan"
+                    or x["state"] != "Succeeded" or x["id"] != max(a["id"] for a in executions)):
+                continue
+            prior = [a for a in feedback if a.get("task") == failed_task["number"] and a["step"] == f["step"] and
+                     a["created_at"] <= p["created_at"]]
+            if prior and max(prior, key=lambda a: (a["created_at"], a["id"]))["id"] == f["id"]:
+                unsolvable = True
+        if exact or unsolvable:
+            candidates.append(kind)
+    return candidates[0] if candidates and len(set(candidates)) == 1 else None
+
+
+def command_rejection(execution, feedback, events):
+    error = execution.get("error") or ""
+    # A command named ECONNRESET is not a provider failure, even when it launched.
+    for f in feedback:
+        body = document(f["json"], dict) or {}
+        if (f["attempt"] == execution["attempt"] and f.get("task") == execution.get("task")
+                and f["step"] == execution["stage"] and body.get("summary") == error
+                and body.get("reason") in {"exit-code", "timeout"}):
+            return True
+    for event in events:
+        match = VERIFY_END.fullmatch(event["text"]) if event["kind"] == "system" else None
+        if match:
+            name, result = match.groups()
+            rejected = re.fullmatch(r"failed with exit code (-?\d+) after \d+:\d+", result)
+            timed_out = re.fullmatch(r"timed out after (.+) min", result)
+            if rejected and error == f"{name} failed with exit code {rejected[1]}.":
+                return True
+            if timed_out and error == f"{name} did not finish within {timed_out[1]} minutes.":
+                return True
+    return False
+
+
+def execution_incident(x, feedback, events):
+    error = x.get("error") or ""
+    launch = re.fullmatch(r"verify '(.+)': .+", error)
+    if launch and any(o["kind"] == "system" and o["text"].startswith(f"verify {launch[1]}: ")
+                      and not VERIFY_END.fullmatch(o["text"]) for o in events):
+        return "command failure"
+    if command_rejection(x, feedback, events):
+        return "command failure"
+    if error == "factory restarted":
+        return "host restart"
+    # Pi stores a generic execution error and the diagnostic in a separate terminal error event.
+    if error == PI_ERROR:
+        if any(o["kind"] == "error" and o["text"].startswith("OpenAI request failed: ")
+               and not PI_RETRY.fullmatch(o["text"]) and INTERRUPTION.search(o["text"]) for o in events):
+            return "provider interruption"
+        return "unknown"
+    # Recognize the direct transport diagnostic, not arbitrary substring matches in tool errors.
+    if re.fullmatch(r"(?:OpenAI request failed: )?(?:read ECONNRESET|ECONNRESET|connection reset(?: by peer)?|connection interrupted)(?:[.:](?: .*)?)?", error, re.I):
+        return "provider interruption"
+    return "unknown"
+
+
+def verification(executions, events):
+    intervals, incomplete, unpaired = [], [], []
+    for x in executions:
+        pending = {}
+        for o in events[x["id"]]:
+            if o["kind"] != "system":
+                continue
+            text = o["text"]
+            end = VERIFY_END.fullmatch(text)
+            if end:
+                name = end[1]
+                start = pending.pop(name, None)
+                seconds = None
+                if start:
+                    try:
+                        seconds = (datetime.fromisoformat(o["at"]) - datetime.fromisoformat(start["at"])).total_seconds()
+                    except (ValueError, TypeError):
+                        pass
+                if seconds is None or seconds < 0:
+                    unpaired.append(dict(execution_id=x["id"], command=name, seq=o["seq"]))
+                else:
+                    intervals.append(dict(execution_id=x["id"], command=name, start_seq=start["seq"],
+                                          end_seq=o["seq"], minutes=seconds / 60))
+                continue
+            # Ignore the producer's output-truncation notice, not another command start.
+            if re.fullmatch(r"verify .+: \d+ more lines not shown", text):
+                continue
+            start = re.fullmatch(r"verify (.+): .+", text)
+            if start:
+                name = start[1]
+                if name in pending:
+                    incomplete.append(dict(execution_id=x["id"], command=name, seq=pending[name]["seq"]))
+                pending[name] = o
+        incomplete.extend(dict(execution_id=x["id"], command=name, seq=o["seq"]) for name, o in sorted(pending.items()))
+    return dict(intervals=intervals, incomplete_starts=incomplete, unpaired_results=unpaired,
+                observed_minutes=sum(i["minutes"] for i in intervals) if intervals else None,
+                complete=bool(intervals) and not incomplete and not unpaired)
+
+
+def blockers(reviews, tasks):
+    groups = defaultdict(list)
+    for task in tasks:
+        groups[task["number"]] = []
+    for r in reviews:
+        if r.get("task") is not None and r.get("round") is None and r.get("reviewer") is None:
+            groups[r["task"]].append(r)
+    result = []
+    for task, history in sorted(groups.items()):
+        seen, repeated, unknown, observed = set(), 0, 0, 0
+        for r in sorted(history, key=lambda r: (r["created_at"], r["id"])):
+            findings = document(r["findings"], list)
+            if findings is None:
+                unknown += 1
+                continue
+            current = set()
+            for f in findings:
+                if not isinstance(f, dict):
+                    unknown += 1
+                    continue
+                severity = f.get("severity")
+                if not isinstance(severity, str) or severity.lower() not in {"must", "should"}:
+                    unknown += 1
+                    continue
+                if severity.lower() != "must":
+                    continue
+                file, rule, criterion = f.get("file"), f.get("rule"), f.get("criterion")
+                anchor = rule if isinstance(rule, str) and rule.strip() else criterion
+                if not isinstance(file, str) or not file.strip() or not isinstance(anchor, str) or not anchor.strip():
+                    unknown += 1
+                    continue
+                key = (file, "rule" if isinstance(rule, str) and rule.strip() else "criterion", anchor.lower())
+                observed += 1
+                repeated += key in seen
+                current.add(key)
+            seen.update(current)  # duplicates within one review are not historical repeats
+        result.append(dict(task=task, observed_blocker_findings=observed,
+                           repeated_blocker_findings=repeated, unmatchable_observations=unknown,
+                           reviews_observed=len(history),
+                           repeat_indicator=True if repeated else False if history and not unknown else None))
+    return result
+
+
+def compare(run, inputs, kind):
+    row = next((o for o in inputs if o["run_id"] == run["id"] and o["kind"] == kind), None)
+    if row is None:
+        return dict(kind=kind, observed=False, regression=None, reason="missing observations")
+    required_scope = "narrow" if kind == "full-suite" else "local"
+    valid = (row.get("comparable") is True and row.get("baseline_scope") == required_scope
+             and row.get("target_scope") == ("full" if kind == "full-suite" else "ci")
+             and bool(run.get("commit_sha")) and row.get("baseline_revision") == run["commit_sha"]
+             and row.get("target_revision") == run["commit_sha"]
+             and row.get("baseline_result") in ("passed", "failed") and row.get("target_result") in ("passed", "failed")
+             and all(isinstance(row.get(k), str) and row[k].strip() for k in ("baseline_evidence", "target_evidence")))
+    return dict(kind=kind, observed=bool(valid), regression=(row["baseline_result"] == "passed" and row["target_result"] == "failed") if valid else None,
+                reason="revision-matched comparable evidence" if valid else "incomplete, incomparable or revision-mismatched evidence",
+                input=row)
+
+
+def build_report(data, run_ids, observations=()):
+    if any(type(n) is not int or n <= 0 for n in run_ids):
+        raise ValueError("run IDs must be positive integers")
+    keys = set()
+    for o in observations:
+        if not isinstance(o, dict) or type(o.get("run_id")) is not int or o.get("kind") not in ("full-suite", "ci"):
+            raise ValueError("each observation needs integer run_id and kind full-suite or ci")
+        key = (o["run_id"], o["kind"])
+        if key in keys:
+            raise ValueError("only one observation pair per run and comparison is allowed")
+        keys.add(key)
+    by_run = {}
+    for table in TABLES:
+        groups = defaultdict(list)
+        for row in data[table]:
+            if "run_id" in row:
+                groups[row["run_id"]].append(row)
+        by_run[table] = groups
+    all_runs = {r["id"]: r for r in data["runs"]}
+    events = defaultdict(list)
+    for o in sorted(data["output_events"], key=lambda o: (o["execution_id"], o["seq"])):
+        events[o["execution_id"]].append(o)
+    selection, runs = [], []
+    for rid in sorted(set(run_ids)):
+        r = all_runs.get(rid)
+        disposition = ("not found" if r is None else "benchmark" if r.get("bench_id") is not None
+                       else "no repository" if r.get("repo") is None else "unfinished state" if r["state"] not in FINAL_STATES
+                       else "missing finished_at" if r.get("finished_at") is None else "included")
+        selection.append(dict(id=rid, disposition=disposition))
+        if disposition != "included":
+            continue
+        x = sorted(by_run["executions"][rid], key=lambda a: a["id"])
+        feedback = sorted(by_run["attempt_feedback"][rid], key=lambda a: a["id"])
+        tasks = by_run["tasks"][rid]
+        retry = any(i["kind"] == "retry" for i in by_run["interventions"][rid]) or any(
+            a["stage"] == "retry" and a["role"] == "factory" and a["state"] == "Succeeded" for a in x)
+        auto = {a["decision_id"] for a in by_run["automatic_final_review_repairs"][rid]}
+        intervened = (retry or bool(by_run["interventions"][rid]) or bool(by_run["run_unblocks"][rid])
+                      or any(d["action"] == "Accept" or (d["action"] == "SendBack" and d["id"] not in auto)
+                             for d in by_run["review_decisions"][rid]) or r.get("proceeds_from") is not None
+                      or any(p.get("proceeds_from") == rid for p in data["runs"]))
+        failed = r["state"] == "Failed"
+        decided = r["state"] in {"Succeeded", "Failed"}
+        history_known = r.get("metrics_recorded") == 1
+        no_retry = False if failed or retry else True if decided and history_known else None
+        no_intervention = False if failed or intervened else True if decided and history_known else None
+        incidents = [dict(execution_id=a["id"], kind=execution_incident(a, feedback, events[a["id"]]))
+                     for a in x if a["state"] == "Failed"]
+        terminal = None
+        if failed:
+            terminal = "host restart" if r.get("failure_reason") == "factory restarted" else None
+            if terminal is None:
+                # Only a matching terminal execution may supply a transport/launch cause.
+                latest = x[-1] if x else None
+                if latest and latest["state"] == "Failed" and r.get("failure_reason") in {
+                        latest.get("error"), f"Step '{latest['stage']}' failed: {latest.get('error')}"}:
+                    terminal = next(i["kind"] for i in incidents if i["execution_id"] == latest["id"])
+                    if terminal == "unknown":
+                        terminal = None
+            terminal = terminal or terminal_rejection(r, tasks, feedback, by_run["replans"][rid], x) or "unknown"
+        retry_output = [dict(execution_id=a["id"], seq=o["seq"], text=o["text"]) for a in x for o in events[a["id"]]
+                        if o["kind"] == "error" and PI_RETRY.fullmatch(o["text"])]
+        # Separate retained retry-description evidence from restart-marked executions: never add the two.
+        retained_restart = retry and any(re.search(r"\n\nAn earlier try of this task ended: factory restarted\.(?:\n|$)", t["description"]) for t in tasks)
+        agent = [a for a in x if a["role"] != "factory"]
+        priced = [a["cost_usd"] for a in agent if a.get("cost_usd") is not None]
+        cost = dict(known_usd=sum(priced) if priced else None, complete=bool(agent) and len(priced) == len(agent),
+                    priced_executions=len(priced), unknown_executions=len(agent) - len(priced))
+        runs.append(dict(id=rid, state=r["state"], terminal_cause=terminal, operator_retried=retry,
+                         completion_without_retry=no_retry, completion_without_intervention=no_intervention,
+                         feedback_events=[dict(id=f["id"], task=f.get("task"), attempt=f["attempt"],
+                                               kind=rejection_kind(f) or "other") for f in feedback],
+                         failed_executions=incidents, pi_retry_output=retry_output,
+                         retained_restart_after_retry=bool(retained_restart), task_blockers=blockers(by_run["reviews"][rid], tasks),
+                         verification=verification(x, events), cost=cost,
+                         comparisons=[compare(r, observations, k) for k in ("full-suite", "ci")]))
+    figures = []
+    decided = [r for r in runs if r["state"] in {"Succeeded", "Failed"}]
+    for label, state, population in (("succeeded", "Succeeded", decided), ("failed", "Failed", decided),
+                                     ("stopped", "Stopped", runs), ("needs clarification", "NeedsClarification", runs)):
+        figures.append(figure(label, "runs", len(population), len(population), sum(r["state"] == state for r in population)))
+    for label, field in (("completion without operator retry", "completion_without_retry"),
+                         ("completion without intervention", "completion_without_intervention")):
+        known = [r for r in decided if r[field] is not None]
+        figures.append(figure(label, "runs", len(decided), len(known), sum(r[field] for r in known)))
+    failed_runs = [r for r in runs if r["state"] == "Failed"]
+    causes = Counter(r["terminal_cause"] for r in failed_runs)
+    for cause in ("review exhaustion", "command failure", "provider interruption", "host restart", "unknown"):
+        figures.append(figure("terminal " + cause, "failed runs", len(failed_runs), len(failed_runs), causes[cause]))
+    for kind in ("full-suite", "ci"):
+        known = [c for r in runs for c in r["comparisons"] if c["kind"] == kind and c["observed"]]
+        figures.append(figure(kind + "-only regression", "runs", len(runs), len(known), sum(c["regression"] for c in known)))
+    logical_tasks = [t for r in runs for t in r["task_blockers"]]
+    known_tasks = [t for t in logical_tasks if t["repeat_indicator"] is not None]
+    figures.append(figure("task with repeated blocking findings", "logical tasks", len(logical_tasks), len(known_tasks),
+                          sum(t["repeat_indicator"] for t in known_tasks)))
+    timing_known = [r for r in runs if r["verification"]["complete"]]
+    minutes = [r["verification"]["observed_minutes"] for r in runs if r["verification"]["observed_minutes"] is not None]
+    cost_complete = [r for r in failed_runs if r["cost"]["complete"]]
+    charges = [r["cost"]["known_usd"] for r in failed_runs if r["cost"]["known_usd"] is not None]
+    return dict(schema_version=1, selection=selection, runs=runs, figures=figures,
+                totals=dict(feedback_events=sum(len(r["feedback_events"]) for r in runs),
+                            feedback_by_kind=dict(sorted(Counter(f["kind"] for r in runs for f in r["feedback_events"]).items())),
+                            failed_executions=sum(len(r["failed_executions"]) for r in runs),
+                            failed_executions_by_kind=dict(sorted(Counter(i["kind"] for r in runs for i in r["failed_executions"]).items())),
+                            pi_retry_output_events=sum(len(r["pi_retry_output"]) for r in runs),
+                            runs_with_retained_restart_after_retry=sum(r["retained_restart_after_retry"] for r in runs)),
+                verification=dict(unit="minutes", eligible_population=len(runs), complete_runs=len(timing_known),
+                                  unknown_or_incomplete_runs=len(runs) - len(timing_known),
+                                  observed_minutes=sum(minutes) if minutes else None,
+                                  incomplete_starts=sum(len(r["verification"]["incomplete_starts"]) for r in runs),
+                                  unpaired_results=sum(len(r["verification"]["unpaired_results"]) for r in runs)),
+                failed_run_cost=dict(unit="USD", eligible_population=len(failed_runs), complete_runs=len(cost_complete),
+                                     unknown_or_incomplete_runs=len(failed_runs) - len(cost_complete),
+                                     known_usd=sum(charges) if charges else None,
+                                     complete_run_usd=sum(r["cost"]["known_usd"] for r in cost_complete) if cost_complete else None))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("database", type=Path)
+    parser.add_argument("--snapshot", type=Path, help="write a new consistent SQLite snapshot and exit")
+    parser.add_argument("--runs", help="JSON array of explicit run IDs, e.g. '[1,2,3]'")
+    parser.add_argument("--observations", type=Path, help="optional JSON array of revision-matched check pairs")
+    args = parser.parse_args()
+    try:
+        if args.snapshot:
+            snapshot(args.database, args.snapshot)
+            return
+        ids = json.loads(args.runs) if args.runs is not None else None
+        if not isinstance(ids, list):
+            raise ValueError("--runs must be a JSON array (use [] for an empty cohort)")
+        observations = json.loads(args.observations.read_text(encoding="utf-8")) if args.observations else []
+        if not isinstance(observations, list):
+            raise ValueError("observations must be a JSON array")
+        print(json.dumps(build_report(load(args.database), ids, observations), indent=2, ensure_ascii=True, allow_nan=False))
+    except (ValueError, OSError, sqlite3.Error) as ex:
+        parser.exit(2, f"report: {ex}\n")
+
+
+if __name__ == "__main__":
+    main()
