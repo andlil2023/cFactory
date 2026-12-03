@@ -18,7 +18,7 @@ public class PiQuickCheckTests
     {
         var commands = new FakeCommandRunner();
         var workspace = new Workspace("repo", "work", "branch", "git", "gitfile");
-        var checks = new PiQuickChecks(new Dictionary<string, PiQuickCheck> { ["unit"] = new("tests/Unit.csproj", "test", "FullyQualifiedName~Case") }, new FakeWorkspaceProvider(), commands);
+        var checks = new PiQuickChecks(new Dictionary<string, PiQuickCheck> { ["unit"] = new("tests/Unit.csproj", "test", "FullyQualifiedName~Case") }, new FakeWorkspaceProvider(), commands, maxCalls: 2);
         var run = checks.Bind(workspace);
         Assert.StartsWith("Denied", await run("unit --extra", null, default));
         Assert.Contains("passed", await run("unit", null, default));

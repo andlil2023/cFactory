@@ -9,12 +9,13 @@ public sealed class PiQuickCheckDispatchTests
 {
     private const string ConfiguredFilter = "FullyQualifiedName~Case&Category!=Slow";
     private static readonly Workspace Work = new("repo", "work", "branch", "git", "gitfile");
-    private static PiQuickChecks Checks(IWorkspaceProvider workspaces, ICommandRunner commands) => new(
+    private static PiQuickChecks Checks(IWorkspaceProvider workspaces, ICommandRunner commands,
+        int maxCalls = RepoConfig.DefaultPiQuickCheckMaxCalls) => new(
         new Dictionary<string, PiQuickCheck>
         {
             ["unit"] = new("tests/Unit.csproj", "test", ConfiguredFilter),
             ["build"] = new("src/Build.csproj"),
-        }, workspaces, commands);
+        }, workspaces, commands, maxCalls);
 
     private static async Task<string> DispatchAsync(string line, Func<string, string?, CancellationToken, Task<string>> check,
         List<AgentOutput>? log = null, CancellationToken ct = default)
@@ -41,8 +42,7 @@ public sealed class PiQuickCheckDispatchTests
 
         Assert.Contains("passed", await DispatchAsync(TestMessage(substring), check));
         Assert.Contains("passed", await DispatchAsync(TestMessage(maxLength), check));
-        // A fresh attempt shares the same definitions, but has room for another override and an omission.
-        check = checks.Bind(Work);
+        // Overrides are per call, even within the same attempt.
         Assert.Contains("passed", await DispatchAsync(TestMessage(equality), check));
         Assert.Contains("passed", await DispatchAsync(UnfilteredTest, check));
 
@@ -144,7 +144,8 @@ public sealed class PiQuickCheckDispatchTests
             Assert.True(request.RequireDirectExecutable);
             Assert.Equal(TimeSpan.FromSeconds(90), request.Timeout);
         });
-        var check = Checks(workspaces, runner).Bind(Work);
+        // With one slot, the successful launch also proves failed validation did not spend it.
+        var check = Checks(workspaces, runner, maxCalls: 1).Bind(Work);
 
         await Assert.ThrowsAsync<WorkspaceException>(() => DispatchAsync(UnfilteredTest, check, ct: cancellation.Token));
         Assert.Empty(commands.Requests);

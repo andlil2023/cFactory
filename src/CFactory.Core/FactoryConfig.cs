@@ -18,6 +18,9 @@ public sealed record RepoConfig
     /// <summary>Whether the implement agent may run the verify commands itself.</summary>
     public bool SelfVerify { get; init; } = true;
     public Dictionary<string, PiQuickCheck> PiQuickChecks { get; init; } = [];
+    public const int DefaultPiQuickCheckMaxCalls = 10;
+    /// <summary>Maximum Pi quick-check calls that may launch per implementation attempt.</summary>
+    public int PiQuickCheckMaxCalls { get; init; } = DefaultPiQuickCheckMaxCalls;
     /// <summary>Names of the reviewers this repo runs; null runs every enabled reviewer.</summary>
     public List<string>? Reviewers { get; init; }
     /// <summary>Things outside the repository a task may wait for; null or missing means no task can be blocked.</summary>

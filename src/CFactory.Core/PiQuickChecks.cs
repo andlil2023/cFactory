@@ -6,7 +6,8 @@ namespace CFactory.Core;
 /// <summary>Trusted repository configuration, not model-supplied command arguments.</summary>
 public sealed record PiQuickCheck(string Project, string Operation = "build", string? Filter = null);
 
-public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> checks, IWorkspaceProvider workspaces, ICommandRunner commands)
+public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> checks, IWorkspaceProvider workspaces,
+    ICommandRunner commands, int maxCalls = RepoConfig.DefaultPiQuickCheckMaxCalls)
 {
     public IReadOnlyList<string> Names { get; } = checks.Keys.ToArray();
 
@@ -17,8 +18,7 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
     // A new budget per implementation attempt. These calls never create or replace authoritative VerifyResults.
     public Func<string, string?, CancellationToken, Task<string>> Bind(Workspace workspace)
     {
-        const int maxCalls = 2;
-        const string exhausted = "Denied: two-check budget exhausted. Finish the attempt.";
+        const string exhausted = "Denied: quick-check budget exhausted. Continue any needed edits with file tools.";
         int calls = 0;
         return async (name, filterOverride, ct) =>
         {
