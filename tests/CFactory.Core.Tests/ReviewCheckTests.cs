@@ -239,8 +239,15 @@ public partial class ReviewCheckTests
         var feedback = await new ReviewCheck(store, new FakeWorkspaceProvider(), []).CheckAsync(context, new AttemptInfo(1, []),
             services, CancellationToken.None);
 
-        if (scopeKind == "final-fix") Assert.DoesNotContain("regression.trigger", services.Prompt);
-        else Assert.Contains("regression.trigger", services.Prompt);
+        if (scopeKind == "final-fix")
+        {
+            Assert.Contains(ReviewPrompt.MustCases, services.Prompt);
+            Assert.DoesNotContain("regression.trigger", services.Prompt);
+        }
+        else
+        {
+            ReviewPromptTests.AssertOrdinaryGrounding(services.Prompt.Split("<pbi>")[0]);
+        }
         var stored = Assert.Single(await store.ListReviewsAsync(run.Id));
         Assert.Equal(task.Number, stored.Task);
         Assert.Equal("needs a test", stored.Summary);
@@ -319,7 +326,13 @@ public partial class ReviewCheckTests
         Assert.Null(feedback);
         Assert.NotNull(services.Prompt);
         Assert.DoesNotContain("private-sentinel-not-for-review", services.Prompt);
-        if (fixRound) Assert.DoesNotContain("<task_repair_claims>", services.Prompt);
+        if (fixRound)
+        {
+            Assert.DoesNotContain("<task_repair_claims>", services.Prompt);
+            Assert.Contains(ReviewPrompt.MustCases, services.Prompt);
+            Assert.Contains(ReviewPrompt.RepairInstructions, services.Prompt);
+            Assert.DoesNotContain("unresolved.trigger", services.Prompt);
+        }
         else
         {
             using var claims = System.Text.Json.JsonDocument.Parse(services.Prompt.Split("<task_repair_claims>")[1].Split("</task_repair_claims>")[0]);

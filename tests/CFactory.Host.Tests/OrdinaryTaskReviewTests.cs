@@ -8,6 +8,29 @@ namespace CFactory.Host.Tests;
 public sealed class OrdinaryTaskReviewTests
 {
     [Theory]
+    [InlineData("split", "criterion must be a specification ID assigned to the current task")]
+    [InlineData("whole", "criterion may be any applicable specification ID")]
+    [InlineData("singleton", "criterion may be any applicable specification ID")]
+    [InlineData("no-spec", "no criterion ID can ground a blocker")]
+    [InlineData("unscoped-no-spec", "no criterion ID can ground a blocker")]
+    public void First_review_prompt_requests_only_grounded_blockers(string scopeKind, string expectedScope) =>
+        new ReviewPromptTests().First_ordinary_review_asks_for_grounded_findings(scopeKind, expectedScope);
+
+    [Fact]
+    public void Repair_prompt_distinguishes_empty_delta_from_missing_baseline() =>
+        new ReviewPromptTests().Repair_review_gets_the_delta_as_data_and_distinguishes_missing_from_empty();
+
+    [Fact]
+    public Task Final_fix_dispatch_keeps_legacy_prompt_instead_of_ordinary_repair_guidance() =>
+        new ReviewCheckTests().Repair_claims_never_attest_to_unrun_checks_and_fix_rounds_keep_their_existing_contract(true);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Panel_roles_keep_their_round_guidance(bool acceptance) =>
+        new ReviewRoundGuidanceTests().Panel_roles_keep_frame_focus_and_decisions_on_both_rounds(acceptance);
+
+    [Theory]
     [InlineData("split", "AC1", true)]
     [InlineData("split", "AC2", false)]
     [InlineData("split", "AC99", false)]
