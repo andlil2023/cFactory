@@ -87,6 +87,15 @@ public partial class RunSchedulerTests
         Assert.Contains("If a defensible reading preserves the requirement, record the assumption as a note", request.Prompt);
         Assert.Contains("If satisfying a material requirement needs a decision the evidence cannot settle, report a blocking gap with a specific clarification question, alternatives and their trade-offs", request.Prompt);
         Assert.Contains("Do not silently weaken or replace the requirement or invent certainty", request.Prompt);
+        Assert.Contains("implementable code obligations and deployment-only operational observations explicit as separate criteria with separate proof strategies", request.Prompt);
+        Assert.Contains("manual criterion to say what to measure later", request.Prompt);
+        Assert.Contains("passing repository checks does not prove that the later outcome occurred", request.Prompt);
+        Assert.Contains("Do not claim a measurement result before it exists", request.Prompt);
+        Assert.Contains("A deployment-only follow-up that is not a prerequisite for implementation does not by itself require a blocking gap", request.Prompt);
+        Assert.Contains("keep blocking clarification for unresolved decisions or prerequisites that prevent implementation", request.Prompt);
+        Assert.Contains("required delivery work outside this repository, even when local implementation can start", request.Prompt);
+        Assert.Contains("a required gateway route in another repository", request.Prompt);
+        Assert.Contains("A deployment-only follow-up observation that is not an implementation prerequisite is not itself required delivery work", request.Prompt);
         Assert.Equal("implement", h.Runner.Requests[1].Role);
         Assert.Contains("<specification>", h.Runner.Requests[1].Prompt);
         Assert.Equal(h.Workspaces.CommitSha, stored.CommitSha);
@@ -267,6 +276,32 @@ public partial class RunSchedulerTests
         var implement = Assert.Single(await Implements(h.Store, run.Id));
         Assert.Equal(1, implement.Attempt);
         Assert.Equal(("system", "implement, attempt 1 of 3"), (await OutputOf(h.Store, implement))[0]);
+    }
+
+    [Fact]
+    public async Task Uncovered_review_is_logged_and_corrected_plan_is_accepted_on_retry()
+    {
+        await using var h = Investigating();
+        const string invalid = """
+            {"criteria":[{"id":"AC1","text":"Record latency","check":"review"},
+                         {"id":"AC2","text":"Review wiring","check":"review"}],
+             "gaps":[],"tasks":[{"title":"Record latency","criteria":["AC1"]}]}
+            """;
+        const string corrected = """
+            {"criteria":[{"id":"AC1","text":"Record latency","check":"review"},
+                         {"id":"AC2","text":"Review wiring","check":"review"}],
+             "gaps":[],"tasks":[{"title":"Record latency","criteria":["AC1","AC2"]}]}
+            """;
+        h.Runner.Script(new AgentResult(true, null, 5, 3, invalid), new AgentResult(true, null, 5, 3, corrected), Ok);
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        var investigations = await Investigations(h.Store, run.Id);
+        Assert.Equal(2, investigations.Count);
+        Assert.Equal(new[] { ExecutionState.Failed, ExecutionState.Succeeded }, investigations.Select(e => e.State));
+        Assert.Contains(("system", "investigation: task plan not valid: criterion AC2 is not covered by any task"),
+            await OutputOf(h.Store, investigations[0]));
+        Assert.Equal(investigations[1].Id, (await h.Store.GetSpecificationAsync(run.Id))!.ExecutionId);
+        Assert.Equal(h.Runner.Requests[0].Prompt, h.Runner.Requests[1].Prompt);
     }
 
     [Fact]

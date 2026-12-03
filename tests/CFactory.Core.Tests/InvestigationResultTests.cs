@@ -229,6 +229,32 @@ public class InvestigationResultTests
     }
 
     [Fact]
+    public void Code_task_and_future_manual_observation_are_retained_separately()
+    {
+        const string reply = """
+            {"criteria":[
+              {"id":"AC1","text":"Record request latency","check":"test","how":"Test recording latency in the request handler."},
+              {"id":"AC2","text":"Measure latency after deployment","check":"manual","how":"After deployment, inspect the latency distribution."}],
+             "gaps":[],"tasks":[{"title":"Record latency","description":"Wire latency recording and test the handler.","criteria":["AC1"]}]}
+            """;
+        var result = Parse(reply);
+        Assert.False(result.NeedsClarification);
+        Assert.Equal(2, result.Criteria.Count);
+        Assert.Equal("AC1", result.Criteria[0].Id);
+        Assert.Equal("Record request latency", result.Criteria[0].Text);
+        Assert.Equal(CriterionCheck.Test, result.Criteria[0].Check);
+        Assert.Equal("Test recording latency in the request handler.", result.Criteria[0].How);
+        Assert.Equal("AC2", result.Criteria[1].Id);
+        Assert.Equal("Measure latency after deployment", result.Criteria[1].Text);
+        Assert.Equal(CriterionCheck.Manual, result.Criteria[1].Check);
+        Assert.Equal("After deployment, inspect the latency distribution.", result.Criteria[1].How);
+        var task = Assert.Single(result.Tasks);
+        Assert.Equal("Record latency", task.Title);
+        Assert.Equal("Wire latency recording and test the handler.", task.Description);
+        Assert.Equal(new[] { "AC1" }, task.Criteria);
+    }
+
+    [Fact]
     public void Synthetic_plan_preserves_declared_external_dependency_and_evidence()
     {
         const string reply = """

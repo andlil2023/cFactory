@@ -24,6 +24,9 @@ public static class InvestigationPrompt
             "\"test\" when a suitable automated unit or integration test run by the verify commands can prove it (whether the test exists or has to be written), " +
             "\"review\" when a reviewer can judge it by reading the change, " +
             "\"manual\" when a person must look, for example because it needs a running application or hardware.",
+        "- Keep implementable code obligations and deployment-only operational observations explicit as separate criteria with separate proof strategies. " +
+            "Use a manual criterion to say what to measure later when appropriate; passing repository checks does not prove that the later outcome occurred. Do not claim a measurement result before it exists. " +
+            "A deployment-only follow-up that is not a prerequisite for implementation does not by itself require a blocking gap; keep blocking clarification for unresolved decisions or prerequisites that prevent implementation.",
         "- Before you design the change, read every implementer and every caller of each interface, method and class " +
             "you plan to change. Name the behaviour the change could reach that the PBI does not ask to change: other " +
             "implementers or providers, other callers, values that are saved, the thread work runs on. Add a criterion " +
@@ -38,7 +41,7 @@ public static class InvestigationPrompt
             "If a defensible reading preserves the requirement, record the assumption as a note. If satisfying a material requirement needs a decision the evidence cannot settle, report a blocking gap with a specific clarification question, alternatives and their trade-offs. " +
             "Do not silently weaken or replace the requirement or invent certainty.",
         "- Also report a gap with severity \"blocking\" when no defensible reading exists: criteria that contradict each " +
-            "other, no criteria and nothing to derive them from, or work that must be done outside this repository.",
+            "other, no criteria and nothing to derive them from, or required delivery work outside this repository, even when local implementation can start (for example a required gateway route in another repository). A deployment-only follow-up observation that is not an implementation prerequisite is not itself required delivery work.",
         "- List the files and folders you expect to change, each with a reason. " +
             "Give each path as it is in the repository, relative to its root, with the file's extension.",
         "- Split the work into tasks. A task is one change a developer would make in one commit, that builds and passes " +
