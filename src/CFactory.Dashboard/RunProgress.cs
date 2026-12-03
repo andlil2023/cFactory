@@ -56,13 +56,15 @@ public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity
         var panel = executions.Select(e => (Execution: e, Reviewer: ParseReviewer(e.Stage)))
             .Where(x => x.Reviewer is not null).ToList();
         var results = detail.Evidence?.Reviewers ?? [];
-        var lastRelevant = executions.LastOrDefault(e => e.Stage is "implement" or "review" or "commit" or "replan" or "final-review"
+        var routing = detail.Evidence?.RoutingRounds ?? [];
+        var lastRelevant = executions.LastOrDefault(e => e.Stage is "implement" or "review" or "commit" or "replan" or "final-review" or "review-routing"
             || ParseReviewer(e.Stage) is not null);
-        var panelFocus = lastRelevant is not null && ParseReviewer(lastRelevant.Stage) is not null;
+        var panelFocus = lastRelevant is null ? routing.Count > 0
+            : lastRelevant.Stage == "review-routing" || ParseReviewer(lastRelevant.Stage) is not null;
         if (panelFocus)
         {
-            var round = Math.Max(panel.Select(x => x.Reviewer!.Value.Round).DefaultIfEmpty(0).Max(),
-                results.Select(r => r.Round).DefaultIfEmpty(0).Max());
+            var round = panel.Select(x => x.Reviewer!.Value.Round).Concat(results.Select(r => r.Round))
+                .Concat(routing.Select(r => r.Round)).Append(detail.Evidence?.LatestEmptyLegacyReviewRound ?? 0).Max();
             var current = panel.Where(x => x.Reviewer!.Value.Round == round).ToList();
             var names = current.Select(x => x.Reviewer!.Value.Name)
                 .Concat(results.Where(r => r.Round == round).Select(r => r.Name))
@@ -76,7 +78,9 @@ public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity
                 var status = result?.Status is "pass" or "fail" or "error" or "passed-by-decision"
                     ? result.Status : execution is null ? "unjudged" : ExecutionStatus(execution, run, true);
                 return new RunProgressBadge(name, status);
-            }).ToList();
+            }).Concat(routing.Where(r => r.Round == round).SelectMany(r => r.Selections)
+                .Where(s => !s.Selected).Select(s => new RunProgressBadge(s.Name, "skipped")))
+                .DistinctBy(b => b.Label, StringComparer.OrdinalIgnoreCase).ToList();
         }
         if (lastRelevant?.Stage == "final-review") return [ReviewBadge(lastRelevant, run, detail, "Review")];
         if (lastRelevant is null || lastRelevant.Stage == "replan") return [];
@@ -172,6 +176,7 @@ public sealed record RunProgressBadge(string Label, string Status)
         "completed" => "Completed",
         "inactive" => "Inactive",
         "stopped" => "Stopped",
+        "skipped" => "Not run (skipped)",
         _ => "Not judged",
     };
 }

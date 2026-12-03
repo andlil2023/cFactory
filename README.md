@@ -207,6 +207,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `maxTasks` | `8` | The most tasks a plan may hold, at least 1. See "Tasks" |
 | `maxReplans` | `1` | How many times one run may be re-planned, at least 0. `0` turns re-planning off |
 | `maxReviewRounds` | `3` | Maximum final review-panel rounds, at least 1; includes manual and automatic send-backs |
+| `reviewRouting` | `"all"` | Opt into `"changed-files"` for the final review panel. A repository can override it. See "Review panel". |
 | `autoFinalReviewRepair` | `false` | Factory-wide opt-in to one automatic final-panel repair per run. See "Automatic final-review repair" |
 | `usageLimitWaitMinutes` | `30` | How long a run stays paused after a usage limit when the backend gives no reset time, at least 1. See "Usage limit" |
 | `worktreeRoot` | `null` | Where worktrees are created, below |
@@ -539,6 +540,47 @@ Without a `reviewers` list in `config.json` the panel is the single reviewer `ac
 - The reviewers folder is `reviewersPath` in `config.json` when set (an absolute path), else `reviewers` in the state directory, next to `rules`. A file there is the focus text of the reviewer with that file name in `promptFile`, and overrides the built-in text.
 - Each reviewer runs as its own execution, named `review:<name>#<round>`.
 
+### Changed-file routing
+
+`reviewRouting` accepts `"all"` and `"changed-files"` in `config.json`, both at the top level and under each repository in `repos`. The repository setting wins; if neither is set, the mode is `"all"`. To opt in factory-wide but keep the existing selection for one repository, merge these settings into your config and restart the factory:
+
+```json
+{
+  "reviewRouting": "changed-files",
+  "repos": {
+    "widgets": { "path": "C:\\repos\\widgets", "baseBranch": "main" },
+    "internal": { "path": "C:\\repos\\internal", "baseBranch": "main", "reviewRouting": "all" }
+  }
+}
+```
+
+To opt in for just one repository, leave the top-level setting unset (or set it to `"all"`) and set `"reviewRouting": "changed-files"` on that repository.
+
+- **`all`** keeps the existing selection in config order: enabled reviewers for the repository in round one, then reviewers whose items were sent back, plus configured `acceptance` when a fix task ran. An error-only send-back reruns the affected reviewers without a fix task. There is no changed-file routing query, selection log or routing skip badge in this mode.
+- **`changed-files`** selects from the repository's enabled reviewers using net changes from the run's base commit to the current worktree. This includes committed and uncommitted changes and nonignored untracked files. Changes reverted to their base state do not count. If the optional changed-name query is unsupported, fails, or returns no names, every otherwise eligible reviewer is selected, even with restrictive `paths`. This fallback does not bypass cancellation, workspace safety checks or required review diff failures.
+
+In either mode, `acceptance` does not run without criteria. Routing applies only to the final panel, not to task review, and does not create a panel for summary-only runs or repositories with review disabled.
+
+| Reviewer | Default selection in `changed-files` when `paths` is omitted |
+|---|---|
+| `acceptance` | Always, when criteria exist. |
+| `code-quality` | Any non-documentation file. Documentation matches `**/*.md`, `**/*.txt` or `**/*.rst`. |
+| `test-coverage` | Any source or test file, excluding documentation. |
+| `edge-cases` | Any source file that is neither documentation nor a test file. |
+| `ui` | `**/*.xaml`, `**/*.razor`, `**/*.cshtml`, `**/*.css`, `**/*.html`, `**/*.tsx`, `**/*.jsx`, `**/Views/**`, `**/Components/**`. |
+| `security` | `**/*Auth*`, `**/*Security*`, `**/*Secret*`, `**/*Credential*`, `**/*Token*`, `**/*Api*/**`, `**/*Process*`, `**/*Command*`, `**/*.json`, `**/*.config`, `**/*.yml`, `**/*.yaml`, `**/*.ps1`, or any unknown file type. The name patterns also cover files under matching directories. Configure `security` with a custom `promptFile` to use it; routing does not install or enable it. |
+| Other custom reviewers | Always. |
+
+Source extensions are `.cs`, `.fs`, `.vb`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.razor`, `.java`, `.kt`, `.go`, `.rs`, `.py`, `.c`, `.h`, `.cpp`, `.hpp`, `.swift`, `.rb`, `.php`, `.sh` and `.ps1`. Test conventions include `test/`, `tests/` and `*.Tests/` directories and names such as `test.py`, `test_login.py`, `login_test.py`, `login.spec.ts` (JS/TS `.spec` suffix) and `LoginTests.cs`. For security's unknown-type rule, known extensions include the source extensions above as well as `.md`, `.txt`, `.rst`, `.xaml`, `.cshtml`, `.css`, `.html`, `.json`, `.config`, `.yml`, `.yaml`, `.xml`, `.csproj`, `.fsproj`, `.sln`, `.slnx`, `.props` and `.targets`. Names without an extension are unknown too.
+
+A `paths` list on a reviewer in the top-level `reviewers` array **replaces** that reviewer's default selection rule. For example, add `"paths": ["src/Web/**"]` to the `ui` entry to match files under the root `src/Web` folder rather than XAML files or other UI defaults elsewhere. These are the same globs as rule `paths`: repository-root anchored, case-insensitive, with paths normalized to forward slashes and `**` able to cross folders. An explicit `"paths": []` gives no path matches; omitting `paths` uses the defaults.
+
+A case-insensitive whole reviewer-name mention in the specification summary or a criterion (for example `UI`) can add a reviewer even without a path match. Text cannot remove a path match, enable a disabled reviewer, or add one excluded by the repository. Neither empty override paths nor unmatched text prevents the conservative fallback or retention of an earlier selection.
+
+Each new `changed-files` round recomputes matches and retains earlier selections in the same run as long as those reviewers are still eligible. A fix can add a previously skipped reviewer (for example by changing a UI file), but a disappearing match does not drop a reviewer, even if they passed and owned no sent-back item. Resuming the same routed round uses its saved selection and does not repeat completed reviews.
+
+Before reviewers start, the factory saves the round's selections and reasons and logs them, even if nobody is selected. A path match names the first matching changed file and the matching glob or classification. Expand **Review panel** to see reasons in their own rounds, alongside any actual verdicts and findings. The top progress card shows one **Not run (skipped)** badge per routing skip in the current round, alongside live and finished reviewer badges. A routing reason explains why a reviewer was or was not selected; it is not a verdict. A skip creates no reviewer execution or findings, is not **Not judged**, and is neither **Passed** nor **Passed by decision** (a separate outcome based on a human dismissal). Every selected reviewer must pass for the panel to approve the run.
+
 ### Automatic final-review repair
 
 Automatic repair is **off by default**. Missing configuration, including older config files, and `false` keep the manual behavior below. To enable it, merge these top-level keys into `config.json` and restart the factory:
@@ -555,7 +597,7 @@ This is factory-wide, not a repository override or a reviewer `mode`. It applies
 - After the entire parallel panel completes without errors, actionable `must` findings or non-dismissed unmet acceptance criteria can produce **one combined automatic repair task**. Its description includes selected references, finding locations/problems/fixes, criterion details and reviewer feedback. Advice (`should`) and human-dismissed items are not selected. A missing suggested fix does not exclude a blocking finding.
 - Any panel error, including an exhausted unreadable verdict, leaves human action required—even if another reviewer found actionable problems. Automation never accepts or dismisses findings.
 - The repair uses normal implementation attempts, configured verification, task review and commit handling in the same run slot. A no-change fix with an implementer explanation is still judged by the final panel; the explanation is not an acceptance or dismissal.
-- After successful task checks, the selected finding owners rerun, together with configured acceptance review when criteria exist. Unrelated reviewers are not rerun. Required checks must pass before the run succeeds.
+- After successful task checks, the next panel round follows the configured routing mode. In `all`, the selected finding owners rerun, together with configured acceptance review when criteria exist; unrelated reviewers are not rerun. In `changed-files`, the panel recomputes matches and retains earlier eligible selections as described above. Required checks must pass before the run succeeds.
 - There is **at most one automatic opportunity per run**, permanently consumed when allocated, even if the repair fails or you later retry manually. It can be used after a manual send-back if still available. It also respects `maxReviewRounds`: at the last round, no automatic or manual send-back is available. Raising the maximum does not grant another automatic opportunity.
 - Implementation or check failure ends in `Failed`. Remaining findings, panel errors, an exhausted opportunity or unavailable atomic repair storage leave `ReviewFailed` for human action (benchmark runs retain their existing stop/grading behavior). Repair is an attempt, not a guarantee of success. Worktrees, commits, original findings and review history are retained.
 - SQLite records the allocation, send-back decision and task atomically before implementation. Pause/resume or restart cannot allocate a duplicate task. Paused runs are adopted and resume existing work. Restart does **not** automatically continue an interrupted `Running` run: existing recovery marks it failed and its running tasks stopped; inspect it and use the normal retry flow. Retry does not refund the automatic opportunity. Stores without the atomic capability fall back to manual behavior.
@@ -570,7 +612,7 @@ When any reviewer fails or errors and no automatic repair is allocated (or the r
 
 Then you decide:
 
-- `cfactory fix <run> [--all] [--finding <ref>]... [--note "..."]` sends findings back. Give `--all` for every blocking item, or one `--finding` per item (`12:0` for a finding, `12:criterion:AC2` for an unmet criterion, `12:error` to rerun a reviewer that errored). The factory adds one fix task, queues the run, and runs the next round: only the reviewers with items sent back, and `acceptance` when a fix task ran. A reviewer whose items were all dismissed passes by decision. After `maxReviewRounds` rounds (default 3) you can only accept or stop.
+- `cfactory fix <run> [--all] [--finding <ref>]... [--note "..."]` sends findings back. Give `--all` for every blocking item, or one `--finding` per item (`12:0` for a finding, `12:criterion:AC2` for an unmet criterion, `12:error` to rerun a reviewer that errored). The factory queues the run and adds one fix task unless only reviewer errors were sent back. The next round follows the configured routing mode. In `all`, only the reviewers with items sent back rerun, plus configured `acceptance` when criteria exist and a fix task ran. In a subsequent `all` round, **Passed by decision** can carry forward a reviewer whose blocking items were all dismissed, without a new verdict. In `changed-files`, earlier eligible reviewers are retained and new matches can join. After `maxReviewRounds` rounds (default 3) you can only accept or stop.
 - A reviewer that errored can also be run again without using a round: `cfactory stop <run>`, then `cfactory retry <run>`. The retry stays in the same round and runs only the reviewers whose latest review of that round is an error; a reviewer with a verdict keeps it. The evidence then shows the new review in place of the error. This also works in the last round.
 - `cfactory accept <run> [--note "..."]` accepts the run with its open findings. The run becomes Succeeded, and the findings and note are kept in the evidence.
 - The same actions are in the API (`POST /api/runs/{id}/fix` and `/accept`) and on the run page.

@@ -1,6 +1,6 @@
 @inject IRunActionSource Actions
 
-@if (Evidence.Reviewers.Count > 0)
+@if (Evidence.Reviewers.Count > 0 || Evidence.RoutingRounds.Count > 0)
 {
     <section class="review-panel" data-section="review-panel">
         <h2>
@@ -8,10 +8,7 @@
             @if (Failed) { <StateBadge State="@State" /> }
         </h2>
 
-        @foreach (var reviewer in InRound(Latest))
-        {
-            @Row(reviewer, Failed)
-        }
+        @RoundRows(Latest, InRound(Latest).ToList(), Failed)
 
         @if (Accepted is { } accepted)
         {
@@ -22,7 +19,7 @@
         {
             <div class="panel-controls">
                 <label>Note <input type="text" class="panel-note" value="@_note" @oninput="e => _note = e.Value?.ToString() ?? string.Empty" /></label>
-                <button type="button" class="action-button panel-send-selected" disabled="@(Busy || LastRound || _selected.Count == 0)" @onclick="SendSelectedAsync">Send back selected</button>
+                <button type="button" class="action-button panel-send-selected" disabled="@(Busy || LastRound || !SelectedBlockingRefs.Any())" @onclick="SendSelectedAsync">Send back selected</button>
                 <button type="button" class="action-button panel-send-all" disabled="@(Busy || LastRound || BlockingRefs.Count == 0)" @onclick="SendAllAsync">Send back all blocking</button>
                 <button type="button" class="action-button panel-accept" disabled="@Busy" @onclick="AcceptAsync">Accept anyway</button>
                 @if (LastRound)
@@ -36,20 +33,17 @@
             <p class="action-result @(result.Success ? "action-ok" : "action-error")" role="status">@result.Message</p>
         }
 
-        @foreach (var round in Evidence.Reviewers.Select(r => r.Round).Where(r => r < Latest).Distinct().OrderByDescending(r => r))
+        @foreach (var round in Rounds.Where(r => r < Latest).Distinct().OrderByDescending(r => r))
         {
             var rows = InRound(round).ToList();
             var decision = Evidence.Decisions.FirstOrDefault(d => d.Round == round);
-            <details class="earlier-round">
+            <details class="earlier-round" @key="round">
                 <summary>@RoundSummary(round, rows, decision)</summary>
                 @if (!string.IsNullOrWhiteSpace(decision?.Note))
                 {
                     <p class="panel-decision-note">@decision.Note</p>
                 }
-                @foreach (var reviewer in rows)
-                {
-                    @Row(reviewer, false)
-                }
+                @RoundRows(round, rows, false)
             </details>
         }
     </section>
@@ -67,13 +61,17 @@
 
     private bool Failed => State == "ReviewFailed";
     private bool Busy => _busy;
-    private int Latest => Evidence.Reviewers.Count == 0 ? 1 : Evidence.Reviewers.Max(r => r.Round);
+    private IEnumerable<int> Rounds => Evidence.Reviewers.Select(r => r.Round)
+        .Concat(Evidence.RoutingRounds.Select(r => r.Round))
+        .Concat(Evidence.LatestEmptyLegacyReviewRound is { } legacyRound ? [legacyRound] : []);
+    private int Latest => Rounds.DefaultIfEmpty(1).Max();
     private bool LastRound => Latest >= Evidence.MaxReviewRounds;
     private ReviewDecisionDto? Accepted => Evidence.Decisions.LastOrDefault(d => d.Action == "accept");
 
     private IEnumerable<ReviewerResultDto> InRound(int round) => Evidence.Reviewers.Where(r => r.Round == round);
 
     private List<string> BlockingRefs => [.. InRound(Latest).SelectMany(Blocking).Select(i => i.Ref)];
+    private IEnumerable<string> SelectedBlockingRefs => _selected.Intersect(BlockingRefs);
 
     private sealed record Item(string Ref, string Text);
 
@@ -113,7 +111,44 @@
         _ => "",
     };
 
-    private RenderFragment Row(ReviewerResultDto r, bool interactive) => __builder =>
+    private RenderFragment RoundRows(int round, List<ReviewerResultDto> rows, bool interactive) => __builder =>
+    {
+        var routing = Evidence.RoutingRounds.FirstOrDefault(r => r.Round == round);
+        var selections = routing?.Selections ?? [];
+        var selected = selections.Where(s => s.Selected).ToLookup(s => s.Name, StringComparer.OrdinalIgnoreCase);
+        var reviewed = rows.Select(r => r.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var reviewer in rows)
+        {
+            <text>@Row(reviewer, interactive, selected[reviewer.Name].FirstOrDefault())</text>
+        }
+        foreach (var selection in selections.Where(s => !s.Selected || !reviewed.Contains(s.Name)))
+        {
+            <div class="panel-reviewer panel-routing-only">
+                <div class="reviewer-row">
+                    @if (selection.Selected)
+                    {
+                        <span class="reviewer-badge badge-selected">Selected</span>
+                    }
+                    else
+                    {
+                        <span class="reviewer-badge badge-skipped">Not run (skipped)</span>
+                    }
+                    <strong class="reviewer-name">@selection.Name</strong>
+                </div>
+                <p class="panel-routing-reason">@selection.Reason</p>
+            </div>
+        }
+        if (routing is not null && selections.Count == 0)
+        {
+            <p class="panel-routing-empty">No reviewers were configured for routing in this round.</p>
+        }
+        else if (routing is null && rows.Count == 0 && Evidence.LatestEmptyLegacyReviewRound == round)
+        {
+            <p>No reviewers ran in this round.</p>
+        }
+    };
+
+    private RenderFragment Row(ReviewerResultDto r, bool interactive, ReviewerSelectionDto? selection) => __builder =>
     {
         var blocking = Blocking(r).ToList();
         var must = r.Findings.Count(f => f.Severity == "must") + r.UnmetCriteria.Count + (r.ErrorRef is null ? 0 : 1);
@@ -126,6 +161,10 @@
                 <span class="reviewer-model">@(r.Model ?? RunFormat.None)</span>
                 <span class="reviewer-counts">@must blocking, @advisory advisory</span>
             </summary>
+            @if (selection is not null)
+            {
+                <p class="panel-routing-reason">Selected: @selection.Reason</p>
+            }
             @if (!string.IsNullOrWhiteSpace(r.Summary))
             {
                 <p class="panel-summary">@r.Summary</p>
@@ -165,7 +204,7 @@
     }
 
     private Task SendSelectedAsync() =>
-        RunAsync(() => Actions.FixRunAsync(RunId, new FixRequest([.. _selected], NoteOrNull(), false)));
+        RunAsync(() => Actions.FixRunAsync(RunId, new FixRequest([.. SelectedBlockingRefs], NoteOrNull(), false)));
 
     private Task SendAllAsync() =>
         RunAsync(() => Actions.FixRunAsync(RunId, new FixRequest([], NoteOrNull(), true)));

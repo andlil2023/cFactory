@@ -81,7 +81,7 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
             id = await SeedAsync(store);
             original = await ExistingEvidenceAsync(store, id);
             // Recreate a version-15 database containing legacy/manual records, then upgrade twice.
-            await ExecuteAsync("DROP TABLE task_recovery_handoffs; DROP TABLE task_recovery_claims; DROP TABLE task_checkpoints; ALTER TABLE runs DROP COLUMN is_held; ALTER TABLE tasks DROP COLUMN evidence; DROP TABLE automatic_final_review_repairs; PRAGMA user_version=15;");
+            await ExecuteAsync("ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; DROP TABLE legacy_review_round_evidence; DROP TABLE task_recovery_handoffs; DROP TABLE task_recovery_claims; DROP TABLE task_checkpoints; ALTER TABLE runs DROP COLUMN is_held; ALTER TABLE tasks DROP COLUMN evidence; DROP TABLE automatic_final_review_repairs; PRAGMA user_version=15;");
             await store.InitializeAsync();
             await store.InitializeAsync();
             Assert.Equal(original, await ExistingEvidenceAsync(store, id));

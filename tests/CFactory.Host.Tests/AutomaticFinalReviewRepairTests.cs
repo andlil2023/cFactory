@@ -27,8 +27,10 @@ public sealed class AutomaticFinalReviewRepairTests
         private readonly string _root = Path.Combine(Path.GetTempPath(), "cf-auto-panel-" + Guid.NewGuid().ToString("N"));
         private CancellationTokenSource _stop = new();
         private Task _loop = Task.CompletedTask;
+        public string DatabasePath => Path.Combine(_root, "runs.db");
         public SqliteRunStore Store { get; private set; }
-        public FactoryConfig Config { get; }
+        public FlakyRunStore? FlakyStore { get; private set; }
+        public FactoryConfig Config { get; private set; }
         public StartupObserver Observer { get; private set; } = new();
         private readonly bool _repairCapability;
         public ScriptedRunner Runner { get; } = new() { AnswersInvestigation = false };
@@ -42,16 +44,18 @@ public sealed class AutomaticFinalReviewRepairTests
 
         public Harness(bool? enabled = true, int maxRounds = 5, bool persistent = false,
             string? repairFailure = null, bool secondPanelError = false, bool repairCapability = true,
-            bool review = true, int maxActiveRuns = 1, int maxAttempts = 1, int maxReplans = 2)
+            bool review = true, int maxActiveRuns = 1, int maxAttempts = 1, int maxReplans = 2,
+            string? routing = null, bool investigate = true, List<ReviewerConfig>? reviewers = null, List<string>? repoReviewers = null)
         {
             Directory.CreateDirectory(_root);
             Store = new SqliteRunStore(Path.Combine(_root, "runs.db"), TimeProvider.System);
             var config = new FactoryConfig
             {
                 MaxAttempts = maxAttempts, MaxReplans = maxReplans, MaxReviewRounds = maxRounds, MaxActiveRuns = maxActiveRuns,
-                Repos = new() { ["r"] = new RepoConfig { Path = Path.Combine(_root, "repo"), Review = review,
-                    Verify = [new VerifyCommand { Name = "verify", Command = "check" }] } },
-                Reviewers = [new() { Name = "acceptance" }, new() { Name = "code-quality" }, new() { Name = "ui" }],
+                ReviewRouting = routing,
+                Repos = new() { ["r"] = new RepoConfig { Path = Path.Combine(_root, "repo"), Review = review, Investigate = investigate,
+                    Reviewers = repoReviewers, Verify = [new VerifyCommand { Name = "verify", Command = "check" }] } },
+                Reviewers = reviewers ?? [new() { Name = "acceptance" }, new() { Name = "code-quality" }, new() { Name = "ui" }],
             };
             if (enabled is { } optIn) config = config with { AutoFinalReviewRepair = optIn };
             Config = config;
@@ -95,11 +99,19 @@ public sealed class AutomaticFinalReviewRepairTests
         private RunScheduler CreateScheduler()
         {
             // Delegation intentionally exposes only IRunStore, not the optional atomic capability.
-            IRunStore schedulerStore = _repairCapability ? Store : new FlakyRunStore(Store);
+            FlakyStore = _repairCapability ? null : new FlakyRunStore(Store);
+            IRunStore schedulerStore = FlakyStore is { } flaky ? flaky : Store;
             var pipelines = new PipelineSelector(schedulerStore, Workspaces, Config, Path.Combine(_root, "trees"), Commands,
                 new RulesLocation(Path.Combine(_root, "rules"), false));
             return new RunScheduler(schedulerStore, Runner, pipelines, Workspaces, Config, Notifier, _root,
                 passRetryDelay: TimeSpan.Zero, grader: Observer);
+        }
+
+        public async Task WriteRuleAsync(string name, string content)
+        {
+            var directory = Path.Combine(_root, "rules");
+            Directory.CreateDirectory(directory);
+            await File.WriteAllTextAsync(Path.Combine(directory, name + ".md"), content);
         }
 
         public async Task<Run> BeginAsync(string? repo = "r")
@@ -123,9 +135,10 @@ public sealed class AutomaticFinalReviewRepairTests
             await _loop.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
-        public async Task ReopenAsync()
+        public async Task ReopenAsync(Func<FactoryConfig, FactoryConfig>? reconfigure = null)
         {
             await StopLoopAsync();
+            if (reconfigure is not null) Config = reconfigure(Config);
             _stop.Dispose();
             _stop = new CancellationTokenSource();
             await Store.DisposeAsync();
@@ -184,6 +197,14 @@ public sealed class AutomaticFinalReviewRepairTests
 
     private static bool IsPanel(AgentRequest request) => request.Role == "review"
         && request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal);
+
+    internal static async Task AssertNoRoutingAsync(Harness h, long runId)
+    {
+        Assert.DoesNotContain("changed-base", h.Workspaces.Calls);
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(runId), e => e.Stage == ReviewerRoutingRound.Stage);
+        Assert.DoesNotContain(h.Notifier.Outputs, o => o.RunId == runId && (o.Output.Kind == ReviewerRoutingRound.OutputKind
+            || o.Output.Text.Contains(" routing:", StringComparison.Ordinal)));
+    }
 
     private static void AssertNoHosting(Harness h, Run run)
     {
@@ -490,10 +511,13 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.NotNull(run.FailureReason);
     }
 
-    [Fact]
-    public async Task Manual_partial_fix_dismissals_are_not_resurrected_by_later_automatic_repair()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("all")]
+    public async Task Manual_partial_fix_dismissals_are_not_resurrected_by_later_automatic_repair(string? routing)
     {
-        await using var h = new Harness();
+        await using var h = new Harness(routing: routing);
+        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
         // The first panel requires human action because acceptance exhausts unreadable retries.
         h.PanelResponse = (owner, call) => owner switch
         {
@@ -534,6 +558,9 @@ public sealed class AutomaticFinalReviewRepairTests
         var retainedUi = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Id == ui.Id);
         Assert.Equal(ui.Summary, retainedUi.Summary);
         Assert.Equal(ui.Findings, retainedUi.Findings);
+        var detail = (await new DtoMapper().BuildDetailAsync(h.Store, run.Id))!;
+        Assert.Equal("passed-by-decision", Assert.Single(detail.Evidence!.Reviewers, r => r.Name == "ui" && r.Round == 2).Status);
+        await AssertNoRoutingAsync(h, run.Id);
     }
 
     [Fact]
@@ -579,10 +606,13 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.Equal(2, (await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id))!.Round);
     }
 
-    [Fact]
-    public async Task Human_can_rerun_an_error_only_panel_without_a_fix_task()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("all")]
+    public async Task Human_can_rerun_an_error_only_panel_without_a_fix_task(string? routing)
     {
-        await using var h = new Harness();
+        await using var h = new Harness(routing: routing);
+        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
         h.PanelResponse = (owner, call) => owner == "ui" && call <= 2 ? "unreadable"
             : owner == "acceptance" ? Acceptance(true) : Pass;
         var run = await h.ExecuteAsync(RunState.ReviewFailed);
@@ -600,6 +630,7 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.Single(executions, e => e.Stage == "implement");
         Assert.Single(executions, e => e.Stage == "review:ui#2");
         Assert.DoesNotContain(executions, e => e.Stage is "review:acceptance#2" or "review:code-quality#2");
+        await AssertNoRoutingAsync(h, run.Id);
     }
 
     [Fact]
@@ -690,13 +721,16 @@ public sealed class AutomaticFinalReviewRepairTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task SQLite_resume_or_restart_keeps_one_repair_and_does_not_repeat_completed_reviewers(bool pauseInPanel, bool restart)
+    [InlineData(false, false, null)]
+    [InlineData(false, true, null)]
+    [InlineData(true, false, null)]
+    [InlineData(true, true, null)]
+    [InlineData(true, false, "all")]
+    [InlineData(true, true, "all")]
+    public async Task SQLite_resume_or_restart_keeps_one_repair_and_does_not_repeat_completed_reviewers(bool pauseInPanel, bool restart, string? routing)
     {
-        await using var h = new Harness(persistent: true);
+        await using var h = new Harness(persistent: true, routing: routing);
+        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
         var answer = h.Runner.Handler!;
         var implementations = 0;
         var qualityPanels = 0;
@@ -763,6 +797,7 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.Empty(await h.Store.ListInterventionsAsync(run.Id));
         Assert.DoesNotContain(RunState.Succeeded, h.Notifier.StatesOf(run.Id));
         AssertNoHosting(h, final);
+        await AssertNoRoutingAsync(h, run.Id);
     }
 
     [Fact]

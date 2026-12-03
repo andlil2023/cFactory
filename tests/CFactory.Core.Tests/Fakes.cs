@@ -72,6 +72,19 @@ public class InMemoryRunStore : IRunStore
     private readonly List<OutputEvent> _outputs = [];
     private readonly List<(long RunId, StoredFeedback Feedback)> _feedback = [];
     private readonly List<(long RunId, Review Review)> _reviews = [];
+    private readonly HashSet<(long RunId, int Round)> _legacyReviewRounds = [];
+
+    public Task RecordEmptyLegacyReviewRoundAsync(long runId, int round)
+    {
+        lock (_lock) _legacyReviewRounds.Add((runId, round));
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<LegacyReviewRoundEvidence>> ListLegacyReviewRoundEvidenceAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<LegacyReviewRoundEvidence>>(
+            [.. _legacyReviewRounds.Where(r => r.RunId == runId).OrderBy(r => r.Round).Select(r => new LegacyReviewRoundEvidence(r.Round, true))]);
+    }
     private readonly Dictionary<long, Specification> _specifications = [];
     private readonly List<(long RunId, PlanTask Task)> _tasks = [];
     private readonly List<(long RunId, Replan Replan)> _replans = [];
@@ -677,8 +690,11 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
     private readonly List<string> _calls = [];
     private readonly Dictionary<string, TaskCompletionSource> _entered = [];
     private int _changedCalls;
+    private int _changedFromBaseCalls;
 
     public List<IReadOnlyList<string>> ChangedFiles { get; set; } = [["a.cs"]];
+    /// <summary>Independent routing responses (call key "changed-base"); repeats the last entry, or null if not scripted.</summary>
+    public List<IReadOnlyList<string>?> BaseChangedFiles { get; set; } = [];
     /// <summary>Thrown by the named method once it is called.</summary>
     public Dictionary<string, Exception> Throws { get; } = [];
     /// <summary>Thrown by the named method on its Call-th call (1-based) only.</summary>
@@ -734,6 +750,17 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
         {
             var index = Math.Min(_changedCalls++, ChangedFiles.Count - 1);
             return [.. ChangedFiles[index]];
+        }
+    }
+
+    public async Task<IReadOnlyList<string>?> ChangedFilesFromBaseAsync(Workspace workspace, CancellationToken ct)
+    {
+        await EnterAsync("changed-base", ct);
+        lock (_lock)
+        {
+            if (BaseChangedFiles.Count == 0) return null;
+            var index = Math.Min(_changedFromBaseCalls++, BaseChangedFiles.Count - 1);
+            return BaseChangedFiles[index] is { } files ? [.. files] : null;
         }
     }
 
@@ -1018,6 +1045,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     /// <summary>The stage of every execution added, by id; AppendOutputAsync throws for the stage in FailAppendForStage.</summary>
     private readonly Dictionary<long, string> _stages = [];
     public string? FailAppendForStage { get; set; }
+    public string? FailAppendTextPrefix { get; set; }
 
     public async Task<AgentExecution> AddExecutionAsync(long runId, string stage, string role, string model, int attempt = 1, int? task = null)
     {
@@ -1041,7 +1069,8 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     {
         if (Interlocked.Decrement(ref _appendFailures) >= 0) throw new InvalidOperationException("cannot append output");
         lock (_stages)
-            if (FailAppendForStage is { } stage && _stages.TryGetValue(executionId, out var s) && s == stage)
+            if (FailAppendForStage is { } stage && _stages.TryGetValue(executionId, out var s) && s == stage
+                && (FailAppendTextPrefix is null || text.StartsWith(FailAppendTextPrefix, StringComparison.Ordinal)))
                 throw new InvalidOperationException("cannot append output");
         return inner.AppendOutputAsync(executionId, kind, text);
     }
@@ -1075,6 +1104,8 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
     public Task<long> AddReviewAsync(long runId, Review review) => inner.AddReviewAsync(runId, review);
     public Task AddReviewDecisionAsync(long runId, ReviewDecision decision) => inner.AddReviewDecisionAsync(runId, decision);
     public Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId) => inner.ListReviewDecisionsAsync(runId);
+    public Task RecordEmptyLegacyReviewRoundAsync(long runId, int round) => inner.RecordEmptyLegacyReviewRoundAsync(runId, round);
+    public Task<IReadOnlyList<LegacyReviewRoundEvidence>> ListLegacyReviewRoundEvidenceAsync(long runId) => inner.ListLegacyReviewRoundEvidenceAsync(runId);
     public Task<PlanTask> SetTaskExplanationAsync(long runId, int number, string explanation) => inner.SetTaskExplanationAsync(runId, number, explanation);
     public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => inner.ListReviewsAsync(runId);
     public Task ReplaceVerifyResultsAsync(long runId, IReadOnlyList<VerifyResult> results) => inner.ReplaceVerifyResultsAsync(runId, results);

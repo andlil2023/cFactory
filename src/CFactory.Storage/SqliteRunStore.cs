@@ -87,6 +87,9 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             if (current < 19) await ExecAsync(conn, Schema.UpgradeToV19 + "\nPRAGMA user_version = 19;");
             if (current < 20) await ExecAsync(conn, Schema.UpgradeToV20 + "\nPRAGMA user_version = 20;");
             if (current < 21) await ExecAsync(conn, Schema.UpgradeToV21 + "\nPRAGMA user_version = 21;");
+            if (current < 22) await ExecAsync(conn, Schema.UpgradeToV22 + "\nPRAGMA user_version = 22;");
+            if (current < 23) await ExecAsync(conn, Schema.UpgradeToV23 + "\nPRAGMA user_version = 23;");
+            if (current < 24) await ExecAsync(conn, Schema.UpgradeToV24 + "\nPRAGMA user_version = 24;");
 
             await ExecAsync(conn, "COMMIT");
         }
@@ -1023,8 +1026,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         {
             await using var cmd = Cmd(conn,
                 """
-                INSERT INTO review_decisions (run_id, round, action, selected, dismissed, note, created_at)
-                VALUES ($run, $round, $action, $selected, $dismissed, $note, $now)
+                INSERT INTO review_decisions (run_id, round, action, selected, dismissed, note, created_at, carry_pending_dismissals)
+                VALUES ($run, $round, $action, $selected, $dismissed, $note, $now, $carry)
                 """);
             cmd.Parameters.AddWithValue("$run", runId);
             cmd.Parameters.AddWithValue("$round", decision.Round);
@@ -1032,6 +1035,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             cmd.Parameters.AddWithValue("$selected", JsonSerializer.Serialize(decision.Selected));
             cmd.Parameters.AddWithValue("$dismissed", JsonSerializer.Serialize(decision.Dismissed));
             cmd.Parameters.AddWithValue("$note", (object?)decision.Note ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$carry", (object?)decision.CarryDismissalsIntoPendingRound ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$now", Now());
             try { await cmd.ExecuteNonQueryAsync(); }
             catch (SqliteException e) when (e.SqliteErrorCode == 19)
@@ -1042,18 +1046,43 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         });
     }
 
+    public Task RecordEmptyLegacyReviewRoundAsync(long runId, int round) => WriteAsync(async conn =>
+    {
+        await using var cmd = Cmd(conn, """
+            INSERT INTO legacy_review_round_evidence (run_id, round, completed) VALUES ($run, $round, 1)
+            ON CONFLICT (run_id, round) DO UPDATE SET completed = excluded.completed
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$round", round);
+        return await cmd.ExecuteNonQueryAsync();
+    });
+
+    public async Task<IReadOnlyList<LegacyReviewRoundEvidence>> ListLegacyReviewRoundEvidenceAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, "SELECT round, completed FROM legacy_review_round_evidence WHERE run_id = $run ORDER BY round");
+        cmd.Parameters.AddWithValue("$run", runId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var rounds = new List<LegacyReviewRoundEvidence>();
+        while (await reader.ReadAsync()) rounds.Add(new(reader.GetInt32(0), reader.GetBoolean(1)));
+        return rounds;
+    }
+
     public async Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId)
     {
         await using var conn = await OpenAsync();
         await using var cmd = Cmd(conn,
-            "SELECT round, action, selected, dismissed, note, created_at FROM review_decisions WHERE run_id = $run ORDER BY id");
+            "SELECT round, action, selected, dismissed, note, created_at, carry_pending_dismissals FROM review_decisions WHERE run_id = $run ORDER BY id");
         cmd.Parameters.AddWithValue("$run", runId);
         var list = new List<ReviewDecision>();
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync())
             list.Add(new ReviewDecision(r.GetInt32(0), Enum.Parse<ReviewAction>(r.GetString(1)),
                 JsonSerializer.Deserialize<string[]>(r.GetString(2))!, JsonSerializer.Deserialize<string[]>(r.GetString(3))!,
-                Text(r, 4), ParseTime(r.GetString(5))));
+                Text(r, 4), ParseTime(r.GetString(5)))
+            {
+                CarryDismissalsIntoPendingRound = r.IsDBNull(6) ? null : r.GetBoolean(6),
+            });
         return list;
     }
 

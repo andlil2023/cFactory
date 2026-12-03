@@ -103,7 +103,7 @@ public sealed class TaskRecoveryFinalizationTests : IAsyncDisposable
         {
             await conn.OpenAsync();
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "DROP TABLE task_recovery_handoffs; DROP TABLE task_recovery_claims; DROP TABLE task_checkpoints; PRAGMA user_version=18;";
+            cmd.CommandText = SchemaUpgradeTests.DropRouting + "DROP TABLE task_recovery_handoffs; DROP TABLE task_recovery_claims; DROP TABLE task_checkpoints; PRAGMA user_version=18;";
             await cmd.ExecuteNonQueryAsync();
         }
         await store.InitializeAsync();

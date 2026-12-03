@@ -67,6 +67,10 @@ public interface IRunStore
     Task AddReviewDecisionAsync(long runId, ReviewDecision decision);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<ReviewDecision>> ListReviewDecisionsAsync(long runId);
+    /// <summary>Idempotently confirms that a legacy panel round completed without reviewer work.</summary>
+    Task RecordEmptyLegacyReviewRoundAsync(long runId, int round);
+    /// <summary>Legacy carry-forward evidence, distinguishing actual completions from display-only upgrade rows.</summary>
+    Task<IReadOnlyList<LegacyReviewRoundEvidence>> ListLegacyReviewRoundEvidenceAsync(long runId);
     Task<PlanTask> SetTaskExplanationAsync(long runId, int number, string explanation);
     /// <summary>Oldest first.</summary>
     Task<IReadOnlyList<Review>> ListReviewsAsync(long runId);

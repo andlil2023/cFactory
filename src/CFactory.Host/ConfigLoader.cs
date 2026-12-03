@@ -60,11 +60,13 @@ public static class ConfigLoader
             return "benchPath must be an absolute path.";
         if (!GitHosting.IsKnown(config.HostingProvider))
             return "hostingProvider must be \"azure-devops\" or \"github\".";
+        if (config.ReviewRouting is not null and not ("all" or "changed-files")) return "reviewRouting must be \"all\" or \"changed-files\".";
         if (config.Repos is null) return "repos must not be null.";
         foreach (var (name, repo) in config.Repos)
         {
             if (string.IsNullOrWhiteSpace(name)) return "repos must not contain an empty repository name.";
             if (repo is null) return $"repos.{name} must not be null.";
+            if (repo.ReviewRouting is not null and not ("all" or "changed-files")) return $"repos.{name}.reviewRouting must be \"all\" or \"changed-files\".";
             if (string.IsNullOrWhiteSpace(repo.Path) || !Path.IsPathFullyQualified(repo.Path))
                 return $"repos.{name}.path must be an absolute path.";
             if (string.IsNullOrWhiteSpace(repo.BaseBranch)) return $"repos.{name}.baseBranch must not be empty.";
@@ -116,6 +118,8 @@ public static class ConfigLoader
                 if (config.AgentBackend == AgentBackends.Pi && reviewer.PiModel is { } model && !PiModelId.IsMatch(model))
                     return $"reviewers.{name}.piModel must be an OpenAI model ID.";
                 if (reviewer.Mode != "manual") return $"reviewers.{name}.mode must be \"manual\".";
+                if (reviewer.Paths is not null && reviewer.Paths.Any(p => string.IsNullOrWhiteSpace(p)))
+                    return $"reviewers.{name}.paths must not contain null or empty patterns.";
                 if (!Reviewers.IsBuiltIn(name) && string.IsNullOrWhiteSpace(reviewer.PromptFile))
                     return $"reviewers.{name}.promptFile is required for a custom reviewer.";
             }

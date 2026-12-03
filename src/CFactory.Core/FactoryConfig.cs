@@ -20,6 +20,7 @@ public sealed record RepoConfig
     public Dictionary<string, PiQuickCheck> PiQuickChecks { get; init; } = [];
     /// <summary>Names of the reviewers this repo runs; null runs every enabled reviewer.</summary>
     public List<string>? Reviewers { get; init; }
+    public string? ReviewRouting { get; init; }
     /// <summary>Things outside the repository a task may wait for; null or missing means no task can be blocked.</summary>
     public List<ExternalDependency>? ExternalDependencies { get; init; }
 }
@@ -94,6 +95,8 @@ public sealed record FactoryConfig
     public string? RulesPath { get; init; }
     /// <summary>The review panel's reviewers; null gives only "acceptance".</summary>
     public List<ReviewerConfig>? Reviewers { get; init; }
+    public string? ReviewRouting { get; init; }
+    public string ReviewRoutingFor(RepoConfig repo) => repo.ReviewRouting ?? ReviewRouting ?? "all";
     public int MaxReviewRounds { get; init; } = 3;
     /// <summary>Opt in to one automatic repair of actionable final-panel findings per run.</summary>
     public bool AutoFinalReviewRepair { get; init; } = false;
