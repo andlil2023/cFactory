@@ -1,0 +1,135 @@
+using System.Text.Json;
+using CFactory.Core;
+
+namespace CFactory.Core.Tests;
+
+public class TaskReviewHandoffTests
+{
+    private static string Json(params object[] entries) => JsonSerializer.Serialize(new { dispositions = entries });
+    private static readonly string[] Ids = ["R7-B1", "R7-B2", "R7-B3"];
+
+    [Fact]
+    public void All_states_are_accounted_for_but_blocked_is_not_reviewable()
+    {
+        var result = TaskReviewDispositions.Parse(Json(
+            new { id = Ids[0], status = "addressed", change = "Added test", reference = "Tests.cs:42" },
+            new { id = Ids[1], status = "disputed", justification = "The API already rejects null." },
+            new { id = Ids[2], status = "blocked", impediment = "Missing credentials" }), Ids);
+        Assert.True(result.Complete);
+        Assert.False(result.Reviewable);
+        Assert.Equal("Tests.cs:42", result.Dispositions[0].Reference);
+        Assert.Equal("Missing credentials", result.Dispositions[2].Impediment);
+    }
+
+    [Fact]
+    public void Dispute_alone_is_reviewable_and_blocked_alone_is_not()
+    {
+        var dispute = TaskReviewDispositions.Parse(Json(new { id = Ids[0], status = "disputed", justification = "Already covered by API" }), [Ids[0]]);
+        Assert.True(dispute.Complete);
+        Assert.True(dispute.Reviewable);
+        Assert.Equal("Already covered by API", dispute.Dispositions.Single().Justification);
+        var blocked = TaskReviewDispositions.Parse(Json(new { id = Ids[0], status = "blocked", impediment = "Credentials unavailable" }), [Ids[0]]);
+        Assert.True(blocked.Complete);
+        Assert.False(blocked.Reviewable);
+    }
+
+    [Theory]
+    [InlineData("{\"dispositions\":[{\"id\":\"R7-B1\",\"status\":\"addressed\",\"reference\":\"test:42\"}]}")]
+    [InlineData("{\"dispositions\":[{\"id\":\"R7-B1\",\"status\":\"addressed\",\"reference\":\"test:42\",\"change\":\"  \"}]}")]
+    public void Addressed_requires_change_even_with_reference(string json)
+    {
+        var result = TaskReviewDispositions.Parse(json, [Ids[0]]);
+        Assert.False(result.Reviewable);
+        Assert.Contains(result.Corrections, e => e.Contains(Ids[0]) && e.Contains("change"));
+    }
+
+    [Theory]
+    [InlineData("{\"dispositions\":[{\"id\":\"R7-B1\",\"status\":\"addressed\",\"change\":\"test\"}]}", "reference")]
+    [InlineData("{\"dispositions\":[{\"id\":\"R7-B1\",\"status\":\"disputed\",\"justification\":\"  \"}]}", "justification")]
+    [InlineData("{\"dispositions\":[{\"id\":\"R7-B1\",\"status\":\"blocked\",\"impediment\":\"\"}]}", "impediment")]
+    [InlineData("{\"dispositions\":[{\"id\":\"R7-B1\",\"status\":\"done\"}]}", "status")]
+    [InlineData("{\"dispositions\":[{\"id\":\"R6-B1\",\"status\":\"disputed\",\"justification\":\"reason\"}]}", "foreign")]
+    [InlineData("{\"dispositions\":{}}", "array")]
+    [InlineData("commentary {}", "JSON")]
+    [InlineData("{\"dispositions\":[{\"id\":\"R7-B1\",\"id\":\"R7-B1\"}]}", "Malformed")]
+    public void Invalid_responses_report_actionable_errors(string json, string correction)
+    {
+        var result = TaskReviewDispositions.Parse(json, [Ids[0]]);
+        Assert.False(result.Complete);
+        Assert.Contains(result.Corrections, e => e.Contains(correction, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData("{\"dispositions\":[{\"id\":\"R7-B1\",\"status\":\"disputed\",\"justification\":\"\\uD800\"}]}")]
+    [InlineData("{\"dispositions\":[{\"id\":\"\\uD800\",\"status\":\"disputed\",\"justification\":\"reason\"}]}")]
+    [InlineData("{\"dispositions\":[{\"id\":\"R7-B1\",\"\\uD800\":\"value\"}]}")]
+    public void Invalid_surrogates_return_corrections_without_throwing(string json)
+    {
+        var result = TaskReviewDispositions.Parse(json, [Ids[0]]);
+        Assert.False(result.Reviewable);
+        Assert.NotEmpty(result.Corrections);
+        Assert.Empty(result.Dispositions);
+    }
+
+    [Fact]
+    public void Literal_unpaired_surrogate_is_rejected_without_throwing()
+    {
+        var json = "{\"dispositions\":[{\"id\":\"R7-B1\",\"status\":\"disputed\",\"justification\":\"" + (char)0xD800 + "\"}]}";
+        var result = TaskReviewDispositions.Parse(json, [Ids[0]]);
+        Assert.False(result.Complete);
+        Assert.False(result.Reviewable);
+        Assert.NotEmpty(result.Corrections);
+        Assert.Empty(result.Dispositions);
+        Assert.Throws<ArgumentException>(() => TaskReviewDispositions.Parse(json, [Ids[0], Ids[0]]));
+    }
+
+    [Fact]
+    public void Unknown_field_correction_is_attributed_to_current_id()
+    {
+        var result = TaskReviewDispositions.Parse(Json(new { id = Ids[0], status = "addressed", change = "test", evidence = "test:42" }), [Ids[0]]);
+        Assert.False(result.Complete);
+        Assert.Contains(result.Corrections, e => e.Contains(Ids[0]) && e.Contains("unexpected field 'evidence'"));
+        Assert.DoesNotContain(result.Corrections, e => e.Contains(Ids[0]) && e.Contains("provide exactly one disposition"));
+    }
+
+    [Fact]
+    public void Missing_final_response_and_trailing_content_are_not_claims()
+    {
+        var missing = TaskReviewDispositions.Parse(null, [Ids[0]]);
+        Assert.False(missing.Complete);
+        Assert.Contains(missing.Corrections, e => e.Contains(Ids[0]));
+        var final = Json(new { id = Ids[0], status = "disputed", justification = "reason" });
+        Assert.False(TaskReviewDispositions.Parse(final + " commentary", [Ids[0]]).Complete);
+    }
+
+    [Fact]
+    public void Duplicate_and_missing_ids_are_reported()
+    {
+        var entry = new { id = Ids[0], status = "disputed", justification = "reason" };
+        var result = TaskReviewDispositions.Parse(Json(entry, entry), Ids);
+        Assert.Contains(result.Corrections, e => e.Contains(Ids[0]) && e.Contains("duplicate"));
+        Assert.Contains(result.Corrections, e => e.Contains(Ids[1]));
+        Assert.Contains(result.Corrections, e => e.Contains(Ids[2]));
+        Assert.False(result.Reviewable);
+    }
+
+    [Fact]
+    public void Count_field_and_encoded_limits_are_enforced_without_clipping()
+    {
+        string Claim(string reference) => Json(new { id = Ids[0], status = "addressed", change = "change", reference });
+        var maximum = new string('x', TaskReviewDispositions.MaxFieldLength);
+        var good = TaskReviewDispositions.Parse(Claim(maximum), [Ids[0]]);
+        Assert.True(good.Reviewable);
+        Assert.Equal(maximum, good.Dispositions.Single().Reference);
+        Assert.False(TaskReviewDispositions.Parse(Claim(maximum + "x"), [Ids[0]]).Complete);
+        var entry = new { id = Ids[0], status = "disputed", justification = "reason" };
+        var excess = TaskReviewDispositions.Parse(Json(entry, entry), [Ids[0]]);
+        Assert.Contains(excess.Corrections, e => e.Contains("Too many dispositions"));
+        Assert.Empty(excess.Dispositions);
+        var max = checked((int)TaskReviewDispositions.MaxEncodedLength([Ids[0]]));
+        var json = Claim("test");
+        Assert.True(TaskReviewDispositions.Parse(json + new string(' ', max - json.Length), [Ids[0]]).Complete);
+        Assert.False(TaskReviewDispositions.Parse(json + new string(' ', max + 1 - json.Length), [Ids[0]]).Complete);
+        Assert.True(TaskReviewDispositions.Parse(Claim(new string('\n', TaskReviewDispositions.MaxFieldLength - 1) + "x"), [Ids[0]]).Complete);
+    }
+}
