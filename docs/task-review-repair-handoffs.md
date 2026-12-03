@@ -39,19 +39,21 @@ Only active ordinary task repairs with a resolved checklist require this format.
 
 Use actual current IDs, exactly once each. `addressed` requires nonblank `change` and `reference`; `disputed` requires `justification`; `blocked` requires `impediment`. Optional descriptive fields, if present, must also be nonblank strings. Descriptive fields are limited to 1,500 UTF-16 code units each. Unknown/duplicate fields, foreign/stale/duplicate IDs, oversized responses and invalid strings receive corrections. Streamed commentary is not the final answer and cannot satisfy this contract. The parser bounds encoded input by expected IDs and allowed field sizes; it rejects rather than silently clips oversized input.
 
-A syntactically complete blocked response is still not reviewable. A missing source review cannot be repaired by inventing IDs or claiming a pass.
+A complete blocked response is not reviewable and requires an operator decision. Use `blocked` only for a specific dependency, unavailable resource/permission or unresolved operator decision. “Not implemented,” “tests missing” and exhausted quick-check calls describe work still to do: continue with available file tools instead of using those as impediments. The factory does not attempt to prove the meaning of arbitrary impediment prose; it labels the claim unverified and asks the operator. A missing source review cannot be repaired by inventing IDs or claiming a pass.
 
 ## Gate and attempt accounting
 
-The existing workspace/no-change and configured verification checks run first. Immediately before ordinary review dispatch:
+There are two boundaries, using the same persisted checklist and bounded disposition parser:
 
-1. Resolve the same persisted checklist used by the repair prompt.
-2. Validate the latest implementer's final response (including the latest in-attempt verification repair, if one ran).
-3. For invalid/missing claims, unavailable sources or named impediments, return task-scoped feedback with source `task-review-handoff` and reason `incomplete-handoff`. No review agent runs.
-4. The normal outer attempt loop persists that feedback and provides the next attempt, if budget remains. No new inner correction loop or increased attempt/replan limit is introduced.
-5. For complete addressed/disputed claims, dispatch independent review normally.
+1. Before expensive checks, inspect only the latest authoritative final response for an active resolved ordinary task repair. A **complete** response containing any `blocked` disposition is rejected after workspace safety validation, before no-change checks, full verification or review. Feedback source is `task-review-handoff`, reason `blocked-handoff`.
+2. That feedback is persisted, the task/run ends Failed with the reported IDs/impediments and a specific operator question, and the worktree and committed tasks are retained. There is no automatic retry, inner repair, replan, reset or commit. This is not a new run state or an automatic dependency wait. Explicit operator action is needed to continue or recover.
+3. Malformed/incomplete JSON, stale IDs, unavailable sources and streamed commentary cannot trigger this early route. Other responses still traverse normal no-change and configured verification checks. Immediately before ordinary review, invalid/missing claims or unavailable source reviews return `task-review-handoff` / `incomplete-handoff` feedback without dispatching a reviewer. The existing outer attempt budget owns those corrections.
+4. Complete addressed/disputed claims proceed to independent review only after mandatory verification succeeds. Preflight can reject but never accept work or record a pass.
+5. Apply the same preflight to the final response of an in-attempt verification repair. Earlier failed verification remains recorded, but a newly declared complete blockage prevents subsequent verification reruns and reviewer calls.
 
-After a handoff rejection, a response-only correction may reuse files already changed by that task when the provider's in-process snapshot exactly matches the previous checked dirty tree for that same task/attempt and the source review still resolves. Workspace validation and every configured verification command still run again. A clean worktree is not accepted merely because JSON was corrected. Ordinary no-change rejections remain final; response-only permission is not inferred across restart or when a matching snapshot cannot be established. Existing provider behavior for unavailable snapshots is unchanged.
+This policy deliberately stops at the first complete declared blockage rather than running identical blocked attempts to exhaustion. It does not certify the agent's claim as a genuine external dependency or infer semantic stagnation. Inspect retained changes, resolve the operator question, or finish the work outside the factory. Normal `retry` can reset uncommitted changes under its existing behavior: preserve/review them before choosing a supported retry/recovery action. No new checkpoint eligibility is implied.
+
+After an `incomplete-handoff` rejection, a response-only correction may reuse files already changed by that task when the provider's in-process snapshot exactly matches the previous checked dirty tree for that same task/attempt and the source review still resolves. Workspace validation and every configured verification command still run again. A clean worktree is not accepted merely because JSON was corrected. Ordinary no-change rejections remain final; response-only permission is not inferred across restart or when a matching snapshot cannot be established. Existing provider behavior for unavailable snapshots is unchanged.
 
 First reviews, unrelated verification-only retries, non-task work and panel/final-review fix-round tasks do not acquire this gate or JSON obligation. Existing provider command permissions, verification repair limits and panel allocation/routing remain unchanged.
 
@@ -66,8 +68,13 @@ All claims are untrusted data. A reference to a test is not evidence that it ran
 On the run page expand **Attempts**, **Executions** and **Reviews**:
 
 - A `review-rejected` entry names the rejected verdict and current checklist IDs.
-- `task-review-handoff` / `incomplete-handoff` explains missing IDs, required fields, source unavailability or the reported impediment. That attempt has no corresponding new review execution.
+- `task-review-handoff` / `incomplete-handoff` explains missing IDs, required fields or source unavailability. That attempt has no corresponding new review execution.
+- `task-review-handoff` / `blocked-handoff` preserves the reported impediment and operator question. No further full verification or reviewer is dispatched after that response. This includes a blockage declared by an inner repair after earlier failed commands; the earlier checks remain visible.
 - Factory verification output remains separate; a successful build or old suite does not prove a newly required test was written.
 - Later attempts receive previous diagnostics plus the current authoritative checklist. Exhaustion follows existing task failure/replan policy; the gate does not assert that the agent made no semantic progress.
+
+## Replan reset boundary
+
+The replanner can inspect the failed task's uncommitted files, but installing its replacement plan resets the worktree to the last committed task. Required uncommitted implementation and newly created tests will disappear. Planning instructions therefore require explicit recreation of those artifacts from the committed baseline, with ownership assigned to replacement tasks. Replacement implementers are reminded that a previously described file may not exist and must be recreated if required. This is guidance tested at actual request dispatch, not a claim that a parser can guarantee every model-generated plan is correct. The reset policy itself is unchanged.
 
 No database migration or historical-feedback rewrite is required. Existing records remain readable. Failed factory runs completed externally retain their original recorded state unless a separate supported operator action changes it; implementing this feature does not retroactively mark run #69 successful.

@@ -42,7 +42,11 @@ internal static class TaskReviewHandoff
             "Provide exactly one entry per current ID. For status disputed, provide justification instead of change/reference; " +
             "for status blocked, provide impediment. Optional fields, if present, must be nonblank strings. " +
             "Each descriptive field is limited to 1500 UTF-16 code units. A reference is an untrusted claim, not a passed check. " +
-            "Do not invent evidence. Missing/invalid dispositions or named impediments consume the existing attempt budget without dispatching a reviewer. " +
+            "Do not invent evidence. Missing/invalid dispositions consume the existing attempt budget without dispatching a reviewer. " +
+            "Use blocked only to identify a specific dependency, unavailable permission/resource, or unresolved operator decision preventing the work; " +
+            "'not implemented', 'tests missing', and an exhausted quick-check allowance describe remaining work, not an external impediment. " +
+            "Continue implementing that work with available file tools. A complete final response containing a blocked disposition stops for an operator decision " +
+            "before full verification, with no automatic retry or replan; the factory does not certify the reported impediment as external. " +
             "A response-only correction may reuse already changed, snapshot-validated files; normal verification still runs.";
     }
 }

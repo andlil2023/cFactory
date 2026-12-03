@@ -32,8 +32,7 @@ public partial class RunSchedulerTests
     [InlineData("missing")]
     [InlineData("reference")]
     [InlineData("commentary")]
-    [InlineData("blocked")]
-    public async Task Invalid_or_blocked_handoff_consumes_attempt_without_review_then_allows_response_only_correction(string kind)
+    public async Task Invalid_handoff_consumes_attempt_without_review_then_allows_response_only_correction(string kind)
     {
         await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest, maxAttempts: 3);
         // First implementation changes A; repair changes B; final attempt corrects only the response on B.
@@ -48,7 +47,6 @@ public partial class RunSchedulerTests
                 if (kind == "commentary") await call.OnOutput(new AgentOutput("text", Claim(id)));
                 return Ok with { FinalText = kind switch
                 {
-                    "blocked" => Claim(id, "blocked"),
                     "reference" => JsonSerializer.Serialize(new { dispositions = new[] { new { id, status = "addressed", change = "repair" } } }),
                     "missing" => "{\"dispositions\":[]}",
                     _ => "invalid final text"
@@ -63,7 +61,7 @@ public partial class RunSchedulerTests
         var gate = Assert.Single(await h.Store.ListFeedbackAsync(run.Id), f => f.Feedback.Source == ReviewCheck.HandoffSource).Feedback;
         Assert.Equal(2, gate.Attempt);
         Assert.Equal(ReviewCheck.HandoffReason, gate.Reason);
-        Assert.Contains(kind == "blocked" ? "impediment" : kind == "reference" ? "reference" : "disposition", gate.Details);
+        Assert.Contains(kind == "reference" ? "reference" : "disposition", gate.Details);
         Assert.Contains(gate.Summary, h.Runner.Requests[3].Prompt);
         Assert.Equal([1, 3], (await Reviews(h.Store, run.Id)).Select(r => r.Attempt));
         Assert.Equal(3, h.Commands.Requests.Count(r => r.Args.Contains("build")));
