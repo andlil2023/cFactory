@@ -17,7 +17,7 @@ public partial class RunSchedulerTests
     {
         await using var h = new Harness(startLoop: false, review: true, investigate: false,
             verify: BuildAndTest, maxAttempts: 2);
-        ScriptWithCompleteRepairClaims(h, Ok, Ok, Reject);
+        ScriptWithCompleteRepairClaims(h, Ok, Ok, StillFails(9001));
         h.Commands.On(Build, FakeCommand.Fail(1, "retry build"), FakeCommand.Pass());
         var run = await h.SubmitRepoRunAsync();
         var other = h.Store.SeedRun("other", "other", RunState.Succeeded);

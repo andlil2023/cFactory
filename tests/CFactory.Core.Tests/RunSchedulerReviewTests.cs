@@ -14,6 +14,20 @@ public partial class RunSchedulerTests
     private static readonly AgentResult Reject = new(true, null, 5, 3,
         $$"""{"summary":"no","findings":[{{SavedValueBlocker}}]}""");
 
+    private static AgentResult StillFails(long priorExecution) => Reject with
+    {
+        FinalText = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            summary = "partially repaired",
+            findings = new[] { new
+            {
+                severity = "must", problem = "The order total is still wrong on reload", origin = "unresolved",
+                priorBlockerId = $"R{priorExecution}-B1",
+                unresolved = TestRegression(1),
+            } },
+        }),
+    };
+
     private static object TestRegression(int caseNumber) => new
     {
         trigger = $"Save and reload an order with {caseNumber} items",
@@ -95,7 +109,9 @@ public partial class RunSchedulerTests
         Assert.Contains("regression.failure", firstReview);
         Assert.DoesNotContain("or a concrete defect with evidence", firstReview);
         var repair = h.Runner.Requests[3].Prompt;
-        Assert.DoesNotContain("regression.trigger", repair);
+        Assert.Contains("regression.trigger and regression.failure", repair);
+        Assert.Contains("unresolved.trigger and unresolved.failure", repair);
+        Assert.Contains("\"priorBlockerId\"", repair);
         Assert.DoesNotContain("regression.trigger", h.Runner.Requests[4].Prompt);
         var blockerId = $"R{(await Reviews(h.Store, run.Id))[0].Id}-B1";
         const string expectedProblem = "P\nRegression trigger: Save an edited order\nObservable failure: Reload shows the old total";
@@ -146,7 +162,12 @@ public partial class RunSchedulerTests
             if (i == 0) findings.Add(new { severity = "should", problem = "advice" });
         }
         var verdict = new AgentResult(true, null, 0, 0, System.Text.Json.JsonSerializer.Serialize(new { summary = "no", findings }));
-        ScriptWithCompleteRepairClaims(h, Ok, verdict, Ok, Ok, Reject);
+        h.Runner.Handler = async (call, index, _) => index switch
+        {
+            1 => verdict,
+            4 => StillFails((await Reviews(h.Store, 1))[0].Id),
+            _ => CompleteRepairClaims(call.Request, Ok),
+        };
         h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1, "synthetic compiler error"), FakeCommand.Pass());
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
@@ -177,15 +198,26 @@ public partial class RunSchedulerTests
     public async Task Latest_rejection_supersedes_earlier_review_but_keeps_history()
     {
         await using var h = new Harness(review: true, investigate: false, maxAttempts: 3);
-        ScriptWithCompleteRepairClaims(h, Ok, Reject, Ok, Reject, Ok, Reject);
+        h.Runner.Handler = async (call, index, _) => index switch
+        {
+            1 => Reject,
+            3 or 5 => StillFails((await h.Store.ListReviewsAsync(1)).Last(r => r.Task is not null).ExecutionId),
+            _ => CompleteRepairClaims(call.Request, Ok),
+        };
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
         var reviews = (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Task is not null).ToArray();
         var prompt = h.Runner.Requests[4].Prompt;
-        Assert.Contains($"R{reviews[0].ExecutionId}-B1", prompt.Split("<previous_attempts>")[1].Split("</previous_attempts>")[0]);
-        var checklist = prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0];
-        Assert.DoesNotContain($"R{reviews[0].ExecutionId}-B1", checklist);
-        Assert.Contains($"R{reviews[1].ExecutionId}-B1", checklist);
+        var priorBlockerId = $"R{reviews[0].ExecutionId}-B1";
+        Assert.Contains(priorBlockerId, prompt.Split("<previous_attempts>")[1].Split("</previous_attempts>")[0]);
+        using var checklist = System.Text.Json.JsonDocument.Parse(
+            prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0]);
+        var entry = Assert.Single(checklist.RootElement.EnumerateArray());
+        Assert.Equal($"R{reviews[1].ExecutionId}-B1", entry.GetProperty("id").GetString());
+        var finding = System.Text.Json.JsonSerializer.Deserialize<ReviewFinding>(entry.GetProperty("finding").GetRawText(),
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        Assert.Equal(Assert.Single(reviews[1].Findings), finding);
+        Assert.Contains($"Recheck of {priorBlockerId}", finding!.Problem);
         Assert.DoesNotContain("Use the review blockers below", prompt);
         Assert.Contains("not superseded review findings", prompt);
         Assert.Equal(6, h.Runner.Requests.Count);
@@ -237,13 +269,18 @@ public partial class RunSchedulerTests
     public async Task Attempts_used_up_on_review_fail_the_run()
     {
         await using var h = new Harness(review: true, maxAttempts: 2);
-        ScriptWithCompleteRepairClaims(h, Ok, Reject, Ok, Reject);
+        h.Runner.Handler = async (call, index, _) => index switch
+        {
+            1 => Reject,
+            3 => StillFails((await Reviews(h.Store, 1))[0].Id),
+            _ => CompleteRepairClaims(call.Request, Ok),
+        };
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
         var stored = (await h.Store.GetRunAsync(run.Id))!;
-        Assert.Equal("Step 'implement' did not succeed after 2 attempts: Review found 1 blocking finding. Repair blockers: 1 unknown.", stored.FailureReason);
+        Assert.Equal("Step 'implement' did not succeed after 2 attempts: Review found 1 blocking finding. Repair blockers: 1 unresolved.", stored.FailureReason);
         Assert.Null(stored.CommitSha);
         Assert.DoesNotContain("commit", h.Workspaces.Calls);
         Assert.Equal(4, h.Runner.Calls.Count);

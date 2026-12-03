@@ -17,17 +17,40 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
     /// <paramref name="given"/> (ignoring case) takes that rule's severity and its id as written in the rule file.
     /// On a first ordinary review, a must without a supplied rule needs an applicable criterion or a regression
     /// scenario (origin "regression" and a regression object with trigger and failure strings).
-    /// In a repair review with a baseline, a "must" finding of origin "late" that names no given rule becomes "should".
     /// </summary>
-    public static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given, bool repair = false,
-        bool hasBaseline = false, IReadOnlyCollection<string>? criteria = null) =>
-        Parse(finalText, given, repair, hasBaseline, criteria, groundFirstReview: true);
+    public static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given, IReadOnlyCollection<string>? criteria = null) =>
+        Parse(finalText, given, (item, finding) => GroundFirstReview(item, finding, given, criteria));
+
+    // A new repair regression uses file/line for the causal edit and the same scenario fields as a first review.
+    // A recurrence uses origin "unresolved", priorBlockerId and an unresolved object with trigger/failure for the current case.
+    internal static ReviewVerdict? ParseRepair(string? finalText, IReadOnlyList<Rule> given,
+        IReadOnlyCollection<string> criteria, Review previous, RepairLineMap? delta)
+    {
+        var priorIds = ReviewFeedback.Checklist(previous.ExecutionId, previous.Findings)
+            .Select(entry => entry.Id).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        return Parse(finalText, given, (item, finding) => GroundRepair(item, finding, given, criteria, priorIds, delta));
+    }
 
     internal static ReviewVerdict? ParseFinalFix(string? finalText, IReadOnlyList<Rule> given, bool repair, bool hasBaseline) =>
-        Parse(finalText, given, repair, hasBaseline, null, groundFirstReview: false);
+        Parse(finalText, given, (item, finding) =>
+        {
+            if (!repair || finding.Severity != RuleSeverity.Must) return finding;
+            var origin = Text(item, "origin") switch
+            {
+                "unresolved" => "unresolved",
+                "regression" when hasBaseline => "regression",
+                "late" when hasBaseline => "late",
+                _ => "unknown",
+            };
+            return finding with
+            {
+                Origin = origin,
+                Severity = origin == "late" && !NamesGivenRule(finding, given) ? RuleSeverity.Should : finding.Severity,
+            };
+        });
 
-    private static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given, bool repair, bool hasBaseline,
-        IReadOnlyCollection<string>? criteria, bool groundFirstReview)
+    private static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given,
+        Func<JsonElement, ReviewFinding, ReviewFinding> normalize)
     {
         using var document = FinalJson.LastObject(finalText);
         if (document is null) return null;
@@ -38,60 +61,77 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         foreach (var item in items.EnumerateArray())
         {
             if (ReadFinding(item, given) is not { } finding) return null;
-            if (repair && finding.Severity == RuleSeverity.Must)
-            {
-                var origin = Text(item, "origin") switch
-                {
-                    "unresolved" => "unresolved",
-                    "regression" when hasBaseline => "regression",
-                    "late" when hasBaseline => "late",
-                    _ => "unknown",
-                };
-                finding = finding with { Origin = origin };
-                // A defect that was already there when the earlier review passed over it does not cost another attempt:
-                // it is kept as advice, and the final review still sees the whole change. A rule the reviewer was given
-                // keeps its own severity. Run 57 showed why: each repair was answered with one more corner case.
-                if (origin == "late" && !given.Any(r => r.Id == finding.Rule))
-                    finding = finding with { Severity = RuleSeverity.Should };
-            }
-            else if (!repair && groundFirstReview && finding.Severity == RuleSeverity.Must)
-            {
-                if (ReadRegressionEvidence(item) is { } scenario)
-                {
-                    // Keep the concrete failure in the stored finding and authoritative repair checklist.
-                    finding = finding with
-                    {
-                        Problem = $"{finding.Problem}\nRegression trigger: {scenario.Trigger}\nObservable failure: {scenario.Failure}",
-                    };
-                }
-                else if (!given.Any(r => r.Id == finding.Rule) &&
-                    (finding.Criterion is not { } criterion || criteria?.Contains(criterion, StringComparer.OrdinalIgnoreCase) != true))
-                {
-                    finding = finding with { Severity = RuleSeverity.Should };
-                }
-            }
-            findings.Add(finding);
+            findings.Add(normalize(item, finding));
         }
         return new ReviewVerdict(Text(root, "summary") ?? "", findings);
     }
 
-    // Presence is checkable here; the reviewer remains responsible for verifying the scenario against the code.
-    private static (string Trigger, string Failure)? ReadRegressionEvidence(JsonElement item)
+    private static ReviewFinding GroundFirstReview(JsonElement item, ReviewFinding finding, IReadOnlyList<Rule> given,
+        IReadOnlyCollection<string>? criteria)
     {
-        try
-        {
-            if (Text(item, "origin") != "regression" ||
-                !item.TryGetProperty("regression", out var scenario) || scenario.ValueKind != JsonValueKind.Object)
-                return null;
+        if (finding.Severity != RuleSeverity.Must) return finding;
+        if (ReadScenario(item, "regression") is { } scenario)
+            return WithScenario(finding, "Regression", scenario);
+        return NamesGivenRule(finding, given) || NamesCriterion(finding, criteria)
+            ? finding : finding with { Severity = RuleSeverity.Should };
+    }
 
-            var trigger = Text(scenario, "trigger");
-            var failure = Text(scenario, "failure");
-            return string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(failure) ? null : (trigger, failure);
+    private static ReviewFinding GroundRepair(JsonElement item, ReviewFinding finding, IReadOnlyList<Rule> given,
+        IReadOnlyCollection<string> criteria, HashSet<string> priorIds, RepairLineMap? delta)
+    {
+        var location = delta?.Locate(finding.File, finding.Line) ?? RepairLocation.Unknown;
+        var recurrence = ReadScenario(item, "unresolved");
+        var priorId = OptionalText(item, "priorBlockerId");
+        var unresolved = recurrence is not null && priorId is not null && priorIds.Contains(priorId);
+        var regression = ReadScenario(item, "regression");
+        var origin = unresolved ? "unresolved" : location switch
+        {
+            RepairLocation.Unchanged => "late",
+            RepairLocation.Changed when regression is not null => "regression",
+            _ => "unknown",
+        };
+        var severity = finding.Severity; // ReadFinding already applied the supplied rule's configured severity.
+        if (!NamesGivenRule(finding, given))
+        {
+            if (unresolved) severity = RuleSeverity.Must;
+            else if (origin == "late" || (origin != "regression" && !NamesCriterion(finding, criteria)))
+                severity = RuleSeverity.Should;
         }
+
+        // Keep verified-case evidence in the persisted finding and authoritative repair checklist.
+        if (unresolved && recurrence is { } current)
+            finding = WithScenario(finding, $"Recheck of {priorId}", current);
+        else if (regression is { } scenario)
+            finding = WithScenario(finding, "Regression", scenario);
+        return finding with { Origin = origin, Severity = severity };
+    }
+
+    private static ReviewFinding WithScenario(ReviewFinding finding, string label, (string Trigger, string Failure) scenario) =>
+        finding with { Problem = $"{finding.Problem}\n{label} trigger: {scenario.Trigger}\nObservable failure: {scenario.Failure}" };
+
+    private static bool NamesGivenRule(ReviewFinding finding, IReadOnlyList<Rule> given) => given.Any(r => r.Id == finding.Rule);
+
+    private static bool NamesCriterion(ReviewFinding finding, IReadOnlyCollection<string>? criteria) =>
+        finding.Criterion is { } criterion && criteria?.Contains(criterion, StringComparer.OrdinalIgnoreCase) == true;
+
+    // Presence is checkable here; the reviewer remains responsible for verifying the scenario against the code.
+    private static (string Trigger, string Failure)? ReadScenario(JsonElement item, string origin)
+    {
+        if (OptionalText(item, "origin") != origin ||
+            !item.TryGetProperty(origin, out var scenario) || scenario.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var trigger = OptionalText(scenario, "trigger");
+        var failure = OptionalText(scenario, "failure");
+        return string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(failure) ? null : (trigger, failure);
+    }
+
+    private static string? OptionalText(JsonElement item, string key)
+    {
+        try { return Text(item, key); }
         catch (InvalidOperationException)
         {
-            // GetString can reject an unpaired surrogate after the JSON document parsed successfully.
-            // Malformed optional evidence cannot establish a regression or invalidate an independent ground.
+            // GetString can reject an unpaired surrogate even after the document parsed successfully.
             return null;
         }
     }

@@ -395,12 +395,15 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
                 throw NestedRepository(gitlink);
 
             // core.quotepath is a git option, not part of the command: a failure then reads "git diff failed: ...".
-            Task<string> Diff(string tree) => git.RunCheckedAsync(workspace.Path, [.. WorktreeOptions(workspace), "-c", "core.quotepath=false"],
-                ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M", tree, "--"], ct, env);
+            Task<string> Diff(string tree, bool standardPrefixes = false) => git.RunCheckedAsync(workspace.Path,
+                [.. WorktreeOptions(workspace), "-c", "core.quotepath=false"],
+                ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M",
+                 .. (standardPrefixes ? new[] { "--src-prefix=a/", "--dst-prefix=b/" } : Array.Empty<string>()), tree, "--"], ct, env);
             var full = await Diff(against);
             if (!snapshot) return new(full);
             var current = (await RunInWorktreeAsync(workspace, ["write-tree"], ct, env)).Trim();
-            var repair = previousTree is null ? null : previousTree == current ? "" : await Diff(previousTree);
+            // Repair classification consumes these paths; do not inherit repository-specific diff prefixes.
+            var repair = previousTree is null ? null : previousTree == current ? "" : await Diff(previousTree, standardPrefixes: true);
             return new(full, current, repair);
         }
         finally

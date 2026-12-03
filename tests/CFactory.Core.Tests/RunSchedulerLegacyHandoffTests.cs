@@ -17,9 +17,11 @@ public partial class RunSchedulerTests
     [InlineData("linked-missing", 0L)]
     public async Task Legacy_feedback_selects_only_a_reliable_review_in_both_repair_requests(string scenario, long expected)
     {
+        using var rules = new TempRules(("saved-value.md", "---\nkind: review\nseverity: must\n---\nKeep saved values."));
         await using var h = new Harness(startLoop: false, review: true, investigate: false,
-            verify: BuildAndTest, maxAttempts: 2);
-        ScriptWithCompleteRepairClaims(h, Ok, Ok, Reject);
+            verify: BuildAndTest, maxAttempts: 2, rulesFolder: rules.Folder);
+        var reject = Reject with { FinalText = """{"findings":[{"severity":"must","rule":"saved-value","problem":"The edited total is lost"}]}""" };
+        ScriptWithCompleteRepairClaims(h, Ok, Ok, reject);
         h.Commands.On(Build, FakeCommand.Fail(1, "retry build"), FakeCommand.Pass());
         var run = await h.SubmitRepoRunAsync();
         var other = h.Store.SeedRun("other", "other", RunState.Succeeded);

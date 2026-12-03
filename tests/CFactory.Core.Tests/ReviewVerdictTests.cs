@@ -56,16 +56,14 @@ public class ReviewVerdictTests
     }
 
     [Theory]
-    [InlineData(false, "must", "NAMING", "naming", true)]
-    [InlineData(false, "should", "SERVER/grpc", "server/grpc", false)]
-    [InlineData(true, "must", "NAMING", "naming", true)]
-    [InlineData(true, "should", "SERVER/grpc", "server/grpc", false)]
+    [InlineData("must", "NAMING", "naming", true)]
+    [InlineData("should", "SERVER/grpc", "server/grpc", false)]
     public void A_supplied_rule_wins_even_with_a_scoped_criterion_or_late_label(
-        bool repair, string severity, string cited, string canonical, bool approved)
+        string severity, string cited, string canonical, bool approved)
     {
         var verdict = ReviewVerdict.Parse(WithFinding(
             $$"""{"severity":"{{severity}}","rule":"{{cited}}","criterion":"AC1","origin":"late","problem":"p"}"""),
-            Given, repair, hasBaseline: true, criteria: ["AC1"])!;
+            Given, criteria: ["AC1"])!;
         var finding = Assert.Single(verdict.Findings);
         Assert.Equal(approved ? RuleSeverity.Should : RuleSeverity.Must, finding.Severity);
         Assert.Equal(canonical, finding.Rule);

@@ -381,11 +381,11 @@ End your answer with that JSON object and write nothing after it.
     // Without a baseline the reviewer cannot know the defect was already there: it stays a blocker.
     [InlineData(true, false, "late", "unknown", false)]
     [InlineData(true, true, "invalid", "unknown", false)]
-    // A first review ignores a late label, but the finding has no other grounds to block.
-    [InlineData(false, true, "late", null, true)]
-    public void Origin_guidance_applies_to_repair_reviews(bool repair, bool baseline, string origin, string? expected, bool approved)
+    // Final-fix reviews keep their existing severity policy, including in the first round.
+    [InlineData(false, true, "late", null, false)]
+    public void Final_fix_keeps_its_origin_and_severity_policy(bool repair, bool baseline, string origin, string? expected, bool approved)
     {
-        var verdict = ReviewVerdict.Parse($$"""{"findings":[{"severity":"must","problem":"broken","origin":"{{origin}}"}]}""", [], repair, baseline)!;
+        var verdict = ReviewVerdict.ParseFinalFix($$"""{"findings":[{"severity":"must","problem":"broken","origin":"{{origin}}"}]}""", [], repair, baseline)!;
         Assert.Equal(approved, verdict.Approved);
         var finding = Assert.Single(verdict.Findings);
         Assert.Equal(expected, finding.Origin);
@@ -393,10 +393,10 @@ End your answer with that JSON object and write nothing after it.
     }
 
     [Fact]
-    public void A_late_finding_that_names_a_given_must_rule_still_blocks()
+    public void A_late_final_fix_finding_that_names_a_given_must_rule_still_blocks()
     {
         IReadOnlyList<Rule> given = [new("server/grpc", RuleKind.Review, RuleSeverity.Must, [], [], "Never renumber fields.")];
-        var verdict = ReviewVerdict.Parse(
+        var verdict = ReviewVerdict.ParseFinalFix(
             """{"findings":[{"severity":"must","rule":"SERVER/grpc","problem":"renumbered","origin":"late"},{"severity":"must","rule":"not-a-rule","problem":"corner case","origin":"late"}]}""",
             given, repair: true, hasBaseline: true)!;
 
@@ -406,9 +406,9 @@ End your answer with that JSON object and write nothing after it.
     }
 
     [Fact]
-    public void A_late_finding_beside_an_unresolved_one_leaves_only_the_unresolved_one_blocking()
+    public void Final_fix_keeps_the_legacy_unresolved_and_late_checklist_policy()
     {
-        var verdict = ReviewVerdict.Parse(
+        var verdict = ReviewVerdict.ParseFinalFix(
             """{"findings":[{"severity":"must","problem":"still broken","origin":"unresolved"},{"severity":"must","problem":"corner case","origin":"late"}]}""",
             [], repair: true, hasBaseline: true)!;
 

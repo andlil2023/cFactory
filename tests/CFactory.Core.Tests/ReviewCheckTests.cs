@@ -2,7 +2,7 @@ using CFactory.Core;
 
 namespace CFactory.Core.Tests;
 
-public class ReviewCheckTests
+public partial class ReviewCheckTests
 {
     private sealed class RecordingServices : IAttemptServices
     {
@@ -65,8 +65,12 @@ public class ReviewCheckTests
         public Task<CheckAgentRun> RunAgentAsync(string stepName, string role, ToolProfile tools, string prompt,
             IReadOnlyList<string> notes, CancellationToken ct)
         {
+            Assert.Equal(ReviewCheck.StepName, stepName);
+            Assert.Equal(ReviewCheck.Role, role);
+            Assert.Equal(ToolProfile.WorktreeRead, tools);
             Prompt = prompt;
-            return Task.FromResult(new CheckAgentRun(1, responses[index++], []));
+            var response = responses[index++];
+            return Task.FromResult(new CheckAgentRun(index, response, []));
         }
     }
 
@@ -107,21 +111,25 @@ public class ReviewCheckTests
         var other = await store.AddRunAsync("pbi:43", "other", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
         var blocker = new ReviewFinding(RuleSeverity.Must, "R1", "a", 1, "old", null);
         await store.AddReviewAsync(other.Id, new Review(1, 1, false, "other run", [], [blocker], Task: 2));
-        await store.AddReviewAsync(run.Id, new Review(1, 1, false, "other task", [], match ? [blocker] : [], Task: 1));
+        await store.AddReviewAsync(run.Id, new Review(1, 8, false, "other task", [], match ? [blocker] : [], Task: 1));
         if (later) await store.AddReviewAsync(run.Id, StoredReview(1, 2, "prior task review"));
         var context = new RunContext(run, @"C:\wt\run-7")
         {
             Workspace = new Workspace(@"C:\repos\r", @"C:\wt\run-7", "b", @"C:\repos\r\.git", "gitdir: fake"),
             TaskNumber = 2,
         };
-        var json = $$"""{"summary":"s","findings":[{"severity":"{{severity}}","rule":"r1","file":"a","problem":"problem"}]}""";
+        var json = $$$"""
+            {"summary":"s","findings":[{"severity":"{{{severity}}}","rule":"r1","file":"a","problem":"old",
+                "origin":"unresolved","priorBlockerId":"R8-B1",
+                "unresolved":{"trigger":"Save an order","failure":"Reload shows an old total"}}]}
+            """;
         var feedback = await new ReviewCheck(store, new FakeWorkspaceProvider(), []).CheckAsync(context, new AttemptInfo(2, []),
             new VerdictServices("unreadable", json), CancellationToken.None);
         var saved = (await store.ListReviewsAsync(run.Id)).Last();
         Assert.Equal(label, Assert.Single(saved.Findings).History);
-        var rejected = later && severity == "must"; // First-review unknown rules provide no grounds.
-        Assert.Equal(!rejected, saved.Approved);
-        Assert.Equal(rejected, feedback is not null);
+        Assert.Equal(RuleSeverity.Should, Assert.Single(saved.Findings).Severity);
+        Assert.True(saved.Approved);
+        Assert.Null(feedback);
     }
 
     [Fact]

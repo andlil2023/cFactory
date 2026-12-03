@@ -141,7 +141,7 @@ public partial class RunSchedulerTests
                 return Ok with { FinalText = JsonSerializer.Serialize(new { dispositions = Enumerable.Range(1, 4).Select(i => new
                 { id = $"R{review.Id}-B{i}", status, change = "repair", reference = longReference, justification = "Code already satisfies requirement" }) }) };
             }
-            return index == 3 ? (approve ? Approve : Reject) : FinalApprove;
+            return index == 3 ? (approve ? Approve : StillFails((await Reviews(h.Store, 1))[0].Id)) : FinalApprove;
         };
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, approve ? RunState.Succeeded : RunState.Failed);
