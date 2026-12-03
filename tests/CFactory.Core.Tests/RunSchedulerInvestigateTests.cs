@@ -82,6 +82,11 @@ public partial class RunSchedulerTests
         Assert.Contains("necessary wiring and tests together", request.Prompt);
         Assert.Contains("unbuildable or unsafe intermediate state", request.Prompt);
         Assert.Contains("as a ceiling, not a target", request.Prompt);
+        Assert.Contains("Do not infer behavioral non-progress from matching prose or a model's label alone", request.Prompt);
+        Assert.Contains("identical review text can conceal a partial repair", request.Prompt);
+        Assert.Contains("If a defensible reading preserves the requirement, record the assumption as a note", request.Prompt);
+        Assert.Contains("If satisfying a material requirement needs a decision the evidence cannot settle, report a blocking gap with a specific clarification question, alternatives and their trade-offs", request.Prompt);
+        Assert.Contains("Do not silently weaken or replace the requirement or invent certainty", request.Prompt);
         Assert.Equal("implement", h.Runner.Requests[1].Role);
         Assert.Contains("<specification>", h.Runner.Requests[1].Prompt);
         Assert.Equal(h.Workspaces.CommitSha, stored.CommitSha);
@@ -137,6 +142,31 @@ public partial class RunSchedulerTests
             lines);
         Assert.Equal(RunState.NeedsClarification, h.Notifier.StatesOf(run.Id)[^1]);
         Assert.Null(h.Notifier.Runs.Last(r => r.Id == run.Id).WorktreePath);
+    }
+
+    [Fact]
+    public async Task Unsupported_non_progress_claim_is_preserved_with_a_blocking_decision()
+    {
+        await using var h = Investigating();
+        const string claim = "Confirm behavioral non-progress only when obligations are actually unchanged.";
+        const string question = "Identical review text may conceal a partial repair. Is authoritative evidence of unchanged obligations available, or is an indeterminate outcome acceptable? Authoritative evidence supports confirmation but requires a reliable source; indeterminate avoids false confirmation but cannot always decide.";
+        h.Runner.Script(new AgentResult(true, null, 5, 3,
+            """{"summary":"S","criteria":[{"id":"AC1","text":"Confirm behavioral non-progress only when obligations are actually unchanged.","check":"review"}],"gaps":[{"severity":"blocking","criterion":"AC1","problem":"Identical review text may conceal a partial repair. Is authoritative evidence of unchanged obligations available, or is an indeterminate outcome acceptable? Authoritative evidence supports confirmation but requires a reliable source; indeterminate avoids false confirmation but cannot always decide."}]}"""));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.NeedsClarification);
+
+        var specification = (await h.Store.GetSpecificationAsync(run.Id))!;
+        Assert.Equal(SpecificationOutcome.NeedsClarification, specification.Outcome);
+        var criterion = Assert.Single(specification.Criteria);
+        Assert.Equal("AC1", criterion.Id);
+        Assert.Equal(claim, criterion.Text);
+        var gap = Assert.Single(specification.Gaps);
+        Assert.Equal(GapSeverity.Blocking, gap.Severity);
+        Assert.Equal(criterion.Id, gap.Criterion);
+        Assert.Equal(question, gap.Problem);
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "implement");
+        Assert.DoesNotContain(h.Runner.Requests, r => r.Role == "implement");
     }
 
     [Fact]

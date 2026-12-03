@@ -2381,11 +2381,15 @@ public class RunDetailPageTests : BunitContext
             var contentId = button.GetAttribute("aria-controls");
             Assert.True(cut.Find($"#{contentId}").HasAttribute("hidden"));
             button.Click();
-            Assert.Equal("true", Disclosure(cut, id).GetAttribute("aria-expanded"));
-            Assert.False(cut.Find($"#{contentId}").HasAttribute("hidden"));
-            Assert.NotEmpty(cut.Find($"#{contentId}").TextContent.Trim());
+            // Allow the parent to render the updated parameter back to the child.
+            cut.WaitForAssertion(() =>
+            {
+                Assert.Equal("true", Disclosure(cut, id).GetAttribute("aria-expanded"));
+                Assert.False(cut.Find($"#{contentId}").HasAttribute("hidden"));
+                Assert.NotEmpty(cut.Find($"#{contentId}").TextContent.Trim());
+            });
             Disclosure(cut, id).Click();
-            Assert.True(cut.Find($"#{contentId}").HasAttribute("hidden"));
+            cut.WaitForAssertion(() => Assert.True(cut.Find($"#{contentId}").HasAttribute("hidden")));
         }
         Assert.Contains("(1)", Disclosure(cut, "executions").TextContent);
         Assert.Equal("false", cut.Find(".tasks button").GetAttribute("aria-expanded"));

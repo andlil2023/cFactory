@@ -34,7 +34,10 @@ public static class InvestigationPrompt
         "- Where the PBI leaves something open, choose the most reasonable reading, state it as an assumption and report " +
             "it as a gap with severity \"note\". This is the normal case.",
         EvidenceExample,
-        "- Report a gap with severity \"blocking\" only when no defensible reading exists: criteria that contradict each " +
+        "- Do not infer behavioral non-progress from matching prose or a model's label alone: identical review text can conceal a partial repair. Identify when proposed deterministic evidence cannot establish a required semantic claim. " +
+            "If a defensible reading preserves the requirement, record the assumption as a note. If satisfying a material requirement needs a decision the evidence cannot settle, report a blocking gap with a specific clarification question, alternatives and their trade-offs. " +
+            "Do not silently weaken or replace the requirement or invent certainty.",
+        "- Also report a gap with severity \"blocking\" when no defensible reading exists: criteria that contradict each " +
             "other, no criteria and nothing to derive them from, or work that must be done outside this repository.",
         "- List the files and folders you expect to change, each with a reason. " +
             "Give each path as it is in the repository, relative to its root, with the file's extension.",
