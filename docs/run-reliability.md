@@ -23,6 +23,22 @@ python -m unittest discover -s scripts/tests -p 'test_*.py'
 
 The report is ordered by numeric run ID (deduplicated), with stable figure, execution, feedback, task and output ordering. There are no current-time fields or network lookups. The same snapshot, selected IDs, observation inputs and script produce identical JSON. `--runs '[]'` is valid and produces unavailable rates, not zero-percent success. Missing database paths fail instead of creating empty databases. A consistent read transaction also protects multi-table reads if a live database is supplied, but a retained snapshot is needed for reproducibility.
 
+## Optional future initial-planning assessment
+
+This is a lightweight manual assessment, not an output or score of the report. No private snapshot, live run, performance target or data collection is required for delivery. For a future comparison, preselect comparable runs and record the selection rationale, dates, issue scope and relevant settings (backend/model, verification and review configuration, attempt and replan budgets). Describe differences and avoid treating unlike cohorts as equivalent. Include unfinished selected runs in this assessment; the report's default eligibility excludes them.
+
+For each selected run, record the available source or mark the observation unknown:
+
+| Observation | Record |
+| --- | --- |
+| Initial and replacement scope | Initial first-task owned behavior and proof scope; replacement task scopes, or explicitly no replacement. Mark missing plans unknown. |
+| First-task exhaustion | Whether the first task exhausted its configured attempt budget; distinguish no exhaustion from unavailable history. |
+| Replanning reason | Whether replanning occurred and its recorded reason; a missing reason is unknown, not an inferred cause. |
+| Attempts | Observed first-task and total attempt counts, with incomplete histories marked unknown. |
+| Completion | Final state if known; identify running or otherwise unfinished runs as unfinished, not failures. |
+
+For each cohort and each observation, report selected sample size, observed count and unknown count, plus the relevant categories or counts above. Keep unfinished counts visible separately from final completion outcomes. First-task exhaustion does not establish final failure, and retries or replanning cannot be attributed solely to planning: issue scope, implementation choices and repair strategy may also contribute. This assessment is descriptive and does not claim causation or guaranteed success.
+
 ## Populations, units and unknowns
 
 `selection` lists every requested ID and its disposition. Default eligibility matches factory metrics: a repository run, not a benchmark, in Succeeded, Failed, Stopped or NeedsClarification, with `finished_at`. Missing IDs, no repository, benchmarks, unfinished states and absent finish timestamps are explicitly excluded. Unrequested runs never enter denominators (but durable proceed links to them can still prove human action).
