@@ -24,6 +24,9 @@ For the roadmap see `docs/superpowers/specs/2026-11-24-cfactory-infrastructure-d
   and sign in with `az login` (or set `AZURE_DEVOPS_EXT_PAT`).
 - For **GitHub.com**: GitHub CLI (`gh`) and `gh auth login --hostname github.com`. For HTTPS pushes, use the Git credential helper or run `gh auth setup-git --hostname github.com`; for SSH, use your normal GitHub SSH key. No hosting credentials go in cFactory config.
 
+For the standalone, opt-in xUnit v2 selection executor and its evidence contract, see
+[Selected test execution](docs/selected-test-execution.md). It does not change the default task workflow.
+
 ## Continuous integration
 
 The **Windows CI** GitHub Actions workflow runs on every pull request targeting `main` and every push to `main`. Independent **.NET solution tests**, **Pi worker offline tests**, and **Offline reliability report tests** jobs run on Windows Server 2022; Pi worker tests also run on Linux. Actions shows which suite failed independently. The report tests use Python 3.11. The workflow uses a read-only GitHub token, does not persist checkout credentials, and needs no provider credentials.

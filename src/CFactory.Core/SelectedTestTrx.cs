@@ -66,16 +66,23 @@ public static class SelectedTestTrx
 
             var evidence = requests.Select(request =>
             {
-                var matches = actual.Where(a => a.Method == request.Method &&
-                    (request.CaseName is null || a.TestName == request.CaseName)).ToArray();
-                // Multiple indistinguishable results cannot prove which individual test ran.
-                var outcome = matches.Length switch
+                var group = actual.Where(a => a.Method == request.Method).ToArray();
+                var matches = group.Where(a => request.CaseName is null || a.TestName == request.CaseName).ToArray();
+                // A method request includes every row; a row request must resolve unambiguously.
+                // Even a passing requested row cannot hide a nonpassing sibling in its fallback group.
+                var outcome = matches.Length == 0 ? SelectedTestOutcome.NotFound :
+                    (request.CaseName is not null && matches.Length != 1) ||
+                    group.GroupBy(a => a.TestName, StringComparer.Ordinal).Any(g => g.Count() > 1)
+                        ? SelectedTestOutcome.VerificationError :
+                    group.Any(a => a.Outcome == SelectedTestOutcome.Failed) ? SelectedTestOutcome.Failed :
+                    group.Any(a => a.Outcome == SelectedTestOutcome.Skipped) ? SelectedTestOutcome.Skipped :
+                    SelectedTestOutcome.Passed;
+                return new SelectedTestEvidence(request, outcome, matches)
                 {
-                    0 => SelectedTestOutcome.NotFound,
-                    1 => matches[0].Outcome,
-                    _ => SelectedTestOutcome.VerificationError
+                    ExecutedGroup = request.CaseName is null ? null : request.Method,
+                    FallbackReason = request.CaseName is null ? null : "The pilot addresses methods, not individual xUnit v2 rows.",
+                    GroupActual = group
                 };
-                return new SelectedTestEvidence(request, outcome, matches);
             }).ToArray();
             return new SelectedTestProjectEvidence(project, evidence, actual.ToArray(), null);
         }

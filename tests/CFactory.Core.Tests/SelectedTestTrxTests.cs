@@ -109,6 +109,26 @@ public sealed class SelectedTestTrxTests
         Assert.Equal(SelectedTestOutcome.VerificationError, Assert.Single(Read(xml, row).Tests).Outcome);
     }
 
+    [Theory]
+    [InlineData("Passed", SelectedTestOutcome.Passed)]
+    [InlineData("Failed", SelectedTestOutcome.Failed)]
+    [InlineData("NotExecuted", SelectedTestOutcome.Skipped)]
+    public void RowFallbackRetainsAllSiblingsAndRequiresWholeGroupToPass(string sibling, SelectedTestOutcome expected)
+    {
+        var row = new SelectedTest("one", A.Method, "A(value: 1)");
+        var xml = Trx(Result("1", "A(value: 1)", "Passed") + Result("2", "A(value: 2)", sibling),
+            Definition("1", "A") + Definition("2", "A"));
+        var result = Read(xml, row);
+        var test = Assert.Single(result.Tests);
+        Assert.Equal(expected, test.Outcome);
+        Assert.Equal(row, test.Request);
+        Assert.Equal(A.Method, test.ExecutedGroup);
+        Assert.NotNull(test.FallbackReason);
+        Assert.Single(test.Actual);
+        Assert.Equal(2, test.GroupActual.Count);
+        Assert.Equal(expected == SelectedTestOutcome.Passed, result.Satisfied);
+    }
+
     [Fact]
     public void RejectsRequestsFromAnotherProject()
     {

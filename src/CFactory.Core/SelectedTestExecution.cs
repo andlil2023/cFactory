@@ -18,7 +18,12 @@ public sealed record SelectedTestActual(string Method, string TestName, Selected
 public sealed record SelectedTestEvidence(
     SelectedTest Request,
     SelectedTestOutcome Outcome,
-    IReadOnlyList<SelectedTestActual> Actual);
+    IReadOnlyList<SelectedTestActual> Actual)
+{
+    public string? ExecutedGroup { get; init; }
+    public string? FallbackReason { get; init; }
+    public IReadOnlyList<SelectedTestActual> GroupActual { get; init; } = [];
+}
 
 public sealed record SelectedTestProjectEvidence(
     string Project,

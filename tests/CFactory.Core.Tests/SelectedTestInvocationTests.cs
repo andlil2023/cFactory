@@ -53,7 +53,8 @@ public sealed class SelectedTestInvocationTests
     public void Refuses_adapter_paths_hidden_in_settings()
     {
         using var fixture = new Fixture();
-        const string settings = "<RunSettings><RunConfiguration><TestAdaptersPaths>elsewhere</TestAdaptersPaths></RunConfiguration></RunSettings>";
+        var settings = fixture.Target.RunSettings.Replace("</RunConfiguration>",
+            "<TestAdaptersPaths>elsewhere</TestAdaptersPaths></RunConfiguration>");
         File.WriteAllText(fixture.Settings, settings);
         Assert.False(SelectedTestInvocation.TryBuild(fixture.Target with { RunSettings = settings },
             "FullyQualifiedName=Example.Tests.Fact", fixture.Settings, fixture.Root, "results.trx",
