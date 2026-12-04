@@ -64,9 +64,25 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public class InMemoryRunStore : IRunStore
+public class InMemoryRunStore : IRunStore, IPassHistoryStore
 {
     private readonly object _lock = new();
+    private readonly Dictionary<(long, int?), string> _passHistory = [];
+    public Task<string?> GetPassHistoryAsync(long runId, int? task)
+    {
+        lock (_lock) return Task.FromResult(_passHistory.GetValueOrDefault((runId, task)));
+    }
+    public bool FailPassHistoryWrites { get; set; }
+    public Task SetPassHistoryAsync(long runId, int? task, string? history)
+    {
+        if (FailPassHistoryWrites) throw new InvalidOperationException("history write failed");
+        lock (_lock)
+        {
+            if (history is null) _passHistory.Remove((runId, task));
+            else _passHistory[(runId, task)] = history;
+        }
+        return Task.CompletedTask;
+    }
     private readonly List<Run> _runs = [];
     private readonly List<AgentExecution> _executions = [];
     private readonly List<OutputEvent> _outputs = [];
@@ -204,8 +220,10 @@ public class InMemoryRunStore : IRunStore
         }
     }
 
+    public bool FailPause { get; set; }
     public Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt)
     {
+        if (FailPause) throw new InvalidOperationException("pause failed");
         lock (_lock)
         {
             var index = _runs.FindIndex(r => r.Id == id);

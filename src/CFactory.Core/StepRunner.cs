@@ -280,6 +280,18 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             ? saved.History : null;
         if (step is ImplementStep && context.RejectedPassHistory is { } old && old.Task != context.TaskNumber)
             context.RejectedPassHistory = null;
+        if (step is ImplementStep && store is IPassHistoryStore savedHistoryStore)
+        {
+            var persisted = await savedHistoryStore.GetPassHistoryAsync(runId, context.TaskNumber);
+            if (persisted is not null)
+            {
+                precedingPass ??= persisted;
+                // The resumed dispatch may itself hit a limit before completing another pass.
+                context.RejectedPassHistory = (context.TaskNumber, precedingPass);
+                try { await savedHistoryStore.SetPassHistoryAsync(runId, context.TaskNumber, null); }
+                catch (Exception) { /* Optional history cleanup must not prevent redispatch. */ }
+            }
+        }
         for (var attempt = await FirstAttemptAsync(runId, step.Name, context.TaskNumber, maxAttempts); ; attempt++)
         {
             ct.ThrowIfCancellationRequested();
@@ -366,7 +378,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
                         if (rejection is null)
                         {
-                            if (step is ImplementStep) context.RejectedPassHistory = null;
+                            if (step is ImplementStep)
+                            {
+                                context.RejectedPassHistory = null;
+                            }
                             context.PassChangedFiles = null;
                             return ((null, false), ExecutionState.Succeeded, null);
                         }
@@ -557,7 +572,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         {
             // A review can pause after this pass completed; retain its pre-verification snapshot.
             if (step is ImplementStep && check is ReviewCheck)
-                context.RejectedPassHistory = (context.TaskNumber, PassHistory(attempt.FinalText, context.PassChangedFiles));
+            {
+                var history = PassHistory(attempt.FinalText, context.PassChangedFiles);
+                context.RejectedPassHistory = (context.TaskNumber, history);
+            }
             if (await check.CheckAsync(context, attempt, services, ct) is { } feedback)
                 return (feedback, check.Final, check is VerifyCommandCheck);
         }

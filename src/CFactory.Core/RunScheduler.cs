@@ -475,6 +475,12 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                         _contexts.Remove(runId);
                     }
                     await TryStopRunningTasksAsync(runId);
+                    if (store is IPassHistoryStore histories)
+                    {
+                        foreach (var task in await store.ListTasksAsync(runId))
+                            try { await histories.SetPassHistoryAsync(runId, task.Number, null); }
+                            catch (Exception ex) { Report($"could not clear pass history for run {runId}", ex); }
+                    }
                     var pausedStopped = await store.SetRunStateAsync(runId, RunState.Stopped);
                     await NotifyAsync(n => n.RunChangedAsync(pausedStopped));
                     return true;
@@ -635,7 +641,21 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             resumeAt = limit.ResetsAt is { } reset
                 ? reset + ResetMargin
                 : _time.GetUtcNow().AddMinutes(config.EffectiveUsageLimitWaitMinutes);
-            paused = await store.PauseRunAsync(run.Id, resumeAt);
+            // Capture the task-scoped handoff before publishing the pause.
+            var history = context.RejectedPassHistory;
+            if (history is { } saved && store is IPassHistoryStore histories)
+            {
+                try { await histories.SetPassHistoryAsync(run.Id, saved.Task, saved.History); }
+                catch (Exception ex) { Report($"could not save pass history for run {run.Id}", ex); }
+            }
+            try { paused = await store.PauseRunAsync(run.Id, resumeAt); }
+            catch
+            {
+                if (history is { } savedOnFailure && store is IPassHistoryStore failureStore)
+                    try { await failureStore.SetPassHistoryAsync(run.Id, savedOnFailure.Task, null); }
+                    catch (Exception ex) { Report($"could not clear pass history for run {run.Id}", ex); }
+                throw;
+            }
             lock (_sync) _paused[run.Id] = context;
             StartWait(run.Id, resumeAt);
         }

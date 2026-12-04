@@ -237,6 +237,21 @@ public sealed class SchemaUpgradeTests : IDisposable
         Assert.Equal(24, await UserVersionAsync());
     }
 
+    [Fact]
+    public async Task Pass_history_survives_reopen_and_is_scoped_to_run_and_task()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("source", "title", PbiSnapshot.Create("body"));
+        var other = await store.AddRunAsync("source", "other", PbiSnapshot.Create("body"));
+        await store.SetPassHistoryAsync(run.Id, 1, "bounded handoff");
+        var reopened = await OpenAsync();
+        Assert.Equal("bounded handoff", await reopened.GetPassHistoryAsync(run.Id, 1));
+        Assert.Null(await reopened.GetPassHistoryAsync(run.Id, 2));
+        Assert.Null(await reopened.GetPassHistoryAsync(other.Id, 1));
+        await reopened.SetPassHistoryAsync(run.Id, 1, null);
+        Assert.Null(await store.GetPassHistoryAsync(run.Id, 1));
+    }
+
     private async Task<long> UserVersionAsync()
     {
         await using var conn = RawConnection();

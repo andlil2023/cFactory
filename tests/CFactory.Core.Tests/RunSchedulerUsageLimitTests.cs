@@ -159,8 +159,19 @@ public partial class RunSchedulerTests
         var limited = Assert.Single(await ReplanExecutions(h.Store, run.Id));
         Assert.Equal(ExecutionState.Limited, limited.State);
 
-        time.Advance(TimeSpan.FromMinutes(30));
-        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        await h.StopLoopAsync();
+        var rules = new RulesLocation(Path.Combine(h.WorkRoot, "rules"), false);
+        var restarted = new RunScheduler(h.Store, h.Runner, new PipelineSelector(h.Store, h.Workspaces, h.Config, h.WorktreeRoot, h.Commands, rules),
+            h.Workspaces, h.Config, h.Notifier, h.WorkRoot, null, null, time, null);
+        using var cts = new CancellationTokenSource();
+        var loop = restarted.RunLoopAsync(cts.Token);
+        try
+        {
+            await SettleAsync();
+            time.Advance(TimeSpan.FromMinutes(30));
+            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        }
+        finally { cts.Cancel(); await loop; }
 
         var executions = await ReplanExecutions(h.Store, run.Id);
         Assert.Equal([ExecutionState.Limited, ExecutionState.Succeeded], executions.Select(e => e.State));
