@@ -141,7 +141,7 @@ public sealed class BenchService(IBenchStore store, FactoryConfig config, IWorks
             for (var i = 1; i <= count; i++)
                 specs.Add(new BenchRunSpec(c.Name, i, c.Title, PbiSnapshot.Create(c.PbiText), c.Repo, repo.Path, c.BaseCommit,
                     config.AgentBackend, config.HostingFor(repo), GitHubRepository.Parse(repo.GitHubRepository)?.Slug,
-                    repo.FinalVerification && repo.Verify.Count > 0 ? repo.Verify : null));
+                    (repo.FinalVerification || repo.TestImpact is not null) && repo.Verify.Count > 0 ? repo.Verify : null));
         }
 
         var configJson = BenchConfigSnapshot.Capture(config, stateDirectory, version).ToJson();

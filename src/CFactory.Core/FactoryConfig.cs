@@ -13,6 +13,8 @@ public sealed record RepoConfig
     public List<VerifyCommand> Verify { get; init; } = [];
     /// <summary>Enroll the original full suite for an independent committed-candidate gate.</summary>
     public bool FinalVerification { get; init; }
+    /// <summary>Opt-in cFactory-only diff-based task test selection; implies final verification enrollment.</summary>
+    public TestImpactPilot? TestImpact { get; init; }
     /// <summary>Whether a review agent judges an attempt after verify accepted it.</summary>
     public bool Review { get; init; } = true;
     /// <summary>Whether a read-only investigator restates the PBI as a specification before the implement step.</summary>
@@ -143,6 +145,13 @@ public sealed record FactoryConfig
 
     public string ModelFor(string role)
     {
+        // Dedicated selection execution, with review's model as the backwards-compatible default.
+        if (role == "test-impact")
+        {
+            if (AgentBackend == AgentBackends.Pi && Pi?.Models.TryGetValue(role, out var selected) == true) return selected;
+            if (AgentBackend != AgentBackends.Pi && Models.TryGetValue(role, out var selectedModel)) return selectedModel;
+            return ModelFor("review");
+        }
         if (AgentBackend == AgentBackends.Pi)
         {
             var pi = Pi ?? throw new InvalidOperationException("Pi is not configured.");

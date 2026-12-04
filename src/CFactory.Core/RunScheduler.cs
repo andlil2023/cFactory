@@ -55,7 +55,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         string? repoPath, long? proceedsFrom = null, string agentBackend = AgentBackends.ClaudeCode,
         string hostingProvider = GitHosting.AzureDevOps, string? githubRepository = null)
     {
-        if (repo is not null && config.TryGetRepo(repo, out _, out var configured) && configured.FinalVerification && configured.Verify.Count > 0)
+        if (repo is not null && config.TryGetRepo(repo, out _, out var configured) && (configured.FinalVerification || configured.TestImpact is not null) && configured.Verify.Count > 0)
         {
             if (store is not IFinalVerificationEnrollmentStore enrollment)
                 throw new InvalidOperationException("Final verification requires durable enrollment storage.");
@@ -311,7 +311,11 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             var latestPlan = tasks.Count == 0 ? 0 : tasks.Max(t => t.Plan);
             var latest = tasks.Where(t => t.Plan == latestPlan).OrderBy(t => t.Number).ToList();
             var open = latest.Count(t => t.State is not (TaskState.Done or TaskState.Replaced));
-            var line = tasks.Count == 0 ? "retry: from the start"
+            var finalFailure = repo.TestImpact is not null && open == 0
+                ? (await store.ListExecutionsAsync(runId)).LastOrDefault(e => e.Stage == "final-verification" && e.State == ExecutionState.Failed)
+                : null;
+            var line = finalFailure is not null ? "retry: repair pilot final-suite failure"
+                : tasks.Count == 0 ? "retry: from the start"
                 : open == 0 ? "retry: final verification only"
                 : $"retry: {open} task(s) to run again";
             if (!string.IsNullOrWhiteSpace(note)) line += $". Note: {note}";
@@ -323,7 +327,20 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             output = await store.AppendOutputAsync(execution.Id, "system", line);
             try
             {
-                if (latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
+                if (finalFailure is not null)
+                {
+                    var details = await store.ListOutputAsync(finalFailure.Id);
+                    var specification = await store.GetSpecificationAsync(runId);
+                    var text = string.Join("\n", details.Select(o => o.Text));
+                    if (text.Length > 30000) text = text[^30000..];
+                    await store.AddTasksAsync(runId, latestPlan,
+                        [new TaskDraft(TestImpactMisses.RepairTitle,
+                            "Repair the final-suite failure. Preserve verification; do not weaken tests. " +
+                            "A read-only analyst will trace confirmed unselected regressions to original task changes. " +
+                            "Unrelated or unexplained failures are not selection misses.\n" + text,
+                            [.. specification?.Criteria.Select(c => c.Id) ?? []], [])]);
+                }
+                else if (latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
                 {
                     var (replaceNumbers, drafts) = TaskRecoveryPlan.Replacements(latest, run, note);
                     await store.ReplaceTasksAsync(runId, latestPlan, replaceNumbers, drafts);
