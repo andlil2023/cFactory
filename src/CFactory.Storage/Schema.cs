@@ -89,6 +89,14 @@ internal static class Schema
         ALTER TABLE review_decisions ADD COLUMN carry_pending_dismissals INTEGER NULL;
         """;
 
+    /// <summary>Private immutable enrollment snapshot; absence means no obligation.</summary>
+    public const string UpgradeToV25 = """
+        CREATE TABLE IF NOT EXISTS final_verification_enrollments (
+            run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+            commands_json TEXT NOT NULL
+        );
+        """;
+
     public const string PassHistory = """
         CREATE TABLE IF NOT EXISTS pass_history (
             run_id INTEGER NOT NULL REFERENCES runs(id),
