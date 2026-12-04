@@ -314,16 +314,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         }
                         if (step is ImplementStep && precedingPass is not null && context.Workspace is { } historyWorkspace)
                         {
-                            IReadOnlyList<string>? paths;
-                            try { paths = await workspaces.ChangedFilesAsync(historyWorkspace, ct); }
-                            catch (WorkspaceException)
-                            {
-                                // Status may fail independently, but never hide a workspace safety failure.
-                                ct.ThrowIfCancellationRequested();
-                                await workspaces.VerifyAsync(historyWorkspace, ct);
-                                paths = null;
-                            }
-                            prompt += PassHistory(precedingPass.FinalText, paths);
+                            prompt += await PassHistoryAsync(precedingPass.FinalText, historyWorkspace, ct);
                         }
                         return new AgentRequest(step.Role, model, prompt,
                             context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes)
@@ -356,6 +347,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                                 "The factory will rerun every verification command after your edits. " +
                                 "If an external blocker prevents a fix, explain the exact blocker; do not claim verification passed.";
                             prompt += reviewHandoff;
+                            if (context.Workspace is { } historyWorkspace)
+                                prompt += await PassHistoryAsync(info.FinalText, historyWorkspace, ct);
                             var repaired = await services.RunAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
                                 prompt, repairStep.Notes(context), ct);
                             if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);
@@ -391,6 +384,20 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     /// Formats a task-local handoff without allowing payloads to close its delimiter.
     /// The preceding pass is bounded and encoded as untrusted data.
     /// </summary>
+    private async Task<string> PassHistoryAsync(string? finalText, Workspace workspace, CancellationToken ct)
+    {
+        IReadOnlyList<string>? paths;
+        try { paths = await workspaces.ChangedFilesAsync(workspace, ct); }
+        catch (WorkspaceException)
+        {
+            // Status may fail independently, but never hide a workspace safety failure.
+            ct.ThrowIfCancellationRequested();
+            await workspaces.VerifyAsync(workspace, ct);
+            paths = null;
+        }
+        return PassHistory(finalText, paths);
+    }
+
     private static string PassHistory(string? finalText, IReadOnlyList<string>? paths)
     {
         static string Limit(string value, int limit)

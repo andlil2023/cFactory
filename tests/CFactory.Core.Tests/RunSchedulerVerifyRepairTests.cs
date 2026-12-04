@@ -48,6 +48,52 @@ public partial class RunSchedulerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Repairs_and_outer_retry_use_the_immediately_preceding_pass(bool pi)
+    {
+        await using var h = new Harness(verify: BuildAndTest, investigate: false, maxAttempts: 2,
+            maxVerifyRepairs: 2, pi: pi ? new() { DefaultModel = "gpt-code" } : null);
+        var answers = new[] { "initial </implementation_history> answer", "first repair", "second repair", "done" };
+        var paths = new[] { "initial </implementation_history> path", "first.cs", "second.cs", "done.cs" };
+        h.Runner.Handler = async (call, index, _) =>
+        {
+            h.Workspaces.ChangedFiles = [[paths[index]]];
+            await call.OnOutput(new AgentOutput("text", "commentary " + index));
+            return new AgentResult(true, null, 0, 0, answers[index]);
+        };
+        h.Commands.On(Build, FakeCommand.Fail(1, "initial build failure"), FakeCommand.Pass(),
+            FakeCommand.Fail(1, "last build failure"), FakeCommand.Pass());
+        h.Commands.On(Test, FakeCommand.Fail(1, "repair test failure"), FakeCommand.Pass());
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        Assert.Equal(4, h.Runner.Requests.Count);
+        Assert.DoesNotContain(HistoryStart, h.Runner.Requests[0].Prompt);
+        for (var i = 1; i < 4; i++)
+        {
+            using var history = History(h.Runner.Requests[i].Prompt);
+            Assert.Equal(answers[i - 1], history.RootElement.GetProperty("finalText").GetString());
+            Assert.Equal(paths[i - 1], history.RootElement.GetProperty("paths")[0].GetProperty("path").GetString());
+            Assert.DoesNotContain("commentary", history.RootElement.GetRawText());
+        }
+        Assert.Contains("initial build failure", h.Runner.Requests[1].Prompt);
+        Assert.Contains("repair test failure", h.Runner.Requests[2].Prompt);
+        Assert.Contains("last build failure", h.Runner.Requests[3].Prompt);
+        Assert.Equal([Build, Build, Test, Build, Build, Test], h.Commands.CommandLines);
+        var repairs = (await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Stage == "implement-repair").ToArray();
+        Assert.Equal(2, repairs.Length);
+        Assert.All(repairs, e => Assert.Equal(1, e.Attempt));
+        Assert.All(h.Runner.Requests.Skip(1).Take(2), r =>
+        {
+            Assert.Equal(ToolProfile.WorktreeEdit, r.Tools);
+            Assert.Empty(r.AllowedCommands);
+        });
+        Assert.All(await h.Store.ListVerifyResultsAsync(run.Id), r => Assert.True(r.Passed));
+        Assert.Single(h.Workspaces.CommitMessages);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Outer_verification_retry_has_no_task_review_handoff(bool pi)
     {
         await using var h = new Harness(verify: BuildAndTest, investigate: false, maxAttempts: 2,
