@@ -276,7 +276,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var retried = step.Checks.Count > 0;
         var maxAttempts = retried ? Math.Max(1, config.MaxAttempts) : 1;
 
-        AttemptInfo? precedingPass = null;
+        string? precedingPass = step is ImplementStep && context.RejectedPassHistory is { } saved && saved.Task == context.TaskNumber
+            ? saved.History : null;
+        if (step is ImplementStep && context.RejectedPassHistory is { } old && old.Task != context.TaskNumber)
+            context.RejectedPassHistory = null;
         for (var attempt = await FirstAttemptAsync(runId, step.Name, context.TaskNumber, maxAttempts); ; attempt++)
         {
             ct.ThrowIfCancellationRequested();
@@ -312,10 +315,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             prompt += await TaskRecoveryPlan.HandoffPromptAsync(store, handoff);
                             await provider.ValidateCheckpointAsync(resumedWorkspace, handoff.Checkpoint.Workspace, ct);
                         }
-                        if (step is ImplementStep && precedingPass is not null && context.Workspace is { } historyWorkspace)
-                        {
-                            prompt += await PassHistoryAsync(precedingPass.FinalText, historyWorkspace, ct);
-                        }
+                        if (step is ImplementStep && precedingPass is not null)
+                            prompt += precedingPass;
                         return new AgentRequest(step.Role, model, prompt,
                             context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes)
                         {
@@ -327,12 +328,16 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     {
                         context.VerifyResults.Clear();
                         var services = new AttemptServices(this, context, execution.Id, current, maxAttempts);
+                        context.PassChangedFiles = null;
                         var info = new AttemptInfo(current, output, agent.FinalText);
                         var (rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, ct);
                         for (var repair = 1; step is ImplementStep && verificationFailed &&
                              repair <= Math.Max(0, config.MaxVerifyRepairs); repair++)
                         {
                             ct.ThrowIfCancellationRequested();
+                            precedingPass = PassHistory(info.FinalText, context.PassChangedFiles);
+                            context.RejectedPassHistory = (context.TaskNumber, precedingPass);
+                            context.PassChangedFiles = null;
                             await store.AddFeedbackAsync(runId, step.Name, rejection!, context.TaskNumber);
                             await services.WriteAsync("system", $"verification failed: repairing {repair} of {config.MaxVerifyRepairs} before ending this attempt");
                             if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
@@ -347,19 +352,30 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                                 "The factory will rerun every verification command after your edits. " +
                                 "If an external blocker prevents a fix, explain the exact blocker; do not claim verification passed.";
                             prompt += reviewHandoff;
-                            if (context.Workspace is { } historyWorkspace)
-                                prompt += await PassHistoryAsync(info.FinalText, historyWorkspace, ct);
+                            if (context.Workspace is not null)
+                                prompt += precedingPass;
                             var repaired = await services.RunAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
                                 prompt, repairStep.Notes(context), ct);
                             if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);
                             context.VerifyResults.Clear();
+                            context.PassChangedFiles = null;
                             info = new AttemptInfo(current, repaired.Output, repaired.FinalText);
                             (rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, ct);
                         }
                         ct.ThrowIfCancellationRequested();
 
-                        if (rejection is null) return ((null, false), ExecutionState.Succeeded, null);
-                        if (step is ImplementStep && !isFinal && current < maxAttempts) precedingPass = info;
+                        if (rejection is null)
+                        {
+                            if (step is ImplementStep) context.RejectedPassHistory = null;
+                            context.PassChangedFiles = null;
+                            return ((null, false), ExecutionState.Succeeded, null);
+                        }
+                        if (step is ImplementStep)
+                        {
+                            precedingPass = PassHistory(info.FinalText, context.PassChangedFiles);
+                            context.RejectedPassHistory = (context.TaskNumber, precedingPass);
+                        }
+                        context.PassChangedFiles = null;
                         await store.AddFeedbackAsync(runId, step.Name, rejection, context.TaskNumber);
                         return ((rejection, isFinal), ExecutionState.Failed, rejection.Summary);
                     },
@@ -370,6 +386,11 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 // The agent of this step or of a check failed. An agent error is not a rejected attempt: it is not
                 // retried. The message already names the step that failed.
                 return new AgentStepEnd(ex.Message, ExecutionId: ex.ExecutionId, ProviderFailure: ex.ProviderFailure);
+            }
+
+            finally
+            {
+                context.PassChangedFiles = null;
             }
 
             if (feedback is null) return null;
@@ -384,20 +405,6 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     /// Formats a task-local handoff without allowing payloads to close its delimiter.
     /// The preceding pass is bounded and encoded as untrusted data.
     /// </summary>
-    private async Task<string> PassHistoryAsync(string? finalText, Workspace workspace, CancellationToken ct)
-    {
-        IReadOnlyList<string>? paths;
-        try { paths = await workspaces.ChangedFilesAsync(workspace, ct); }
-        catch (WorkspaceException)
-        {
-            // Status may fail independently, but never hide a workspace safety failure.
-            ct.ThrowIfCancellationRequested();
-            await workspaces.VerifyAsync(workspace, ct);
-            paths = null;
-        }
-        return PassHistory(finalText, paths);
-    }
-
     private static string PassHistory(string? finalText, IReadOnlyList<string>? paths)
     {
         static string Limit(string value, int limit)

@@ -857,6 +857,7 @@ public sealed class FakeCommandRunner : ICommandRunner
 {
     private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(5);
     private readonly object _lock = new();
+    public Action<CommandRequest>? OnRun { get; set; }
     private readonly Dictionary<string, IReadOnlyList<FakeCommand>> _scripts = [];
     private readonly Dictionary<string, int> _callsPerLine = [];
     private readonly List<CommandRequest> _requests = [];
@@ -902,6 +903,7 @@ public sealed class FakeCommandRunner : ICommandRunner
         }
 
         ct.ThrowIfCancellationRequested();
+        OnRun?.Invoke(request);
         foreach (var line in behaviour.Lines ?? []) await onLine(line);
         try
         {

@@ -28,6 +28,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var workspace = context.Workspace ?? throw new InvalidOperationException("The run has no workspace to check.");
         await workspaces.VerifyAsync(workspace, ct);
         var changed = await workspaces.ChangedFilesAsync(workspace, ct);
+        context.PassChangedFiles = changed.ToArray();
         return BlockedFeedback(attempt.Number, claims, changed, previous.LastOrDefault());
     }
 

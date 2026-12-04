@@ -60,6 +60,7 @@ public partial class RunSchedulerTests
             await call.OnOutput(new AgentOutput("text", "commentary " + index));
             return new AgentResult(true, null, 0, 0, answers[index]);
         };
+        h.Commands.OnRun = _ => h.Workspaces.ChangedFiles = [["verification-generated.cs"]];
         h.Commands.On(Build, FakeCommand.Fail(1, "initial build failure"), FakeCommand.Pass(),
             FakeCommand.Fail(1, "last build failure"), FakeCommand.Pass());
         h.Commands.On(Test, FakeCommand.Fail(1, "repair test failure"), FakeCommand.Pass());
@@ -72,7 +73,7 @@ public partial class RunSchedulerTests
         {
             using var history = History(h.Runner.Requests[i].Prompt);
             Assert.Equal(answers[i - 1], history.RootElement.GetProperty("finalText").GetString());
-            Assert.Equal(paths[i - 1], history.RootElement.GetProperty("paths")[0].GetProperty("path").GetString());
+            Assert.Equal(new[] { paths[i - 1] }, history.RootElement.GetProperty("paths").EnumerateArray().Select(p => p.GetProperty("path").GetString()));
             Assert.DoesNotContain("commentary", history.RootElement.GetRawText());
         }
         Assert.Contains("initial build failure", h.Runner.Requests[1].Prompt);

@@ -20,10 +20,12 @@ public partial class RunSchedulerTests
         Assert.DoesNotContain(HistoryStart, requests[2].Prompt);
     }
 
-    [Fact]
-    public async Task History_does_not_cross_replan_boundary()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task History_does_not_cross_replan_boundary(bool pi)
     {
-        await using var h = new Harness(verify: BuildAndTest, maxAttempts: 2, maxVerifyRepairs: 0, maxReplans: 1);
+        await using var h = new Harness(verify: BuildAndTest, maxAttempts: 2, maxVerifyRepairs: 0, maxReplans: 1, pi: pi ? new() { DefaultModel = "gpt-code" } : null);
         AnswerReplan(h, ThreeTasks, SplitInTwo);
         h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Pass());
         var run = await h.SubmitRepoRunAsync();
@@ -125,23 +127,26 @@ public partial class RunSchedulerTests
     public async Task Retry_survives_transient_history_status_failure()
     {
         await using var h = new Harness(verify: BuildAndTest, investigate: false, maxAttempts: 2, maxVerifyRepairs: 0);
+        h.Workspaces.ChangedFiles = [["widget.cs"]];
         h.Workspaces.ThrowsOnCall["changed"] = (2, new WorkspaceException("transient status failure"));
         h.Runner.Script(new AgentResult(true, null, 0, 0, "first answer"), Ok);
         h.Commands.On(Build, FakeCommand.Fail(1, "compiler error"), FakeCommand.Pass());
         var run = await h.SubmitRepoRunAsync();
-        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
         Assert.Equal(2, h.Runner.Requests.Count);
         Assert.Contains("compiler error", h.Runner.Requests[1].Prompt);
         using var history = History(h.Runner.Requests[1].Prompt);
         Assert.Equal("first answer", history.RootElement.GetProperty("finalText").GetString());
-        Assert.True(history.RootElement.GetProperty("pathsUnavailable").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, history.RootElement.GetProperty("paths").ValueKind);
+        Assert.False(history.RootElement.GetProperty("pathsUnavailable").GetBoolean());
+        Assert.Equal("widget.cs", history.RootElement.GetProperty("paths")[0].GetProperty("path").GetString());
     }
 
-    [Fact]
-    public async Task Reviewer_does_not_receive_retry_history()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reviewer_does_not_receive_retry_history(bool pi)
     {
-        await using var h = new Harness(verify: BuildAndTest, investigate: false, review: true, maxAttempts: 2, maxVerifyRepairs: 0);
+        await using var h = new Harness(verify: BuildAndTest, investigate: false, review: true, maxAttempts: 2, maxVerifyRepairs: 0, pi: pi ? new() { DefaultModel = "gpt-code" } : null);
         h.Runner.Script(Ok, Ok, Approve, FinalApprove);
         h.Commands.On(Build, FakeCommand.Fail(1, "compiler error"), FakeCommand.Pass());
         var run = await h.SubmitRepoRunAsync();

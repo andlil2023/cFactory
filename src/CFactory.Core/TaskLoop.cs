@@ -229,7 +229,11 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             return new StepEnd(RunState.Failed,
                 $"{label} failed and the re-plan produced no result. The task's own failure: {rejection.Summary}");
         // The new tasks are stored: the dashboard sees the new plan.
-        if (replanner.GoesOn) await ShowRunAsync(context);
+        if (replanner.GoesOn)
+        {
+            context.RejectedPassHistory = null;
+            await ShowRunAsync(context);
+        }
         // The re-planner's agent failed, or putting the new plan in place did.
         if (end is not null) return end;
         if (replanner.GoesOn) return null;
