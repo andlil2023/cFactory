@@ -96,22 +96,56 @@ public sealed class PiAgentRunnerTests : IDisposable
         var runner = await FakeAsync("");
         await File.WriteAllTextAsync(Path.Combine(_state, "pi", "worker", "worker.mjs"), """
             import {createInterface} from 'node:readline';
-            const input=createInterface({input:process.stdin})[Symbol.asyncIterator]();
+            const reader = createInterface({input:process.stdin});
+            const input = reader[Symbol.asyncIterator]();
             const request=JSON.parse((await input.next()).value);
-            console.log(JSON.stringify({type:'check',text:request.checks[0]}));
-            const reply=JSON.parse((await input.next()).value);
-            console.log(JSON.stringify({type:'result',success:true,finalText:reply.diagnostic}));
-            process.exit(0);
+            const diagnostics = [];
+            for (const filter of ['FullyQualifiedName~NewRegression', 'FullyQualifiedName=NewRegression', undefined]) {
+                console.log(JSON.stringify({type:'check',text:request.checks[0],filter}));
+                diagnostics.push(JSON.parse((await input.next()).value).diagnostic);
+            }
+            console.log(JSON.stringify({type:'result',success:true,finalText:diagnostics.join('\n')}));
+            reader.close();
+            process.stdin.destroy();
             """);
         var request = Request() with { Role = "implement", Tools = ToolProfile.WorktreeEdit, QuickCheckNames = ["unit"],
-            RunQuickCheck = (name, ct) => Task.FromResult(name + ": failed\ncompile error") };
+            RunQuickCheck = (name, filter, ct) => Task.FromResult(name + ": failed\ncompile error for " + (filter ?? "default")) };
         var log = new List<AgentOutput>();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var result = await runner.RunAsync(request, o => { log.Add(o); return Task.CompletedTask; }, timeout.Token);
         Assert.True(result.Success, result.Error);
-        Assert.Equal("unit: failed\ncompile error", result.FinalText);
-        Assert.Equal("quick check: unit: failed", Assert.Single(log).Text);
+        Assert.Equal("unit: failed\ncompile error for FullyQualifiedName~NewRegression\n" +
+            "unit: failed\ncompile error for FullyQualifiedName=NewRegression\nunit: failed\ncompile error for default", result.FinalText);
+        Assert.Equal(3, log.Count);
+        Assert.All(log, item => Assert.Equal(new AgentOutput("system", "quick check: unit: failed"), item));
         Assert.False((await runner.RunAsync(request with { Role = "review" }, _ => Task.CompletedTask, default)).Success);
+    }
+
+    [NodeFact]
+    public async Task Malformed_worker_discriminator_returns_a_sanitized_failure_without_running_a_check()
+    {
+        var runner = await FakeAsync("");
+        await File.WriteAllTextAsync(Path.Combine(_state, "pi", "worker", "worker.mjs"), """
+            import {createInterface} from 'node:readline';
+            const reader = createInterface({input:process.stdin});
+            const input = reader[Symbol.asyncIterator]();
+            await input.next();
+            console.log(JSON.stringify({type:'chec\uD800',text:'unit'}));
+            await input.next();
+            reader.close();
+            process.stdin.destroy();
+            """);
+        var calls = 0;
+        var request = Request() with { Role = "implement", Tools = ToolProfile.WorktreeEdit, QuickCheckNames = ["unit"],
+            RunQuickCheck = (_, _, _) => { calls++; return Task.FromResult("unexpected check"); } };
+        var log = new List<AgentOutput>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var result = await runner.RunAsync(request, o => { log.Add(o); return Task.CompletedTask; }, timeout.Token);
+
+        Assert.False(result.Success);
+        Assert.Equal("Pi worker sent an invalid protocol message.", result.Error);
+        Assert.Equal(0, calls);
+        Assert.Empty(log);
     }
 
     [NodeFact]
