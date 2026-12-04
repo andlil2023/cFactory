@@ -112,6 +112,9 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
     internal async Task<PanelPlan> PrepareAsync(RunContext context, CancellationToken ct)
     {
         var run = context.Run;
+        var finalPass = await FinalVerificationGate.RequirePassAsync(store, workspaces, run, context.Workspace, ct);
+        var committed = finalPass is not null ? workspaces as IWorkspaceCommittedSnapshot
+            ?? throw new InvalidOperationException("Committed review snapshots are unavailable.") : null;
         var configured = config.ReviewersFor(repo);
         var decisions = await store.ListReviewDecisionsAsync(run.Id);
         var round = CurrentRound(decisions);
@@ -143,7 +146,9 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
             {
                 var previouslySelected = EarlierSelections(round, configured, routingHistory, reviews, executions);
 
-                var paths = await ReadRoutingPathsAsync(routingWorkspace, ct);
+                var paths = committed is not null
+                    ? await committed.ChangedFilesAtCommitAsync(routingWorkspace, run.CommitSha!, ct)
+                    : await ReadRoutingPathsAsync(routingWorkspace, ct);
                 routing = new ReviewerRoutingRound(round,
                     ReviewerRouting.Select(configured, paths, context.Specification, hasCriteria, previouslySelected));
                 recordRouting = true;
@@ -164,16 +169,37 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         var tasks = await store.ListTasksAsync(run.Id);
         var replans = await store.ListReplansAsync(run.Id);
 
-        var changed = (await workspaces.ChangedFilesAsync(workspace, ct))
-            .Concat(tasks.SelectMany(t => t.ChangedFiles ?? []))
-            .Distinct(StringComparer.Ordinal).ToList();
-        var diff = await workspaces.DiffFromBaseAsync(workspace, ct);
+        var changed = committed is not null
+            ? await committed.ChangedFilesAtCommitAsync(workspace, run.CommitSha!, ct)
+            : (await workspaces.ChangedFilesAsync(workspace, ct)).Concat(tasks.SelectMany(t => t.ChangedFiles ?? []))
+                .Distinct(StringComparer.Ordinal).ToList();
+        var diff = committed is not null ? await committed.DiffAtCommitAsync(workspace, run.CommitSha!, ct)
+            : await workspaces.DiffFromBaseAsync(workspace, ct);
         var rules = context.Rules.ForReview(repoName, changed);
         var replanMet = replans.SelectMany(r => r.Met).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var verify = (IReadOnlyList<VerifyCommand>)[.. repo.Verify];
+        // Enrolled prompts use only the explicit evidence allowlist below, never private request/environment data.
+        var verify = finalPass is null ? (IReadOnlyList<VerifyCommand>)[.. repo.Verify] : [];
         var acceptanceFrame = FinalReviewPrompt.Build(run, rules, verify, diff, context.Specification, tasks, replanMet);
         var ordinaryFrame = FinalReviewPrompt.Build(run, rules, verify, diff, context.Specification, tasks, replanMet, acceptance: false);
 
+        if (finalPass is not null)
+        {
+            var enrolled = (await FinalVerificationGate.CommandsAsync(store, run.Id))!;
+            var evidence = ReviewPrompt.Block("final_verification", JsonSerializer.Serialize(new
+            {
+                candidate = finalPass.CandidateSha,
+                invocation = finalPass.Id,
+                execution = finalPass.ExecutionId,
+                commands = finalPass.Outcomes.Select(o => new
+                {
+                    position = o.Position, name = o.Name, command = enrolled[o.Position].Command,
+                    arguments = enrolled[o.Position].Args, outcome = o.Outcome.ToString(), exitCode = o.ExitCode
+                })
+            }), "\n");
+            acceptanceFrame += "\n" + evidence;
+            ordinaryFrame += "\n" + evidence;
+            await FinalVerificationGate.RequirePassAsync(store, workspaces, run, workspace, ct);
+        }
         var priorMaterial = RepairMaterial(round, previous, tasks, reviews) + TaskAdvisories(tasks, reviews);
         acceptanceFrame += priorMaterial;
         ordinaryFrame += priorMaterial;

@@ -11,6 +11,8 @@ public sealed record RepoConfig
     [JsonPropertyName("githubRepository")] public string? GitHubRepository { get; init; }
     /// <summary>Commands run in the worktree after every attempt that changed something; all must succeed.</summary>
     public List<VerifyCommand> Verify { get; init; } = [];
+    /// <summary>Enroll the original full suite for an independent committed-candidate gate.</summary>
+    public bool FinalVerification { get; init; }
     /// <summary>Whether a review agent judges an attempt after verify accepted it.</summary>
     public bool Review { get; init; } = true;
     /// <summary>Whether a read-only investigator restates the PBI as a specification before the implement step.</summary>

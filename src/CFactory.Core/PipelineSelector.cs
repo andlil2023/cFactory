@@ -34,7 +34,7 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
             ? new PiQuickChecks(repo.PiQuickChecks, workspaces, commands, repo.PiQuickCheckMaxCalls) : null;
         steps.Add(new TaskLoopStep(
             new ImplementStep(checks, verify, configured && repo.SelfVerify && !pi, factoryOnlyVerify: pi, quickChecks: quickChecks),
-            new CommitStep(store, workspaces)));
+            new CommitStep(store, workspaces)) { FinalVerificationCommands = commands });
         // The review panel decides at run time which reviewers run (acceptance needs a criterion).
         if (configured && repo.Review) steps.Add(new ReviewPanelStep(store, workspaces, config, repo, reviewersPath));
         return steps;

@@ -12,6 +12,61 @@ public sealed class GitWorkspaceProviderTests : IDisposable
     private readonly GitWorkspaceProvider provider = new();
 
     [Fact]
+    public async Task Committed_snapshot_ignores_live_edits_and_attributes_and_preserves_bom_names()
+    {
+        var ws = await CreateRun1Async();
+        var baseline = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "committed change\n");
+        File.WriteAllText(Path.Combine(ws.Path, "\uFEFFfirst.txt"), "bom filename\n");
+        TempRepo.Run(ws.Path, "add", "-A");
+        TempRepo.Run(ws.Path, "commit", "-m", "candidate");
+        var candidate = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        ws = ws with { BaseCommit = baseline };
+        var diff = await provider.DiffAtCommitAsync(ws, candidate, CancellationToken.None);
+        var paths = await provider.ChangedFilesAtCommitAsync(ws, candidate, CancellationToken.None);
+        Assert.Contains("+committed change", diff);
+        Assert.Contains("\uFEFFfirst.txt", paths);
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "staged change\n");
+        TempRepo.Run(ws.Path, "add", "a.txt");
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "unstaged change\n");
+        File.WriteAllText(Path.Combine(ws.Path, "new.txt"), "untracked\n");
+        File.WriteAllText(Path.Combine(ws.Path, ".gitattributes"), "* -diff\n");
+        Assert.Equal(diff, await provider.DiffAtCommitAsync(ws, candidate, CancellationToken.None));
+        Assert.Equal(paths, await provider.ChangedFilesAtCommitAsync(ws, candidate, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Committed_name_output_preserves_a_leading_bom_character()
+    {
+        var ws = await CreateRun1Async();
+        var baseline = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        File.WriteAllText(Path.Combine(ws.Path, "\uFEFFfirst.txt"), "content\n");
+        TempRepo.Run(ws.Path, "add", "-A");
+        TempRepo.Run(ws.Path, "commit", "-m", "bom filename");
+        var candidate = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        Assert.Equal(new[] { "\uFEFFfirst.txt" }, await provider.ChangedFilesAtCommitAsync(ws with { BaseCommit = baseline }, candidate, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Committed_gitlink_pointer_is_in_both_snapshot_reads_even_if_config_hides_submodules()
+    {
+        var ws = await CreateRun1Async();
+        var first = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        TempRepo.Run(ws.Path, "update-index", "--add", "--cacheinfo", $"160000,{first},module");
+        TempRepo.Run(ws.Path, "commit", "-m", "gitlink");
+        var baseline = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        TempRepo.Run(ws.Path, "update-index", "--cacheinfo", $"160000,{baseline},module");
+        TempRepo.Run(ws.Path, "commit", "-m", "pointer");
+        var candidate = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        repo.Git("config", "diff.ignoreSubmodules", "all");
+        ws = ws with { BaseCommit = baseline };
+        Assert.Equal(new[] { "module" }, await provider.ChangedFilesAtCommitAsync(ws, candidate, CancellationToken.None));
+        var patch = await provider.DiffAtCommitAsync(ws, candidate, CancellationToken.None);
+        Assert.Contains("-Subproject commit " + first, patch);
+        Assert.Contains("+Subproject commit " + baseline, patch);
+    }
+
+    [Fact]
     public async Task Checkpoint_tracks_untracked_content_without_changing_index_or_head()
     {
         var ws = await CreateRun1Async();
@@ -250,6 +305,142 @@ public sealed class GitWorkspaceProviderTests : IDisposable
 
         var reopened = await provider.OpenAsync(repo.Path, old, ws.Path, Branch, CancellationToken.None);
         Assert.Equal(old, reopened.BaseCommit);
+    }
+
+    [Fact]
+    public async Task Candidate_requires_clean_matching_commit_and_branch()
+    {
+        var ws = await CreateRun1Async();
+        var head = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        Task Validate() => provider.ValidateCandidateAsync(ws, head, CancellationToken.None);
+        await Validate();
+        var file = Path.Combine(ws.Path, "a.txt");
+        var time = File.GetLastWriteTimeUtc(file);
+        File.WriteAllText(file, "b.txt\n");
+        File.SetLastWriteTimeUtc(file, time);
+        await ThrowsWorkspaceAsync(Validate);
+        TempRepo.Run(ws.Path, "add", "a.txt");
+        await ThrowsWorkspaceAsync(Validate);
+        TempRepo.Run(ws.Path, "reset", "--hard", "HEAD");
+        File.WriteAllText(Path.Combine(ws.Path, "new.txt"), "new");
+        await ThrowsWorkspaceAsync(Validate);
+        File.Delete(Path.Combine(ws.Path, "new.txt"));
+        TempRepo.Run(ws.Path, "update-index", "--assume-unchanged", "a.txt");
+        File.WriteAllText(file, "b.txt\n");
+        await ThrowsWorkspaceAsync(Validate);
+        TempRepo.Run(ws.Path, "update-index", "--no-assume-unchanged", "a.txt");
+        TempRepo.Run(ws.Path, "reset", "--hard", "HEAD");
+        TempRepo.Run(ws.Path, "update-index", "--skip-worktree", "a.txt");
+        File.WriteAllText(file, "b.txt\n");
+        await ThrowsWorkspaceAsync(Validate);
+        TempRepo.Run(ws.Path, "update-index", "--no-skip-worktree", "a.txt");
+        TempRepo.Run(ws.Path, "reset", "--hard", "HEAD");
+        TempRepo.Run(ws.Path, "checkout", "-b", "other");
+        await ThrowsWorkspaceAsync(Validate);
+        TempRepo.Run(ws.Path, "checkout", Branch);
+        TempRepo.Run(ws.Path, "commit", "--allow-empty", "-m", "advance");
+        await ThrowsWorkspaceAsync(Validate);
+    }
+
+    [Fact]
+    public async Task Candidate_refuses_registration_that_points_elsewhere()
+    {
+        var ws = await CreateRun1Async();
+        var head = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        var registration = Path.Combine(ws.GitDir, "gitdir");
+        var saved = File.ReadAllText(registration);
+        try
+        {
+            File.WriteAllText(registration, Path.Combine(repo.Path, ".git"));
+            await ThrowsWorkspaceAsync(() => provider.ValidateCandidateAsync(ws, head, CancellationToken.None));
+        }
+        finally { File.WriteAllText(registration, saved); }
+    }
+
+    [Fact]
+    public async Task Candidate_refuses_foreign_common_directory()
+    {
+        var ws = await CreateRun1Async();
+        var head = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        var other = NewRepo("a.txt");
+        other.Git("fetch", repo.Path, Branch);
+        other.Git("branch", "-f", Branch, "FETCH_HEAD");
+        var commonFile = Path.Combine(ws.GitDir, "commondir");
+        var original = File.ReadAllText(commonFile);
+        try
+        {
+            File.WriteAllText(commonFile, Path.Combine(other.Path, ".git"));
+            Assert.Equal(head, TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim());
+            await ThrowsWorkspaceAsync(() => provider.ValidateCandidateAsync(ws, head, CancellationToken.None));
+        }
+        finally { File.WriteAllText(commonFile, original); }
+    }
+
+    [Fact]
+    public async Task Candidate_refuses_replacement_commit_tree()
+    {
+        var ws = await CreateRun1Async();
+        var head = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        repo.WriteFile("a.txt", "replacement\n");
+        repo.Git("add", "a.txt");
+        repo.Git("commit", "-m", "replacement");
+        var replacement = repo.Git("rev-parse", "HEAD").Trim();
+        repo.Git("replace", head, replacement);
+        TempRepo.Run(ws.Path, "reset", "--hard", head);
+        Assert.Equal("replacement\n", File.ReadAllText(Path.Combine(ws.Path, "a.txt")));
+        await ThrowsWorkspaceAsync(() => provider.ValidateCandidateAsync(ws, head, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Candidate_detects_gitlink_updates_and_blocking_ignored_ancestor()
+    {
+        repo.WriteFile(".gitignore", "blocked\n");
+        repo.Git("add", ".gitignore");
+        var first = repo.Git("rev-parse", "HEAD").Trim();
+        repo.Git("update-index", "--add", "--cacheinfo", $"160000,{first},blocked/sub");
+        repo.Git("commit", "-m", "link");
+        var ws = await CreateRun1Async();
+        var head = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        Task Validate() => provider.ValidateCandidateAsync(ws, head, CancellationToken.None);
+        await Validate();
+        TempRepo.Run(ws.Path, "update-index", "--cacheinfo", $"160000,{head},blocked/sub");
+        await ThrowsWorkspaceAsync(Validate);
+        TempRepo.Run(ws.Path, "reset", "--hard", "HEAD");
+        if (Directory.Exists(Path.Combine(ws.Path, "blocked"))) Directory.Delete(Path.Combine(ws.Path, "blocked"), true);
+        Assert.False(Directory.Exists(Path.Combine(ws.Path, "blocked", "sub")));
+        await Validate();
+        File.WriteAllText(Path.Combine(ws.Path, "blocked"), "obstacle");
+        await ThrowsWorkspaceAsync(Validate);
+    }
+
+    [Fact]
+    public async Task Candidate_distinguishes_case_sibling_from_alternate_spelling()
+    {
+        var ws = await CreateRun1Async();
+        var head = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        var alternate = Path.Combine(Path.GetDirectoryName(ws.Path)!, "RUN-1");
+        if (Directory.Exists(alternate))
+        {
+            await provider.ValidateCandidateAsync(ws with { Path = alternate }, head, CancellationToken.None);
+            return;
+        }
+        Directory.CreateDirectory(alternate);
+        foreach (var file in Directory.GetFiles(ws.Path))
+            File.Copy(file, Path.Combine(alternate, Path.GetFileName(file)));
+        await ThrowsWorkspaceAsync(() => provider.ValidateCandidateAsync(ws with { Path = alternate }, head, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Reopen_accepts_alternate_case_on_case_insensitive_filesystems()
+    {
+        var ws = await CreateRun1Async();
+        var alternate = Path.Combine(Path.GetDirectoryName(ws.Path)!, "RUN-1");
+        if (!Directory.Exists(alternate)) return; // A distinct spelling only on case-insensitive filesystems.
+
+        var reopened = await provider.OpenAsync(repo.Path, "main", alternate, Branch, CancellationToken.None);
+        Assert.Equal(alternate, reopened.Path);
+        Assert.Equal(ws.GitDir, reopened.GitDir);
+        Assert.Equal(ws.BaseCommit, reopened.BaseCommit);
     }
 
     [Fact]

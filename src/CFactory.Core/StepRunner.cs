@@ -49,13 +49,22 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
     private async Task<StepEnd?> RunStepAsync(IStep step, RunContext context, CancellationToken ct) => step switch
     {
-        TaskLoopStep loop => await new TaskLoop(store, this, workspaces, config, notify).RunAsync(loop, context, ct),
+        TaskLoopStep loop => await RunLoopAsync(loop, context, ct),
         ReviewPanelStep panel => await RunPanelAsync(panel, context, ct),
         IFactoryStep factory => await RunFactoryStepAsync(factory, context, ct),
         IJudgedAgentStep judged => await RunJudgedStepAsync(judged, context, ct),
         IAgentStep agent => StepEnd.FailedWith((await RunAgentStepAsync(agent, context, ct))?.Reason),
         _ => throw new InvalidOperationException($"Step '{step.Name}' is neither a factory step nor an agent step."),
     };
+
+    private async Task<StepEnd?> RunLoopAsync(TaskLoopStep loop, RunContext context, CancellationToken ct)
+    {
+        var end = await new TaskLoop(store, this, workspaces, config, notify).RunAsync(loop, context, ct);
+        if (end is not null) return end;
+        if (loop.FinalVerificationCommands is { } commands)
+            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, notify, ct);
+        return null;
+    }
 
     /// <summary>Runs a factory step as an execution of its own; inside the task loop the execution carries the task's number.</summary>
     internal async Task<StepEnd?> RunFactoryStepAsync(IFactoryStep step, RunContext context, CancellationToken ct)

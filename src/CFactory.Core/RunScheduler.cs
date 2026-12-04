@@ -44,11 +44,25 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             : source.StartsWith("pbi:", StringComparison.Ordinal) ? GitHosting.AzureDevOps : config.HostingProvider;
         var github = hosting == GitHosting.GitHub
             ? GitHubRepository.Parse(target?.GitHubRepository)?.Slug ?? issue?.Repo.Slug : null;
-        var run = await store.AddRunAsync(source, title, PbiSnapshot.Create(snapshotText), repo, repoPath,
+        var run = await AddRunWithEnrollmentAsync(source, title, PbiSnapshot.Create(snapshotText), repo, repoPath,
             agentBackend: config.AgentBackend, hostingProvider: hosting, githubRepository: github);
         await NotifyAsync(n => n.RunChangedAsync(run));
         _wake.Writer.TryWrite(true);
         return run;
+    }
+
+    private Task<Run> AddRunWithEnrollmentAsync(string source, string title, PbiSnapshot snapshot, string? repo,
+        string? repoPath, long? proceedsFrom = null, string agentBackend = AgentBackends.ClaudeCode,
+        string hostingProvider = GitHosting.AzureDevOps, string? githubRepository = null)
+    {
+        if (repo is not null && config.TryGetRepo(repo, out _, out var configured) && configured.FinalVerification && configured.Verify.Count > 0)
+        {
+            if (store is not IFinalVerificationEnrollmentStore enrollment)
+                throw new InvalidOperationException("Final verification requires durable enrollment storage.");
+            return enrollment.AddEnrolledRunAsync(source, title, snapshot, repo, repoPath ?? configured.Path,
+                configured.Verify, proceedsFrom, agentBackend, hostingProvider, githubRepository);
+        }
+        return store.AddRunAsync(source, title, snapshot, repo, repoPath, proceedsFrom, agentBackend, hostingProvider, githubRepository);
     }
 
     /// <summary>Tells the loop that there may be queued runs to start.</summary>
@@ -75,7 +89,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     && GitHubRepository.Parse(repo.GitHubRepository)?.Slug != original.GitHubRepository))
                 throw new ProceedRefusedException($"The hosting destination for '{original.Repo}' changed. Submit a new run.");
 
-            proceeded = await store.AddRunAsync(original.Source, original.Title, original.Snapshot, original.Repo, repo.Path, runId,
+            proceeded = await AddRunWithEnrollmentAsync(original.Source, original.Title, original.Snapshot, original.Repo, repo.Path, runId,
                 config.AgentBackend, original.HostingProvider, original.GitHubRepository);
             try
             {
@@ -406,6 +420,17 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             if (run.State != RunState.ReviewFailed)
                 throw new ProceedRefusedException($"Run #{runId} is {run.State}. Only a run whose review failed can be accepted.");
 
+            if (await FinalVerificationGate.CommandsAsync(store, runId) is not null)
+            {
+                try
+                {
+                    if (run.Repo is null || run.WorktreePath is null || run.Branch is null || !config.TryGetRepo(run.Repo, out _, out var configured))
+                        throw new WorkspaceException("Candidate workspace unavailable.");
+                    var workspace = await workspaces.OpenAsync(run.RepoPath!, configured.BaseBranch, run.WorktreePath, run.Branch, CancellationToken.None);
+                    await FinalVerificationGate.RequirePassAsync(store, workspaces, run, workspace, CancellationToken.None);
+                }
+                catch (WorkspaceException ex) { throw new ProceedRefusedException(ex.Message); }
+            }
             var decisions = await store.ListReviewDecisionsAsync(runId);
             var round = ReviewPanelStep.CurrentRound(decisions);
             var items = BlockingItems(await store.ListReviewsAsync(runId), decisions, round);
@@ -920,6 +945,15 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         }
 
         ct.ThrowIfCancellationRequested();
+        try
+        {
+            await FinalVerificationGate.RequirePassAsync(store, workspaces, context.Run, context.Workspace, ct);
+        }
+        catch (WorkspaceException ex)
+        {
+            await SetStateAsync(run.Id, RunState.Failed, ex.Message);
+            return;
+        }
         await SetStateAsync(run.Id, RunState.Succeeded, null);
         await GradeAsync(run, ct);
     }
