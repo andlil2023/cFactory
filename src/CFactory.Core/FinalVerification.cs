@@ -10,3 +10,17 @@ public interface IFinalVerificationEnrollmentStore
 
     Task<IReadOnlyList<VerifyCommand>?> GetFinalVerificationEnrollmentAsync(long runId);
 }
+
+/// <summary>Independent candidate verification; command positions are zero-based and belong to one invocation only.</summary>
+public enum FinalVerificationOutcome { Passed, Failed, TimedOut, Cancelled }
+public sealed record FinalVerificationCommandOutcome(int Position, string Name, FinalVerificationOutcome Outcome, int? ExitCode, TimeSpan Duration);
+public sealed record FinalVerificationInvocation(long Id, long RunId, string CandidateSha, long ExecutionId, bool Completed, IReadOnlyList<FinalVerificationCommandOutcome> Outcomes);
+
+public interface IFinalVerificationStore
+{
+    Task<long> StartFinalVerificationAsync(long runId, string candidateSha, long executionId);
+    Task AddFinalVerificationOutcomeAsync(long invocationId, FinalVerificationCommandOutcome outcome);
+    Task CompleteFinalVerificationAsync(long invocationId);
+    Task<IReadOnlyList<FinalVerificationInvocation>> ListFinalVerificationsAsync(long runId);
+    Task<FinalVerificationInvocation?> FindFinalVerificationPassAsync(long runId, string candidateSha);
+}

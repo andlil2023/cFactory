@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IAsyncDisposable
+public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
@@ -92,6 +92,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             if (current < 23) await ExecAsync(conn, Schema.UpgradeToV23 + "\nPRAGMA user_version = 23;");
             if (current < 24) await ExecAsync(conn, Schema.UpgradeToV24 + "\nPRAGMA user_version = 24;");
             if (current < 25) await ExecAsync(conn, Schema.UpgradeToV25 + "\nPRAGMA user_version = 25;");
+            if (current < 26) await ExecAsync(conn, Schema.UpgradeToV26 + "\nPRAGMA user_version = 26;");
 
 
             await ExecAsync(conn, "COMMIT");
@@ -1158,7 +1159,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                     input_tokens = $in, output_tokens = $out, error = $error,
                     cache_creation_tokens = $cc, cache_read_tokens = $cr, cost_usd = $cost, turns = $turns,
                     api_duration_ms = $api
-                WHERE id = $id
+                WHERE id = $id AND (NOT EXISTS (SELECT 1 FROM final_verification_invocations i WHERE i.execution_id = executions.id)
+                    OR (state = 'Running' AND finished_at IS NULL))
                 """);
             cmd.Parameters.AddWithValue("$cc", (object?)usage?.CacheCreationTokens ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$cr", (object?)usage?.CacheReadTokens ?? DBNull.Value);

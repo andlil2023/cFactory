@@ -97,6 +97,27 @@ internal static class Schema
         );
         """;
 
+    /// <summary>Independent candidate verification history, separate from task results.</summary>
+    public const string UpgradeToV26 = """
+        CREATE TABLE IF NOT EXISTS final_verification_invocations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL REFERENCES final_verification_enrollments(run_id),
+            candidate_sha TEXT NOT NULL,
+            execution_id INTEGER NOT NULL UNIQUE REFERENCES executions(id),
+            completed INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS ix_final_verification_run ON final_verification_invocations(run_id);
+        CREATE TABLE IF NOT EXISTS final_verification_outcomes (
+            invocation_id INTEGER NOT NULL REFERENCES final_verification_invocations(id),
+            position INTEGER NOT NULL CHECK(position >= 0),
+            name TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            exit_code INTEGER NULL,
+            duration_ticks INTEGER NOT NULL,
+            PRIMARY KEY(invocation_id, position)
+        );
+        """;
+
     public const string PassHistory = """
         CREATE TABLE IF NOT EXISTS pass_history (
             run_id INTEGER NOT NULL REFERENCES runs(id),
