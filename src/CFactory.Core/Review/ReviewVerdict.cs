@@ -23,12 +23,24 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
 
     // A new repair regression uses file/line for the causal edit and the same scenario fields as a first review.
     // A recurrence uses origin "unresolved", priorBlockerId and an unresolved object with trigger/failure for the current case.
-    internal static ReviewVerdict? ParseRepair(string? finalText, IReadOnlyList<Rule> given,
-        IReadOnlyCollection<string> criteria, Review previous, RepairLineMap? delta)
+    internal static async Task<ReviewVerdict?> ParseRepairAsync(string? finalText, IReadOnlyList<Rule> given,
+        IReadOnlyCollection<string> criteria, Review previous, RepairLineMap? delta,
+        Func<string, CancellationToken, Task<int?>>? countPostImageLines, CancellationToken ct)
     {
+        using var document = FinalJson.LastObject(finalText);
+        if (document is null || ReadFindings(document.RootElement, given) is not { } items) return null;
+
         var priorIds = ReviewFeedback.Checklist(previous.ExecutionId, previous.Findings)
             .Select(entry => entry.Id).OfType<string>().ToHashSet(StringComparer.Ordinal);
-        return Parse(finalText, given, (item, finding) => GroundRepair(item, finding, given, criteria, priorIds, delta));
+        var findings = new List<ReviewFinding>(items.Count);
+        foreach (var (item, finding) in items)
+        {
+            ct.ThrowIfCancellationRequested();
+            var location = delta is null ? RepairLocation.Unknown
+                : await delta.LocateAsync(finding.File, finding.Line, countPostImageLines, ct);
+            findings.Add(GroundRepair(item, finding, given, criteria, priorIds, location));
+        }
+        return new ReviewVerdict(Text(document.RootElement, "summary") ?? "", findings);
     }
 
     internal static ReviewVerdict? ParseFinalFix(string? finalText, IReadOnlyList<Rule> given, bool repair, bool hasBaseline) =>
@@ -56,7 +68,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         if (document is null) return null;
         var root = document.RootElement;
 
-        if (!root.TryGetProperty("findings", out var items) || items.ValueKind != JsonValueKind.Array) return null;
+        if (!TryReadItems(root, out var items)) return null;
         var findings = new List<ReviewFinding>();
         foreach (var item in items.EnumerateArray())
         {
@@ -64,6 +76,21 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
             findings.Add(normalize(item, finding));
         }
         return new ReviewVerdict(Text(root, "summary") ?? "", findings);
+    }
+
+    private static bool TryReadItems(JsonElement root, out JsonElement items) =>
+        root.TryGetProperty("findings", out items) && items.ValueKind == JsonValueKind.Array;
+
+    private static List<(JsonElement Item, ReviewFinding Finding)>? ReadFindings(JsonElement root, IReadOnlyList<Rule> given)
+    {
+        if (!TryReadItems(root, out var items)) return null;
+        var findings = new List<(JsonElement, ReviewFinding)>();
+        foreach (var item in items.EnumerateArray())
+        {
+            if (ReadFinding(item, given) is not { } finding) return null;
+            findings.Add((item, finding));
+        }
+        return findings;
     }
 
     private static ReviewFinding GroundFirstReview(JsonElement item, ReviewFinding finding, IReadOnlyList<Rule> given,
@@ -77,9 +104,8 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
     }
 
     private static ReviewFinding GroundRepair(JsonElement item, ReviewFinding finding, IReadOnlyList<Rule> given,
-        IReadOnlyCollection<string> criteria, HashSet<string> priorIds, RepairLineMap? delta)
+        IReadOnlyCollection<string> criteria, HashSet<string> priorIds, RepairLocation location)
     {
-        var location = delta?.Locate(finding.File, finding.Line) ?? RepairLocation.Unknown;
         var recurrence = ReadScenario(item, "unresolved");
         var priorId = OptionalText(item, "priorBlockerId");
         var unresolved = recurrence is not null && priorId is not null && priorIds.Contains(priorId);

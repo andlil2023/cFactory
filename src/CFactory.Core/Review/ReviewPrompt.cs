@@ -265,7 +265,7 @@ public static class ReviewPrompt
                 ? "In a split task, criterion must be a specification ID assigned to the current task in the task block."
                 : "In a whole-PBI task, criterion may be any applicable specification ID.";
         return "Subject to the round guidance above, for a new must finding, cite the unmet in-scope criterion in criterion, cite the applicable supplied rule in rule, " +
-            "or give a reproducible regression. " + criterionScope + " Unknown IDs do not count. A supplied rule's configured severity wins, " +
+            "or give a reproducible regression. " + criterionScope + " Unknown IDs do not count. Criteria marked manual cannot ground a blocker. A supplied rule's configured severity wins, " +
             "even if a Should rule is cited alongside an unmet criterion or a Must rule is first noticed on an unchanged line. " +
             "Explain what fails or what required evidence is missing in problem. Without applicable grounds, use should. " +
             "If no unit test proves the behavior required by an in-scope criterion marked \"test\", that missing coverage can block: " +

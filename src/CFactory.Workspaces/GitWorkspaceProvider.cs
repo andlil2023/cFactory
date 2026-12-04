@@ -404,12 +404,36 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             var current = (await RunInWorktreeAsync(workspace, ["write-tree"], ct, env)).Trim();
             // Repair classification consumes these paths; do not inherit repository-specific diff prefixes.
             var repair = previousTree is null ? null : previousTree == current ? "" : await Diff(previousTree, standardPrefixes: true);
-            return new(full, current, repair);
+            return new(full, current, repair)
+            {
+                CountPostImageLinesAsync = repair is null ? null : (path, token) => CountTextLinesAsync(workspace, current, path, token),
+            };
         }
         finally
         {
             File.Delete(indexFile);
         }
+    }
+
+    private async Task<int?> CountTextLinesAsync(Workspace workspace, string tree, string path, CancellationToken ct)
+    {
+        // Read only from the captured tree, not the live filesystem or its links. A literal pathspec
+        // cannot supply options or patterns. A directory can match descendants, so require the exact result.
+        GitResult result;
+        try
+        {
+            result = await git.RunAsync(workspace.Path, [.. WorktreeOptions(workspace), "-c", "core.quotepath=false"],
+                ["grep", "--count", "-I", "--basic-regexp", "--no-color", "--no-textconv", "--no-recurse-submodules", "--full-name",
+                 "--max-depth=0", "-e", "^", tree, "--", ":(top,literal)" + path], ct);
+        }
+        catch (WorkspaceException)
+        {
+            return null; // Optional location evidence; independent grounds remain valid.
+        }
+        var prefix = $"{tree}:{path}:";
+        return result.ExitCode == 0 && result.Stdout.StartsWith(prefix, StringComparison.Ordinal) &&
+            int.TryParse(result.Stdout.AsSpan(prefix.Length).TrimEnd(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var count) ? count : null;
     }
 
     public async Task<WorkspaceCheckpoint> ProbeCheckpointAsync(Workspace workspace, CancellationToken ct)

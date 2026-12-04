@@ -57,6 +57,7 @@ public partial class ReviewCheckTests
 
     [Theory]
     [InlineData("empty", "late", false)]
+    [InlineData("empty-missing-file", "unknown", true)]
     [InlineData("null", "unknown", false)]
     [InlineData("stale", "unknown", false)]
     [InlineData("other-task", "unknown", false)]
@@ -72,19 +73,19 @@ public partial class ReviewCheckTests
     {
         var delta = kind switch
         {
-            "empty" => "",
+            "empty" or "empty-missing-file" => "",
             "null" or "scoped-criterion" or "criterion-out-of-scope" => null,
             "binary" => Binary,
             "truncated" => Delta[..^4],
             _ => Delta,
         };
-        var path = kind switch { "no-path" => null, "invalid-path" => "../a.cs", _ => "a.cs" };
-        var criterion = kind switch { "scoped-criterion" => "ac1", "criterion-out-of-scope" => "AC2", _ => null };
+        var path = kind switch { "no-path" => null, "invalid-path" => "../a.cs", "empty-missing-file" => "missing.cs", _ => "a.cs" };
+        var criterion = kind switch { "scoped-criterion" or "empty-missing-file" => "ac1", "criterion-out-of-scope" => "AC2", _ => null };
         var (saved, feedback, _) = await CheckRepairAsync(delta, [new
         {
             severity = "must", file = path, line = kind == "bad-line" ? 0 : 20, problem = "reported failure",
             origin = "regression", regression = kind == "bare-label" ? null : SavedOrder, criterion,
-        }], baseline: kind switch { "stale" => 9, "other-task" => 11, _ => 12 });
+        }], baseline: kind switch { "stale" => 9, "other-task" => 11, _ => 12 }, countPostImageLines: CountFixtureLinesAsync);
 
         var finding = Assert.Single(saved.Findings);
         Assert.Equal(origin, finding.Origin);
@@ -188,32 +189,72 @@ public partial class ReviewCheckTests
     }
 
     [Theory]
-    [InlineData(true, "late")]
-    [InlineData(false, "unknown")]
-    public async Task Unmappable_sections_preserve_positive_text_coordinates(bool isolatable, string contextOrigin)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Unmappable_sections_preserve_positive_text_coordinates(bool isolatable)
     {
         const string binary = "diff --git a/assets b/logo.png b/assets b/logo.png\nBinary files a/assets b/logo.png and b/assets b/logo.png differ";
         const string quoted = "diff --git \"a/assets\\tlogo.png\" \"b/assets\\tlogo.png\"\nGIT binary patch";
-        await RepairAssertions.AssertTextRepairCoordinatesAsync((isolatable ? binary : quoted) + "\n" + Delta, contextOrigin);
+        await RepairAssertions.AssertTextRepairCoordinatesAsync((isolatable ? binary : quoted) + "\n" + Delta);
     }
+
+    [Fact]
+    public Task Modified_file_bounds_distinguish_unchanged_lines_from_missing_coordinates() =>
+        RepairAssertions.AssertModifiedFileBoundsAsync(Delta, CountFixtureLinesAsync);
+
+    private static Task<int?> CountFixtureLinesAsync(string path, CancellationToken ct) =>
+        Task.FromResult<int?>(path switch { "a.cs" => 20, "notes.cs" => 1, _ => null });
 
     // Shared with the Host test that supplies a real Git repair diff instead of a fixture.
     public static class RepairAssertions
     {
-        public static async Task AssertTextRepairCoordinatesAsync(string delta, string contextOrigin)
+        public static async Task AssertTextRepairCoordinatesAsync(string delta)
         {
+            var contextFinding = new { severity = "must", file = "a.cs", line = 19, criterion = "AC1", problem = "context line" };
+            var prefixFinding = new { severity = "must", file = "a.cs", line = 1, criterion = "AC1", problem = "line before the hunk" };
+            foreach (var unchangedFinding in new[] { contextFinding, prefixFinding })
+            {
+                var (unchangedOnly, unchangedFeedback, _) = await CheckRepairAsync(delta, [unchangedFinding]);
+                var finding = Assert.Single(unchangedOnly.Findings);
+                Assert.Equal(unchangedFinding.line, finding.Line);
+                Assert.Equal("late", finding.Origin);
+                Assert.Equal(RuleSeverity.Should, finding.Severity);
+                Assert.True(unchangedOnly.Approved);
+                Assert.Null(unchangedFeedback);
+            }
+
             var (saved, feedback, _) = await CheckRepairAsync(delta, [
-                Regression(19, "context line"), Regression(20, "causal edit"),
+                contextFinding, prefixFinding, Regression(20, "causal edit"),
                 new { severity = "must", file = "assets b/logo.png", line = 20, problem = "no text map", origin = "regression", regression = SavedOrder },
             ]);
 
             Assert.False(saved.Approved);
-            Assert.Equal([contextOrigin, "regression", "unknown"], saved.Findings.Select(f => f.Origin));
-            Assert.Equal([RuleSeverity.Should, RuleSeverity.Must, RuleSeverity.Should], saved.Findings.Select(f => f.Severity));
+            Assert.Equal(["late", "late", "regression", "unknown"], saved.Findings.Select(f => f.Origin));
+            Assert.Equal([RuleSeverity.Should, RuleSeverity.Should, RuleSeverity.Must, RuleSeverity.Should], saved.Findings.Select(f => f.Severity));
             Assert.NotNull(feedback);
             Assert.Contains("causal edit", feedback.Details);
             Assert.DoesNotContain("context line", feedback.Details);
+            Assert.DoesNotContain("line before the hunk", feedback.Details);
             Assert.DoesNotContain("no text map", feedback.Details);
+        }
+
+        public static async Task AssertModifiedFileBoundsAsync(string delta, Func<string, CancellationToken, Task<int?>> countPostImageLines)
+        {
+            var (saved, feedback, _) = await CheckRepairAsync(delta, [
+                new { severity = "must", file = "a.cs", line = 1, criterion = "AC1", problem = "existing line outside the hunk" },
+                new { severity = "must", file = "notes.cs", line = 1, criterion = "AC1", problem = "existing file outside the diff" },
+                new { severity = "must", file = "a.cs", line = 21, criterion = "AC1", problem = "criterion failure with past-EOF location" },
+                new { severity = "must", file = "missing.cs", line = 1, criterion = "AC1", problem = "criterion failure with absent-file location" },
+            ], countPostImageLines: countPostImageLines);
+
+            Assert.False(saved.Approved);
+            Assert.Equal(["late", "late", "unknown", "unknown"], saved.Findings.Select(f => f.Origin));
+            Assert.Equal([RuleSeverity.Should, RuleSeverity.Should, RuleSeverity.Must, RuleSeverity.Must], saved.Findings.Select(f => f.Severity));
+            Assert.NotNull(feedback);
+            Assert.DoesNotContain("existing line outside the hunk", feedback.Details);
+            Assert.DoesNotContain("existing file outside the diff", feedback.Details);
+            Assert.Contains("criterion failure with past-EOF location", feedback.Details);
+            Assert.Contains("criterion failure with absent-file location", feedback.Details);
         }
     }
 
@@ -301,7 +342,8 @@ public partial class ReviewCheckTests
 
     private static async Task<(Review Saved, AttemptFeedback? Feedback, string Prompt)> CheckRepairAsync(
         string? delta, IReadOnlyList<object> findings, long baseline = 12, bool rerun = false,
-        IReadOnlyList<Rule>? rules = null, bool withClaims = false)
+        IReadOnlyList<Rule>? rules = null, bool withClaims = false,
+        Func<string, CancellationToken, Task<int?>>? countPostImageLines = null)
     {
         var store = new InMemoryRunStore();
         var run = await store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
@@ -329,7 +371,7 @@ public partial class ReviewCheckTests
         var verdict = JsonSerializer.Serialize(new { summary = "repair result", findings });
         var services = new VerdictServices(rerun ? ["unreadable", verdict] : [verdict]);
         // Return a delta even when the baseline was not accepted, to prove it is not used as evidence in that case.
-        var provider = new RepairWorkspace(delta);
+        var provider = new RepairWorkspace(delta, countPostImageLines);
         var feedback = await new ReviewCheck(store, provider, []).CheckAsync(context, new AttemptInfo(3, [], claims), services, CancellationToken.None);
         Assert.Equal(baseline == 12 ? "reviewed-tree" : null, provider.Baseline);
         var saved = Assert.Single(await store.ListReviewsAsync(run.Id), r => r.Attempt == 3);
@@ -337,13 +379,13 @@ public partial class ReviewCheckTests
         return (saved, feedback, services.Prompt);
     }
 
-    private sealed class RepairWorkspace(string? delta) : IWorkspaceProvider
+    private sealed class RepairWorkspace(string? delta, Func<string, CancellationToken, Task<int?>>? countPostImageLines) : IWorkspaceProvider
     {
         public string? Baseline { get; private set; }
         public Task<ReviewDiff> ReviewDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct)
         {
             Baseline = previousTree;
-            return Task.FromResult(new ReviewDiff(WholeDiff, "current-tree", delta));
+            return Task.FromResult(new ReviewDiff(WholeDiff, "current-tree", delta) { CountPostImageLinesAsync = countPostImageLines });
         }
 
         public Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace workspace, CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>(["a.cs"]);

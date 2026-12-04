@@ -37,7 +37,10 @@ public sealed class OrdinaryTaskReviewTests
     [InlineData("split", "AC2", false)]
     [InlineData("split", "AC99", false)]
     [InlineData("whole", "AC2", true)]
+    [InlineData("whole", "AC3", false)]
+    [InlineData("split", "AC3", false)]
     [InlineData("singleton", "AC2", true)]
+    [InlineData("singleton", "AC3", false)]
     [InlineData("no-spec", "AC1", false)]
     [InlineData("final-fix", "AC99", true)]
     public Task Stored_review_respects_task_scope(string scope, string criterion, bool blocks) =>
@@ -94,6 +97,7 @@ public sealed class OrdinaryTaskReviewTests
 
     [Theory]
     [InlineData("empty", "late", false)]
+    [InlineData("empty-missing-file", "unknown", true)]
     [InlineData("null", "unknown", false)]
     [InlineData("stale", "unknown", false)]
     [InlineData("other-task", "unknown", false)]
@@ -123,15 +127,15 @@ public sealed class OrdinaryTaskReviewTests
         new ReviewCheckTests().Repair_line_numbers_are_from_the_post_image_after_a_deletion();
 
     [Theory]
-    [InlineData(true, "late")]
-    [InlineData(false, "unknown")]
-    public Task Unmappable_sections_preserve_positive_text_coordinates(bool isolatable, string contextOrigin) =>
-        new ReviewCheckTests().Unmappable_sections_preserve_positive_text_coordinates(isolatable, contextOrigin);
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task Unmappable_sections_preserve_positive_text_coordinates(bool isolatable) =>
+        new ReviewCheckTests().Unmappable_sections_preserve_positive_text_coordinates(isolatable);
 
     [Fact]
     public async Task Repair_git_diff_keeps_standard_prefixes_and_maps_text_next_to_a_binary_edit()
     {
-        using var repo = new TempRepo("a.cs");
+        using var repo = new TempRepo("a.cs", "notes.cs");
         repo.Git("config", "diff.noprefix", "true");
         repo.Git("config", "diff.mnemonicPrefix", "false");
         repo.Git("config", "diff.context", "3");
@@ -141,7 +145,7 @@ public sealed class OrdinaryTaskReviewTests
         var binary = Path.Combine(workspace.Path, "assets b", "logo.png");
         Directory.CreateDirectory(Path.GetDirectoryName(binary)!);
         File.WriteAllBytes(binary, new byte[] { 0, 1 });
-        var lines = Enumerable.Range(1, 24).Select(n => $"line {n}").ToArray();
+        var lines = Enumerable.Range(1, 20).Select(n => $"line {n}").ToArray();
         File.WriteAllText(file, string.Join('\n', lines) + "\n");
         var first = await provider.ReviewDiffAsync(workspace, null, default);
         Assert.NotNull(first.Tree);
@@ -155,7 +159,11 @@ public sealed class OrdinaryTaskReviewTests
         Assert.NotNull(next.Repair);
         Assert.Contains("diff --git a/a.cs b/a.cs", next.Repair);
         Assert.Contains("diff --git a/assets b/logo.png b/assets b/logo.png", next.Repair);
-        await ReviewCheckTests.RepairAssertions.AssertTextRepairCoordinatesAsync(next.Repair, "late");
+        await ReviewCheckTests.RepairAssertions.AssertTextRepairCoordinatesAsync(next.Repair);
+        var countPostImageLines = next.CountPostImageLinesAsync;
+        Assert.NotNull(countPostImageLines);
+        Assert.Equal(20, await countPostImageLines("a.cs", default));
+        await ReviewCheckTests.RepairAssertions.AssertModifiedFileBoundsAsync(next.Repair, countPostImageLines);
     }
 
     [Theory]

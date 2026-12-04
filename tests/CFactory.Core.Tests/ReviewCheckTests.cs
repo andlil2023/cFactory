@@ -210,14 +210,17 @@ public partial class ReviewCheckTests
     [InlineData("split", "AC2", false)]
     [InlineData("split", "AC99", false)]
     [InlineData("whole", "AC2", true)]
+    [InlineData("whole", "AC3", false)]
+    [InlineData("split", "AC3", false)]
     [InlineData("singleton", "AC2", true)]
+    [InlineData("singleton", "AC3", false)]
     [InlineData("no-spec", "AC1", false)]
     [InlineData("final-fix", "AC99", true)]
     public async Task Only_applicable_specification_criteria_ground_first_task_review_blockers(string scopeKind, string cited, bool blocks)
     {
         var store = new InMemoryRunStore();
         var run = await store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
-        var task = new PlanTask(2, 1, "Save orders", "Save orders", ["AC1", "AC99"], []);
+        var task = new PlanTask(2, 1, "Save orders", "Save orders", ["AC1", "AC3", "AC99"], []);
         var sibling = new PlanTask(1, 1, "Reload orders", "Reload orders", ["AC2"], []);
         var context = new RunContext(run, @"C:\wt\run-7")
         {
@@ -232,9 +235,11 @@ public partial class ReviewCheckTests
             },
             Specification = scopeKind == "no-spec" ? null : new Specification(5, SpecificationOutcome.Clear, "s",
                 [new Criterion("AC1", "Save orders", null, CriterionCheck.Test, null),
-                 new Criterion("AC2", "Reload orders", null, CriterionCheck.Test, null)], [], []),
+                 new Criterion("AC2", "Reload orders", null, CriterionCheck.Test, null),
+                 new Criterion("AC3", "Operator confirms the rollout", null, CriterionCheck.Manual, null)], [], []),
         };
-        var json = $$"""{"summary":"needs a test","findings":[{"severity":"must","criterion":"{{cited}}","problem":"No required test"}]}""";
+        var problem = cited == "AC3" ? "Human sign-off is missing" : "No required test";
+        var json = $$"""{"summary":"criterion check","findings":[{"severity":"must","criterion":"{{cited}}","problem":"{{problem}}"}]}""";
         var services = new VerdictServices("unreadable", json);
         var feedback = await new ReviewCheck(store, new FakeWorkspaceProvider(), []).CheckAsync(context, new AttemptInfo(1, []),
             services, CancellationToken.None);
@@ -246,11 +251,13 @@ public partial class ReviewCheckTests
         }
         else
         {
-            ReviewPromptTests.AssertOrdinaryGrounding(services.Prompt.Split("<pbi>")[0]);
+            var instructions = services.Prompt.Split("<pbi>")[0];
+            ReviewPromptTests.AssertOrdinaryGrounding(instructions);
+            Assert.Contains("Criteria marked manual cannot ground a blocker", instructions);
         }
         var stored = Assert.Single(await store.ListReviewsAsync(run.Id));
         Assert.Equal(task.Number, stored.Task);
-        Assert.Equal("needs a test", stored.Summary);
+        Assert.Equal("criterion check", stored.Summary);
         Assert.Equal(!blocks, stored.Approved);
         var finding = Assert.Single(stored.Findings);
         Assert.Equal(cited, finding.Criterion);

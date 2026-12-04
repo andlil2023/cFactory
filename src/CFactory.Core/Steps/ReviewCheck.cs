@@ -122,19 +122,19 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         }
 
         var criteria = finalFix ? [] : ApplicableCriteria(context.Specification, context.Scope);
-        ReviewVerdict? Parse(CheckAgentRun result) => finalFix
+        async Task<ReviewVerdict?> ParseAsync(CheckAgentRun result) => finalFix
             ? ReviewVerdict.ParseFinalFix(result.FinalText, rules, repair, diff.Repair is not null)
             : prior is not null
-                ? ReviewVerdict.ParseRepair(result.FinalText, rules, criteria, prior, repairLines)
+                ? await ReviewVerdict.ParseRepairAsync(result.FinalText, rules, criteria, prior, repairLines, diff.CountPostImageLinesAsync, ct)
                 : ReviewVerdict.Parse(result.FinalText, rules, criteria);
 
         var review = await ReviewAsync(services, prompt, rules, ct);
-        var verdict = Parse(review);
+        var verdict = await ParseAsync(review);
         if (verdict is null)
         {
             await services.WriteAsync("system", "review: verdict unreadable, running the review once more");
             review = await ReviewAsync(services, prompt, rules, ct);
-            verdict = Parse(review)
+            verdict = await ParseAsync(review)
                 ?? throw new StepFailedException(StepName, "review produced no verdict");
         }
 
@@ -153,7 +153,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
     private static IReadOnlyCollection<string> ApplicableCriteria(Specification? specification, TaskScope? scope)
     {
         if (specification is null) return [];
-        var ids = specification.Criteria.Select(c => c.Id);
+        var ids = specification.Criteria.Where(c => c.Check != CriterionCheck.Manual).Select(c => c.Id);
         // The singleton EvidenceOnly scope carries a handoff, not a restriction on the PBI criteria.
         if (scope is { EvidenceOnly: false })
             ids = ids.Intersect(scope.Task.Criteria, StringComparer.OrdinalIgnoreCase);

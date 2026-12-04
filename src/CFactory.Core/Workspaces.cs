@@ -4,7 +4,14 @@ namespace CFactory.Core;
 public sealed record Workspace(string RepoPath, string Path, string Branch, string GitDir, string GitFileContent, string BaseCommit = "");
 
 /// <summary>Diff from HEAD, plus (when supported) a tree snapshot and the diff from the last reviewed tree.</summary>
-public sealed record ReviewDiff(string Full, string? Tree = null, string? Repair = null);
+public sealed record ReviewDiff(string Full, string? Tree = null, string? Repair = null)
+{
+    /// <summary>
+    /// Optional text line count for a repository-relative path in this exact post-image.
+    /// Returns null when the path is missing, non-text or cannot be measured.
+    /// </summary>
+    public Func<string, CancellationToken, Task<int?>>? CountPostImageLinesAsync { get; init; }
+}
 
 public sealed class WorkspaceException(string message) : Exception(message);
 

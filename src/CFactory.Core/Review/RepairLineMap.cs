@@ -11,8 +11,9 @@ internal sealed class RepairLineMap
     private const string Header = "diff --git ";
     private static readonly Regex Hunk = new(@"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@(?: |$)");
     private const string NoNewline = @"\ No newline at end of file";
-    private sealed record PostImage(HashSet<int> Changed, int? LastLine);
+    private sealed record PostImage(HashSet<int> Changed, HashSet<int> Context, int MinimumLineCount, int? LastLine);
     private readonly Dictionary<string, PostImage?> files = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int?> lineCounts = new(StringComparer.Ordinal);
     private readonly HashSet<string> unmappedPaths = new(StringComparer.Ordinal);
     private bool hasUnidentifiedSection;
 
@@ -40,15 +41,26 @@ internal sealed class RepairLineMap
         return map;
     }
 
-    public RepairLocation Locate(string? path, int? line)
+    public async Task<RepairLocation> LocateAsync(string? path, int? line,
+        Func<string, CancellationToken, Task<int?>>? countPostImageLines, CancellationToken ct)
     {
         if (path is null || !IsRelativePath(path) || line is not int current || current <= 0) return RepairLocation.Unknown;
         if (files.TryGetValue(path, out var image))
         {
             if (image is null || (image.LastLine is int last && current > last)) return RepairLocation.Unknown;
             if (image.Changed.Contains(current)) return RepairLocation.Changed;
+            // A complete file mapping proves that lines up to this bound exist, even outside hunk context.
+            if (image.Context.Contains(current) || current <= image.MinimumLineCount) return RepairLocation.Unchanged;
         }
-        return hasUnidentifiedSection || unmappedPaths.Contains(path) ? RepairLocation.Unknown : RepairLocation.Unchanged;
+        // Beyond the diff's known coordinates, a snapshot can confirm existence but cannot resolve an ambiguous delta.
+        if (hasUnidentifiedSection || unmappedPaths.Contains(path)) return RepairLocation.Unknown;
+        if (countPostImageLines is null) return RepairLocation.Unknown;
+        if (!lineCounts.TryGetValue(path, out var count))
+        {
+            count = await countPostImageLines(path, ct);
+            lineCounts.Add(path, count);
+        }
+        return count >= current ? RepairLocation.Unchanged : RepairLocation.Unknown;
     }
 
     private void ReadFile(string header, List<string> section)
@@ -103,6 +115,7 @@ internal sealed class RepairLineMap
     {
         if (index >= section.Count) return null;
         var changed = new HashSet<int>();
+        var context = new HashSet<int>();
         long nextOld = 1, nextNew = 1;
         int? lastLine = null;
         var reachedOldEof = false;
@@ -125,7 +138,7 @@ internal sealed class RepairLineMap
                 var kind = section[index++][0];
                 switch (kind)
                 {
-                    case ' ' when before > 0 && after > 0 && lastLine is null: before--; after--; current++; break;
+                    case ' ' when before > 0 && after > 0 && lastLine is null: before--; after--; context.Add((int)current++); break;
                     case '-' when before > 0: before--; break;
                     case '+' when after > 0 && lastLine is null: after--; changed.Add((int)current++); break;
                     default: return null;
@@ -144,7 +157,8 @@ internal sealed class RepairLineMap
             nextNew = current;
         }
         // No unchanged tail can follow old EOF. Count any replacement lines before bounding the post-image.
-        return new PostImage(changed, addedFile || reachedOldEof ? (int)(nextNew - 1) : lastLine);
+        var minimum = (int)(nextNew - 1);
+        return new PostImage(changed, context, minimum, addedFile || reachedOldEof ? minimum : lastLine);
     }
 
     private static bool Range(Match match, int group, out int start, out int count)
