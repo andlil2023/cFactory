@@ -134,14 +134,14 @@ public partial class RunSchedulerTests
         {
             if (index == 0) return Ok;
             if (index == 1) return new AgentResult(true, null, 0, 0, JsonSerializer.Serialize(new { summary = "four defects",
-                findings = Enumerable.Range(1, 4).Select(i => new { severity = "must", problem = "problem " + i }) }));
+                findings = Enumerable.Range(1, 4).Select(i => new { severity = "must", problem = "problem " + i, origin = "regression", regression = TestRegression(i) }) }));
             if (index == 2)
             {
                 var review = (await Reviews(h.Store, 1))[0];
                 return Ok with { FinalText = JsonSerializer.Serialize(new { dispositions = Enumerable.Range(1, 4).Select(i => new
                 { id = $"R{review.Id}-B{i}", status, change = "repair", reference = longReference, justification = "Code already satisfies requirement" }) }) };
             }
-            return index == 3 ? (approve ? Approve : Reject) : FinalApprove;
+            return index == 3 ? (approve ? Approve : StillFails((await Reviews(h.Store, 1))[0].Id)) : FinalApprove;
         };
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, approve ? RunState.Succeeded : RunState.Failed);

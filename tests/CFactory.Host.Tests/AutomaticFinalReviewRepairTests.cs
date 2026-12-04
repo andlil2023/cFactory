@@ -965,7 +965,13 @@ public sealed class AutomaticFinalReviewRepairTests
         {
             if (call.Request.Role == "review" && !IsPanel(call.Request))
                 return new AgentResult(true, null, 1, 1,
-                    Interlocked.Increment(ref taskReviews) == 1 || !retryPasses ? QualityFail : Pass);
+                    Interlocked.Increment(ref taskReviews) == 1 || !retryPasses
+                         ? """
+                           {"summary":"Task feedback","findings":[
+                           {"severity":"must","criterion":"AC2","problem":"First problem","fix":"Exercise the repaired path for an empty order"},
+                           {"severity":"must","criterion":"AC2","problem":"Second problem","fix":"Exercise the repaired path for a populated order"}]}
+                           """
+                         : Pass);
             var result = await answer(call, index, ct);
             if (call.Request.Role == "implement" && call.Request.Prompt.Contains("<task_review_checklist>"))
             {

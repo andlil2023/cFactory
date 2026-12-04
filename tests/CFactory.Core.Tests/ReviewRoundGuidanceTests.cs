@@ -30,15 +30,18 @@ public class ReviewRoundGuidanceTests
     }
 
     [Fact]
-    public void Task_first_and_repair_prompts_have_round_guidance_and_history()
+    public void Final_fix_first_and_repair_prompts_keep_legacy_round_guidance_and_history()
     {
         var first = ReviewPrompt.Build(Run(), [], [], [], "", []);
         Common(first);
+        Assert.Contains(ReviewPrompt.MustCases, first);
         Assert.DoesNotContain("<previous_reviews>", first);
         Assert.DoesNotContain("First check each earlier must", first);
         var repair = ReviewPrompt.Build(Run(), [], [], [], "", [Earlier()]);
         Common(repair);
         Repair(repair);
+        Assert.Contains(ReviewPrompt.RepairInstructions, repair);
+        Assert.DoesNotContain("unresolved.trigger", repair);
         Assert.Contains("<previous_reviews>", repair);
         Assert.Contains("First blocker", repair);
         Assert.Contains("Second blocker", repair);

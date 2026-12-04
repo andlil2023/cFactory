@@ -395,18 +395,46 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
                 throw NestedRepository(gitlink);
 
             // core.quotepath is a git option, not part of the command: a failure then reads "git diff failed: ...".
-            Task<string> Diff(string tree) => git.RunCheckedAsync(workspace.Path, [.. WorktreeOptions(workspace), "-c", "core.quotepath=false"],
-                ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M", tree, "--"], ct, env);
+            Task<string> Diff(string tree, bool forRepair = false) => git.RunCheckedAsync(workspace.Path,
+                [.. WorktreeOptions(workspace), "-c", "core.quotepath=false",
+                 .. (forRepair ? new[] { "-c", "diff.suppressBlankEmpty=false" } : Array.Empty<string>())],
+                ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M",
+                 .. (forRepair ? new[] { "--src-prefix=a/", "--dst-prefix=b/" } : Array.Empty<string>()), tree, "--"], ct, env);
             var full = await Diff(against);
             if (!snapshot) return new(full);
             var current = (await RunInWorktreeAsync(workspace, ["write-tree"], ct, env)).Trim();
-            var repair = previousTree is null ? null : previousTree == current ? "" : await Diff(previousTree);
-            return new(full, current, repair);
+            // The repair line map needs standard paths and a context prefix even on empty lines.
+            var repair = previousTree is null ? null : previousTree == current ? "" : await Diff(previousTree, forRepair: true);
+            return new(full, current, repair)
+            {
+                CountPostImageLinesAsync = repair is null ? null : (path, token) => CountTextLinesAsync(workspace, current, path, token),
+            };
         }
         finally
         {
             File.Delete(indexFile);
         }
+    }
+
+    private async Task<int?> CountTextLinesAsync(Workspace workspace, string tree, string path, CancellationToken ct)
+    {
+        // Read only from the captured tree, not the live filesystem or its links. A literal pathspec
+        // cannot supply options or patterns. A directory can match descendants, so require the exact result.
+        GitResult result;
+        try
+        {
+            result = await git.RunAsync(workspace.Path, [.. WorktreeOptions(workspace), "-c", "core.quotepath=false"],
+                ["grep", "--count", "-I", "--basic-regexp", "--no-color", "--no-textconv", "--no-recurse-submodules", "--full-name",
+                 "--max-depth=0", "-e", "^", tree, "--", ":(top,literal)" + path], ct);
+        }
+        catch (WorkspaceException)
+        {
+            return null; // Optional location evidence; independent grounds remain valid.
+        }
+        var prefix = $"{tree}:{path}:";
+        return result.ExitCode == 0 && result.Stdout.StartsWith(prefix, StringComparison.Ordinal) &&
+            int.TryParse(result.Stdout.AsSpan(prefix.Length).TrimEnd(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var count) ? count : null;
     }
 
     public async Task<WorkspaceCheckpoint> ProbeCheckpointAsync(Workspace workspace, CancellationToken ct)

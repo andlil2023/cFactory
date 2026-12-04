@@ -56,7 +56,14 @@ public partial class RunSchedulerTests
             Assert.DoesNotContain("When verification commands are configured, the test must run in those commands", prompt);
         }
         Assert.Contains("needs a unit test that proves it", implement);
-        Assert.Contains("no unit test proves is a \"must\" finding", review);
+        AssertRequiredTestEvidenceGuidance(review);
+    }
+
+    private static void AssertRequiredTestEvidenceGuidance(string review)
+    {
+        Assert.Contains("If no unit test proves the behavior required by an in-scope criterion marked \"test\", that missing coverage can block", review);
+        Assert.Contains("cite the criterion and explain what behavior is not proved", review);
+        Assert.Contains("If an existing test already proves that behavior, a preference for a stronger assertion or clearer test name is advice, not a blocker", review);
     }
 
     [Fact]
@@ -585,7 +592,7 @@ public partial class RunSchedulerTests
             Assert.DoesNotContain("run by the configured verification commands proves", prompt);
         }
         Assert.Contains("needs a unit test that proves it", implement);
-        Assert.Contains("no unit test proves is a \"must\" finding", review);
+        AssertRequiredTestEvidenceGuidance(review);
     }
 
     [Fact]

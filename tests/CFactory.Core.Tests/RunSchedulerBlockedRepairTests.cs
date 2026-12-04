@@ -19,7 +19,7 @@ public partial class RunSchedulerTests
         {
             if (index == 0) return Ok;
             if (index == 1) return Ok with { FinalText = JsonSerializer.Serialize(new { summary = "three findings",
-                findings = Enumerable.Range(1, 3).Select(i => new { severity = "must", problem = $"problem {i}" }) }) };
+                findings = Enumerable.Range(1, 3).Select(i => new { severity = "must", problem = $"problem {i}", origin = "regression", regression = TestRegression(i) }) }) };
             Assert.InRange(index, 2, 3);
             var prefix = $"R{(await Reviews(h.Store, 1))[0].Id}-B";
             Assert.Contains("'not implemented', 'tests missing'", call.Request.Prompt);
@@ -129,7 +129,7 @@ public partial class RunSchedulerTests
         h.Runner.Handler = async (call, index, _) =>
         {
             if (index == 0) return Ok;
-            if (index == 1) return Ok with { FinalText = """{"summary":"two findings","findings":[{"severity":"must","problem":"A"},{"severity":"must","problem":"B"}]}""" };
+            if (index == 1) return Ok with { FinalText = """{"summary":"two findings","findings":[{"severity":"must","problem":"A","origin":"regression","regression":{"trigger":"Save an order with one item","failure":"Reload shows a zero total"}},{"severity":"must","problem":"B","origin":"regression","regression":{"trigger":"Delete an existing order","failure":"Reload still lists the deleted order"}}]}""" };
             if (index == 3 && malformed) return Ok with { FinalText = "{}" };
             if (index == 5) return CompleteRepairClaims(call.Request, Ok);
             if (index == 6) return Approve;
