@@ -17,6 +17,10 @@ public sealed class RunContext(Run run, string workingDirectory)
     // The worktree as the last checked implement attempt left it. In memory only: no stale baseline after a restart.
     internal (int? Task, int Attempt, string Tree)? LastAttemptTree { get; set; }
 
+    // The status observed by NoChangesCheck before verification changes the worktree.
+    internal IReadOnlyList<string>? PassChangedFiles { get; set; }
+    internal (int? Task, string History)? RejectedPassHistory { get; set; }
+
     /// <summary>Set by LoadRulesStep; empty for a run without a repository.</summary>
     public RuleSet Rules { get; set; } = RuleSet.Empty;
 

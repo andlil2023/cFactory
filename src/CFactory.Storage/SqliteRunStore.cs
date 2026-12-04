@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IAsyncDisposable
+public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
@@ -49,6 +49,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             await ExecAsync(conn, "PRAGMA journal_mode=WAL");
             await ExecAsync(conn, Schema.Create);
             await UpgradeAsync(conn);
+            await ExecAsync(conn, Schema.PassHistory);
         }
         finally { _writeLock.Release(); }
     }
@@ -90,6 +91,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             if (current < 22) await ExecAsync(conn, Schema.UpgradeToV22 + "\nPRAGMA user_version = 22;");
             if (current < 23) await ExecAsync(conn, Schema.UpgradeToV23 + "\nPRAGMA user_version = 23;");
             if (current < 24) await ExecAsync(conn, Schema.UpgradeToV24 + "\nPRAGMA user_version = 24;");
+
 
             await ExecAsync(conn, "COMMIT");
         }

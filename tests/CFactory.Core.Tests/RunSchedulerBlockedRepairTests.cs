@@ -15,6 +15,8 @@ public partial class RunSchedulerTests
         await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest,
             maxAttempts: 4, pi: pi ? new PiConfig { DefaultModel = "model" } : null);
         h.Workspaces.Snapshots = unchanged ? ["A", "A"] : ["A", "B"];
+        h.Workspaces.ChangedFiles = [["one.cs", "two.cs"]];
+        string? blockedAnswer = null;
         h.Runner.Handler = async (call, index, _) =>
         {
             if (index == 0) return Ok;
@@ -26,6 +28,9 @@ public partial class RunSchedulerTests
             Assert.Contains("Continue implementing that work", call.Request.Prompt);
             if (index == 3)
             {
+                using var pass = History(call.Request.Prompt);
+                Assert.Equal(blockedAnswer, pass.RootElement.GetProperty("finalText").GetString());
+                Assert.Equal(new[] { "one.cs", "two.cs" }, pass.RootElement.GetProperty("paths").EnumerateArray().Select(p => p.GetProperty("path").GetString()));
                 var history = call.Request.Prompt.Split("<previous_attempts>")[1].Split("</previous_attempts>")[0];
                 using var json = JsonDocument.Parse(history);
                 var rejection = json.RootElement.EnumerateArray().Last();
@@ -33,11 +38,13 @@ public partial class RunSchedulerTests
                 Assert.Equal([prefix + "1", prefix + "3"], rejection.GetProperty("blockedIds").EnumerateArray().Select(e => e.GetString()));
             }
             int[] order = index == 2 ? [1, 2, 3] : [3, 2, 1];
-            return Ok with { FinalText = JsonSerializer.Serialize(new { dispositions = order.Select(i => new
+            var answer = JsonSerializer.Serialize(new { dispositions = order.Select(i => new
             {
                 id = prefix + i, status = i == 2 ? "disputed" : "blocked", justification = "Already handled",
                 impediment = $"Decision unavailable (report {index})"
-            }) }) };
+            }) });
+            if (index == 2) blockedAnswer = answer;
+            return Ok with { FinalText = answer };
         };
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);

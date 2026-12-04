@@ -368,6 +368,8 @@ public partial class RunSchedulerTests
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
         Assert.Equal("Step 'review' failed: review produced no verdict", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+        var implementation = Assert.Single(await Implements(h.Store, run.Id));
+        Assert.Null(await h.Store.GetPassHistoryAsync(run.Id, implementation.Task));
         Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
         Assert.Empty(await h.Store.ListReviewsAsync(run.Id));
         Assert.Single(await Implements(h.Store, run.Id));

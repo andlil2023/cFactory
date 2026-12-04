@@ -89,6 +89,15 @@ internal static class Schema
         ALTER TABLE review_decisions ADD COLUMN carry_pending_dismissals INTEGER NULL;
         """;
 
+    public const string PassHistory = """
+        CREATE TABLE IF NOT EXISTS pass_history (
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            task_number INTEGER NOT NULL,
+            history TEXT NOT NULL,
+            PRIMARY KEY (run_id, task_number)
+        );
+        """;
+
     public const string Create = """
         CREATE TABLE IF NOT EXISTS runs (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,

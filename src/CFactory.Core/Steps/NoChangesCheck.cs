@@ -17,6 +17,7 @@ public sealed class NoChangesCheck(IWorkspaceProvider workspaces, IRunStore stor
         var workspace = context.Workspace
             ?? throw new InvalidOperationException("The run has no workspace to check.");
         var changed = await workspaces.ChangedFilesAsync(workspace, ct);
+        context.PassChangedFiles = changed.ToArray();
         if (changed.Count > 0)
         {
             // Files a rejected attempt left behind keep the worktree dirty: only its content shows this attempt did nothing.
