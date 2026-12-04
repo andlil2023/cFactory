@@ -62,7 +62,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var end = await new TaskLoop(store, this, workspaces, config, notify).RunAsync(loop, context, ct);
         if (end is not null) return end;
         if (loop.FinalVerificationCommands is { } commands)
-            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, notify, ct);
+            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, notify, ct,
+                context.Run.Repo is { } name && config.TryGetRepo(name, out _, out var repo) ? repo.TestImpact : null);
         return null;
     }
 
@@ -586,7 +587,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 context.RejectedPassHistory = (context.TaskNumber, history);
             }
             if (await check.CheckAsync(context, attempt, services, ct) is { } feedback)
-                return (feedback, check.Final, check is VerifyCommandCheck);
+                return (feedback, check.Final, check is VerifyCommandCheck or TestImpactCheck);
         }
         return (null, false, false);
     }

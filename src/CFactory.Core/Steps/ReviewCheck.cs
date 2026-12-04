@@ -96,6 +96,13 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var repairLines = finalFix ? null : RepairLineMap.Read(repairDelta);
         var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff.Full, previous, context.Specification, context.Scope, repairDelta,
             claims is null ? attempt.FinalText : null, firstOrdinaryReview: !finalFix && !repair, ordinaryRepair: !finalFix && repair);
+        if (context.TestImpact is { } impact)
+            prompt += "\n\nThis task uses the diff-based test-selection pilot: selected execution replaces task-level project test runs; " +
+                "the full configured suite is reserved for the final integrated candidate. " +
+                "Factory AC-to-test evidence (actual reconciled outcomes, not agent claims). " +
+                "Check each mapping really demonstrates its AC, cross-project relevance, regression selection, and any no-impact explanation. " +
+                "Do not infer passing evidence from a test name or command exit.\n<test_impact_evidence>\n" +
+                System.Text.Json.JsonSerializer.Serialize(impact, TestImpactEvidence.Json) + "\n</test_impact_evidence>\n";
         if (claims is not null)
         {
             // Never clip structured claims at the legacy 4000-character summary limit. Default JSON escaping

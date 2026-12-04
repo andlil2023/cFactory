@@ -350,7 +350,7 @@ For Claude Code:
 
 ### Independent final-candidate verification (opt-in)
 
-Set `"finalVerification": true` on a repository to enroll newly submitted, proceeded and benchmark-created runs with a nonempty `verify` suite. The default is false; empty suites and non-repository runs are not enrolled. **Full per-task checks remain unchanged.** This adds a full pass and additional cost; it does not yet optimize verification.
+Set `"finalVerification": true` on a repository to enroll newly submitted, proceeded and benchmark-created runs with a nonempty `verify` suite. The default is false; empty suites and non-repository runs are not enrolled. **By default, full per-task checks remain unchanged.** This adds a full pass and additional cost. For cFactory's opt-in diff-based test-selection pilot (including AC evidence, repair, confirmed misses and net-cost reporting), see [Diff-based task test selection](docs/diff-based-test-selection.md). The pilot replaces only explicitly configured task test commands and retains the original full final suite.
 
 Enrollment atomically persists the original ordered commands, argument boundaries, timeouts and unexpanded environment templates with the run. Removing the option or changing `verify` later does not remove that run's obligation. After successful task-loop exhaustion, the factory runs those original requests in a distinct taskless `final-verification` execution, bound to the recorded clean candidate commit. Failed or blocked tasks cannot start it. Candidate validation requires the registered Git workspace, matching branch/HEAD, and a clean index and worktree; unsupported or uncertain identity fails closed.
 

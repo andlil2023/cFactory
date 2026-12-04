@@ -2,6 +2,11 @@ using Xunit;
 
 namespace SelectedTestFixtures.First;
 
+public static class SharedContract
+{
+    public static string Reply() => "delivered";
+}
+
 public class FixtureTests
 {
     private static void Executed() => File.WriteAllText(Path.Combine(Path.GetDirectoryName(typeof(FixtureTests).Assembly.Location)!, "executed.marker"), "executed");

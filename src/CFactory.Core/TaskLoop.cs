@@ -86,6 +86,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             tasks = await store.ListTasksAsync(runId);
             var replan = (await store.ListReplansAsync(runId)).LastOrDefault();
             scope = ScopeFor(tasks, running, replan);
+            context.TestImpactGapRetry = null;
+            context.TestImpact = null;
             context.TaskNumber = task.Number;
             context.Scope = scope ?? new TaskScope(running, 1, 1, TaskPlan.Current(tasks), replan, EvidenceOnly: true);
             context.FixRound = running.FixRound;

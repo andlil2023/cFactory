@@ -20,8 +20,12 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         // NoChangesCheck comes first: it also verifies the worktree before anything is executed in it.
         // The review comes last: it judges only an attempt the build and the tests accepted.
         var checks = new List<IAttemptCheck> { new NoChangesCheck(workspaces, store) };
-        checks.AddRange(verify.Select(v => new VerifyCommandCheck(v, commands)));
-        if (configured && repo.Review) checks.Add(new ReviewCheck(store, workspaces, verify));
+        var pilot = configured ? repo.TestImpact : null;
+        pilot?.Validate(verify);
+        var taskVerify = pilot is null ? verify : verify.Where(v => !pilot.Replaces.Contains(v.Name)).ToArray();
+        checks.AddRange(taskVerify.Select(v => new VerifyCommandCheck(v, commands)));
+        if (pilot is not null) checks.Add(new TestImpactCheck(pilot, workspaces, commands, store: store));
+        if (configured && repo.Review) checks.Add(new ReviewCheck(store, workspaces, taskVerify));
 
         // First: a rule file that cannot be used fails the run before any worktree exists.
         var steps = new List<IStep> { new LoadRulesStep(rules), new PrepareWorkspaceStep(store, workspaces, config, worktreeRoot) };
@@ -33,7 +37,7 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         var quickChecks = pi && configured && repo.SelfVerify && repo.PiQuickChecks.Count > 0
             ? new PiQuickChecks(repo.PiQuickChecks, workspaces, commands, repo.PiQuickCheckMaxCalls) : null;
         steps.Add(new TaskLoopStep(
-            new ImplementStep(checks, verify, configured && repo.SelfVerify && !pi, factoryOnlyVerify: pi, quickChecks: quickChecks),
+            new ImplementStep(checks, taskVerify, configured && repo.SelfVerify && !pi && pilot is null, factoryOnlyVerify: pi || pilot is not null, quickChecks: quickChecks),
             new CommitStep(store, workspaces)) { FinalVerificationCommands = commands });
         // The review panel decides at run time which reviewers run (acceptance needs a criterion).
         if (configured && repo.Review) steps.Add(new ReviewPanelStep(store, workspaces, config, repo, reviewersPath));
