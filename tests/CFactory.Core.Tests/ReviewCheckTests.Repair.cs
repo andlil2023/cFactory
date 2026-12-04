@@ -24,6 +24,7 @@ public partial class ReviewCheckTests
          new
         """;
     private const string Binary = "diff --git a/a.cs b/a.cs\nBinary files a/a.cs and b/a.cs differ";
+    private const string QuotedBinary = "diff --git \"a/assets\\tlogo.png\" \"b/assets\\tlogo.png\"\nGIT binary patch";
     private static readonly object SavedOrder = new { trigger = "Save and reload an edited order", failure = "The previous total is shown instead of the edited total" };
     private static readonly ReviewFinding PriorOrder = new(RuleSeverity.Must, null, "a.cs", 19, "The edited total is lost", null);
 
@@ -194,8 +195,33 @@ public partial class ReviewCheckTests
     public async Task Unmappable_sections_preserve_positive_text_coordinates(bool isolatable)
     {
         const string binary = "diff --git a/assets b/logo.png b/assets b/logo.png\nBinary files a/assets b/logo.png and b/assets b/logo.png differ";
-        const string quoted = "diff --git \"a/assets\\tlogo.png\" \"b/assets\\tlogo.png\"\nGIT binary patch";
-        await RepairAssertions.AssertTextRepairCoordinatesAsync((isolatable ? binary : quoted) + "\n" + Delta);
+        await RepairAssertions.AssertTextRepairCoordinatesAsync((isolatable ? binary : QuotedBinary) + "\n" + Delta);
+    }
+
+    [Theory]
+    [InlineData("a.cs", 25, "late", false)]
+    [InlineData("a.cs", 31, "unknown", true)]
+    [InlineData("missing.cs", 1, "unknown", true)]
+    [InlineData("notes.cs", 1, "unknown", true)]
+    public async Task Unidentified_section_does_not_hide_the_mapped_text_file_tail(string path, int line, string origin, bool blocks)
+    {
+        var (saved, feedback, _) = await CheckRepairAsync(QuotedBinary + "\n" + Delta, [new
+        {
+            severity = "must", file = path, line, criterion = "AC1", problem = "reported criterion failure",
+        }], countPostImageLines: (file, ct) => file == "a.cs" ? Task.FromResult<int?>(30) : CountFixtureLinesAsync(file, ct));
+
+        var finding = Assert.Single(saved.Findings);
+        Assert.Equal(path, finding.File);
+        Assert.Equal(line, finding.Line);
+        Assert.Equal(origin, finding.Origin);
+        Assert.Equal(blocks ? RuleSeverity.Must : RuleSeverity.Should, finding.Severity);
+        Assert.Equal(!blocks, saved.Approved);
+        if (blocks)
+        {
+            Assert.NotNull(feedback);
+            Assert.Contains("reported criterion failure", feedback.Details);
+        }
+        else Assert.Null(feedback);
     }
 
     [Fact]

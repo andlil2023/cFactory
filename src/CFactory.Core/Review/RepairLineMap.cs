@@ -52,9 +52,10 @@ internal sealed class RepairLineMap
             // A complete file mapping proves that lines up to this bound exist, even outside hunk context.
             if (image.Context.Contains(current) || current <= image.MinimumLineCount) return RepairLocation.Unchanged;
         }
-        // Beyond the diff's known coordinates, a snapshot can confirm existence but cannot resolve an ambiguous delta.
-        if (hasUnidentifiedSection || unmappedPaths.Contains(path)) return RepairLocation.Unknown;
-        if (countPostImageLines is null) return RepairLocation.Unknown;
+        // An unidentified section leaves unmapped paths ambiguous, not the tail of a successfully mapped file.
+        else if (hasUnidentifiedSection) return RepairLocation.Unknown;
+
+        if (unmappedPaths.Contains(path) || countPostImageLines is null) return RepairLocation.Unknown;
         if (!lineCounts.TryGetValue(path, out var count))
         {
             count = await countPostImageLines(path, ct);

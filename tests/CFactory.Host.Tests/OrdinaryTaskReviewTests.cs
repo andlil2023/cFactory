@@ -132,6 +132,14 @@ public sealed class OrdinaryTaskReviewTests
     public Task Unmappable_sections_preserve_positive_text_coordinates(bool isolatable) =>
         new ReviewCheckTests().Unmappable_sections_preserve_positive_text_coordinates(isolatable);
 
+    [Theory]
+    [InlineData("a.cs", 25, "late", false)]
+    [InlineData("a.cs", 31, "unknown", true)]
+    [InlineData("missing.cs", 1, "unknown", true)]
+    [InlineData("notes.cs", 1, "unknown", true)]
+    public Task Unidentified_section_does_not_hide_the_mapped_text_file_tail(string path, int line, string origin, bool blocks) =>
+        new ReviewCheckTests().Unidentified_section_does_not_hide_the_mapped_text_file_tail(path, line, origin, blocks);
+
     [Fact]
     public async Task Repair_git_diff_keeps_standard_prefixes_and_maps_text_next_to_a_binary_edit()
     {
