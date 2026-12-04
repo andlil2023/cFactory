@@ -147,6 +147,7 @@ public sealed class OrdinaryTaskReviewTests
         repo.Git("config", "diff.noprefix", "true");
         repo.Git("config", "diff.mnemonicPrefix", "false");
         repo.Git("config", "diff.context", "3");
+        repo.Git("config", "diff.suppressBlankEmpty", "true");
         var provider = new GitWorkspaceProvider();
         var workspace = await provider.CreateAsync(repo.Path, "main", repo.WorktreePath("repair"), "repair", default);
         var file = Path.Combine(workspace.Path, "a.cs");
@@ -154,6 +155,7 @@ public sealed class OrdinaryTaskReviewTests
         Directory.CreateDirectory(Path.GetDirectoryName(binary)!);
         File.WriteAllBytes(binary, new byte[] { 0, 1 });
         var lines = Enumerable.Range(1, 20).Select(n => $"line {n}").ToArray();
+        lines[18] = ""; // Unchanged blank context immediately before the replacement on line 20.
         File.WriteAllText(file, string.Join('\n', lines) + "\n");
         var first = await provider.ReviewDiffAsync(workspace, null, default);
         Assert.NotNull(first.Tree);

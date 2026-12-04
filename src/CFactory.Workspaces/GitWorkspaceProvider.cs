@@ -395,15 +395,16 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
                 throw NestedRepository(gitlink);
 
             // core.quotepath is a git option, not part of the command: a failure then reads "git diff failed: ...".
-            Task<string> Diff(string tree, bool standardPrefixes = false) => git.RunCheckedAsync(workspace.Path,
-                [.. WorktreeOptions(workspace), "-c", "core.quotepath=false"],
+            Task<string> Diff(string tree, bool forRepair = false) => git.RunCheckedAsync(workspace.Path,
+                [.. WorktreeOptions(workspace), "-c", "core.quotepath=false",
+                 .. (forRepair ? new[] { "-c", "diff.suppressBlankEmpty=false" } : Array.Empty<string>())],
                 ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M",
-                 .. (standardPrefixes ? new[] { "--src-prefix=a/", "--dst-prefix=b/" } : Array.Empty<string>()), tree, "--"], ct, env);
+                 .. (forRepair ? new[] { "--src-prefix=a/", "--dst-prefix=b/" } : Array.Empty<string>()), tree, "--"], ct, env);
             var full = await Diff(against);
             if (!snapshot) return new(full);
             var current = (await RunInWorktreeAsync(workspace, ["write-tree"], ct, env)).Trim();
-            // Repair classification consumes these paths; do not inherit repository-specific diff prefixes.
-            var repair = previousTree is null ? null : previousTree == current ? "" : await Diff(previousTree, standardPrefixes: true);
+            // The repair line map needs standard paths and a context prefix even on empty lines.
+            var repair = previousTree is null ? null : previousTree == current ? "" : await Diff(previousTree, forRepair: true);
             return new(full, current, repair)
             {
                 CountPostImageLinesAsync = repair is null ? null : (path, token) => CountTextLinesAsync(workspace, current, path, token),
