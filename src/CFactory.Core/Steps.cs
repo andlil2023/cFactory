@@ -11,6 +11,10 @@ public sealed class RunContext(Run run, string workingDirectory)
 
     public Workspace? Workspace { get; set; }
 
+    // Automatic replan continuation, scoped to this run and only the first replacement task.
+    internal (int Task, string Prompt)? ReplanHandoff { get; set; }
+    internal int? RetainedReplan { get; set; }
+
     // Only compare to the exact review whose findings we are repairing. No stale baseline after restart/replan.
     internal (long Execution, string Tree)? LastReviewedTree { get; set; }
 

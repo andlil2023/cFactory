@@ -93,7 +93,7 @@ public partial class RunSchedulerTests
         Assert.Equal(2, h.Runner.Requests.Count(r => r.Role == "implement"));
         Assert.Empty(h.Commands.Requests);
         Assert.False(Assert.Single(await h.Store.ListReplansAsync(run.Id)).Solvable);
-        Assert.DoesNotContain("reset", h.Workspaces.Calls);
+        Assert.Contains("reset", h.Workspaces.Calls);
         Assert.DoesNotContain("commit", h.Workspaces.Calls);
         Assert.Equal([1, 2, 2], (await h.Store.ListStoredFeedbackAsync(run.Id))
             .Where(f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason).Select(f => f.Task));

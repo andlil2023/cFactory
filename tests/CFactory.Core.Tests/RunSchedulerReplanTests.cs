@@ -203,7 +203,7 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task Cannot_be_solved_fails_the_run_and_leaves_the_worktree()
+    public async Task Cannot_be_solved_fails_the_run_and_resets_the_worktree()
     {
         await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
         AnswerReplan(h, ThreeTasks, Replanned("""{"solvable":false,"reason":"The PBI needs another repository."}"""));
@@ -214,7 +214,7 @@ public partial class RunSchedulerTests
 
         Assert.Equal("Task 2 of 3 'Second' failed and cannot be solved by a new plan: The PBI needs another repository.",
             await ReasonOf(h, run.Id));
-        Assert.DoesNotContain("reset", h.Workspaces.Calls);
+        Assert.Contains("reset", h.Workspaces.Calls);
         Assert.Equal([TaskState.Done, TaskState.Failed, TaskState.Pending], await States(h, run.Id));
         var stored = Assert.Single(await h.Store.ListReplansAsync(run.Id));
         Assert.False(stored.Solvable);
@@ -445,7 +445,7 @@ public partial class RunSchedulerTests
         Assert.Equal("Task 1 of 3 'First' failed and cannot be solved by a new plan: All there.", await ReasonOf(h, run.Id));
         Assert.Empty(h.Workspaces.CommitMessages);
         Assert.Null((await h.Store.GetRunAsync(run.Id))!.CommitSha);
-        Assert.DoesNotContain("reset", h.Workspaces.Calls);
+        Assert.Contains("reset", h.Workspaces.Calls);
         Assert.Equal([TaskState.Failed, TaskState.Pending, TaskState.Pending], await States(h, run.Id));
         // A run never succeeds without a commit: the re-plan counts as one that cannot be solved.
         Assert.False(Assert.Single(await h.Store.ListReplansAsync(run.Id)).Solvable);
