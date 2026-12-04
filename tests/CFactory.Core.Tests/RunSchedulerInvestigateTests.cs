@@ -76,14 +76,12 @@ public partial class RunSchedulerTests
         Assert.Contains("one coherent owned behavior, scoped acceptance criteria and an observable proof strategy", request.Prompt);
         Assert.Contains("different failure modes or test harness needs", request.Prompt);
         Assert.Contains("new primary path and ambiguous legacy compatibility", request.Prompt);
-        Assert.Contains("suitable automated unit test run by the verify commands", request.Prompt);
+        Assert.Contains("suitable automated verification run by the verify commands", request.Prompt);
         Assert.Contains("dispatch for dispatch behavior, durable storage for persistence behavior", request.Prompt);
         Assert.Contains("persisted lookup through dispatch when the obligation spans both", request.Prompt);
-        Assert.Contains("plan that proof as well as any necessary production-path integration test, not a helper-only substitute", request.Prompt);
-        Assert.Contains("When an explicitly required integration test can be reviewed as written, retain it and its production-path assertions in the owning task", request.Prompt);
-        Assert.Contains("use a review criterion if appropriate, including when there are no verify commands", request.Prompt);
-        Assert.Contains("Do not ask for a policy change merely because integration proof is needed", request.Prompt);
-        Assert.Contains("If the required proof cannot be represented faithfully under the existing contract and a material decision remains open, raise a blocking clarification with alternatives and trade-offs", request.Prompt);
+        Assert.Contains("Existing suitable verification can satisfy a criterion without a new test", request.Prompt);
+        Assert.Contains("Never downgrade explicit PBI test levels or safety and regulatory obligations", request.Prompt);
+        Assert.Contains("When evidence or a required execution is unavailable, label it unknown", request.Prompt);
         Assert.Contains("necessary wiring and tests together", request.Prompt);
         Assert.Contains("unbuildable or unsafe intermediate state", request.Prompt);
         Assert.Contains("as a ceiling, not a target", request.Prompt);
@@ -516,7 +514,7 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task A_test_criterion_is_stored_as_review_when_the_repository_has_no_verify_commands()
+    public async Task A_test_criterion_without_verify_commands_requires_clarification()
     {
         var testCriterion = new AgentResult(true, null, 5, 3,
             """{"summary":"S","criteria":[{"id":"AC1","text":"Logout works.","check":"test"}],"gaps":[]}""");
@@ -525,11 +523,11 @@ public partial class RunSchedulerTests
         {
             h.Runner.Script(testCriterion, Ok);
             var run = await h.SubmitRepoRunAsync();
-            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.NeedsClarification);
 
             var specification = (await h.Store.GetSpecificationAsync(run.Id))!;
-            Assert.Equal(CriterionCheck.Review, Assert.Single(specification.Criteria).Check);
-            Assert.Equal(GapSeverity.Note, Assert.Single(specification.Gaps).Severity);
+            Assert.Equal(CriterionCheck.Test, Assert.Single(specification.Criteria).Check);
+            Assert.Equal(GapSeverity.Blocking, Assert.Single(specification.Gaps).Severity);
             Assert.Contains("This repository has no verify commands", h.Runner.Requests[0].Prompt);
         }
 

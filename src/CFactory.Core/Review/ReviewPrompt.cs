@@ -81,7 +81,7 @@ public static class ReviewPrompt
         "- Do not raise a finding against an assumption recorded in the specification. The developer sees those on " +
             "the run page. The \"must\" cases named below are the exception: report them even when an assumption or a " +
             "criterion asks for the behaviour that causes them.",
-        "- A criterion marked \"test\" that no unit test proves is a \"must\" finding.",
+        "- Missing required verification for a criterion marked \"test\" is a \"must\" finding. Suitable existing verification at the appropriate level may suffice; preserve explicit PBI test levels and safety or regulatory obligations.",
         "- Do not raise findings about whether a \"manual\" criterion is met. A person checks those.",
     ];
 
@@ -93,7 +93,7 @@ public static class ReviewPrompt
 
     private static readonly string[] OrdinarySpecificationLines =
     [
-        "- Judge the change against the in-scope criteria of the specification. Where the specification and the PBI conflict, the PBI wins.",
+        "- Judge the change against the in-scope criteria of the specification. Where the specification and the PBI conflict, the PBI wins. Verification plan ownership is the original assignment; after a replan use the current task plan. Plan claims and unknowns are not proof.",
         "- A recorded assumption is not grounds for blocking. Report an independently grounded regression even if the specification asks for the behavior causing it.",
         "- Do not raise findings about whether a \"manual\" criterion is met. A person checks those.",
     ];
@@ -268,9 +268,9 @@ public static class ReviewPrompt
             "or give a reproducible regression. " + criterionScope + " Unknown IDs do not count. Criteria marked manual cannot ground a blocker. A supplied rule's configured severity wins, " +
             "even if a Should rule is cited alongside an unmet criterion or a Must rule is first noticed on an unchanged line. " +
             "Explain what fails or what required evidence is missing in problem. Without applicable grounds, use should. " +
-            "If no unit test proves the behavior required by an in-scope criterion marked \"test\", that missing coverage can block: " +
-            "cite the criterion and explain what behavior is not proved. If an existing test already proves that behavior, " +
-            "a preference for a stronger assertion or clearer test name is advice, not a blocker.";
+            "If required verification for an in-scope criterion is missing, cite the criterion and explain what behavior is not proved. " +
+            "Assess proposed tests by behavior protected, reachability, realistic defect and incremental value. Suitable existing tests at the appropriate level can suffice; do not demand a new test solely for coverage or implementation details. " +
+            "Preserve explicitly required test levels and safety or regulatory obligations. Do not remove or weaken existing tests unless their purpose remains satisfied. Unknown evidence or an unrun test is not proof of success.";
     }
 
     private const string RegressionEvidence =

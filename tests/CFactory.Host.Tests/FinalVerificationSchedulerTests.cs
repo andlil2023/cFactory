@@ -41,6 +41,61 @@ public sealed class FinalVerificationSchedulerTests
     }
 
     [Fact]
+    public async Task Existing_integration_plan_can_reach_final_verification_without_a_separate_unit_task()
+    {
+        await using var h = new Harness(true);
+        h.Config = h.Config with { Reviewers = [new() { Name = "acceptance" }], Repos = new() { ["r"] = h.Repo with { Investigate = true } } };
+        await h.Open();
+        h.Agents.AnswersInvestigation = false;
+        h.Agents.Handler = (call, _, _) => Task.FromResult(new AgentResult(true, null, 1, 1,
+            call.Request.Role == "investigate" ? """
+                {"summary":"verification","criteria":[{"id":"AC1","text":"Existing integration behavior","check":"test",
+                "verification":{"risk":"boundary","existingEvidence":"tests/Integration.cs","gaps":"none","level":"integration","ownership":"none"}}],
+                "gaps":[],"tasks":[{"title":"Deliver","description":"Deliver behavior","criteria":["AC1"]}]}
+                """ : call.Request.Role == "review" && call.Request.Prompt.Contains("You are the acceptance reviewer")
+                ? """{"approved":true,"summary":"ok","criteria":[{"id":"AC1","met":true,"reason":"existing test"}],"findings":[]}"""
+                : call.Request.Role == "review" ? """{"summary":"ok","findings":[]}""" : null));
+        var run = await h.Scheduler.SubmitAsync("text", "title", "Preserve the existing integration behavior.", "r", h.Repo.Path);
+        await h.StartAndWait(run.Id, RunState.Succeeded);
+        Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        Assert.Equal("tests/Integration.cs", Assert.Single((await h.Store.GetSpecificationAsync(run.Id))!.Criteria).Verification!.ExistingEvidence);
+        Assert.Single(h.Workspaces.Inner.CommitMessages);
+        Assert.True(Assert.Single(await h.Store.ListFinalVerificationsAsync(run.Id)).Completed);
+        Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task is null && r.Approved);
+    }
+
+    [Fact]
+    public async Task Missing_verification_blocks_the_sqlite_scheduler_and_survives_reopen()
+    {
+        await using var h = new Harness(true);
+        h.Config = h.Config with { Repos = new() { ["r"] = h.Repo with { Investigate = true } } };
+        await h.Open();
+        h.Agents.AnswersInvestigation = false;
+        h.Agents.Handler = (call, _, _) => Task.FromResult(new AgentResult(true, null, 1, 1,
+            call.Request.Role == "investigate" ? """
+                {"summary":"verification","criteria":[
+                  {"id":"AC1","text":"Existing integration","check":"test","verification":{"risk":"boundary","existingEvidence":"tests/Integration.cs","gaps":"none","level":"integration","ownership":"none"}},
+                  {"id":"AC2","text":"Required unit test","check":"test","verification":{"risk":"failure","existingEvidence":"unknown","gaps":"PBI requires unit test","level":"unit","ownership":"Deliver"}}
+                ],"gaps":[],"tasks":[{"title":"Deliver","description":"Deliver behavior and verification","criteria":["AC1","AC2"]}]}
+                """ : call.Request.Role == "review" ? """
+                {"summary":"missing test","findings":[{"severity":"must","criterion":"AC2","problem":"The required unit test is absent"}]}
+                """ : null));
+        var run = await h.Scheduler.SubmitAsync("text", "title", "Existing integration behavior must remain. Add the behavior and a unit test.", "r", h.Repo.Path);
+        await h.StartAndWait(run.Id, RunState.Failed);
+        Assert.Empty(h.Workspaces.Inner.CommitMessages);
+        Assert.Empty(await h.Store.ListFinalVerificationsAsync(run.Id));
+        Assert.False(Assert.Single(await h.Store.ListReviewsAsync(run.Id)).Approved);
+        await h.Close();
+        await h.Open();
+        var stored = (await h.Store.GetSpecificationAsync(run.Id))!;
+        Assert.Equal("tests/Integration.cs", stored.Criteria[0].Verification!.ExistingEvidence);
+        Assert.Equal("PBI requires unit test", stored.Criteria[1].Verification!.Gaps);
+        Assert.Equal(CriterionCheck.Test, stored.Criteria[1].Check);
+        Assert.Equal(RunState.Failed, (await h.Store.GetRunAsync(run.Id))!.State);
+        Assert.Equal("AC2", Assert.Single(Assert.Single(await h.Store.ListReviewsAsync(run.Id)).Findings).Criterion);
+    }
+
+    [Fact]
     public async Task Interrupted_final_suite_reopens_and_retries_original_enrollment_without_reimplementing()
     {
         await using var h = new Harness(false);

@@ -121,7 +121,8 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         var sentences = new List<string>
         {
             "The specification restates the PBI in checkable form. Work to its criteria. Where the two conflict, the PBI wins.",
-            "Every criterion marked \"test\" needs a unit test that proves it.",
+            "Use suitable existing verification where it proves the behavior; add or change tests when evidence is missing or insufficient. Preserve explicit PBI test levels and applicable safety and regulatory obligations. Unknown evidence is not proof; a test's existence does not mean it passed. Do not remove or weaken existing tests unless their purpose remains satisfied.",
+            "Verification plan ownership is the original investigation's assignment; after a replan use the current task plan. Claims and unknowns are not proof.",
             "The expected areas are a starting point, not a limit.",
         };
         if (specification.Outcome == SpecificationOutcome.Proceeded)

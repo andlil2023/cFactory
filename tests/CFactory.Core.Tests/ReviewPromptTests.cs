@@ -307,7 +307,7 @@ End your answer with that JSON object and write nothing after it.
         Assert.Contains("Do not raise a finding against an assumption recorded in the specification.", instructions);
         Assert.Contains("The \"must\" cases named below are the exception", instructions);
         Assert.True(At(instructions, "The \"must\" cases named below") < At(instructions, "These are always \"must\""));
-        Assert.Contains("A criterion marked \"test\" that no unit test proves is a \"must\" finding.", instructions);
+        Assert.Contains("Missing required verification for a criterion marked \"test\" is a \"must\" finding", instructions);
         Assert.Contains("Do not raise findings about whether a \"manual\" criterion is met", instructions);
         Assert.DoesNotContain("accepted gaps", instructions);
         Assert.Contains("\"criterion\": \"AC1\"", instructions);
@@ -399,8 +399,8 @@ End your answer with that JSON object and write nothing after it.
         Assert.Contains("give a reproducible regression", instructions);
         Assert.Contains("\"origin\": \"regression\", \"regression\": {\"trigger\":", instructions);
         Assert.Contains("regression.trigger and regression.failure", instructions);
-        Assert.Contains("If no unit test proves the behavior required by an in-scope criterion marked \"test\", that missing coverage can block", instructions);
-        Assert.Contains("If an existing test already proves that behavior, a preference for a stronger assertion or clearer test name is advice", instructions);
+        Assert.Contains("If required verification for an in-scope criterion is missing", instructions);
+        Assert.Contains("Suitable existing tests at the appropriate level can suffice", instructions);
         Assert.DoesNotContain("or a concrete defect with evidence", instructions);
         Assert.DoesNotContain("These are always \"must\"", instructions);
         Assert.DoesNotContain("The \"must\" cases named below are the exception", instructions);

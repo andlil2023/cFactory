@@ -138,18 +138,19 @@ public class InvestigationResultTests
     }
 
     [Fact]
-    public void A_test_criterion_without_verify_commands_becomes_review_with_a_note()
+    public void A_test_criterion_without_verify_commands_requires_clarification()
     {
         var result = Parse(Full, hasVerifyCommands: false);
 
-        Assert.Equal(CriterionCheck.Review, Assert.Single(result.Criteria).Check);
+        Assert.Equal(CriterionCheck.Test, Assert.Single(result.Criteria).Check);
         Assert.Equal(2, result.Gaps.Count);
         var extra = result.Gaps[1];
-        Assert.Equal(GapSeverity.Note, extra.Severity);
+        Assert.Equal(GapSeverity.Blocking, extra.Severity);
         Assert.Equal("AC1", extra.Criterion);
-        Assert.Equal("Criterion AC1 was marked test, but the repository has no verify commands.", extra.Problem);
-        Assert.Equal("It is judged by review instead.", extra.Assumption);
-        Assert.False(result.NeedsClarification);
+        Assert.Contains("no verify commands", extra.Problem);
+        Assert.Contains("has not passed", extra.Problem);
+        Assert.Null(extra.Assumption);
+        Assert.True(result.NeedsClarification);
     }
 
     [Fact]
@@ -421,7 +422,6 @@ public class InvestigationResultTests
     [Theory]
     [InlineData("test", true)]
     [InlineData("review", true)]
-    [InlineData("test", false)]
     public void An_uncovered_test_or_review_criterion_is_rejected_with_a_reason(string check, bool hasVerifyCommands)
     {
         var text = WithTasks("[" + TaskItem("One", "AC1") + "]", Mixed(check));
@@ -459,7 +459,7 @@ public class InvestigationResultTests
         var result = ParseWith(WithTasks("[" + TaskItem("One", "AC1") + "," + TaskItem("Two", "ac2") + "]", criteria), maxTasks: 8,
             hasVerifyCommands: false);
 
-        Assert.All(result.Criteria, c => Assert.Equal(CriterionCheck.Review, c.Check));
+        Assert.All(result.Criteria, c => Assert.Equal(CriterionCheck.Test, c.Check));
         Assert.Equal(["AC1", "AC2"], result.Gaps.Select(g => g.Criterion));
         Assert.Equal(["AC1"], result.Tasks[0].Criteria);
         Assert.Equal(["AC2"], result.Tasks[1].Criteria);

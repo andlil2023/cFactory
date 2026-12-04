@@ -30,7 +30,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         string? Criterion = null, string? Origin = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? History = null);
 
-    private sealed record StoredCriterion(string Id, string Text, string? Source, string Check, string? How);
+    private sealed record StoredCriterion(string Id, string Text, string? Source, string Check, string? How,
+        VerificationPlan? Verification = null);
 
     private sealed record StoredGap(string Severity, string? Criterion, string Problem, string? Assumption, bool Accepted);
 
@@ -618,7 +619,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             cmd.Parameters.AddWithValue("$summary", specification.Summary);
             cmd.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(
                 specification.Criteria.Select(c => new StoredCriterion(c.Id, c.Text, c.Source,
-                    c.Check.ToString().ToLowerInvariant(), c.How)), FindingJson));
+                    c.Check.ToString().ToLowerInvariant(), c.How, c.Verification)), FindingJson));
             cmd.Parameters.AddWithValue("$gaps", JsonSerializer.Serialize(
                 specification.Gaps.Select(g => new StoredGap(g.Severity.ToString().ToLowerInvariant(),
                     g.Criterion, g.Problem, g.Assumption, g.Accepted)), FindingJson));
@@ -647,7 +648,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         if (!await r.ReadAsync()) return null;
 
         var criteria = JsonSerializer.Deserialize<StoredCriterion[]>(r.GetString(3), FindingJson)!
-            .Select(c => new Criterion(c.Id, c.Text, c.Source, Enum.Parse<CriterionCheck>(c.Check, ignoreCase: true), c.How))
+            .Select(c => new Criterion(c.Id, c.Text, c.Source, Enum.Parse<CriterionCheck>(c.Check, ignoreCase: true), c.How, c.Verification))
             .ToList();
         var gaps = JsonSerializer.Deserialize<StoredGap[]>(r.GetString(4), FindingJson)!
             .Select(g => new Gap(Enum.Parse<GapSeverity>(g.Severity, ignoreCase: true),
