@@ -59,7 +59,10 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             prompt += nl + nl + SpecificationSection(specification, nl);
 
         if (context.Scope is { } scope)
-            prompt += nl + nl + TaskSection(scope, nl);
+            prompt += nl + nl + TaskSection(scope, nl, context.RetainedReplan == scope.Task.Plan);
+
+        if (context.ReplanHandoff is { } handoff && handoff.Task == context.TaskNumber)
+            prompt += nl + nl + handoff.Prompt;
 
         if (context.FixRound is { } round)
             prompt += nl + nl +
@@ -84,7 +87,7 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
     }
 
     /// <summary>The task sentence, the plan and task blocks and, on a re-planned run, the replan sentence and block.</summary>
-    private static string TaskSection(TaskScope scope, string nl)
+    private static string TaskSection(TaskScope scope, string nl, bool retained)
     {
         var section =
             (scope.EvidenceOnly ? (scope.Task.Evidence is not null
@@ -105,9 +108,10 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
 
         return section + nl + nl +
             "The plan was changed after a task failed. The replan block says why. " +
+            (retained ? "Continue from the code as it is, including work completed by earlier replacement tasks." :
             "The failed attempt's changes were discarded; start from the code as it is. " +
             "A file described in failed-attempt feedback may no longer exist. Recreate missing implementation/tests required by your task; " +
-            "do not report their absence alone as an external impediment." +
+            "do not report their absence alone as an external impediment.") +
             nl + nl + TaskPrompt.ReplanBlock(scope);
     }
 

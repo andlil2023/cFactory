@@ -81,16 +81,19 @@ public static class ReplanPrompt
     /// <summary>As above; a rejection reason of the previous answer is added as a factory message outside the blocks.</summary>
     public static string Build(Run run, Specification? specification, IReadOnlyList<PlanTask> tasks, PlanTask failed,
         IReadOnlyList<AttemptFeedback> feedback, int limit, IReadOnlyList<ExternalDependency>? dependencies,
-        string? previousRejection)
+        string? previousRejection, string? handoff = null)
     {
         var nl = Environment.NewLine;
         var count = limit == 1 ? "1 task" : $"{limit.ToString(CultureInfo.InvariantCulture)} tasks";
         var parts = new List<string>
         {
-            string.Join(nl, InstructionLines).Replace("<limit>", count, StringComparison.Ordinal),
+            string.Join(nl, InstructionLines.Select(line => handoff is not null && line.StartsWith("- After your plan", StringComparison.Ordinal)
+                ? "- If you return replacement tasks, the factory retains the verified uncommitted edits. Plan only the remaining work from those edits. If there are no replacement tasks, the edits will be reset; met must still refer only to committed code."
+                : line)).Replace("<limit>", count, StringComparison.Ordinal),
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
             Block("pbi", run.Snapshot.Text),
         };
+        if (handoff is not null) parts.Add(handoff);
         if (specification is not null) parts.Add(SpecificationPrompt.Block(specification));
         var plan = Plan(tasks, failed).ToList();
         parts.Add(Block("plan", JsonSerializer.Serialize(plan.Select(PlanEntry), Indented)));
