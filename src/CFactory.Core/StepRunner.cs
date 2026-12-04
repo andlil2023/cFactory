@@ -555,6 +555,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         }
         foreach (var check in step.Checks)
         {
+            // A review can pause after this pass completed; retain its pre-verification snapshot.
+            if (step is ImplementStep && check is ReviewCheck)
+                context.RejectedPassHistory = (context.TaskNumber, PassHistory(attempt.FinalText, context.PassChangedFiles));
             if (await check.CheckAsync(context, attempt, services, ct) is { } feedback)
                 return (feedback, check.Final, check is VerifyCommandCheck);
         }
