@@ -6,11 +6,11 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IAsyncDisposable
+public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
-        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded, base_commit, bench_id, agent_backend, hosting_provider, github_repository, is_held";
+        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded, base_commit, bench_id, agent_backend, hosting_provider, github_repository, is_held, EXISTS(SELECT 1 FROM final_verification_enrollments f WHERE f.run_id = runs.id)";
 
     private const string ExecutionColumns =
         "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task, "
@@ -91,6 +91,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             if (current < 22) await ExecAsync(conn, Schema.UpgradeToV22 + "\nPRAGMA user_version = 22;");
             if (current < 23) await ExecAsync(conn, Schema.UpgradeToV23 + "\nPRAGMA user_version = 23;");
             if (current < 24) await ExecAsync(conn, Schema.UpgradeToV24 + "\nPRAGMA user_version = 24;");
+            if (current < 25) await ExecAsync(conn, Schema.UpgradeToV25 + "\nPRAGMA user_version = 25;");
+            if (current < 26) await ExecAsync(conn, Schema.UpgradeToV26 + "\nPRAGMA user_version = 26;");
 
 
             await ExecAsync(conn, "COMMIT");
@@ -189,9 +191,20 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         string? repo = null, string? repoPath = null, long? proceedsFrom = null,
         string agentBackend = AgentBackends.ClaudeCode, string hostingProvider = GitHosting.AzureDevOps,
         string? githubRepository = null)
+        => await AddRunCoreAsync(source, title, snapshot, repo, repoPath, proceedsFrom, agentBackend, hostingProvider, githubRepository, null);
+
+    public Task<Run> AddEnrolledRunAsync(string source, string title, PbiSnapshot snapshot, string repo, string repoPath,
+        IReadOnlyList<VerifyCommand> commands, long? proceedsFrom = null, string agentBackend = AgentBackends.ClaudeCode,
+        string hostingProvider = GitHosting.AzureDevOps, string? githubRepository = null)
+        => AddRunCoreAsync(source, title, snapshot, repo, repoPath, proceedsFrom, agentBackend, hostingProvider, githubRepository,
+            EnrollmentJson(commands, repo, repoPath));
+
+    private async Task<Run> AddRunCoreAsync(string source, string title, PbiSnapshot snapshot, string? repo, string? repoPath,
+        long? proceedsFrom, string agentBackend, string hostingProvider, string? githubRepository, string? enrollment)
     {
         return await WriteAsync(async conn =>
         {
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
             await using var cmd = Cmd(conn,
                 """
                 INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, repo, repo_path, proceeds_from, metrics_recorded, agent_backend, hosting_provider, github_repository)
@@ -210,7 +223,10 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             cmd.Parameters.AddWithValue("$backend", agentBackend);
             cmd.Parameters.AddWithValue("$hosting", hostingProvider);
             cmd.Parameters.AddWithValue("$github", (object?)githubRepository ?? DBNull.Value);
+            cmd.Transaction = tx;
             var id = (long)(await cmd.ExecuteScalarAsync())!;
+            if (enrollment is not null) await InsertEnrollmentAsync(conn, tx, id, enrollment);
+            await tx.CommitAsync();
             return (await GetRunAsync(conn, id))!;
         });
     }
@@ -1143,7 +1159,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                     input_tokens = $in, output_tokens = $out, error = $error,
                     cache_creation_tokens = $cc, cache_read_tokens = $cr, cost_usd = $cost, turns = $turns,
                     api_duration_ms = $api
-                WHERE id = $id
+                WHERE id = $id AND (NOT EXISTS (SELECT 1 FROM final_verification_invocations i WHERE i.execution_id = executions.id)
+                    OR (state = 'Running' AND finished_at IS NULL))
                 """);
             cmd.Parameters.AddWithValue("$cc", (object?)usage?.CacheCreationTokens ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$cr", (object?)usage?.CacheReadTokens ?? DBNull.Value);
@@ -1296,6 +1313,9 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                     cmd.Parameters.AddWithValue("$github", (object?)spec.GitHubRepository ?? DBNull.Value);
                     runId = (long)(await cmd.ExecuteScalarAsync())!;
                 }
+
+                if (spec.FinalVerification is not null)
+                    await InsertEnrollmentAsync(conn, tx, runId, EnrollmentJson(spec.FinalVerification, spec.Repo, spec.RepoPath));
 
                 await using var item = Cmd(conn,
                     "INSERT INTO bench_items (bench_id, case_name, iteration, run_id) VALUES ($bench, $case, $iter, $run)");
@@ -1501,7 +1521,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         r.IsDBNull(19) ? null : ParseTime(r.GetString(19)),
         r.GetInt64(20) != 0,
         Text(r, 21),
-        r.IsDBNull(22) ? null : r.GetInt64(22), r.GetString(23), r.GetString(24), Text(r, 25), r.GetBoolean(26));
+        r.IsDBNull(22) ? null : r.GetInt64(22), r.GetString(23), r.GetString(24), Text(r, 25), r.GetBoolean(26), r.GetBoolean(27));
 
     private static string? Text(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 

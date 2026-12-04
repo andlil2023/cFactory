@@ -1,0 +1,92 @@
+using CFactory.Core;
+
+namespace CFactory.Storage;
+
+public sealed partial class SqliteRunStore
+{
+    public Task<long> StartFinalVerificationAsync(long runId, string candidateSha, long executionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(candidateSha);
+        return WriteAsync(async conn =>
+        {
+            await using var cmd = Cmd(conn, """
+                INSERT INTO final_verification_invocations(run_id,candidate_sha,execution_id)
+                SELECT $run,$sha,$execution WHERE EXISTS (SELECT 1 FROM final_verification_enrollments WHERE run_id=$run)
+                AND EXISTS (SELECT 1 FROM executions WHERE id=$execution AND run_id=$run AND role='factory' AND task IS NULL AND stage='final-verification' AND state='Running' AND finished_at IS NULL);
+                SELECT changes(), last_insert_rowid();
+                """);
+            cmd.Parameters.AddWithValue("$run", runId);
+            cmd.Parameters.AddWithValue("$sha", candidateSha);
+            cmd.Parameters.AddWithValue("$execution", executionId);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            await reader.ReadAsync();
+            if (reader.GetInt64(0) != 1) throw new InvalidOperationException("Final verification requires an enrolled run and its run-level factory execution.");
+            return reader.GetInt64(1);
+        });
+    }
+
+    public Task AddFinalVerificationOutcomeAsync(long invocationId, FinalVerificationCommandOutcome outcome) => WriteAsync(async conn =>
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
+        if (outcome.Position < 0 || outcome.Duration < TimeSpan.Zero || !Enum.IsDefined(outcome.Outcome)) throw new ArgumentException("Invalid outcome.", nameof(outcome));
+        await using var cmd = Cmd(conn, """
+            INSERT INTO final_verification_outcomes(invocation_id,position,name,outcome,exit_code,duration_ticks)
+            SELECT $id,$position,$name,$outcome,$exit,$duration WHERE EXISTS
+              (SELECT 1 FROM final_verification_invocations i JOIN executions e ON e.id=i.execution_id WHERE i.id=$id AND i.completed=0 AND e.state='Running' AND e.finished_at IS NULL);
+            """);
+        cmd.Parameters.AddWithValue("$id", invocationId);
+        cmd.Parameters.AddWithValue("$position", outcome.Position);
+        cmd.Parameters.AddWithValue("$name", outcome.Name);
+        cmd.Parameters.AddWithValue("$outcome", outcome.Outcome.ToString());
+        cmd.Parameters.AddWithValue("$exit", (object?)outcome.ExitCode ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$duration", outcome.Duration.Ticks);
+        if (await cmd.ExecuteNonQueryAsync() != 1) throw new InvalidOperationException("Invocation is missing or completed.");
+        return true;
+    });
+
+    public Task CompleteFinalVerificationAsync(long invocationId) => WriteAsync(async conn =>
+    {
+        await using var cmd = Cmd(conn, "UPDATE final_verification_invocations SET completed=1 WHERE id=$id AND completed=0 AND EXISTS (SELECT 1 FROM executions e WHERE e.id=execution_id AND e.state='Running' AND e.finished_at IS NULL)");
+        cmd.Parameters.AddWithValue("$id", invocationId);
+        if (await cmd.ExecuteNonQueryAsync() != 1) throw new InvalidOperationException("Invocation is missing or completed.");
+        return true;
+    });
+
+    public async Task<IReadOnlyList<FinalVerificationInvocation>> ListFinalVerificationsAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, "SELECT id,candidate_sha,execution_id,completed FROM final_verification_invocations WHERE run_id=$run ORDER BY id");
+        cmd.Parameters.AddWithValue("$run", runId);
+        var invocations = new List<FinalVerificationInvocation>();
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            var id = reader.GetInt64(0);
+            await using var outcomes = Cmd(conn, "SELECT position,name,outcome,exit_code,duration_ticks FROM final_verification_outcomes WHERE invocation_id=$id ORDER BY position");
+            outcomes.Parameters.AddWithValue("$id", id);
+            var rows = new List<FinalVerificationCommandOutcome>();
+            await using var r = await outcomes.ExecuteReaderAsync();
+            while (await r.ReadAsync()) rows.Add(new(r.GetInt32(0), r.GetString(1), Enum.Parse<FinalVerificationOutcome>(r.GetString(2)), r.IsDBNull(3) ? null : r.GetInt32(3), TimeSpan.FromTicks(r.GetInt64(4))));
+            invocations.Add(new(id, runId, reader.GetString(1), reader.GetInt64(2), reader.GetInt64(3) == 1, rows));
+        }
+        return invocations;
+    }
+
+    public async Task<FinalVerificationInvocation?> FindFinalVerificationPassAsync(long runId, string candidateSha)
+    {
+        var commands = await GetFinalVerificationEnrollmentAsync(runId);
+        if (commands is null || commands.Count == 0) return null;
+        var invocations = await ListFinalVerificationsAsync(runId);
+        await using var conn = await OpenAsync();
+        foreach (var invocation in invocations.Reverse())
+        {
+            if (!invocation.Completed || invocation.CandidateSha != candidateSha || invocation.Outcomes.Count != commands.Count) continue;
+            if (invocation.Outcomes.Where((o, i) => o.Position != i || o.Name != commands[i].Name || o.Outcome != FinalVerificationOutcome.Passed || o.ExitCode != 0).Any()) continue;
+            await using var cmd = Cmd(conn, "SELECT COUNT(*) FROM executions WHERE id=$id AND run_id=$run AND stage='final-verification' AND role='factory' AND task IS NULL AND state='Succeeded' AND finished_at IS NOT NULL");
+            cmd.Parameters.AddWithValue("$id", invocation.ExecutionId);
+            cmd.Parameters.AddWithValue("$run", runId);
+            if ((long)(await cmd.ExecuteScalarAsync())! == 1) return invocation;
+        }
+        return null;
+    }
+}

@@ -6,6 +6,7 @@ namespace CFactory.Core;
 /// </summary>
 public sealed class TaskLoopStep(ImplementStep implement, CommitStep commit) : IStep
 {
+    public ICommandRunner? FinalVerificationCommands { get; init; }
     public string Name => "tasks";
     public ImplementStep Implement { get; } = implement;
     public CommitStep Commit { get; } = commit;
