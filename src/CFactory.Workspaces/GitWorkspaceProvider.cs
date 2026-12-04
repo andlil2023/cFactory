@@ -344,8 +344,8 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         {
             if (ownsIndex)
             {
-                try { await DeleteRoutingIndexFileAsync(indexFile + ".lock"); }
-                finally { await DeleteRoutingIndexFileAsync(indexFile); }
+                try { await DeleteTemporaryIndexFileAsync(indexFile + ".lock"); }
+                finally { await DeleteTemporaryIndexFileAsync(indexFile); }
             }
         }
 
@@ -356,7 +356,7 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             git.RunCheckedAsync(workspace.Path, options, command, ct, env, input, strictUtf8Stdout: true);
     }
 
-    private static async Task DeleteRoutingIndexFileAsync(string path)
+    internal static async Task DeleteTemporaryIndexFileAsync(string path)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -491,8 +491,10 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         }
         finally
         {
-            try { File.Delete(indexFile); }
-            finally { File.Delete(indexFile + ".lock"); }
+            // Git for Windows descendants can retain inherited handles briefly after the launcher exits.
+            // Cleanup must finish even when the probe's cancellation token has already been cancelled.
+            try { await DeleteTemporaryIndexFileAsync(indexFile + ".lock"); }
+            finally { await DeleteTemporaryIndexFileAsync(indexFile); }
         }
     }
 

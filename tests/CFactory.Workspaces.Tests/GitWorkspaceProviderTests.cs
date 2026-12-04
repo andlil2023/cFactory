@@ -106,6 +106,27 @@ public sealed class GitWorkspaceProviderTests : IDisposable
         Assert.Equal(index, File.ReadAllBytes(Path.Combine(ws.GitDir, "index")));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData(".lock")]
+    public async Task Temporary_index_cleanup_waits_for_windows_handle_release(string suffix)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var path = Path.Combine(repo.Root, "cfactory-checkpoint-index-test" + suffix);
+        Task cleanup;
+        using (var handle = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+        {
+            cleanup = GitWorkspaceProvider.DeleteTemporaryIndexFileAsync(path);
+            // The first delete encountered a sharing violation rather than escaping as an IOException.
+            Assert.False(cleanup.IsCompleted);
+            Assert.True(File.Exists(path));
+        }
+        await cleanup.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(File.Exists(path));
+        // Missing files remain a successful no-op.
+        await GitWorkspaceProvider.DeleteTemporaryIndexFileAsync(path);
+    }
+
     [Fact]
     public async Task Cancelled_checkpoint_removes_temporary_index_and_lock()
     {
