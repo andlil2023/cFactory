@@ -116,6 +116,12 @@ public interface IRunStore
     Task<IReadOnlyList<PrOutcome>> ListPrOutcomesAsync();
 }
 
+/// <summary>Atomically records evidence and completes a task without creating a commit.</summary>
+public interface IAlreadySatisfiedStore
+{
+    Task<PlanTask> CompleteAlreadySatisfiedAsync(long runId, int task, SatisfactionRecord evidence);
+}
+
 public interface IRunNotifier
 {
     Task RunChangedAsync(Run run);

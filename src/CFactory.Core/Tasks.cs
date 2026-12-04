@@ -21,7 +21,12 @@ public sealed record PlanTask(int Number, int Plan, string Title, string Descrip
     IReadOnlyList<string> Areas, TaskState State = TaskState.Pending, string? CommitSha = null,
     IReadOnlyList<string>? ChangedFiles = null, int? FixRound = null, string? Explanation = null,
     int? LinesAdded = null, int? LinesRemoved = null,
-    string? BlockedOn = null, string? BlockedReason = null, TaskEvidence? Evidence = null);
+    string? BlockedOn = null, string? BlockedReason = null, TaskEvidence? Evidence = null)
+{
+    /// <summary>A factory-recorded no-change completion; legacy and fix-task explanations are not treated as one.</summary>
+    public SatisfactionRecord? AlreadySatisfied => State == TaskState.Done && FixRound is null && CommitSha is null
+        ? SatisfactionRecord.Decode(Explanation) : null;
+}
 
 /// <summary>Plan: the plan it produced, or would have produced. Met: ids of the criteria already met. At is set by the store.</summary>
 public sealed record Replan(int Plan, int FailedTask, long ExecutionId, bool Solvable, string Reason,

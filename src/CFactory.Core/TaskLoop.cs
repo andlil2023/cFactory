@@ -88,11 +88,22 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             scope = ScopeFor(tasks, running, replan);
             context.TestImpactGapRetry = null;
             context.TestImpact = null;
+            context.SatisfactionProposal = null;
+            context.VerifiedSatisfaction = null;
             context.TaskNumber = task.Number;
             context.Scope = scope ?? new TaskScope(running, 1, 1, TaskPlan.Current(tasks), replan, EvidenceOnly: true);
             context.FixRound = running.FixRound;
 
-            implemented = await steps.RunAgentStepAsync(step.Implement, context, ct);
+            implemented = null;
+            var probed = false;
+            if (await CanProbeSatisfactionAsync(step, context, task, tasks))
+            {
+                var probe = await steps.RunAgentStepAsync(new SatisfactionProbeStep(step.Implement.Checks), context, ct);
+                if (probe is null) probed = true;
+                else if (probe.Rejection is not { Source: "implement", Reason: "no-changes" }) implemented = probe;
+                // An inconclusive proposal is not evidence of satisfaction. Continue with normal implementation.
+            }
+            if (!probed && implemented is null) implemented = await steps.RunAgentStepAsync(step.Implement, context, ct);
             // The accepted attempt's verify results replace those of earlier tasks.
             if (implemented is null) await store.ReplaceVerifyResultsAsync(runId, [.. context.VerifyResults]);
             context.Scope = scope; // A singleton's context scope is only for the implement/review attempt.
@@ -152,6 +163,22 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         // plan: the run fails with the step's reason.
         if (implemented is not null) await CaptureCheckpointAsync(context, running, implemented, ct);
         return committed ?? StepEnd.FailedWith(implemented!.Reason);
+    }
+
+    private async Task<bool> CanProbeSatisfactionAsync(TaskLoopStep step, RunContext context, PlanTask task,
+        IReadOnlyList<PlanTask> tasks)
+    {
+        if (task.State != TaskState.Pending || task.FixRound is not null || context.Specification is null ||
+            string.IsNullOrEmpty(context.Run.CommitSha) || workspaces is not IWorkspaceCandidateValidator ||
+            store is not IAlreadySatisfiedStore || !step.Implement.Checks.Any(c => c is SatisfactionCheck) ||
+            task.Criteria.Count == 0) return false;
+        if ((await store.ListExecutionsAsync(context.Run.Id)).Any(e => e.Task == task.Number &&
+            e.Stage is "implement" or "already-satisfied-probe")) return false;
+        var done = tasks.Where(t => t.State == TaskState.Done && t.Number < task.Number && t.FixRound is null).ToArray();
+        return task.Criteria.All(id => context.Specification.Criteria.FirstOrDefault(c =>
+            c.Id.Equals(id, StringComparison.OrdinalIgnoreCase)) is { Check: not CriterionCheck.Manual, Verification.Ownership: { } owner } &&
+            done.Any(t => t.Title.Equals(owner, StringComparison.OrdinalIgnoreCase) &&
+                t.Criteria.Contains(id, StringComparer.OrdinalIgnoreCase)));
     }
 
     private async Task CaptureCheckpointAsync(RunContext context, PlanTask task, AgentStepEnd failed, CancellationToken ct)

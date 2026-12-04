@@ -64,7 +64,7 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public class InMemoryRunStore : IRunStore, IPassHistoryStore
+public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore
 {
     private readonly object _lock = new();
     private readonly Dictionary<(long, int?), string> _passHistory = [];
@@ -488,6 +488,25 @@ public class InMemoryRunStore : IRunStore, IPassHistoryStore
             return Task.FromResult(UpdateTask(runId, number,
                 t => t with { State = TaskState.Done, CommitSha = commitSha, ChangedFiles = [.. changedFiles],
                     LinesAdded = linesAdded, LinesRemoved = linesRemoved }));
+    }
+
+    public Task<PlanTask> CompleteAlreadySatisfiedAsync(long runId, int task, SatisfactionRecord evidence)
+    {
+        lock (_lock)
+        {
+            var run = _runs.First(r => r.Id == runId);
+            if (run.State != RunState.Running || (run.CommitSha is not null && run.CommitSha != evidence.Candidate))
+                throw new InvalidOperationException("Candidate is no longer eligible.");
+            var result = UpdateTask(runId, task, t =>
+            {
+                if (t.State != TaskState.Running || t.FixRound is not null)
+                    throw new InvalidOperationException("Task is not eligible.");
+                return t with { State = TaskState.Done, CommitSha = null, ChangedFiles = [], LinesAdded = 0,
+                    LinesRemoved = 0, Explanation = SatisfactionRecord.Encode(evidence) };
+            });
+            if (run.CommitSha is null) UpdateRun(runId, r => r with { CommitSha = evidence.Candidate, ChangedFiles = [] });
+            return Task.FromResult(result);
+        }
     }
 
     private PlanTask UpdateTask(long runId, int number, Func<PlanTask, PlanTask> change)

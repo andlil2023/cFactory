@@ -38,6 +38,16 @@ public class TasksBlockTests : BunitContext
     }
 
     [Fact]
+    public void An_already_satisfied_task_is_distinct_from_a_committed_task()
+    {
+        var evidence = new SatisfactionEvidenceDto("AC1", "src/a.cs", 1, "behavior", "suite", "tests/a.cs", 2, "test");
+        var task = Task(1, "Done") with { AlreadySatisfied = new SatisfactionDto(12, "abcdef", [evidence], [evidence]) };
+        var row = Assert.Single(Rows(RenderBlock([task])));
+        Assert.Equal("Already satisfied (verified)", row[3]);
+        Assert.Equal("No commit", row[5]);
+    }
+
+    [Fact]
     public void A_blocked_task_shows_its_badge_dependency_and_reason_and_counts_in_the_size()
     {
         var blocked = Task(2, "Blocked", attempts: 0) with { BlockedOn = "serverAPI", BlockedReason = "needs the new version" };

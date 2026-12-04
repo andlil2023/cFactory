@@ -19,12 +19,15 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         IReadOnlyList<VerifyCommand> verify = configured ? [.. repo.Verify] : [];
         // NoChangesCheck comes first: it also verifies the worktree before anything is executed in it.
         // The review comes last: it judges only an attempt the build and the tests accepted.
-        var checks = new List<IAttemptCheck> { new NoChangesCheck(workspaces, store) };
         var pilot = configured ? repo.TestImpact : null;
+        // A no-change completion is only eligible with ordinary independent review and the full configured suite.
+        var satisfaction = configured && repo.Review && verify.Count > 0 && pilot is null;
+        var checks = new List<IAttemptCheck> { new NoChangesCheck(workspaces, store, satisfaction) };
         pilot?.Validate(verify);
         var taskVerify = pilot is null ? verify : verify.Where(v => !pilot.Replaces.Contains(v.Name)).ToArray();
         checks.AddRange(taskVerify.Select(v => new VerifyCommandCheck(v, commands)));
         if (pilot is not null) checks.Add(new TestImpactCheck(pilot, workspaces, commands, store: store));
+        if (satisfaction) checks.Add(new SatisfactionCheck(workspaces, verify));
         if (configured && repo.Review) checks.Add(new ReviewCheck(store, workspaces, taskVerify));
 
         // First: a rule file that cannot be used fails the run before any worktree exists.
