@@ -64,11 +64,13 @@ public partial class RunSchedulerTests
         h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal(expected == 0 ? new[] { "implement", "implement" } : ["implement", "implement", "review"], h.Runner.Requests.Select(r => r.Role));
+        Assert.Equal(expected == 0 ? [] : new[] { "implement", "implement", "review" }, h.Runner.Requests.Select(r => r.Role));
         if (expected == 0)
         {
             var gate = Assert.Single(await h.Store.ListFeedbackAsync(run.Id), f => f.Feedback.Source == ReviewCheck.HandoffSource);
-            Assert.Contains("unavailable or ambiguous", gate.Feedback.Details);
+            Assert.Equal("source-review-unavailable", gate.Feedback.Reason);
+            Assert.Contains(scenario is "missing" or "linked-missing" ? "execution 9999" : "attempt 1", gate.Feedback.Details);
+            Assert.Empty(h.Commands.Requests);
         }
         foreach (var request in h.Runner.Requests.Take(2))
         {
@@ -77,25 +79,15 @@ public partial class RunSchedulerTests
             using var historyJson = JsonDocument.Parse(history);
             var saved = historyJson.RootElement.EnumerateArray().Single(e => e.GetProperty("reason").GetString() == ReviewFeedback.Reason);
             Assert.Equal(originalFeedback, AttemptFeedback.FromJson(saved.GetRawText()).ToJson());
-            if (expected == 0)
-            {
-                Assert.Contains("<task_review_unavailable>", request.Prompt);
-                Assert.Contains(scenario is "missing" or "linked-missing" ? "execution 9999" : "attempt 1", request.Prompt);
-                Assert.Contains("completeness cannot be checked", request.Prompt);
-                Assert.DoesNotContain("<task_review_checklist>", request.Prompt);
-            }
-            else
-            {
-                var checklist = request.Prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0];
-                using var doc = JsonDocument.Parse(checklist);
-                var item = Assert.Single(doc.RootElement.EnumerateArray());
-                Assert.Equal($"R{expected}-B1", item.GetProperty("id").GetString());
-                Assert.Equal(finding, JsonSerializer.Deserialize<ReviewFinding>(item.GetProperty("finding").GetRawText(),
-                    new JsonSerializerOptions(JsonSerializerDefaults.Web)));
-                Assert.DoesNotContain("decoy", checklist);
-            }
+            var checklist = request.Prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0];
+            using var doc = JsonDocument.Parse(checklist);
+            var item = Assert.Single(doc.RootElement.EnumerateArray());
+            Assert.Equal($"R{expected}-B1", item.GetProperty("id").GetString());
+            Assert.Equal(finding, JsonSerializer.Deserialize<ReviewFinding>(item.GetProperty("finding").GetRawText(),
+                new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+            Assert.DoesNotContain("decoy", checklist);
         }
-        Assert.Contains("retry build", h.Runner.Requests[1].Prompt);
+        if (expected != 0) Assert.Contains("retry build", h.Runner.Requests[1].Prompt);
         var tasks = await h.Store.ListTasksAsync(run.Id);
         Assert.Equal(TaskState.Failed, tasks.Single(t => t.Number == 1).State);
         Assert.Equal(TaskState.Done, tasks.Single(t => t.Number == 2).State);
