@@ -454,6 +454,32 @@ public class DashboardLinkTests
     }
 
     [Fact]
+    public async Task Reliability_report_uses_the_same_filtered_weeks_over_the_link_and_api()
+    {
+        await using var rig = await ActionRig.StartAsync(startScheduler: false);
+        var run = await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
+        await ReliabilityReportTests.SetFinishAsync(rig.Factory, run.Id, new DateTimeOffset(2020, 12, 31, 12, 0, 0, TimeSpan.Zero));
+        var query = new MetricsQuery(run.Repo, Since: new DateOnly(2020, 12, 31), Until: new DateOnly(2021, 1, 4));
+        var linked = await rig.Hub.InvokeQueryAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport, query);
+        var http = await ReliabilityReportTests.ReadAsync(rig.Factory, $"?repo={Uri.EscapeDataString(run.Repo!)}&since=2020-12-31&until=2021-01-04");
+        Assert.Equal(query, linked.Query);
+        Assert.Equal(new ReliabilityRateDto(0, 0, 1, "runs", 0), linked.Total.SuccessRate);
+        Assert.Equal(1, linked.Total.Failed);
+        Assert.Single(linked.PopulatedWeeks);
+        var weeks = linked.EnumerateWeeks().ToList();
+        Assert.Equal(new[] { 1, 0 }, weeks.Select(w => w.Outcomes.Runs));
+        var expanded = new ReliabilityReportDto(linked.Query, linked.Total, weeks, linked.Legacy);
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(http), System.Text.Json.JsonSerializer.Serialize(expanded));
+
+        // The entire supported date range would not fit as one dense SignalR result.
+        var wide = await rig.Hub.InvokeQueryAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport,
+            query with { Since = DateOnly.MinValue, Until = DateOnly.MaxValue });
+        Assert.Equal(DateOnly.MinValue, wide.FirstMonday);
+        Assert.Equal(new DateOnly(9999, 12, 27), wide.LastMonday);
+        Assert.Equal(Assert.Single(linked.PopulatedWeeks), Assert.Single(wide.PopulatedWeeks));
+    }
+
+    [Fact]
     public async Task External_completion_action_and_history_roundtrip_through_the_dashboard_link_and_api()
     {
         await using var rig = await ActionRig.StartAsync(startScheduler: false);

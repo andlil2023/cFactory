@@ -22,6 +22,7 @@ public static class HubContract
     public const string SetExternalCompletion = "SetExternalCompletion";
     public const string GetScorecard = "GetScorecard";
     public const string GetMetrics = "GetMetrics";
+    public const string GetReliabilityReport = "GetReliabilityReport";
     public const string StopRun = "StopRun";
     public const string HoldRun = "HoldRun";
     public const string UnholdRun = "UnholdRun";

@@ -89,6 +89,7 @@ public sealed class ExternalCompletionTests : IDisposable
         var run = await factory.SeedRunAsync(RunState.Stopped, repo: "repo", repoPath: repos["repo"].Path,
             branch: "cfactory/retained", worktreePath: worktree, failureReason: "interrupted after task");
         var id = run.Id;
+        await ReliabilityReportTests.SetFinishAsync(factory, id, new DateTimeOffset(2020, 12, 31, 12, 0, 0, TimeSpan.Zero));
         var store = factory.Store;
         await store.AddTasksAsync(id, 1, [new("Task", "Description", ["AC1"], ["src"])]);
         await store.SetTaskDoneAsync(id, 1, "commit", ["old.cs"], 10, 2);
@@ -114,6 +115,7 @@ public sealed class ExternalCompletionTests : IDisposable
         var withdrawn = await ReadReportAsync(factory, id);
         Assert.False(withdrawn.Reported);
         Assert.Null(withdrawn.Revisions[^1].Note);
+        Assert.Equal(0, (await ReliabilityReportTests.ReadAsync(factory)).Total.Reported);
         await AssertWriteAsync(factory, id, report, HttpStatusCode.OK);
         var saved = await ReadReportAsync(factory, id);
         Assert.Equal(id, saved.RunId);
@@ -129,6 +131,18 @@ public sealed class ExternalCompletionTests : IDisposable
         Assert.Equal(0, notifier.Calls);
         Assert.Equal("existing work", await File.ReadAllTextAsync(marker));
 
+        var stoppedReport = await ReliabilityReportTests.ReadAsync(factory);
+        var stoppedWeek = Assert.Single(stoppedReport.Weeks);
+        Assert.Equal((2020, 53), (stoppedWeek.IsoYear, stoppedWeek.IsoWeek));
+        var markTime = saved.Revisions[^1].CreatedAt.UtcDateTime;
+        Assert.NotEqual((System.Globalization.ISOWeek.GetYear(markTime), System.Globalization.ISOWeek.GetWeekOfYear(markTime)),
+            (stoppedWeek.IsoYear, stoppedWeek.IsoWeek));
+        Assert.Equal(stoppedReport.Total, stoppedWeek.Outcomes);
+        Assert.Equal(1, stoppedReport.Total.Runs);
+        Assert.Equal(1, stoppedReport.Total.Stopped);
+        Assert.Equal(1, stoppedReport.Total.Reported);
+        Assert.Null(stoppedReport.Total.SuccessRate.Value);
+
         using var retry = await factory.Http.PostAsync($"/api/runs/{id}/retry", null);
         Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
         Assert.Equal(id, (await retry.Content.ReadFromJsonAsync<RunDto>())!.Id);
@@ -141,6 +155,14 @@ public sealed class ExternalCompletionTests : IDisposable
         Assert.True(retained.Reported);
         Assert.Equal(saved.Revisions.ToArray(), retained.Revisions.ToArray());
         Assert.Equal(["stop", "retry"], await ApiTests.InterventionKindsAsync(factory, id));
+
+        var retriedReport = await ReliabilityReportTests.ReadAsync(factory);
+        var retriedWeek = Assert.Single(retriedReport.Weeks);
+        var retryFinish = finished.FinishedAt!.Value.UtcDateTime;
+        Assert.Equal((System.Globalization.ISOWeek.GetYear(retryFinish), System.Globalization.ISOWeek.GetWeekOfYear(retryFinish)),
+            (retriedWeek.IsoYear, retriedWeek.IsoWeek));
+        Assert.Equal(new ReliabilityOutcomesDto(1, 1, 0, 0, 0, 1, new(1, 1, 1, "runs", 0)), retriedReport.Total);
+        Assert.Equal(retriedReport.Total, retriedWeek.Outcomes);
     }
 
     private static string ReportPath(long id) => $"/api/runs/{id}/external-completion";

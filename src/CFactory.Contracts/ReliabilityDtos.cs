@@ -28,3 +28,36 @@ public sealed record ExternalCompletionPageDto(IReadOnlyList<ExternalCompletionR
 /// not individual chunks: a multibyte character can straddle the boundary.
 /// </summary>
 public sealed record ExternalCompletionNoteQuery(long RunId, long RevisionId, int Offset);
+
+public sealed record ReliabilityRateDto(double? Value, int Numerator, int Denominator, string Unit, int Unknown);
+
+public sealed record ReliabilityOutcomesDto(int Runs, int Succeeded, int Failed, int Stopped, int NeedsClarification,
+    int Reported, ReliabilityRateDto SuccessRate);
+
+public sealed record ReliabilityWeekDto(int IsoYear, int IsoWeek, ReliabilityOutcomesDto Outcomes);
+
+/// <summary>Weeks use UTC factory finish, including empty weeks between the effective bounds.</summary>
+public sealed record ReliabilityReportDto(MetricsQuery Query, ReliabilityOutcomesDto Total,
+    IReadOnlyList<ReliabilityWeekDto> Weeks, MetricsDto Legacy);
+
+/// <summary>
+/// Compact link response: the inclusive Monday bounds and populated bins describe the entire series
+/// without sending a SignalR completion entry for every empty week. Null bounds mean no series.
+/// </summary>
+public sealed record ReliabilityLinkReportDto(MetricsQuery Query, ReliabilityOutcomesDto Total, DateOnly? FirstMonday,
+    DateOnly? LastMonday, IReadOnlyList<ReliabilityWeekDto> PopulatedWeeks, MetricsDto Legacy)
+{
+    public IEnumerable<ReliabilityWeekDto> EnumerateWeeks()
+    {
+        if (FirstMonday is not { } first || LastMonday is not { } last) yield break;
+        var populated = PopulatedWeeks.ToDictionary(w => (w.IsoYear, w.IsoWeek));
+        var empty = new ReliabilityOutcomesDto(0, 0, 0, 0, 0, 0, new(null, 0, 0, "runs", 0));
+        // Step by day number so even a range ending in DateOnly.MaxValue cannot overflow DateOnly.
+        for (var day = first.DayNumber; day <= last.DayNumber; day += 7)
+        {
+            var monday = DateOnly.FromDayNumber(day).ToDateTime(TimeOnly.MinValue);
+            var key = (System.Globalization.ISOWeek.GetYear(monday), System.Globalization.ISOWeek.GetWeekOfYear(monday));
+            yield return populated.TryGetValue(key, out var week) ? week : new(key.Item1, key.Item2, empty);
+        }
+    }
+}

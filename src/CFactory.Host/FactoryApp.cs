@@ -1,5 +1,6 @@
 using CFactory.Contracts;
 using CFactory.Core;
+using CFactory.Core.Metrics;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -201,12 +202,20 @@ public static class FactoryApp
 
         api.MapGet("/metrics", async (string? repo, string? model, string? since, string? until, bool? includeBench, IRunStore store) =>
         {
-            if (!TryParseDate(since, out var sinceDate) || !TryParseDate(until, out var untilDate))
-                return Results.BadRequest(new { error = "since and until must be dates: yyyy-mm-dd." });
-            var query = new MetricsQuery(string.IsNullOrWhiteSpace(repo) ? null : repo,
-                string.IsNullOrWhiteSpace(model) ? null : model, sinceDate, untilDate,
-                includeBench == true);
-            return Results.Ok(await MetricsMapper.GetMetricsAsync(store, query));
+            // Legacy callers may supply blank bounds to request unfiltered metrics.
+            var (query, error) = ParseMetricsQuery(repo, model,
+                string.IsNullOrWhiteSpace(since) ? null : since,
+                string.IsNullOrWhiteSpace(until) ? null : until, includeBench);
+            return query is null ? Results.BadRequest(new { error }) : Results.Ok(await MetricsMapper.GetMetricsAsync(store, query));
+        });
+
+        api.MapGet("/metrics/reliability", async (string? repo, string? model, string? since, string? until, bool? includeBench, IRunStore store) =>
+        {
+            var (query, error) = ParseMetricsQuery(repo, model, since, until, includeBench);
+            if (query is null) return Results.BadRequest(new { error });
+            if (store is not IReliabilityReader reader)
+                return Results.Json(new { error = ReliabilityMapper.Unavailable }, statusCode: StatusCodes.Status501NotImplemented);
+            return Results.Ok(await ReliabilityMapper.GetReportAsync(reader, query));
         });
 
         api.MapPost("/runs/{id:long}/stop", async (long id, RunActions actions) =>
@@ -347,10 +356,20 @@ public static class FactoryApp
     private static IResult NoBenchStore() =>
         Results.Json(new { error = "This store does not support benchmarks." }, statusCode: 500);
 
+    private static (MetricsQuery? Query, string? Error) ParseMetricsQuery(
+        string? repo, string? model, string? since, string? until, bool? includeBench)
+    {
+        if (!TryParseDate(since, out var sinceDate) || !TryParseDate(until, out var untilDate))
+            return (null, "since and until must be dates: yyyy-mm-dd.");
+        if (sinceDate > untilDate) return (null, ReliabilityMapper.ReversedDates);
+        return (new MetricsQuery(string.IsNullOrWhiteSpace(repo) ? null : repo,
+            string.IsNullOrWhiteSpace(model) ? null : model, sinceDate, untilDate, includeBench == true), null);
+    }
+
     private static bool TryParseDate(string? text, out DateOnly? date)
     {
         date = null;
-        if (string.IsNullOrWhiteSpace(text)) return true;
+        if (text is null) return true;
         if (!DateOnly.TryParseExact(text, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None, out var parsed)) return false;
         date = parsed;

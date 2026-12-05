@@ -67,8 +67,12 @@ public static class FactoryMetrics
     public static MetricsReport Compute(IEnumerable<RunMetricsData> runs, MetricsFilter? filter = null)
     {
         filter ??= new MetricsFilter();
-        var matching = runs.Where(r => Matches(r, filter)).ToList();
-        var cards = matching.Select(r => (Day: DateOnly.FromDateTime(r.Run.FinishedAt!.Value.UtcDateTime),
+        return ComputeSelected(runs.Where(r => Matches(r, filter)).ToList());
+    }
+
+    internal static MetricsReport ComputeSelected(IEnumerable<RunMetricsData> runs)
+    {
+        var cards = runs.Select(r => (Day: DateOnly.FromDateTime(r.Run.FinishedAt!.Value.UtcDateTime),
             Card: RunScorecard.Compute(r))).ToList();
 
         var weeks = cards

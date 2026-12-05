@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using CFactory.Contracts;
 using CFactory.Core;
+using CFactory.Core.Metrics;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -156,6 +157,8 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
             (id, request) => ActAsync(a => a.SetExternalCompletionAsync(id, request), externalCompletion: true));
         connection.On<long, ScorecardDto?>(HubContract.GetScorecard, runId => MetricsMapper.GetScorecardAsync(store, runId));
         connection.On<MetricsQuery, MetricsDto>(HubContract.GetMetrics, query => MetricsMapper.GetMetricsAsync(store, query ?? new MetricsQuery()));
+        connection.On<MetricsQuery, ReliabilityLinkReportDto>(HubContract.GetReliabilityReport,
+            query => ReliabilityMapper.GetLinkedReportAsync(store as IReliabilityReader, query ?? new MetricsQuery()));
         connection.On<long, RunActionResultDto>(HubContract.StopRun, id => ActAsync(a => a.StopAsync(id)));
         connection.On<long, RunActionResultDto>(HubContract.HoldRun, id => ActAsync(a => a.SetRunHeldAsync(id, true)));
         connection.On<long, RunActionResultDto>(HubContract.UnholdRun, id => ActAsync(a => a.SetRunHeldAsync(id, false)));
