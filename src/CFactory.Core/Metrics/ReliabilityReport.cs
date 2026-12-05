@@ -14,7 +14,7 @@ public interface IReliabilityReader
     /// <summary>Returns each matching finished repository run once, without loading task or execution detail.</summary>
     Task<IReadOnlyList<ReliabilityRun>> SelectReliabilityRunsAsync(MetricsFilter filter);
 
-    /// <summary>Loads scorecard inputs, outer execution identities and first-attempt verdicts, without execution output.</summary>
+    /// <summary>Loads scorecard inputs, outer execution identities, first-attempt verdicts and feedback IDs, without execution output.</summary>
     Task<ReliabilityRunEvidence> LoadReliabilityMetricsAsync(ReliabilityRun run);
 }
 
@@ -30,7 +30,7 @@ public sealed record ReliabilityWeek(int IsoYear, int IsoWeek, ReliabilityOutcom
 public sealed record ReliabilityWeekSeries(DateOnly? FirstMonday, DateOnly? LastMonday, IReadOnlyList<ReliabilityWeek> Populated);
 
 public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWeekSeries WeekSeries, MetricsReport Legacy,
-    ReliabilityTaskMetrics TaskMetrics)
+    ReliabilityTaskMetrics TaskMetrics, ReliabilityRejectionMetrics Rejections)
 {
     public static async Task<ReliabilityReport> LoadAsync(IReliabilityReader reader, MetricsFilter filter)
     {
@@ -38,15 +38,17 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
         var selected = await reader.SelectReliabilityRunsAsync(filter);
         var legacyData = new List<RunMetricsData>(selected.Count);
         var taskData = new Dictionary<long, ReliabilityTaskObservations>(selected.Count);
+        var rejectionData = new List<ReliabilityRejectionObservations>(selected.Count);
         foreach (var run in selected)
         {
             var evidence = await reader.LoadReliabilityMetricsAsync(run);
             legacyData.Add(evidence.Legacy);
             taskData.Add(run.Run.Id, ReliabilityTaskObservations.Project(evidence));
+            rejectionData.Add(ReliabilityRejectionObservations.Project(evidence));
         }
 
         return new(Count(selected), WeeksFor(selected, filter, taskData), FactoryMetrics.ComputeSelected(legacyData),
-            ReliabilityTaskMetrics.Count(taskData.Values));
+            ReliabilityTaskMetrics.Count(taskData.Values), ReliabilityRejectionMetrics.Count(rejectionData));
     }
 
     private static ReliabilityWeekSeries WeeksFor(IReadOnlyList<ReliabilityRun> runs, MetricsFilter filter,

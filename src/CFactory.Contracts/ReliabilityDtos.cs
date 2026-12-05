@@ -48,16 +48,34 @@ public sealed record ReliabilityTaskMetricsDto(ReliabilityTaskRatesDto AllStarte
 
 public sealed record ReliabilityWeekDto(int IsoYear, int IsoWeek, ReliabilityOutcomesDto Outcomes, ReliabilityTaskMetricsDto TaskMetrics);
 
+public sealed record ReliabilityRejectionCauseDto(string Source, string Reason, int Events);
+
+public sealed record ReliabilityIncidentCountDto(string State, int ExecutionRows);
+
+/// <summary>
+/// Separate evidence populations, not additive as failures. Ambiguous rows share an attempt scope
+/// with feedback but are not linked to it. None of these counts describes a run's terminal cause.
+/// </summary>
+public sealed record ReliabilityRejectionMetricsDto(IReadOnlyList<ReliabilityRejectionCauseDto> BySourceAndReason,
+    IReadOnlyList<ReliabilityIncidentCountDto> ExecutionOnlyByState,
+    IReadOnlyList<ReliabilityIncidentCountDto> AmbiguousFeedbackByState)
+{
+    public int FeedbackEvents => BySourceAndReason.Sum(c => c.Events);
+    public int ExecutionOnlyRows => ExecutionOnlyByState.Sum(c => c.ExecutionRows);
+}
+
 /// <summary>Weeks use UTC factory finish, including empty weeks between the effective bounds.</summary>
 public sealed record ReliabilityReportDto(MetricsQuery Query, ReliabilityOutcomesDto Total,
-    IReadOnlyList<ReliabilityWeekDto> Weeks, MetricsDto Legacy, ReliabilityTaskMetricsDto TaskMetrics);
+    IReadOnlyList<ReliabilityWeekDto> Weeks, MetricsDto Legacy, ReliabilityTaskMetricsDto TaskMetrics,
+    ReliabilityRejectionMetricsDto Rejections);
 
 /// <summary>
 /// Compact link response: the inclusive Monday bounds and populated bins describe the entire series
 /// without sending a SignalR completion entry for every empty week. Null bounds mean no series.
 /// </summary>
 public sealed record ReliabilityLinkReportDto(MetricsQuery Query, ReliabilityOutcomesDto Total, DateOnly? FirstMonday,
-    DateOnly? LastMonday, IReadOnlyList<ReliabilityWeekDto> PopulatedWeeks, MetricsDto Legacy, ReliabilityTaskMetricsDto TaskMetrics)
+    DateOnly? LastMonday, IReadOnlyList<ReliabilityWeekDto> PopulatedWeeks, MetricsDto Legacy, ReliabilityTaskMetricsDto TaskMetrics,
+    ReliabilityRejectionMetricsDto Rejections)
 {
     public IEnumerable<ReliabilityWeekDto> EnumerateWeeks()
     {

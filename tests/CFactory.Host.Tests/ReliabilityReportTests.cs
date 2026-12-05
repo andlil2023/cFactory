@@ -33,6 +33,9 @@ public sealed class ReliabilityReportTests
         });
         AssertEmpty(bounded.Total);
         AssertEmptyTaskMetrics(bounded.TaskMetrics);
+        Assert.Empty(bounded.Rejections.BySourceAndReason);
+        Assert.Empty(bounded.Rejections.ExecutionOnlyByState);
+        Assert.Empty(bounded.Rejections.AmbiguousFeedbackByState);
         Assert.Empty(bounded.Legacy.Weeks); // The legacy series still contains populated weeks only.
 
         var lastDay = await ReadAsync(factory, "?since=9999-12-31&until=9999-12-31");
@@ -335,6 +338,128 @@ public sealed class ReliabilityReportTests
         AssertRates(report.TaskMetrics.AllStartedTasks, new(null, 0, 1, "started tasks", 1), new(null, 0, 0, "started tasks", 1));
         Assert.Equal(1, report.TaskMetrics.UnattributableExecutionRows);
         Assert.Equal(report.TaskMetrics, Assert.Single(report.Weeks).TaskMetrics);
+    }
+
+    [Fact]
+    public async Task Rejection_events_keep_raw_causes_and_ids_without_counting_executions_as_rejections()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var recovered = await factory.SeedRunAsync(RunState.Succeeded, repo: "repo");
+        var failed = await factory.SeedRunAsync(RunState.Failed, repo: "repo");
+        var excluded = await factory.SeedRunAsync(RunState.Failed, repo: "other");
+        var finish = new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero);
+        foreach (var run in new[] { recovered, failed, excluded })
+            await SetFinishAsync(factory, run.Id, finish);
+        await factory.Store.AddTasksAsync(recovered.Id, 1, [new("Task", "Description", [], [])]);
+        var firstRejected = await FailedExecutionAsync(recovered, "implement", "implement", 1, task: 1);
+        var review = await factory.Store.AddExecutionAsync(recovered.Id, "review", "review", "m", attempt: 1, task: 1);
+        await factory.Store.FinishExecutionAsync(review.Id, ExecutionState.Succeeded, 0, 0, null);
+        await factory.Store.AddReviewAsync(recovered.Id, new Review(1, review.Id, false, "Review rejected", [], [], Task: 1));
+        var verification = AttemptFeedback.Create(1, "build", "exit-code", "Build rejected", "", []);
+        await factory.Store.AddFeedbackAsync(recovered.Id, "implement", verification, task: 1);
+        await factory.Store.AddFeedbackAsync(recovered.Id, "implement",
+            AttemptFeedback.Create(1, "review", "review-rejected", "Review rejected", "", []) with { ReviewExecutionId = review.Id }, task: 1);
+        var secondRejected = await FailedExecutionAsync(recovered, "implement", "implement", 2, task: 1);
+        await factory.Store.AddFeedbackAsync(recovered.Id, "implement",
+            AttemptFeedback.Create(2, "implement", "no-changes", "No changes", "", []), task: 1);
+        // Same stage and attempt number on another run must not borrow the recovered run's feedback.
+        await factory.Store.AddTasksAsync(failed.Id, 1, [new("Task", "Description", [], [])]);
+        var incident = await FailedExecutionAsync(failed, "implement", "implement", 1, task: 1);
+        await factory.Store.AddFeedbackAsync(excluded.Id, "implement",
+            AttemptFeedback.Create(1, "elsewhere", "timeout", "Outside the filter", "", []));
+
+        const string filter = "?repo=repo&since=2021-01-04&until=2021-01-04";
+        var report = await ReadAsync(factory, filter);
+        Assert.Equal(3, report.Rejections.FeedbackEvents);
+        Assert.Equal(new ReliabilityRejectionCauseDto[]
+        {
+            new("build", "exit-code", 1), new("implement", "no-changes", 1), new("review", "review-rejected", 1),
+        }, report.Rejections.BySourceAndReason);
+        Assert.Equal(1, report.Rejections.ExecutionOnlyRows);
+        Assert.Equal(new ReliabilityIncidentCountDto("Failed", 1), Assert.Single(report.Rejections.ExecutionOnlyByState));
+        Assert.Equal(new ReliabilityIncidentCountDto("Failed", 2), Assert.Single(report.Rejections.AmbiguousFeedbackByState));
+        var legacy = await factory.Http.GetFromJsonAsync<MetricsDto>("/api/metrics" + filter);
+        Assert.Equal(JsonSerializer.Serialize(legacy), JsonSerializer.Serialize(report.Legacy));
+        Assert.Equal(new ReliabilityOutcomesDto(2, 1, 1, 0, 0, 0, new(0.5, 1, 2, "runs", 0)), report.Total);
+        Assert.Equal(2, report.TaskMetrics.AllStartedTasks.AttemptsPerStartedTask.Denominator);
+        Assert.Equal(3, report.TaskMetrics.AllStartedTasks.AttemptsPerStartedTask.Numerator);
+
+        // Identical stored events still represent two rows, not one rejection per task/attempt/cause.
+        await factory.Store.AddFeedbackAsync(recovered.Id, "implement", verification, task: 1);
+        var repeated = await ReadAsync(factory, filter);
+        Assert.Equal(4, repeated.Rejections.FeedbackEvents);
+        Assert.Equal(new ReliabilityRejectionCauseDto("build", "exit-code", 2), repeated.Rejections.BySourceAndReason[0]);
+        Assert.Equal(report.Rejections.ExecutionOnlyRows, repeated.Rejections.ExecutionOnlyRows);
+        Assert.Equal(new ReliabilityIncidentCountDto("Failed", 2), Assert.Single(repeated.Rejections.AmbiguousFeedbackByState));
+        Assert.Equal(report.Total, repeated.Total);
+        Assert.Equal(report.TaskMetrics, repeated.TaskMetrics);
+
+        var reader = Assert.IsAssignableFrom<IReliabilityReader>(factory.Store);
+        var selected = await reader.SelectReliabilityRunsAsync(new(Repo: "repo"));
+        var recoveredEvidence = await reader.LoadReliabilityMetricsAsync(selected.Single(r => r.Run.Id == recovered.Id));
+        var recoveredObservations = ReliabilityRejectionObservations.Project(recoveredEvidence);
+        var ids = await ReadFeedbackIdsAsync(factory, recovered.Id);
+        Assert.Equal(4, ids.Count);
+        Assert.Equal(new ReliabilityRejectionEvent[]
+        {
+            new(ids[0], recovered.Id, 1, "implement", 1, "build", "exit-code"),
+            new(ids[1], recovered.Id, 1, "implement", 1, "review", "review-rejected"),
+            new(ids[2], recovered.Id, 1, "implement", 2, "implement", "no-changes"),
+            new(ids[3], recovered.Id, 1, "implement", 1, "build", "exit-code"),
+        }, recoveredObservations.FeedbackEvents);
+        Assert.Empty(recoveredObservations.ExecutionOnlyIncidents);
+        Assert.Equal(new[]
+        {
+            new ReliabilityExecutionIncident(firstRejected.Id, recovered.Id, 1, "implement", 1, ExecutionState.Failed),
+            new ReliabilityExecutionIncident(secondRejected.Id, recovered.Id, 1, "implement", 2, ExecutionState.Failed),
+        }, recoveredObservations.IncidentsWithAmbiguousFeedback);
+        var failedEvidence = await reader.LoadReliabilityMetricsAsync(selected.Single(r => r.Run.Id == failed.Id));
+        var failedObservations = ReliabilityRejectionObservations.Project(failedEvidence);
+        Assert.Empty(failedObservations.FeedbackEvents);
+        Assert.Equal(new ReliabilityExecutionIncident(incident.Id, failed.Id, 1, "implement", 1, ExecutionState.Failed),
+            Assert.Single(failedObservations.ExecutionOnlyIncidents));
+
+        async Task<AgentExecution> FailedExecutionAsync(Run run, string stage, string role, int attempt, int? task)
+        {
+            var execution = await factory.Store.AddExecutionAsync(run.Id, stage, role, "m", attempt, task);
+            return await factory.Store.FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, "Execution failed");
+        }
+    }
+
+    [Fact]
+    public async Task Stop_during_repair_remains_an_execution_only_incident_alongside_verification_feedback()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var run = await factory.SeedRunAsync(RunState.Stopped, repo: "repo");
+        await SetFinishAsync(factory, run.Id, new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero));
+        await factory.Store.AddTasksAsync(run.Id, 1, [new("Task", "Description", [], [])]);
+        var execution = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt: 1, task: 1);
+        await factory.Store.AddFeedbackAsync(run.Id, "implement",
+            AttemptFeedback.Create(1, "build", "exit-code", "Build rejected", "", []), task: 1);
+        await factory.Store.FinishExecutionAsync(execution.Id, ExecutionState.Stopped, 0, 0, null);
+
+        var report = await ReadAsync(factory);
+        Assert.Equal(1, report.Rejections.FeedbackEvents);
+        Assert.Equal(new ReliabilityRejectionCauseDto("build", "exit-code", 1), Assert.Single(report.Rejections.BySourceAndReason));
+        Assert.Equal(1, report.Rejections.ExecutionOnlyRows);
+        Assert.Equal(new ReliabilityIncidentCountDto("Stopped", 1), Assert.Single(report.Rejections.ExecutionOnlyByState));
+        Assert.Empty(report.Rejections.AmbiguousFeedbackByState);
+    }
+
+    private static async Task<IReadOnlyList<long>> ReadFeedbackIdsAsync(TestFactory factory, long runId)
+    {
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(factory.Directory, "factory.db"), Pooling = false,
+        }.ToString());
+        await connection.OpenAsync();
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT id FROM attempt_feedback WHERE run_id = $id ORDER BY id";
+        cmd.Parameters.AddWithValue("$id", runId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var ids = new List<long>();
+        while (await reader.ReadAsync()) ids.Add(reader.GetInt64(0));
+        return ids;
     }
 
     private static void AssertRates(ReliabilityTaskRatesDto rates, ReliabilityRateDto attempts, ReliabilityRateDto acceptance)

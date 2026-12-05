@@ -1,3 +1,4 @@
+using CFactory.Core;
 using CFactory.Core.Metrics;
 using Microsoft.Data.Sqlite;
 
@@ -48,12 +49,27 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         var id = run.Run.Id;
         // The scorecard only consumes panel reviews. Ordinary reviews go straight to the
         // verdict projection, without parsing their status enum, findings or criteria.
+        await using var conn = await OpenAsync();
+        var feedback = await ReadReliabilityFeedbackAsync(conn, id);
         var legacy = new RunMetricsData(run.Run, await ListExecutionsAsync(id), await ListTasksAsync(id),
-            await ListReplansAsync(id), await ListStoredFeedbackAsync(id), await ListReviewsAsync(id, panelOnly: true),
+            await ListReplansAsync(id), feedback.Select(row => row.Stored).ToList(), await ListReviewsAsync(id, panelOnly: true),
             await ListVerifyResultsAsync(id), await GetSpecificationAsync(id), await ListPausesAsync(id),
             await ListInterventionsAsync(id), await GetPrOutcomeAsync(id));
-        await using var conn = await OpenAsync();
-        return new(legacy, await ReadFirstAttemptVerdictsAsync(conn, id), await ReadOuterExecutionsAsync(conn, id));
+        return new(legacy, await ReadFirstAttemptVerdictsAsync(conn, id), await ReadOuterExecutionsAsync(conn, id), feedback);
+    }
+
+    private static async Task<IReadOnlyList<ReliabilityFeedbackRow>> ReadReliabilityFeedbackAsync(SqliteConnection conn, long runId)
+    {
+        await using var cmd = Cmd(conn, """
+            SELECT id, step, task, json FROM attempt_feedback WHERE run_id = $run ORDER BY id
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var rows = new List<ReliabilityFeedbackRow>();
+        while (await reader.ReadAsync())
+            rows.Add(new(reader.GetInt64(0), new(reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt32(2),
+                AttemptFeedback.FromJson(reader.GetString(3)))));
+        return rows;
     }
 
     private static async Task<IReadOnlyList<ReliabilityTaskReviewVerdict>> ReadFirstAttemptVerdictsAsync(

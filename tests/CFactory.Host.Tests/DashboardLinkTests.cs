@@ -460,7 +460,13 @@ public class DashboardLinkTests
         var run = await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
         await ReliabilityReportTests.SetFinishAsync(rig.Factory, run.Id, new DateTimeOffset(2020, 12, 31, 12, 0, 0, TimeSpan.Zero));
         await rig.Factory.Store.AddTasksAsync(run.Id, 1, [new("Started task", "Not committed", [], [])]);
-        await rig.Factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", task: 1);
+        var limited = await rig.Factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt: 1, task: 1);
+        await rig.Factory.Store.FinishExecutionAsync(limited.Id, ExecutionState.Limited, 0, 0, "Usage limit");
+        // Resuming after the limit reuses the same run, task, stage and attempt number.
+        var resumed = await rig.Factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt: 1, task: 1);
+        await rig.Factory.Store.AddFeedbackAsync(run.Id, "implement",
+            AttemptFeedback.Create(1, "implement", "no-changes", "No changes", "", []), task: 1);
+        await rig.Factory.Store.FinishExecutionAsync(resumed.Id, ExecutionState.Failed, 0, 0, "No changes");
         var query = new MetricsQuery(run.Repo, Since: new DateOnly(2020, 12, 31), Until: new DateOnly(2021, 1, 4));
         var linked = await rig.Hub.InvokeQueryAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport, query);
         var http = await ReliabilityReportTests.ReadAsync(rig.Factory, $"?repo={Uri.EscapeDataString(run.Repo!)}&since=2020-12-31&until=2021-01-04");
@@ -471,7 +477,10 @@ public class DashboardLinkTests
         var weeks = linked.EnumerateWeeks().ToList();
         Assert.Equal(new[] { 1, 0 }, weeks.Select(w => w.Outcomes.Runs));
         Assert.Equal(new ReliabilityRateDto(1, 1, 1, "started tasks", 0), linked.TaskMetrics.AllStartedTasks.AttemptsPerStartedTask);
-        var expanded = new ReliabilityReportDto(linked.Query, linked.Total, weeks, linked.Legacy, linked.TaskMetrics);
+        Assert.Equal(new ReliabilityRejectionCauseDto("implement", "no-changes", 1), Assert.Single(linked.Rejections.BySourceAndReason));
+        Assert.Equal(new ReliabilityIncidentCountDto("Limited", 1), Assert.Single(linked.Rejections.ExecutionOnlyByState));
+        Assert.Equal(new ReliabilityIncidentCountDto("Failed", 1), Assert.Single(linked.Rejections.AmbiguousFeedbackByState));
+        var expanded = new ReliabilityReportDto(linked.Query, linked.Total, weeks, linked.Legacy, linked.TaskMetrics, linked.Rejections);
         Assert.Equal(System.Text.Json.JsonSerializer.Serialize(http), System.Text.Json.JsonSerializer.Serialize(expanded));
 
         // The entire supported date range would not fit as one dense SignalR result.
