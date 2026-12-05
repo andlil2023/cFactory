@@ -45,7 +45,7 @@ public sealed class HubHost : IAsyncDisposable
         _app.Services.GetRequiredService<IHubContext<FactoryHub>>().Clients.Client(Store.ConnectionId!)
             .InvokeAsync<T>(method, argument, CancellationToken.None);
 
-    public static async Task<HubHost> StartAsync(int? port = null)
+    public static async Task<HubHost> StartAsync(int? port = null, long? maxReceiveMessageSize = null)
     {
         var actualPort = port ?? TestPorts.Free();
         var builder = WebApplication.CreateBuilder();
@@ -55,6 +55,8 @@ public sealed class HubHost : IAsyncDisposable
         builder.WebHost.UseUrls($"http://127.0.0.1:{actualPort}");
         builder.Logging.ClearProviders();
         builder.Services.AddFactoryHub();
+        if (maxReceiveMessageSize is long max)
+            builder.Services.Configure<HubOptions<FactoryHub>>(o => o.MaximumReceiveMessageSize = max);
         var app = builder.Build();
         app.UseFactoryHubGuard();
         app.MapFactoryHub();
@@ -317,9 +319,10 @@ public class DashboardLinkTests
         public HubHost Hub { get; }
         public TestFactory Factory { get; }
 
-        public static async Task<ActionRig> StartAsync(ICommandRunner? commands = null, bool startScheduler = true)
+        public static async Task<ActionRig> StartAsync(ICommandRunner? commands = null, bool startScheduler = true,
+            long? maxReceiveMessageSize = null)
         {
-            var hub = await HubHost.StartAsync();
+            var hub = await HubHost.StartAsync(maxReceiveMessageSize: maxReceiveMessageSize);
             var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: ActionRepos, commands: commands,
                 notifiers: store => [new DashboardLink(hub.Url, store, FastRetry)], startScheduler: startScheduler);
             await WaitForAsync(() => hub.Store.FactoryConnected, "factory connected");
@@ -448,6 +451,149 @@ public class DashboardLinkTests
             Assert.Contains("hub note", (await rig.Factory.Store.ListTasksAsync(run.Id)).Last().Description);
             Assert.Contains("reset", rig.Factory.Workspaces.Calls);
         }
+    }
+
+    [Fact]
+    public async Task External_completion_action_and_history_roundtrip_through_the_dashboard_link_and_api()
+    {
+        await using var rig = await ActionRig.StartAsync(startScheduler: false);
+        var run = await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
+        var path = $"/api/runs/{run.Id}/external-completion";
+        Task<ExternalCompletionHistoryDto> ReadAsync() => ReadExternalCompletionOverLinkAsync(rig.Hub, run.Id);
+        Task<RunActionResultDto> WriteAsync(ExternalCompletionRequest request, long? id = null) =>
+            rig.Hub.InvokeActionAsync(HubContract.SetExternalCompletion, id ?? run.Id, request);
+
+        var empty = await ReadAsync();
+        Assert.Equal(run.Id, empty.RunId);
+        Assert.False(empty.Reported);
+        Assert.Empty(empty.Revisions);
+        Assert.Null(await rig.Hub.InvokeQueryAsync<ExternalCompletionMarkerDto?>(HubContract.GetExternalCompletion, 999L));
+        var missing = await WriteAsync(new(true), 999);
+        Assert.False(missing.Success);
+        Assert.Equal("Run #999 not found.", missing.Message);
+        var textRun = await rig.Factory.SeedRunAsync(RunState.Stopped);
+        Assert.False((await WriteAsync(new(true), textRun.Id)).Success);
+
+        const string note = " <ref>\r\n\0é ";
+        var result = await WriteAsync(new(true, note));
+        Assert.True(result.Success);
+        Assert.Equal("Reported completed outside factory", result.Message);
+        Assert.False((await WriteAsync(new(null))).Success);
+        Assert.False((await WriteAsync(new(false, " "))).Success);
+        Assert.True((await WriteAsync(new(true, note))).Success);
+        var linked = await ReadAsync();
+        Assert.True(linked.Reported);
+        var report = Assert.Single(linked.Revisions);
+        Assert.Equal(note, report.Note);
+        var viaApi = await rig.Factory.Http.GetFromJsonAsync<ExternalCompletionHistoryDto>(path);
+        Assert.NotNull(viaApi);
+        Assert.True(viaApi.Reported);
+        Assert.Equal(report, Assert.Single(viaApi.Revisions));
+
+        using var withdrawal = await rig.Factory.Http.PostAsJsonAsync(path, new ExternalCompletionRequest(false));
+        Assert.Equal(HttpStatusCode.OK, withdrawal.StatusCode);
+        var equivalent = await WriteAsync(new(false, ""));
+        Assert.True(equivalent.Success);
+        Assert.Equal("Not reported", equivalent.Message);
+        var history = await ReadAsync();
+        Assert.False(history.Reported);
+        Assert.Collection(history.Revisions, r => Assert.Equal(report, r), r =>
+        {
+            Assert.False(r.Reported);
+            Assert.Null(r.Note);
+            Assert.True(r.Id > report.Id);
+        });
+        Assert.Empty(await rig.Factory.Store.ListInterventionsAsync(run.Id));
+        Assert.Empty(await rig.Factory.Store.ListExecutionsAsync(run.Id));
+        Assert.Empty(rig.Factory.Workspaces.Calls);
+    }
+
+    [Fact]
+    public async Task External_completion_link_reads_large_notes_and_all_history_pages_after_withdrawal()
+    {
+        const int hubLimit = 128 * 1024;
+        await using var rig = await ActionRig.StartAsync(startScheduler: false, maxReceiveMessageSize: hubLimit);
+        var run = await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
+        var path = $"/api/runs/{run.Id}/external-completion";
+        // The emoji crosses a chunk boundary, and this one note alone exceeds the hub message limit.
+        var largeNote = new string('a', 32 * 1024 - 1) + "😀\0\r\n" + new string('b', 100 * 1024);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(largeNote) > hubLimit);
+        await PostAsync(new(true, largeNote));
+        var largeMarker = await rig.Hub.InvokeQueryAsync<ExternalCompletionMarkerDto>(HubContract.GetExternalCompletion, run.Id);
+        Assert.True(largeMarker.Reported);
+        Assert.NotNull(largeMarker.LatestRevisionId);
+        for (var i = 0; i < 32; i++) await PostAsync(new(true, $"Correction {i}"));
+        var reported = await rig.Hub.InvokeQueryAsync<ExternalCompletionMarkerDto>(HubContract.GetExternalCompletion, run.Id);
+        Assert.True(reported.Reported);
+        Assert.NotNull(reported.LatestRevisionId);
+        var firstPage = await rig.Hub.InvokeQueryAsync<ExternalCompletionPageDto>(HubContract.ListExternalCompletionRevisions,
+            new ExternalCompletionPageQuery(run.Id, 0, reported.LatestRevisionId.Value));
+        Assert.Equal(32, firstPage.Revisions.Count);
+        Assert.Equal(largeMarker.LatestRevisionId, (long?)firstPage.Revisions[0].Id);
+        Assert.Equal((long?)firstPage.Revisions[^1].Id, firstPage.NextAfterRevisionId);
+
+        await PostAsync(new(false));
+        var tailOfOriginalSnapshot = await rig.Hub.InvokeQueryAsync<ExternalCompletionPageDto>(
+            HubContract.ListExternalCompletionRevisions,
+            new ExternalCompletionPageQuery(run.Id, firstPage.Revisions[^1].Id, reported.LatestRevisionId.Value));
+        Assert.Equal(reported.LatestRevisionId, (long?)Assert.Single(tailOfOriginalSnapshot.Revisions).Id);
+        Assert.Null(tailOfOriginalSnapshot.NextAfterRevisionId);
+
+        var viaLink = await ReadExternalCompletionOverLinkAsync(rig.Hub, run.Id);
+        var viaApi = await rig.Factory.Http.GetFromJsonAsync<ExternalCompletionHistoryDto>(path);
+        Assert.NotNull(viaApi);
+        Assert.False(viaLink.Reported);
+        Assert.Equal(34, viaLink.Revisions.Count);
+        Assert.Equal(largeNote, viaLink.Revisions[0].Note);
+        Assert.Equal(viaApi.Revisions.ToArray(), viaLink.Revisions.ToArray());
+        Assert.Null(await rig.Hub.InvokeQueryAsync<byte[]?>(HubContract.GetExternalCompletionNoteChunk,
+            new ExternalCompletionNoteQuery(run.Id + 1, viaLink.Revisions[0].Id, 0)));
+
+        async Task PostAsync(ExternalCompletionRequest request)
+        {
+            using var response = await rig.Factory.Http.PostAsJsonAsync(path, request);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+    }
+
+    private static async Task<ExternalCompletionHistoryDto> ReadExternalCompletionOverLinkAsync(HubHost hub, long runId)
+    {
+        var marker = await hub.InvokeQueryAsync<ExternalCompletionMarkerDto>(HubContract.GetExternalCompletion, runId);
+        var revisions = new List<ExternalCompletionRevisionDto>();
+        if (marker.LatestRevisionId is long through)
+        {
+            long after = 0;
+            while (true)
+            {
+                var page = await hub.InvokeQueryAsync<ExternalCompletionPageDto>(HubContract.ListExternalCompletionRevisions,
+                    new ExternalCompletionPageQuery(runId, after, through));
+                foreach (var header in page.Revisions)
+                {
+                    string? note = null;
+                    if (header.NoteUtf8Length is int length)
+                    {
+                        using var bytes = new MemoryStream();
+                        while (bytes.Length < length)
+                        {
+                            var chunk = await hub.InvokeQueryAsync<byte[]?>(HubContract.GetExternalCompletionNoteChunk,
+                                new ExternalCompletionNoteQuery(runId, header.Id, (int)bytes.Length));
+                            Assert.NotNull(chunk);
+                            Assert.InRange(chunk.Length, 1, length - (int)bytes.Length);
+                            bytes.Write(chunk);
+                        }
+                        note = new System.Text.UTF8Encoding(false, true).GetString(bytes.ToArray());
+                    }
+                    revisions.Add(new(header.Id, header.Reported, note, header.CreatedAt));
+                }
+                if (page.NextAfterRevisionId is not long next) break;
+                Assert.True(next > after);
+                after = next;
+            }
+            Assert.Equal(through, revisions[^1].Id);
+        }
+        var history = new ExternalCompletionHistoryDto(marker.RunId, revisions);
+        Assert.Equal(marker.Reported, history.Reported);
+        return history;
     }
 
     [Fact]

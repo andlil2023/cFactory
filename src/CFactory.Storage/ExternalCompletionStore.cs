@@ -33,6 +33,67 @@ public sealed partial class SqliteRunStore
         return new ExternalCompletionHistory(runId, revisions.AsReadOnly());
     }
 
+    public async Task<ExternalCompletionMarker?> GetExternalCompletionMarkerAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, """
+            SELECT latest.id, latest.reported
+            FROM runs AS run
+            LEFT JOIN external_completion_revisions AS latest ON latest.id = (
+                SELECT id FROM external_completion_revisions WHERE run_id = run.id ORDER BY id DESC LIMIT 1
+            )
+            WHERE run.id = $run
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        if (!await reader.ReadAsync()) return null;
+        return reader.IsDBNull(0) ? new(runId, null, false) : new(runId, reader.GetInt64(0), reader.GetBoolean(1));
+    }
+
+    public async Task<IReadOnlyList<ExternalCompletionRevisionHeader>> ListExternalCompletionRevisionsAsync(
+        long runId, long afterRevisionId, long throughRevisionId, int limit)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, """
+            SELECT id, reported, created_at, length(note_utf8)
+            FROM external_completion_revisions
+            WHERE run_id = $run AND id > $after AND id <= $through
+            ORDER BY id LIMIT $limit
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$after", afterRevisionId);
+        cmd.Parameters.AddWithValue("$through", throughRevisionId);
+        cmd.Parameters.AddWithValue("$limit", limit);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var revisions = new List<ExternalCompletionRevisionHeader>();
+        while (await reader.ReadAsync())
+            revisions.Add(new(reader.GetInt64(0), reader.GetBoolean(1), ParseTime(reader.GetString(2)),
+                reader.IsDBNull(3) ? null : reader.GetInt32(3)));
+        return revisions;
+    }
+
+    public async Task<byte[]?> ReadExternalCompletionNoteChunkAsync(long runId, long revisionId, int offset, int limit)
+    {
+        if (offset < 0) return null;
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, """
+            SELECT length(note_utf8) FROM external_completion_revisions
+            WHERE run_id = $run AND id = $id AND $offset < length(note_utf8)
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$id", revisionId);
+        cmd.Parameters.AddWithValue("$offset", offset);
+        if (await cmd.ExecuteScalarAsync() is not long length) return null;
+
+        // The authorized revision is immutable. Use incremental BLOB I/O to avoid materializing
+        // the entire note for each chunk. The caller decodes UTF-8 only after joining the bytes.
+        await using var blob = new SqliteBlob(conn, "external_completion_revisions", "note_utf8", revisionId, readOnly: true);
+        blob.Position = offset;
+        var bytes = new byte[(int)Math.Min(limit, length - offset)];
+        await blob.ReadExactlyAsync(bytes);
+        return bytes;
+    }
+
     public Task<ExternalCompletionWriteResult> SetExternalCompletionAsync(long runId, ExternalCompletionIntent? intent) =>
         SetExternalCompletionAsync(runId, intent, connection: null);
 

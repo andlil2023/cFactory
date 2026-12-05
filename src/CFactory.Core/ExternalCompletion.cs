@@ -11,6 +11,10 @@ public sealed record ExternalCompletionHistory(long RunId, IReadOnlyList<Externa
     public bool Reported => Latest?.Reported ?? false;
 }
 
+public sealed record ExternalCompletionMarker(long RunId, long? LatestRevisionId, bool Reported);
+
+public sealed record ExternalCompletionRevisionHeader(long Id, bool Reported, DateTimeOffset CreatedAt, int? NoteUtf8Length);
+
 public enum ExternalCompletionWriteResult { Changed, Unchanged, InvalidIntent, RunNotFound, Ineligible }
 
 /// <summary>Optional persistence capability; independent of execution and run interventions.</summary>
@@ -18,6 +22,13 @@ public interface IExternalCompletionStore
 {
     /// <summary>Returns null for a missing run, and empty history for a run with no reports.</summary>
     Task<ExternalCompletionHistory?> GetExternalCompletionAsync(long runId);
+
+    Task<ExternalCompletionMarker?> GetExternalCompletionMarkerAsync(long runId);
+
+    Task<IReadOnlyList<ExternalCompletionRevisionHeader>> ListExternalCompletionRevisionsAsync(
+        long runId, long afterRevisionId, long throughRevisionId, int limit);
+
+    Task<byte[]?> ReadExternalCompletionNoteChunkAsync(long runId, long revisionId, int offset, int limit);
 
     Task<ExternalCompletionWriteResult> SetExternalCompletionAsync(long runId, ExternalCompletionIntent? intent);
 }

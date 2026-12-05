@@ -172,6 +172,27 @@ public static class FactoryApp
             return detail is null ? Results.NotFound() : Results.Ok(detail);
         });
 
+        api.MapGet("/runs/{id:long}/external-completion", async (long id, IRunStore store) =>
+        {
+            if (store is not IExternalCompletionStore reports)
+                return Results.Json(new { error = RunActions.ExternalCompletionUnavailable }, statusCode: StatusCodes.Status501NotImplemented);
+            var history = await DtoMapper.GetExternalCompletionAsync(reports, id);
+            return history is null ? Results.NotFound() : Results.Ok(history);
+        });
+
+        api.MapPost("/runs/{id:long}/external-completion", async (long id, ExternalCompletionRequest? request, RunActions actions) =>
+        {
+            var outcome = await actions.SetExternalCompletionAsync(id, request);
+            return outcome.Kind switch
+            {
+                RunActionKind.Ok => Results.Ok(outcome.ToDto()),
+                RunActionKind.Invalid => Results.BadRequest(new { error = outcome.Message }),
+                RunActionKind.NotFound => Results.NotFound(),
+                RunActionKind.Refused => Results.Conflict(new { error = outcome.Message }),
+                _ => Results.Json(new { error = outcome.Message }, statusCode: StatusCodes.Status501NotImplemented),
+            };
+        });
+
         api.MapGet("/runs/{id:long}/scorecard", async (long id, IRunStore store) =>
         {
             var scorecard = await MetricsMapper.GetScorecardAsync(store, id);

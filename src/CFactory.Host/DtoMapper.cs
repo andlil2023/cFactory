@@ -37,6 +37,29 @@ public sealed class DtoMapper
 
     public OutputEventDto ToDto(OutputEvent o) => new(o.ExecutionId, o.Seq, o.At, o.Kind, o.Text);
 
+    public static async Task<ExternalCompletionHistoryDto?> GetExternalCompletionAsync(IExternalCompletionStore store, long id)
+    {
+        var history = await store.GetExternalCompletionAsync(id);
+        return history is null ? null : new(history.RunId,
+            [.. history.Revisions.Select(r => new ExternalCompletionRevisionDto(r.Id, r.Reported, r.Note, r.CreatedAt))]);
+    }
+
+    public static async Task<ExternalCompletionMarkerDto?> GetExternalCompletionMarkerAsync(IExternalCompletionStore store, long id)
+    {
+        var marker = await store.GetExternalCompletionMarkerAsync(id);
+        return marker is null ? null : new(marker.RunId, marker.LatestRevisionId, marker.Reported);
+    }
+
+    public static async Task<ExternalCompletionPageDto> ListExternalCompletionRevisionsAsync(
+        IExternalCompletionStore store, ExternalCompletionPageQuery query)
+    {
+        const int pageSize = 32;
+        var rows = await store.ListExternalCompletionRevisionsAsync(query.RunId, query.AfterRevisionId,
+            query.ThroughRevisionId, pageSize + 1);
+        return new([.. rows.Take(pageSize).Select(r => new ExternalCompletionRevisionHeaderDto(
+            r.Id, r.Reported, r.CreatedAt, r.NoteUtf8Length))], rows.Count > pageSize ? rows[pageSize - 1].Id : null);
+    }
+
     /// <summary>Run, snapshot text, executions and their published output; null when the run does not exist.</summary>
     public async Task<RunDetailDto?> BuildDetailAsync(IRunStore store, long runId)
     {

@@ -136,6 +136,20 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         connection.ServerTimeout = HubContract.ClientTimeoutInterval;
 
         connection.On<long, RunDetailDto?>(HubContract.GetRunDetail, runId => _mapper.BuildDetailAsync(store, runId));
+        connection.On<long, ExternalCompletionMarkerDto?>(HubContract.GetExternalCompletion, id =>
+            store is IExternalCompletionStore reports ? DtoMapper.GetExternalCompletionMarkerAsync(reports, id)
+                : Task.FromResult<ExternalCompletionMarkerDto?>(null));
+        connection.On<ExternalCompletionPageQuery, ExternalCompletionPageDto?>(HubContract.ListExternalCompletionRevisions,
+            async query => store is IExternalCompletionStore reports && query is not null
+                ? await DtoMapper.ListExternalCompletionRevisionsAsync(reports, query) : null);
+        // Bound each completion message even for a single very large note. SignalR JSON sends bytes as base64.
+        const int noteChunkBytes = 32 * 1024;
+        connection.On<ExternalCompletionNoteQuery, byte[]?>(HubContract.GetExternalCompletionNoteChunk,
+            query => store is IExternalCompletionStore reports && query is not null
+                ? reports.ReadExternalCompletionNoteChunkAsync(query.RunId, query.RevisionId, query.Offset, noteChunkBytes)
+                : Task.FromResult<byte[]?>(null));
+        connection.On<long, ExternalCompletionRequest?, RunActionResultDto>(HubContract.SetExternalCompletion,
+            (id, request) => ActAsync(a => a.SetExternalCompletionAsync(id, request)));
         connection.On<long, ScorecardDto?>(HubContract.GetScorecard, runId => MetricsMapper.GetScorecardAsync(store, runId));
         connection.On<MetricsQuery, MetricsDto>(HubContract.GetMetrics, query => MetricsMapper.GetMetricsAsync(store, query ?? new MetricsQuery()));
         connection.On<long, RunActionResultDto>(HubContract.StopRun, id => ActAsync(a => a.StopAsync(id)));

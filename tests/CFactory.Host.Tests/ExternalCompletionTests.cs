@@ -1,6 +1,11 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
+using CFactory.Contracts;
 using CFactory.Core;
+using CFactory.Core.Tests;
 using CFactory.Storage;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Time.Testing;
@@ -14,6 +19,150 @@ public sealed class ExternalCompletionTests : IDisposable
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
     private string Database => Path.Combine(_directory, "runs.db");
     private SqliteRunStore Store() => new(Database, _time);
+
+    [Fact]
+    public async Task Api_requires_explicit_state_and_a_text_note_and_distinguishes_missing_from_ineligible_runs()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var eligible = await ApiTests.SeedFailedRepoRunAsync(factory);
+        var succeeded = await ApiTests.SeedSucceededRepoRunAsync(factory);
+        var local = await factory.SeedRunAsync(RunState.Stopped);
+        var path = ReportPath(eligible.Id);
+        Assert.False((await ReadReportAsync(factory, eligible.Id)).Reported);
+        using var first = await factory.Http.PostAsJsonAsync(path, new { reported = true });
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var initial = Assert.Single((await ReadReportAsync(factory, eligible.Id)).Revisions);
+        Assert.True(initial.Reported);
+        Assert.Null(initial.Note);
+        foreach (var body in new[]
+        {
+            "null", "{}", "{\"reported\":null}", "{\"reported\":\"reported\"}", "{\"reported\":1}",
+            "{\"reported\":true,\"note\":{}}", "{\"reported\":true,\"note\":42}", "{\"reported\":false,\"note\":\" \"}",
+            "{\"reported\":",
+        })
+        {
+            using var json = new StringContent(body, Encoding.UTF8, "application/json");
+            using var response = await factory.Http.PostAsync(path, json);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        }
+        using var noBody = await factory.Http.PostAsync(path, null);
+        Assert.Equal(HttpStatusCode.BadRequest, noBody.StatusCode);
+
+        using var crossSite = new HttpRequestMessage(HttpMethod.Post, path)
+        {
+            Content = JsonContent.Create(new ExternalCompletionRequest(false)),
+        };
+        crossSite.Headers.Add("Origin", "https://example.test");
+        using var denied = await factory.Http.SendAsync(crossSite);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+
+        await AssertWriteAsync(factory, eligible.Id, new(true, ""), HttpStatusCode.OK);
+        using var explicitNull = new StringContent("{\"reported\":true,\"note\":null}", Encoding.UTF8, "application/json");
+        using var equivalent = await factory.Http.PostAsync(path, explicitNull);
+        Assert.Equal(HttpStatusCode.OK, equivalent.StatusCode);
+        Assert.Equal(initial, Assert.Single((await ReadReportAsync(factory, eligible.Id)).Revisions));
+
+        await AssertWriteAsync(factory, succeeded.Id, new(false), HttpStatusCode.Conflict);
+        await AssertWriteAsync(factory, local.Id, new(true), HttpStatusCode.Conflict);
+        await AssertWriteAsync(factory, 999, new(true), HttpStatusCode.NotFound);
+        using var missing = await factory.Http.GetAsync(ReportPath(999));
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Empty((await ReadReportAsync(factory, succeeded.Id)).Revisions);
+        Assert.Empty((await ReadReportAsync(factory, local.Id)).Revisions);
+    }
+
+    [Fact]
+    public async Task Api_attestation_leaves_factory_evidence_untouched_and_survives_a_successful_retry()
+    {
+        var runner = new FakeAgentRunner();
+        var commands = new FakeCommandRunner();
+        var notifier = new CountingNotifier();
+        var repos = new Dictionary<string, RepoConfig>
+        {
+            ["repo"] = new() { Path = "repository", Review = false, Investigate = false },
+        };
+        await using var factory = await TestFactory.StartAsync(runner, repos: repos, commands: commands, notifiers: _ => [notifier]);
+        var worktree = Path.Combine(factory.Directory, "retained");
+        Directory.CreateDirectory(worktree);
+        var marker = Path.Combine(worktree, "keep.txt");
+        await File.WriteAllTextAsync(marker, "existing work");
+        var run = await factory.SeedRunAsync(RunState.Stopped, repo: "repo", repoPath: repos["repo"].Path,
+            branch: "cfactory/retained", worktreePath: worktree, failureReason: "interrupted after task");
+        var id = run.Id;
+        var store = factory.Store;
+        await store.AddTasksAsync(id, 1, [new("Task", "Description", ["AC1"], ["src"])]);
+        await store.SetTaskDoneAsync(id, 1, "commit", ["old.cs"], 10, 2);
+        var execution = await store.AddExecutionAsync(id, "implement", "implement", "model", task: 1);
+        await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 11, 22, null);
+        await store.AppendOutputAsync(execution.Id, "text", "original output");
+        await store.ReplaceVerifyResultsAsync(id, [new("test", true, 0, TimeSpan.FromSeconds(2))]);
+        await store.AddInterventionAsync(id, "stop");
+        async Task<string> SnapshotAsync() => JsonSerializer.Serialize(new
+        {
+            Run = await store.GetRunAsync(id), Tasks = await store.ListTasksAsync(id),
+            Executions = await store.ListExecutionsAsync(id), Output = await store.ListOutputAsync(execution.Id),
+            Verification = await store.ListVerifyResultsAsync(id), Interventions = await store.ListInterventionsAsync(id),
+        });
+        var before = await SnapshotAsync();
+
+        const string note = " <b>https://example.test/evidence</b>\r\n\0é ";
+        const string correction = " <b>https://example.test/Evidence</b>\r\n\0é ";
+        var report = new ExternalCompletionRequest(true, note);
+        await AssertWriteAsync(factory, id, report, HttpStatusCode.OK);
+        await AssertWriteAsync(factory, id, new(true, correction), HttpStatusCode.OK);
+        await AssertWriteAsync(factory, id, new(false, ""), HttpStatusCode.OK);
+        var withdrawn = await ReadReportAsync(factory, id);
+        Assert.False(withdrawn.Reported);
+        Assert.Null(withdrawn.Revisions[^1].Note);
+        await AssertWriteAsync(factory, id, report, HttpStatusCode.OK);
+        var saved = await ReadReportAsync(factory, id);
+        Assert.Equal(id, saved.RunId);
+        Assert.True(saved.Reported);
+        Assert.Equal(new[] { note, correction, null, note }, saved.Revisions.Select(r => r.Note));
+        Assert.Equal(new[] { true, true, false, true }, saved.Revisions.Select(r => r.Reported));
+        Assert.True(saved.Revisions.Zip(saved.Revisions.Skip(1)).All(pair => pair.First.Id < pair.Second.Id));
+        Assert.All(saved.Revisions, r => Assert.Equal(TimeSpan.Zero, r.CreatedAt.Offset));
+        Assert.Equal(before, await SnapshotAsync());
+        Assert.Empty(factory.Workspaces.Calls);
+        Assert.Empty(commands.Requests);
+        Assert.False(runner.Started.IsCompleted);
+        Assert.Equal(0, notifier.Calls);
+        Assert.Equal("existing work", await File.ReadAllTextAsync(marker));
+
+        using var retry = await factory.Http.PostAsync($"/api/runs/{id}/retry", null);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.Equal(id, (await retry.Content.ReadFromJsonAsync<RunDto>())!.Id);
+        var finished = await Poll.UntilAsync(() => store.GetRunAsync(id), r => r?.State == RunState.Succeeded);
+        Assert.NotNull(finished);
+        Assert.Equal(RunState.Succeeded, finished.State);
+        await AssertWriteAsync(factory, id, report, HttpStatusCode.Conflict);
+        await AssertWriteAsync(factory, id, new(false), HttpStatusCode.Conflict);
+        var retained = await ReadReportAsync(factory, id);
+        Assert.True(retained.Reported);
+        Assert.Equal(saved.Revisions.ToArray(), retained.Revisions.ToArray());
+        Assert.Equal(["stop", "retry"], await ApiTests.InterventionKindsAsync(factory, id));
+    }
+
+    private static string ReportPath(long id) => $"/api/runs/{id}/external-completion";
+
+    private static async Task<ExternalCompletionHistoryDto> ReadReportAsync(TestFactory factory, long id) =>
+        (await factory.Http.GetFromJsonAsync<ExternalCompletionHistoryDto>(ReportPath(id)))!;
+
+    private static async Task AssertWriteAsync(TestFactory factory, long id, ExternalCompletionRequest request, HttpStatusCode expected)
+    {
+        using var response = await factory.Http.PostAsJsonAsync(ReportPath(id), request);
+        Assert.Equal(expected, response.StatusCode);
+    }
+
+    private sealed class CountingNotifier : IRunNotifier
+    {
+        private int _calls;
+        public int Calls => Volatile.Read(ref _calls);
+        public Task RunChangedAsync(Run run) => Count();
+        public Task ExecutionChangedAsync(AgentExecution execution) => Count();
+        public Task OutputAppendedAsync(long runId, OutputEvent output) => Count();
+        private Task Count() { Interlocked.Increment(ref _calls); return Task.CompletedTask; }
+    }
 
     [Theory]
     [InlineData(false)]
