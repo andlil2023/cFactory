@@ -42,7 +42,7 @@ public sealed class TaskRecoveryTests
         private string _title = "";
         private readonly bool _providerFailure;
 
-        public Harness(bool providerFailure = false, bool immediate = false, int maxReplans = 0, bool verify = true, bool twoBlockers = false)
+        public Harness(bool providerFailure = false, bool immediate = false, int maxReplans = 0, bool verify = true, bool twoBlockers = false, string? routing = null)
         {
             _providerFailure = providerFailure;
             Directory.CreateDirectory(Repo);
@@ -55,7 +55,7 @@ public sealed class TaskRecoveryTests
             File.WriteAllText(Path.Combine(Repo, ".gitignore"), "ignored.txt\n");
             Git(Repo, "add", "-A");
             Git(Repo, "commit", "--quiet", "-m", "base");
-            Config = new FactoryConfig { MaxAttempts = 2, MaxReplans = maxReplans, MaxVerifyRepairs = 0,
+            Config = new FactoryConfig { ReviewRouting = routing, MaxAttempts = 2, MaxReplans = maxReplans, MaxVerifyRepairs = 0,
                 Repos = new() { ["r"] = new RepoConfig { Path = Repo, BaseBranch = "main", Verify = verify ? [new() { Name = "verify", Command = "check" }] : [] } },
                 Reviewers = [new() { Name = "acceptance" }] };
             Store = new(Database, TimeProvider.System);
@@ -612,10 +612,12 @@ public sealed class TaskRecoveryTests
         else Assert.DoesNotContain("<replan_handoff>", replacementPrompts[0]);
     }
 
-    [Fact]
-    public async Task Unreadable_decision_consumes_one_lifetime_slot_across_reopen_and_operator_retry()
+    [Theory]
+    [InlineData("all")]
+    [InlineData("changed-files")]
+    public async Task Unreadable_decision_consumes_one_lifetime_slot_across_reopen_and_operator_retry(string routing)
     {
-        await using var h = new Harness(maxReplans: 1);
+        await using var h = new Harness(maxReplans: 1, routing: routing);
         // The script returns investigation JSON (no solvable decision) on both replan dispatches.
         var failed = await h.FailAsync();
         var attempts = (await h.Store.ListExecutionsAsync(failed.Id)).Where(e => e.Stage == "replan").ToArray();
