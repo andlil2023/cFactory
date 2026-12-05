@@ -461,7 +461,7 @@ public class DashboardLinkTests
         var path = $"/api/runs/{run.Id}/external-completion";
         Task<ExternalCompletionHistoryDto> ReadAsync() => ReadExternalCompletionOverLinkAsync(rig.Hub, run.Id);
         Task<RunActionResultDto> WriteAsync(ExternalCompletionRequest request, long? id = null) =>
-            rig.Hub.InvokeActionAsync(HubContract.SetExternalCompletion, id ?? run.Id, request);
+            rig.Hub.Store.SetExternalCompletionAsync(id ?? run.Id, rig.Hub.Store.ConnectionGeneration, request);
 
         var empty = await ReadAsync();
         Assert.Equal(run.Id, empty.RunId);
@@ -471,8 +471,11 @@ public class DashboardLinkTests
         var missing = await WriteAsync(new(true), 999);
         Assert.False(missing.Success);
         Assert.Equal("Run #999 not found.", missing.Message);
+        Assert.False(missing.ExternalCompletionIneligible);
         var textRun = await rig.Factory.SeedRunAsync(RunState.Stopped);
-        Assert.False((await WriteAsync(new(true), textRun.Id)).Success);
+        var refused = await WriteAsync(new(true), textRun.Id);
+        Assert.False(refused.Success);
+        Assert.True(refused.ExternalCompletionIneligible);
 
         const string note = " <ref>\r\n\0é ";
         var result = await WriteAsync(new(true, note));
@@ -558,42 +561,8 @@ public class DashboardLinkTests
 
     private static async Task<ExternalCompletionHistoryDto> ReadExternalCompletionOverLinkAsync(HubHost hub, long runId)
     {
-        var marker = await hub.InvokeQueryAsync<ExternalCompletionMarkerDto>(HubContract.GetExternalCompletion, runId);
-        var revisions = new List<ExternalCompletionRevisionDto>();
-        if (marker.LatestRevisionId is long through)
-        {
-            long after = 0;
-            while (true)
-            {
-                var page = await hub.InvokeQueryAsync<ExternalCompletionPageDto>(HubContract.ListExternalCompletionRevisions,
-                    new ExternalCompletionPageQuery(runId, after, through));
-                foreach (var header in page.Revisions)
-                {
-                    string? note = null;
-                    if (header.NoteUtf8Length is int length)
-                    {
-                        using var bytes = new MemoryStream();
-                        while (bytes.Length < length)
-                        {
-                            var chunk = await hub.InvokeQueryAsync<byte[]?>(HubContract.GetExternalCompletionNoteChunk,
-                                new ExternalCompletionNoteQuery(runId, header.Id, (int)bytes.Length));
-                            Assert.NotNull(chunk);
-                            Assert.InRange(chunk.Length, 1, length - (int)bytes.Length);
-                            bytes.Write(chunk);
-                        }
-                        note = new System.Text.UTF8Encoding(false, true).GetString(bytes.ToArray());
-                    }
-                    revisions.Add(new(header.Id, header.Reported, note, header.CreatedAt));
-                }
-                if (page.NextAfterRevisionId is not long next) break;
-                Assert.True(next > after);
-                after = next;
-            }
-            Assert.Equal(through, revisions[^1].Id);
-        }
-        var history = new ExternalCompletionHistoryDto(marker.RunId, revisions);
-        Assert.Equal(marker.Reported, history.Reported);
-        return history;
+        var history = await hub.Store.GetExternalCompletionAsync(runId, hub.Store.ConnectionGeneration, CancellationToken.None);
+        return Assert.IsType<ExternalCompletionHistoryDto>(history);
     }
 
     [Fact]

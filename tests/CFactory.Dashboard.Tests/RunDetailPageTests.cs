@@ -1,6 +1,7 @@
 using Bunit;
 using CFactory.Contracts;
 using CFactory.Dashboard;
+using CFactory.Dashboard.Components;
 using CFactory.Dashboard.Components.Pages;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -126,6 +127,255 @@ public class RunDetailPageTests : BunitContext
         var criterion = Assert.Single(final.QuerySelectorAll("table.review-criteria tbody tr"));
         Assert.Equal(new[] { "AC1", "not met", "reason" },
             criterion.QuerySelectorAll("td").Select(cell => cell.TextContent).ToArray());
+    }
+
+    [Fact]
+    public void External_completion_editor_reads_back_ordered_reports_and_keeps_history_after_retry()
+    {
+        var run = Run(7, "Stopped") with { Repo = "repo", FinishedAt = T0 };
+        var reports = new FakeReliabilitySource();
+        reports.Histories[7] = new(7, []);
+        Services.AddSingleton<IReliabilitySource>(reports);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run);
+        var cut = RenderDetail(7);
+        Expand(cut);
+        cut.WaitForAssertion(() => Assert.Equal("Not reported", cut.Find(".external-completion-marker").TextContent));
+
+        const string note = "  <a href='https://example.test/'>evidence</a>\n  https://example.test/  ";
+        cut.Find(".external-completion-note").Input(note);
+        cut.Find(".external-completion-save").Click();
+        Assert.Equal("Reported completed outside factory", cut.Find(".external-completion-marker").TextContent);
+        Assert.Equal(note, cut.Find(".external-completion-evidence").TextContent);
+        Assert.Empty(cut.FindAll(".external-completion a"));
+
+        cut.Find(".external-completion-correct").Click();
+        cut.Find(".external-completion-note").Input("  revised  ");
+        cut.Find(".external-completion-save").Click();
+        cut.Find(".external-completion-withdraw").Click();
+        Assert.Equal("Not reported", cut.Find(".external-completion-marker").TextContent);
+        cut.Find(".external-completion-save").Click();
+        Assert.Equal(new (long, ExternalCompletionRequest)[]
+        {
+            (7, new(true, note)), (7, new(true, "  revised  ")), (7, new(false)), (7, new(true))
+        }, reports.Writes.ToArray());
+        Assert.Equal(5, reports.Reads); // initial history plus one persisted readback per action
+        Assert.Equal("true", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
+        Assert.Empty(_actions.Calls);
+
+        var succeeded = run with { State = "Succeeded", FinishedAt = T0.AddHours(1) };
+        _source.Detail = Detail(succeeded);
+        _store.Apply(succeeded);
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal("Reported completed outside factory", cut.Find(".external-completion-marker").TextContent);
+            Assert.Empty(cut.FindAll(".external-completion-save, .external-completion-note, .external-completion-correct, .external-completion-withdraw"));
+            var history = cut.FindAll(".external-completion-history li");
+            Assert.Equal(4, history.Count);
+            Assert.Equal(note, history[0].QuerySelector(".external-completion-evidence")!.TextContent);
+            Assert.Equal("  revised  ", history[1].QuerySelector(".external-completion-evidence")!.TextContent);
+            Assert.Contains("Not reported (withdrawal)", history[2].TextContent);
+            Assert.Contains("Reported completed outside factory", history[3].TextContent);
+            Assert.Equal(reports.Histories[7].Revisions.Select(r => r.CreatedAt.ToString("O")),
+                history.Select(r => r.QuerySelector("time")!.GetAttribute("datetime")));
+        });
+    }
+
+    [Theory]
+    [InlineData("Failed", true, true, true)]
+    [InlineData("Stopped", true, true, true)]
+    [InlineData("Failed", false, true, false)]
+    [InlineData("Stopped", true, false, false)]
+    [InlineData("NeedsClarification", true, true, false)]
+    [InlineData("Running", true, true, false)]
+    public void External_completion_editor_requires_an_eligible_run(string state, bool repo, bool finished, bool editable)
+    {
+        var run = Run(7, state) with { Repo = repo ? "repo" : null, FinishedAt = finished ? T0 : null };
+        var reports = new FakeReliabilitySource();
+        reports.Histories[7] = new(7, []);
+        Services.AddSingleton<IReliabilitySource>(reports);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        var cut = RenderDetail(7);
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal("Not reported", cut.Find(".external-completion-marker").TextContent);
+            Assert.Equal(editable ? 1 : 0, cut.FindAll(".external-completion-save").Count);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void External_completion_refusal_survives_stale_full_state_resends_without_optimistic_reporting(bool resendWhileWritePending)
+    {
+        var run = Run(7, "Failed") with { Repo = "repo", FinishedAt = T0 };
+        var reports = new FakeReliabilitySource();
+        reports.Histories[7] = new(7, []);
+        Services.AddSingleton<IReliabilitySource>(reports);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        var cut = RenderDetail(7);
+        var gate = new TaskCompletionSource<RunActionResultDto>();
+        reports.PendingWrite = gate.Task;
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll(".external-completion-save")));
+        cut.Find(".external-completion-save").Click();
+        Assert.Equal("Not reported", cut.Find(".external-completion-marker").TextContent);
+        Assert.True(cut.Find(".external-completion-save").HasAttribute("disabled"));
+        if (resendWhileWritePending)
+        {
+            Assert.True(_store.SetConnected("c1", new FactoryStateDto("BOX", [run])));
+            cut.WaitForAssertion(() =>
+            {
+                Assert.Equal(2, reports.Reads);
+                Assert.True(cut.Find(".external-completion-save").HasAttribute("disabled"));
+            });
+        }
+        gate.SetResult(new(false, "Report refused.") { ExternalCompletionIneligible = true });
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal("Report refused.", cut.Find(".external-completion-error").TextContent);
+            Assert.Equal("Not reported", cut.Find(".external-completion-marker").TextContent);
+            Assert.Equal(resendWhileWritePending ? 3 : 2, reports.Reads);
+            Assert.Empty(cut.FindAll(".external-completion-save, .external-completion-note, .external-completion-correct, .external-completion-withdraw"));
+        });
+
+        // Neither newer report history nor another render of the stale state can restore the editor.
+        reports.Histories[7] = new(7, [new(1, true, "recorded elsewhere", T0)]);
+        _store.Apply(run with { OutputTokens = 205 });
+        cut.Find(".external-completion-refresh").Click();
+        Assert.Equal("recorded elsewhere", cut.Find(".external-completion-evidence").TextContent);
+        Assert.Empty(cut.FindAll(".external-completion-save, .external-completion-note, .external-completion-correct, .external-completion-withdraw"));
+
+        // The current factory resends the Failed row captured before retry. The new
+        // generation reloads history, but does not make the stale row editable again.
+        var readsBeforeResend = reports.Reads;
+        var generationBeforeResend = _store.ConnectionGeneration;
+        Assert.True(_store.SetConnected("c1", new FactoryStateDto("BOX", [run])));
+        Assert.True(_store.ConnectionGeneration > generationBeforeResend);
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal(readsBeforeResend + 1, reports.Reads);
+            Assert.Equal("Reported completed outside factory", cut.Find(".external-completion-marker").TextContent);
+            Assert.Equal("recorded elsewhere", cut.Find(".external-completion-evidence").TextContent);
+            Assert.Equal("Report refused.", cut.Find(".external-completion-error").TextContent);
+            Assert.Empty(cut.FindAll(".external-completion-save, .external-completion-note, .external-completion-correct, .external-completion-withdraw"));
+        });
+        Assert.Single(reports.Writes);
+
+        var failedAgain = run with { FinishedAt = T0.AddMinutes(10) };
+        _store.Apply(failedAgain);
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll(".external-completion-withdraw")));
+
+        _store.SetDisconnected("c1");
+        cut.WaitForAssertion(() => Assert.Contains("factory is disconnected", cut.Find(".external-completion").TextContent));
+        Assert.Empty(cut.FindAll(".external-completion-marker, .external-completion-save"));
+        reports.Histories.Clear();
+        _store.SetConnected("c2", new FactoryStateDto("BOX", [run]));
+        cut.WaitForAssertion(() => Assert.Contains("history unavailable.", cut.Find(".external-completion").TextContent));
+        Assert.Empty(cut.FindAll(".external-completion-marker, .external-completion-save"));
+        reports.Histories[7] = new(7, [new(1, true, "recorded elsewhere", T0)]);
+        cut.Find(".external-completion-refresh").Click();
+        Assert.Equal("Reported completed outside factory", cut.Find(".external-completion-marker").TextContent);
+        Assert.Equal("recorded elsewhere", cut.Find(".external-completion-evidence").TextContent);
+
+        // The withdrawal succeeds, but a missing readback must not be shown as an empty history.
+        reports.PendingWrite = null;
+        reports.PendingRead = Task.FromResult<ExternalCompletionHistoryDto?>(null);
+        cut.Find(".external-completion-withdraw").Click();
+        Assert.False(reports.Histories[7].Reported);
+        Assert.Contains("history unavailable.", cut.Find(".external-completion").TextContent);
+        Assert.Empty(cut.FindAll(".external-completion-marker"));
+        reports.PendingRead = null;
+        cut.Find(".external-completion-refresh").Click();
+        Assert.Equal("Not reported", cut.Find(".external-completion-marker").TextContent);
+    }
+
+    [Fact]
+    public async Task Delayed_withdrawal_from_previous_factory_cannot_modify_same_run_id_on_replacement()
+    {
+        var run = Run(7, "Stopped") with { Repo = "repo", FinishedAt = T0 };
+        var reports = new FakeReliabilitySource();
+        reports.Histories[7] = new(7, [new(1, true, "factory A", T0)]);
+        Services.AddSingleton<IReliabilitySource>(reports);
+        _store.SetConnected("c1", new FactoryStateDto("A", [run]));
+        var cut = RenderDetail(7);
+        cut.WaitForAssertion(() => Assert.Equal("factory A", cut.Find(".external-completion-evidence").TextContent));
+        var oldWithdraw = cut.FindComponent<ExternalCompletionEditor>().Instance.OnWithdraw;
+        Assert.True(oldWithdraw.HasDelegate);
+
+        _store.SetDisconnected("c1");
+        reports.Histories[7] = new(7, [new(1, true, "factory B", T0)]);
+        _store.SetConnected("c2", new FactoryStateDto("B", [run with { Repo = "other-repo" }]));
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal("factory B", cut.Find(".external-completion-evidence").TextContent);
+            Assert.False(cut.Find(".external-completion-withdraw").HasAttribute("disabled"));
+        });
+
+        // Deliver the previous render's actual event callback after the new editor becomes usable.
+        await cut.InvokeAsync(() => oldWithdraw.InvokeAsync());
+        Assert.Empty(reports.Writes);
+        Assert.Equal("Reported completed outside factory", cut.Find(".external-completion-marker").TextContent);
+
+        cut.Find(".external-completion-withdraw").Click();
+        Assert.Equal((7L, new ExternalCompletionRequest(false)), Assert.Single(reports.Writes));
+        Assert.Equal("Not reported", cut.Find(".external-completion-marker").TextContent);
+    }
+
+    [Fact]
+    public async Task Navigating_to_another_run_cancels_the_old_external_completion_read()
+    {
+        var run = Run(7, "Stopped") with { Repo = "repo", FinishedAt = T0 };
+        var next = run with { Id = 8 };
+        var reports = new FakeReliabilitySource();
+        var gate = new TaskCompletionSource<ExternalCompletionHistoryDto?>();
+        reports.PendingRead = gate.Task;
+        reports.Histories[8] = new(8, []);
+        Services.AddSingleton<IReliabilitySource>(reports);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run, next]));
+        var cut = RenderDetail(7);
+        Assert.Contains("Loading external-completion history", cut.Find(".external-completion").TextContent);
+        var oldRead = reports.ReadToken;
+        reports.PendingRead = null;
+        cut.Render(p => p.Add(c => c.Id, 8));
+        Assert.True(oldRead.IsCancellationRequested);
+        await cut.InvokeAsync(() => { gate.SetResult(new(7, [new(1, true, "old run note", T0)])); });
+        Assert.Equal("Not reported", cut.Find(".external-completion-marker").TextContent);
+        Assert.DoesNotContain("old run note", cut.Find(".external-completion").TextContent);
+    }
+
+    private sealed class FakeReliabilitySource : IReliabilitySource
+    {
+        public Dictionary<long, ExternalCompletionHistoryDto> Histories { get; } = [];
+        public List<(long, ExternalCompletionRequest)> Writes { get; } = [];
+        public int Reads { get; private set; }
+        public Task<RunActionResultDto>? PendingWrite { get; set; }
+        public Task<ExternalCompletionHistoryDto?>? PendingRead { get; set; }
+        public CancellationToken ReadToken { get; private set; }
+
+        public Task<ExternalCompletionHistoryDto?> GetExternalCompletionAsync(long runId, long connectionGeneration,
+            CancellationToken cancellationToken)
+        {
+            Reads++;
+            ReadToken = cancellationToken;
+            return PendingRead ?? Task.FromResult<ExternalCompletionHistoryDto?>(Histories.GetValueOrDefault(runId));
+        }
+
+        public async Task<RunActionResultDto> SetExternalCompletionAsync(long runId, long connectionGeneration,
+            ExternalCompletionRequest request)
+        {
+            Writes.Add((runId, request));
+            var result = PendingWrite is { } pending ? await pending : new RunActionResultDto(true, "Saved");
+            if (result.Success)
+            {
+                var previous = Histories[runId];
+                var revision = previous.Revisions.Count + 1;
+                Histories[runId] = previous with
+                {
+                    Revisions = [.. previous.Revisions, new(revision, request.Reported == true, request.Note, T0.AddMinutes(revision))]
+                };
+            }
+            return result;
+        }
     }
 
     private readonly FakeActionSource _actions = new();

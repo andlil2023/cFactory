@@ -29,6 +29,11 @@
             }
         </header>
         <RunActions Run="_run" Connected="Store.FactoryConnected" Recovery="_detail?.Recovery" />
+        @if (_reliability is not null)
+        {
+            <ExternalCompletionBlock @key="_run.Id" Run="_run" Source="_reliability"
+                                     Connected="Store.FactoryConnected" Generation="_runVersion.Generation" ConnectionEpoch="_runVersion.Epoch" />
+        }
         @if (!string.IsNullOrEmpty(_run.FailureReason))
         {
             <p class="failure"><strong>@(_run.State == "NeedsClarification" ? "Reason:" : "Failure reason:")</strong> @_run.FailureReason</p>
@@ -399,7 +404,8 @@
     private int _followedVersion = -1;
     private bool _renderPending;
     private bool _reload;
-    private long _loadedGeneration = -1; // the connection generation the current detail was loaded under
+    private (long Generation, long Epoch) _loadedVersion = (-1, -1); // connection version of the loaded detail
+    private (long Generation, long Epoch) _runVersion = (-1, -1);
     private ElementReference _log;
     private long _currentId = -1;
     private bool _loading;
@@ -408,8 +414,11 @@
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
     private VerificationProgress _verification = new();
 
+    private IReliabilitySource? _reliability;
+
     protected override void OnInitialized()
     {
+        _reliability = Services.GetService(typeof(IReliabilitySource)) as IReliabilitySource;
         Store.Changed += OnStoreChanged;
         Store.OutputAppended += OnOutputAppended;
     }
@@ -436,7 +445,7 @@
         _hidden = 0;
         _outputOpen = false;
         _version++;
-        _run = FindRun();
+        RefreshRunSnapshot();
         await TryLoadAsync();
     }
 
@@ -474,6 +483,27 @@
     private RunDto? FindRun() =>
         Store.Active.Concat(Store.Queue).Concat(Store.Finished).FirstOrDefault(r => r.Id == Id);
 
+    private void RefreshRunSnapshot(bool retainPrevious = false)
+    {
+        // Read the generation before selecting the run. If a replacement wins the race, the old
+        // generation fails closed in the reporting source until the next store update.
+        var version = Store.ConnectionVersion;
+        if (FindRun() is { } current)
+        {
+            _run = current;
+            _runVersion = version;
+        }
+        else if (_detail?.Run is { } loaded)
+        {
+            _run = loaded;
+            _runVersion = _loadedVersion;
+        }
+        else if (!retainPrevious)
+        {
+            _run = null;
+        }
+    }
+
     // One load at a time. A request made while one is in flight (a new run id, or a reconnect) makes it load again.
     private async Task TryLoadAsync()
     {
@@ -489,7 +519,7 @@
             {
                 _reload = false;
                 var id = Id;
-                var generation = Store.ConnectionGeneration; // recorded before awaiting
+                var version = Store.ConnectionVersion; // recorded before awaiting
                 var detail = await Source.GetRunDetailAsync(id);
                 if (_disposed) return;
                 if (id != Id)
@@ -526,13 +556,13 @@
                         ? x.ExecutionId.CompareTo(y.ExecutionId)
                         : x.Seq.CompareTo(y.Seq));
                     Trim();
-                    _loadedGeneration = generation;
+                    _loadedVersion = version;
                     _scorecard = await LoadScorecardAsync(id);
                     if (_disposed) return;
                 }
                 // The factory connected again while this load was in flight: its answer may predate that.
-                if (Store.FactoryConnected && Store.ConnectionGeneration != generation) _reload = true;
-                _run = FindRun() ?? _detail?.Run ?? _run;
+                if (Store.FactoryConnected && Store.ConnectionGeneration != version.Generation) _reload = true;
+                RefreshRunSnapshot(retainPrevious: true);
             } while (_reload);
         }
         finally
@@ -589,7 +619,7 @@
     private void OnStoreChanged() => _ = InvokeAsync(async () =>
     {
         if (_disposed) return;
-        _run = FindRun() ?? _detail?.Run;
+        RefreshRunSnapshot();
         _now = DateTimeOffset.UtcNow;
         // State is authoritative even while a detail refresh is awaiting the factory.
         StateHasChanged();
@@ -597,7 +627,7 @@
         // replacement connection) to back-fill what was produced during the gap. Also load when the run gained
         // a branch or commit or changed state (the changed files and attempt feedback belong to those), or when one
         // of its executions started or ended (the execution rows, the specification and the reviews belong to those).
-        if (Store.FactoryConnected && (_detail is null || Store.ConnectionGeneration != _loadedGeneration || RunMovedOn()))
+        if (Store.FactoryConnected && (_detail is null || Store.ConnectionGeneration != _loadedVersion.Generation || RunMovedOn()))
             await TryLoadAsync();
         StateHasChanged();
     });

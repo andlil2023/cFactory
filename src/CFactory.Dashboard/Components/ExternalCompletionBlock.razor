@@ -1,0 +1,191 @@
+@implements IDisposable
+
+<section class="external-completion" aria-label="External completion">
+    <h2>External completion</h2>
+    @if (!Connected)
+    {
+        <p role="status">External-completion history unavailable while the factory is disconnected.</p>
+    }
+    else if (!_interactive || _read is not null)
+    {
+        <p role="status">Loading external-completion history…</p>
+    }
+    else if (_history is null)
+    {
+        <p role="status">External-completion history unavailable.</p>
+    }
+    else
+    {
+        <p class="external-completion-marker" role="status">@Label(_history.Reported)</p>
+        @if (CanEdit)
+        {
+            // Capture the context of this render, not the context at event delivery.
+            var rendered = CurrentContext;
+            <ExternalCompletionEditor @key="rendered" Reported="_history.Reported" Correcting="_correcting" Saving="_saving"
+                                      Note="@_note" NoteChanged="value => SetNote(rendered, value)"
+                                      OnCorrect="() => BeginCorrection(rendered)"
+                                      OnSave="() => SaveAsync(rendered, true)"
+                                      OnWithdraw="() => SaveAsync(rendered, false)" />
+        }
+        @if (_history.Revisions.Count > 0)
+        {
+            <h3>Report history</h3>
+            <ol class="external-completion-history">
+                @foreach (var revision in _history.Revisions)
+                {
+                    <li @key="revision.Id">
+                        <time datetime="@revision.CreatedAt.ToUniversalTime().ToString("O")">@revision.CreatedAt.ToUniversalTime().ToString("u")</time>
+                        — @(revision.Reported ? Label(true) : "Not reported (withdrawal)")
+                        @if (revision.Note is { } note)
+                        {
+                            <div class="external-completion-evidence" style="white-space: pre-wrap; overflow-wrap: anywhere">@note</div>
+                        }
+                    </li>
+                }
+            </ol>
+        }
+    }
+    @if (Connected)
+    {
+        <button type="button" class="external-completion-refresh" @onclick="LoadAsync" disabled="@(!_interactive || _saving || _read is not null)">Refresh report history</button>
+    }
+    @if (Connected && _error is not null)
+    {
+        <p class="external-completion-error" role="alert">@_error</p>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public RunDto Run { get; set; } = default!;
+    [Parameter, EditorRequired] public IReliabilitySource Source { get; set; } = default!;
+    [Parameter] public bool Connected { get; set; }
+    [Parameter] public long Generation { get; set; }
+    [Parameter] public long ConnectionEpoch { get; set; }
+
+    private ExternalCompletionHistoryDto? _history;
+    private CancellationTokenSource? _read;
+    private readonly record struct EligibilitySnapshot(long RunId, long ConnectionEpoch,
+        string State, DateTimeOffset? FinishedAt, bool Eligible);
+    private readonly record struct RenderContext(EligibilitySnapshot Snapshot, long Generation, bool Connected);
+
+    private RenderContext? _context;
+    private EligibilitySnapshot? _refusedSnapshot;
+    private bool _disposed;
+    private bool _interactive;
+    private object? _write;
+    private bool _saving => _write is not null;
+    private bool _correcting;
+    private string? _error;
+    private string _note = "";
+
+    private bool Eligible => Run.Repo is not null && Run.FinishedAt is not null && Run.State is "Failed" or "Stopped";
+    private EligibilitySnapshot CurrentSnapshot => new(Run.Id, ConnectionEpoch, Run.State, Run.FinishedAt, Eligible);
+    private RenderContext CurrentContext => new(CurrentSnapshot, Generation, Connected);
+    private bool CanEdit => !_disposed && Connected && Eligible && _refusedSnapshot != CurrentSnapshot && _history is not null;
+    private bool AcceptEditorEvent(RenderContext rendered) => CanEdit && !_saving && rendered == CurrentContext;
+    private static string Label(bool reported) => reported ? "Reported completed outside factory" : "Not reported";
+
+    protected override Task OnParametersSetAsync()
+    {
+        var context = CurrentContext;
+        if (_context == context) return Task.CompletedTask;
+        if (_context is { } previous)
+        {
+            var newRunContext = previous.Snapshot.RunId != context.Snapshot.RunId ||
+                previous.Snapshot.ConnectionEpoch != context.Snapshot.ConnectionEpoch;
+            // Only a new run/connection supersedes a pending write. A full-state resend on
+            // this connection may still carry the snapshot the host is about to refuse.
+            if (newRunContext || previous.Connected != context.Connected) _write = null;
+            if (newRunContext) _refusedSnapshot = null;
+        }
+        _context = context;
+        _note = "";
+        _correcting = false;
+        if (_refusedSnapshot != context.Snapshot) _error = null;
+        return _interactive ? LoadAsync() : Task.CompletedTask;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Do not hold up the run-detail prerender (or fetch the entire history twice).
+        if (!firstRender || _disposed) return;
+        _interactive = true;
+        await LoadAsync();
+        if (!_disposed) StateHasChanged();
+    }
+
+    private async Task LoadAsync()
+    {
+        _read?.Cancel();
+        _read = null;
+        _history = null;
+        if (!Connected || _disposed) return;
+
+        using var request = new CancellationTokenSource();
+        _read = request;
+        var runId = Run.Id;
+        try
+        {
+            var history = await Source.GetExternalCompletionAsync(runId, Generation, request.Token);
+            if (!_disposed && _read == request && history?.RunId == runId)
+                _history = history;
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        finally
+        {
+            if (_read == request) _read = null;
+        }
+    }
+
+    private void SetNote(RenderContext rendered, string note)
+    {
+        if (AcceptEditorEvent(rendered)) _note = note;
+    }
+
+    private void BeginCorrection(RenderContext rendered)
+    {
+        if (!AcceptEditorEvent(rendered)) return;
+        _note = "";
+        _correcting = true;
+    }
+
+    private async Task SaveAsync(RenderContext rendered, bool reported)
+    {
+        if (!AcceptEditorEvent(rendered)) return;
+        var write = new object();
+        _write = write;
+        _error = null;
+        try
+        {
+            var result = await Source.SetExternalCompletionAsync(rendered.Snapshot.RunId, rendered.Generation,
+                new(reported, reported && _note.Length != 0 ? _note : null));
+            if (_disposed || _write != write) return;
+
+            if (result.Success)
+            {
+                _note = "";
+                _correcting = false;
+            }
+            else
+            {
+                _error = result.Message;
+                // Refusal applies to the submitted eligibility snapshot, not the render generation
+                // or a newer finish. Neither a full-state resend nor history readback can clear it.
+                if (result.ExternalCompletionIneligible)
+                    _refusedSnapshot = rendered.Snapshot;
+            }
+            // Even a timeout can leave a committed revision. Never infer the marker from the action response.
+            await LoadAsync();
+        }
+        finally
+        {
+            if (_write == write) _write = null;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _read?.Cancel();
+    }
+}

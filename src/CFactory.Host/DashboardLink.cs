@@ -53,13 +53,17 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         set => _mapper.Config = value;
     }
 
-    private async Task<RunActionResultDto> ActAsync(Func<RunActions, Task<RunActionOutcome>> act)
+    private async Task<RunActionResultDto> ActAsync(Func<RunActions, Task<RunActionOutcome>> act, bool externalCompletion = false)
     {
         var actions = Actions;
         if (actions is null) return new RunActionResultDto(false, "The factory is not ready yet. Try again in a moment.");
         try
         {
-            return (await act(actions)).ToDto();
+            var outcome = await act(actions);
+            var result = outcome.ToDto();
+            return externalCompletion && outcome.Kind == RunActionKind.Refused
+                ? result with { ExternalCompletionIneligible = true }
+                : result;
         }
         catch (Exception ex)
         {
@@ -149,7 +153,7 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
                 ? reports.ReadExternalCompletionNoteChunkAsync(query.RunId, query.RevisionId, query.Offset, noteChunkBytes)
                 : Task.FromResult<byte[]?>(null));
         connection.On<long, ExternalCompletionRequest?, RunActionResultDto>(HubContract.SetExternalCompletion,
-            (id, request) => ActAsync(a => a.SetExternalCompletionAsync(id, request)));
+            (id, request) => ActAsync(a => a.SetExternalCompletionAsync(id, request), externalCompletion: true));
         connection.On<long, ScorecardDto?>(HubContract.GetScorecard, runId => MetricsMapper.GetScorecardAsync(store, runId));
         connection.On<MetricsQuery, MetricsDto>(HubContract.GetMetrics, query => MetricsMapper.GetMetricsAsync(store, query ?? new MetricsQuery()));
         connection.On<long, RunActionResultDto>(HubContract.StopRun, id => ActAsync(a => a.StopAsync(id)));

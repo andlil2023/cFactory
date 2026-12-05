@@ -20,7 +20,12 @@ public sealed record RunDto(long Id, string Source, string Title, string State, 
 public sealed record SubmitGitHubIssueRequest(string Issue, string? Repo = null);
 
 /// <summary>Result of a dashboard action. PullRequestUrl is set only by a successful OpenPullRequest.</summary>
-public sealed record RunActionResultDto(bool Success, string Message, string? PullRequestUrl = null);
+public sealed record RunActionResultDto(bool Success, string Message, string? PullRequestUrl = null)
+{
+    /// <summary>The factory refused an external-completion write because the run is no longer eligible.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ExternalCompletionIneligible { get; init; }
+}
 
 /// <summary>Send review items back. Findings are item references ("12:0", "12:criterion:AC2", "12:error"); All selects every blocking item.</summary>
 public sealed record FixRequest(IReadOnlyList<string> Findings, string? Note = null, bool All = false);
