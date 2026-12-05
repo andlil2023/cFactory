@@ -1,7 +1,7 @@
 namespace CFactory.Core.Metrics;
 
 /// <summary>One attempt-feedback row, retaining its persisted ID rather than deduplicating by attempt.</summary>
-public sealed record ReliabilityFeedbackRow(long Id, StoredFeedback Stored);
+public sealed record ReliabilityFeedbackRow(long Id, StoredFeedback Stored, bool HasExactTaskNumber = true);
 
 public sealed record ReliabilityRejectionEvent(long FeedbackId, long RunId, int? TaskNumber, string Step,
     int Attempt, string Source, string Reason);
@@ -16,11 +16,11 @@ public sealed record ReliabilityRejectionObservations(IReadOnlyList<ReliabilityR
     public static ReliabilityRejectionObservations Project(ReliabilityRunEvidence evidence)
     {
         var runId = evidence.Legacy.Run.Id;
-        var taskNumbers = evidence.Legacy.Tasks.Select(t => t.Number).ToHashSet();
+        var taskNumbers = evidence.ExactlyNumberedTasks.Select(t => t.Number).ToHashSet();
         int? TaskTarget(int? number) => number is int task && task > 0 && taskNumbers.Contains(task) ? task : null;
 
         var events = evidence.FeedbackRows.Select(row => new ReliabilityRejectionEvent(row.Id, runId,
-            TaskTarget(row.Stored.Task), row.Stored.Step, row.Stored.Feedback.Attempt,
+            row.HasExactTaskNumber ? TaskTarget(row.Stored.Task) : null, row.Stored.Step, row.Stored.Feedback.Attempt,
             row.Stored.Feedback.Source, row.Stored.Feedback.Reason)).ToList();
 
         // Feedback may link to the review execution, but not to the outer execution instance.
@@ -35,7 +35,8 @@ public sealed record ReliabilityRejectionObservations(IReadOnlyList<ReliabilityR
             if (execution.State is not (ExecutionState.Failed or ExecutionState.Stopped or ExecutionState.Limited)) continue;
             if (linkedReviews.Contains(execution.Id)) continue;
 
-            var incident = new ReliabilityExecutionIncident(execution.Id, runId, TaskTarget(execution.Task),
+            var exact = !evidence.ExecutionsWithInvalidTaskNumbers.Contains(execution.Id);
+            var incident = new ReliabilityExecutionIncident(execution.Id, runId, exact ? TaskTarget(execution.Task) : null,
                 execution.Stage, execution.Attempt, execution.State);
             // Stopped and Limited independently record interruptions. Earlier feedback in the
             // same attempt can describe a rejection before the interruption, not the interruption itself.

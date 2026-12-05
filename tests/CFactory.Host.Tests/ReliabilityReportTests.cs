@@ -105,6 +105,23 @@ public sealed class ReliabilityReportTests
         Assert.Equal(4, report.Legacy.Total.Runs);
         Assert.Equal(new[] { 2, 2 }, report.Legacy.Weeks.Select(w => w.Figures.Runs));
 
+        var cases = await ReadCasesAsync(factory, filter + "&figure=Runs");
+        Assert.Equal(report.Total.Runs, cases.TotalCases);
+        Assert.Equal(new[] { success.Id, failed.Id, stopped.Id, needs.Id }.Select(id => new ReliabilityCaseTarget(id, null)),
+            cases.Cases.Select(c => c.Target));
+        Assert.Equal(report.Query, cases.Query.Filter);
+        var successBasis = await ReadCasesAsync(factory, filter + "&figure=SuccessRate&basis=Denominator&isoYear=2020&isoWeek=53");
+        Assert.Equal(new[] { success.Id, failed.Id }, successBasis.Cases.Select(c => c.Target.RunId));
+        Assert.Equal(report.Weeks[0].Outcomes.SuccessRate.Denominator, successBasis.TotalCases);
+        Assert.Equal(success.Id, Assert.Single((await ReadCasesAsync(factory, filter + "&figure=SuccessRate&basis=Numerator")).Cases).Target.RunId);
+        Assert.Empty((await ReadCasesAsync(factory, filter + "&figure=Runs&isoYear=2021&isoWeek=1")).Cases);
+        foreach (var (figure, id) in new[]
+        {
+            (ReliabilityFigure.Succeeded, success.Id), (ReliabilityFigure.Failed, failed.Id),
+            (ReliabilityFigure.Stopped, stopped.Id), (ReliabilityFigure.NeedsClarification, needs.Id),
+        })
+            Assert.Equal(new ReliabilityCaseTarget(id, null), Assert.Single((await ReadCasesAsync(factory, filter + $"&figure={figure}")).Cases).Target);
+
         var reader = Assert.IsAssignableFrom<IReliabilityReader>(factory.Store);
         var selected = await reader.SelectReliabilityRunsAsync(new("repo", "current", new DateOnly(2020, 12, 28), new DateOnly(2021, 1, 11)));
         Assert.Equal(new[] { success.Id, failed.Id, stopped.Id, needs.Id }, selected.Select(r => r.Run.Id));
@@ -114,6 +131,7 @@ public sealed class ReliabilityReportTests
         Assert.Equal(5, includingBench.Total.Runs);
         Assert.Equal(2, includingBench.Weeks[0].Outcomes.Succeeded);
         Assert.Equal(5, includingBench.Legacy.Total.Runs);
+        Assert.Equal(bench.Id, (await ReadCasesAsync(factory, filter + "&figure=Runs&includeBench=true")).Cases.Last().Target.RunId);
 
         async Task<Run> SeedAsync(RunState state, DateTimeOffset? finish, string? repo = "repo")
         {
@@ -146,10 +164,16 @@ public sealed class ReliabilityReportTests
             await UpdateAsync(factory, "UPDATE runs SET started_at = $value WHERE id = $id", run.Id, day.AddHours(-1).ToString("O"));
         }
         await factory.Store.AddTasksAsync(done.Id, 1,
-            [new("Committed", "Done", ["AC1"], ["src"]), new("Started", "Not committed", ["AC2"], ["src"])]);
+            [new("First pass", "Done", ["AC1"], ["src"]), new("Second pass", "Done", ["AC2"], ["src"]),
+             new("Started", "Not committed", ["AC3"], ["src"]), new("Planned only", "Never started", ["AC4"], ["src"])]);
         await factory.Store.SetTaskDoneAsync(done.Id, 1, "sha", ["file"], 10, 2);
+        await factory.Store.SetTaskDoneAsync(done.Id, 2, "sha2", ["file"], 4, 1);
         await factory.Store.AddExecutionAsync(done.Id, "implement", "implement", "m", attempt: 1, task: 1);
-        await factory.Store.AddExecutionAsync(done.Id, "implement", "implement", "m", attempt: 2, task: 2);
+        // The legacy measure uses max attempt by role, even outside the outer implement stage.
+        await factory.Store.AddExecutionAsync(done.Id, "implement-repair", "implement", "m", attempt: 2, task: 2);
+        var limited = await factory.Store.AddExecutionAsync(done.Id, "implement-repair", "implement", "m", attempt: 3, task: 2);
+        await factory.Store.FinishExecutionAsync(limited.Id, ExecutionState.Limited, 0, 0, null);
+        await factory.Store.AddExecutionAsync(done.Id, "implement", "implement", "m", attempt: 2, task: 3);
         await factory.Store.UpsertPrOutcomeAsync(new PrOutcome(done.Id, "completed", finish, finish.AddHours(2), true, null,
             null, null, null, false, finish.AddDays(1)));
         await factory.Store.AddInterventionAsync(stopped.Id, "stop");
@@ -169,13 +193,94 @@ public sealed class ReliabilityReportTests
         var legacy = await factory.Http.GetFromJsonAsync<MetricsDto>("/api/metrics?repo=repo");
         Assert.Equal(JsonSerializer.Serialize(legacy), JsonSerializer.Serialize(unbounded.Legacy));
         Assert.Equal(2, unbounded.Legacy.Total.Runs);
-        Assert.Equal(new FigureDto(1, 1, 0), unbounded.Legacy.Total.FirstPassYield);
-        Assert.Equal(new FigureDto(1, 1, 0), unbounded.Legacy.Total.AttemptsPerCommittedTask);
+        Assert.Equal(new FigureDto(0.5, 1, 0), unbounded.Legacy.Total.FirstPassYield);
+        Assert.Equal(new FigureDto(1.5, 1, 0), unbounded.Legacy.Total.AttemptsPerCommittedTask);
         AssertRates(unbounded.TaskMetrics.AllStartedTasks, new(1, 2, 2, "started tasks", 0), new(null, 0, 0, "started tasks", 2));
         Assert.Null(unbounded.Legacy.Total.CostPerSucceededRun.Value);
         Assert.Equal(1, unbounded.Legacy.Total.PrCompleted);
         Assert.Equal(3600d, unbounded.Legacy.Total.ActiveTimeMedianSeconds.Value);
         Assert.Equal(0.5, unbounded.Legacy.Total.InterventionsPerRun.Value);
+
+        foreach (var (figure, basis, expectedIds) in new (ReliabilityFigure, ReliabilityBasis, long[])[]
+        {
+            (ReliabilityFigure.LegacyFirstPassYield, ReliabilityBasis.Observed, [done.Id]),
+            (ReliabilityFigure.LegacyAttemptsPerCommittedTask, ReliabilityBasis.Observed, [done.Id]),
+            (ReliabilityFigure.LegacyCostPerSucceededRun, ReliabilityBasis.Observed, [stopped.Id]),
+            (ReliabilityFigure.LegacyCostPerSucceededRun, ReliabilityBasis.Unknown, [done.Id]),
+            (ReliabilityFigure.LegacyTokensPerSucceededRun, ReliabilityBasis.Unknown, [done.Id]),
+            (ReliabilityFigure.LegacyCostPer100ChangedLines, ReliabilityBasis.Observed, [stopped.Id]),
+            (ReliabilityFigure.LegacyPrYield, ReliabilityBasis.Observed, [done.Id]),
+            (ReliabilityFigure.LegacyPrCompleted, ReliabilityBasis.All, [done.Id]),
+            (ReliabilityFigure.LegacyMergedAsIs, ReliabilityBasis.Observed, [done.Id]),
+            (ReliabilityFigure.LegacyHumanLinesShare, ReliabilityBasis.Unknown, [done.Id]),
+            (ReliabilityFigure.LegacyTimeToMerge, ReliabilityBasis.Observed, [done.Id]),
+            (ReliabilityFigure.LegacyPossibleRevert, ReliabilityBasis.Unknown, [done.Id]),
+            (ReliabilityFigure.LegacyActiveTime, ReliabilityBasis.Observed, [done.Id]),
+            (ReliabilityFigure.LegacyInterventionsPerRun, ReliabilityBasis.Observed, [done.Id, stopped.Id]),
+            (ReliabilityFigure.LegacyRunsWithoutIntervention, ReliabilityBasis.Observed, [done.Id]),
+        })
+        {
+            var cases = await ReadCasesAsync(factory, $"?repo=repo&figure={figure}&basis={basis}");
+            Assert.Equal(expectedIds.Select(id => new ReliabilityCaseTarget(id, null)), cases.Cases.Select(c => c.Target));
+        }
+
+        // A run with one known and one unknown committed task is left out as a whole.
+        await factory.Store.AddTasksAsync(stopped.Id, 1,
+            [new("Known", "Done", [], []), new("Unknown", "Done", [], [])]);
+        await factory.Store.SetTaskDoneAsync(stopped.Id, 1, "sha3", ["file"], 1, 0);
+        await factory.Store.SetTaskDoneAsync(stopped.Id, 2, "sha4", ["file"], 1, 0);
+        await factory.Store.AddExecutionAsync(stopped.Id, "implement", "implement", "m", attempt: 1, task: 1);
+        var partial = (await ReadAsync(factory, "?repo=repo")).Legacy.Total;
+        Assert.Equal(new FigureDto(0.5, 1, 1), partial.FirstPassYield);
+        Assert.Equal(new FigureDto(1.5, 1, 1), partial.AttemptsPerCommittedTask);
+
+        foreach (var figure in new[] { ReliabilityFigure.LegacyFirstPassYield, ReliabilityFigure.LegacyAttemptsPerCommittedTask })
+        {
+            var query = $"?repo=repo&figure={figure}";
+            ReliabilityCaseTarget[] expected = [new(done.Id, 1), new(done.Id, 2)];
+            foreach (var suffix in new[] { "", "&basis=Denominator" })
+            {
+                var values = await ReadCasesAsync(factory, query + suffix);
+                Assert.Equal(2, values.TotalCases);
+                Assert.Equal(expected, values.Cases.Select(c => c.Target));
+                Assert.Equal(new int?[] { 1, null }, values.Cases.Select(c => c.Attempts));
+                Assert.Equal(new int?[] { 1, null }, values.Cases.Select(c => c.ObservedAttempts));
+                Assert.Equal(new int?[] { 1, 2 }, values.Cases.Select(c => c.LegacyAttemptContribution));
+            }
+            var numerator = await ReadCasesAsync(factory, query + "&basis=Numerator");
+            if (figure == ReliabilityFigure.LegacyFirstPassYield)
+                Assert.Equal(new ReliabilityCaseTarget(done.Id, 1), Assert.Single(numerator.Cases).Target);
+            else
+            {
+                Assert.Equal(expected, numerator.Cases.Select(c => c.Target));
+                Assert.Equal(3, numerator.Cases.Sum(c => c.LegacyAttemptContribution));
+            }
+            var coverage = Assert.Single((await ReadCasesAsync(factory, query + "&basis=Unknown")).Cases);
+            Assert.Equal(new ReliabilityCaseTarget(stopped.Id, null), coverage.Target);
+            Assert.Null(coverage.LegacyAttemptContribution);
+        }
+
+        // Task 1 has outer attempts {1, 2}; task 2 has only {3}. Default order must use the
+        // distinct outer counts, not the legacy maximum, which would place task 2 first.
+        await factory.Store.AddExecutionAsync(done.Id, "implement", "implement", "m", attempt: 2, task: 1);
+        await factory.Store.AddExecutionAsync(done.Id, "implement", "implement", "m", attempt: 3, task: 2);
+        var sparse = await ReadCasesAsync(factory, "?repo=repo&figure=LegacyAttemptsPerCommittedTask&basis=Numerator");
+        Assert.Equal(new ReliabilityCaseTarget[] { new(done.Id, 1), new(done.Id, 2) }, sparse.Cases.Select(c => c.Target));
+        Assert.Equal(new int?[] { 2, 1 }, sparse.Cases.Select(c => c.Attempts));
+        Assert.Equal(new int?[] { 2, 1 }, sparse.Cases.Select(c => c.ObservedAttempts));
+        Assert.Equal(new int?[] { 2, 3 }, sparse.Cases.Select(c => c.LegacyAttemptContribution));
+        var sparseLegacy = (await ReadAsync(factory, "?repo=repo")).Legacy.Total;
+        Assert.Equal(new FigureDto(2.5, 1, 1), sparseLegacy.AttemptsPerCommittedTask);
+
+        foreach (var (run, status, figure) in new[]
+        {
+            (stopped, "active", ReliabilityFigure.LegacyPrActive), (other, "abandoned", ReliabilityFigure.LegacyPrAbandoned),
+        })
+        {
+            await factory.Store.UpsertPrOutcomeAsync(new PrOutcome(run.Id, status, finish, null, null, null, null, null, null, false, finish));
+            var cases = await ReadCasesAsync(factory, $"?figure={figure}");
+            Assert.Equal(new ReliabilityCaseTarget(run.Id, null), Assert.Single(cases.Cases).Target);
+        }
     }
 
     [Fact]
@@ -227,6 +332,15 @@ public sealed class ReliabilityReportTests
         var duplicate = await AddVerdictAsync(a, 1, true);
         Assert.Equal(baseline.TaskMetrics, (await ReadAsync(factory)).TaskMetrics);
 
+        const string acceptance = "?repo=repo&model=m&figure=FirstAttemptReviewAcceptance";
+        var positive = await ReadCasesAsync(factory, acceptance + "&basis=Numerator");
+        Assert.Equal(new ReliabilityCaseTarget(a.Id, 1), Assert.Single(positive.Cases).Target);
+        var known = await ReadCasesAsync(factory, acceptance + "&basis=Denominator");
+        Assert.Equal(new[] { new ReliabilityCaseTarget(b.Id, 1), new ReliabilityCaseTarget(a.Id, 1) },
+            known.Cases.Select(row => row.Target));
+        var noVerdict = await ReadCasesAsync(factory, acceptance + "&basis=Unknown");
+        Assert.Equal(new ReliabilityCaseTarget(c.Id, 1), Assert.Single(noVerdict.Cases).Target);
+
         // A non-Boolean stored value cannot be discarded or coerced to match the valid approval.
         const string setApproval = "UPDATE reviews SET approved = $value WHERE id = $id";
         await UpdateAsync(factory, setApproval, duplicate, "2");
@@ -250,6 +364,15 @@ public sealed class ReliabilityReportTests
         await AddVerdictAsync(a, 1, false);
         var conflict = await ReadAsync(factory);
         AssertRates(conflict.TaskMetrics.AllStartedTasks, new(4d / 3, 4, 3, "started tasks", 0), new(0, 0, 1, "started tasks", 2));
+        var unknown = await ReadCasesAsync(factory, acceptance + "&basis=Unknown");
+        Assert.Equal(new[] { new ReliabilityCaseTarget(a.Id, 1), new ReliabilityCaseTarget(c.Id, 1) }, unknown.Cases.Select(row => row.Target));
+        Assert.Equal(conflict.TaskMetrics.AllStartedTasks.FirstAttemptReviewAcceptance.Unknown, unknown.TotalCases);
+        Assert.Equal(new ReliabilityCaseTarget(b.Id, 1), Assert.Single((await ReadCasesAsync(factory, acceptance + "&basis=Denominator")).Cases).Target);
+        Assert.Empty((await ReadCasesAsync(factory, acceptance + "&basis=Numerator")).Cases);
+        Assert.Equal(a.Id, Assert.Single((await ReadCasesAsync(factory, acceptance + "&basis=Unknown&isoYear=2021&isoWeek=1")).Cases).Target.RunId);
+        var attempts = await ReadCasesAsync(factory, "?figure=AttemptsPerStartedTask&basis=Numerator");
+        Assert.Equal(conflict.TaskMetrics.AllStartedTasks.AttemptsPerStartedTask.Numerator, attempts.Cases.Sum(row => row.ObservedAttempts));
+        Assert.Equal(new[] { b.Id, a.Id, c.Id }, attempts.Cases.Select(row => row.Target.RunId));
 
         async Task<AgentExecution> RunExecutionAsync(Run run, string stage, string role, int attempt, ExecutionState state)
         {
@@ -315,6 +438,23 @@ public sealed class ReliabilityReportTests
         Assert.Equal(2, tasks.Single(t => t.Number == 4).FixRound);
         Assert.Equal(0, tasks.Single(t => t.Number == 5).ObservedAttempts);
 
+        const string attemptsFilter = "?figure=AttemptsPerStartedTask";
+        var unknown = await ReadCasesAsync(factory, attemptsFilter + "&basis=Unknown");
+        Assert.Equal(new[] { 3, 5 }, unknown.Cases.Select(c => c.Target.TaskNumber!.Value));
+        Assert.Equal(new[] { 1, 0 }, unknown.Cases.Select(c => c.ObservedAttempts!.Value));
+        Assert.All(unknown.Cases, row => Assert.Null(row.Attempts));
+        var knownAndUnknown = await ReadCasesAsync(factory, attemptsFilter + "&basis=Denominator");
+        Assert.Equal(new[] { 1, 4, 3, 5 }, knownAndUnknown.Cases.Select(c => c.Target.TaskNumber!.Value));
+        Assert.Equal(2, Assert.Single((await ReadCasesAsync(factory, attemptsFilter + "&finalReviewFixOnly=true")).Cases).FixRound);
+        var unattributable = await ReadCasesAsync(factory, "?figure=UnattributableExecutionRows");
+        Assert.Equal(report.TaskMetrics.UnattributableExecutionRows, unattributable.TotalCases);
+        Assert.All(unattributable.Cases, row =>
+        {
+            Assert.Equal(new ReliabilityCaseTarget(run.Id, null), row.Target);
+            Assert.Equal(ReliabilityEvidenceKind.Execution, row.Evidence!.Kind);
+        });
+        Assert.Equal(4, unattributable.Cases.Select(row => row.Evidence!.Id).Distinct().Count());
+
         async Task AddOuterAsync(int? task, int attempt, ExecutionState state)
         {
             var execution = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt, task);
@@ -331,7 +471,12 @@ public sealed class ReliabilityReportTests
         await factory.Store.AddTasksAsync(run.Id, 1, [new("Task", "Description", [], [])]);
         var invalidAttempt = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt: 1, task: 1);
         var invalidTask = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt: 2, task: 1);
+        await factory.Store.FinishExecutionAsync(invalidTask.Id, ExecutionState.Failed, 0, 0, "Failed");
+        await factory.Store.AddFeedbackAsync(run.Id, "implement",
+            AttemptFeedback.Create(1, "build", "exit-code", "Build rejected", "", []), task: 1);
+        var feedbackId = Assert.Single(await ReadFeedbackIdsAsync(factory, run.Id));
         // Noninteger numeric literals remain REAL in these SQLite INTEGER-affinity columns.
+        await UpdateAsync(factory, "UPDATE attempt_feedback SET task = 1.5 WHERE id = $id", feedbackId, null);
         await UpdateAsync(factory, "UPDATE executions SET attempt = 1.5 WHERE id = $id", invalidAttempt.Id, null);
         await UpdateAsync(factory, "UPDATE executions SET task = 1.5 WHERE id = $id", invalidTask.Id, null);
 
@@ -339,6 +484,21 @@ public sealed class ReliabilityReportTests
         AssertRates(report.TaskMetrics.AllStartedTasks, new(null, 0, 1, "started tasks", 1), new(null, 0, 0, "started tasks", 1));
         Assert.Equal(1, report.TaskMetrics.UnattributableExecutionRows);
         Assert.Equal(report.TaskMetrics, Assert.Single(report.Weeks).TaskMetrics);
+        foreach (var (figure, kind, id) in new[]
+        {
+            (ReliabilityFigure.UnattributableExecutionRows, ReliabilityEvidenceKind.Execution, invalidTask.Id),
+            (ReliabilityFigure.ExecutionOnlyIncidents, ReliabilityEvidenceKind.Execution, invalidTask.Id),
+            (ReliabilityFigure.FeedbackEvents, ReliabilityEvidenceKind.Feedback, feedbackId),
+        })
+        {
+            var row = Assert.Single((await ReadCasesAsync(factory, $"?figure={figure}")).Cases);
+            Assert.Equal(new ReliabilityCaseTarget(run.Id, null), row.Target);
+            Assert.Equal(new ReliabilityEvidenceRef(kind, id), row.Evidence);
+        }
+        await UpdateAsync(factory, "UPDATE tasks SET number = 1.5 WHERE run_id = $id AND number = 1", run.Id, null);
+        var after = await ReadAsync(factory);
+        Assert.Equal(2, after.TaskMetrics.UnattributableExecutionRows);
+        Assert.Empty((await ReadCasesAsync(factory, "?figure=AttemptsPerStartedTask")).Cases);
     }
 
     [Fact]
@@ -401,6 +561,19 @@ public sealed class ReliabilityReportTests
         var recoveredObservations = ReliabilityRejectionObservations.Project(recoveredEvidence);
         var ids = await ReadFeedbackIdsAsync(factory, recovered.Id);
         Assert.Equal(4, ids.Count);
+        var build = await ReadCasesAsync(factory, filter + "&figure=FeedbackEvents&source=build&reason=exit-code");
+        Assert.Equal(repeated.Rejections.BySourceAndReason[0].Events, build.TotalCases);
+        Assert.Equal(new[] { ids[0], ids[3] }.Select(id => new ReliabilityEvidenceRef(ReliabilityEvidenceKind.Feedback, id)),
+            build.Cases.Select(c => c.Evidence));
+        Assert.All(build.Cases, row => Assert.Equal(new ReliabilityCaseTarget(recovered.Id, 1), row.Target));
+        var noChange = Assert.Single((await ReadCasesAsync(factory, filter + "&figure=LegacyRejectionCause&legacyCause=no-change")).Cases);
+        Assert.Equal(new ReliabilityEvidenceRef(ReliabilityEvidenceKind.Feedback, ids[2]), noChange.Evidence);
+        var executionOnly = Assert.Single((await ReadCasesAsync(factory, filter + "&figure=ExecutionOnlyIncidents&state=Failed")).Cases);
+        Assert.Equal(new ReliabilityCaseTarget(failed.Id, 1), executionOnly.Target);
+        Assert.Equal(new ReliabilityEvidenceRef(ReliabilityEvidenceKind.Execution, incident.Id), executionOnly.Evidence);
+        var ambiguous = await ReadCasesAsync(factory, filter + "&figure=AmbiguousFeedbackIncidents&state=Failed");
+        Assert.Equal(new[] { firstRejected.Id, secondRejected.Id }, ambiguous.Cases.Select(c => c.Evidence!.Id));
+        Assert.Empty((await ReadCasesAsync(factory, filter + "&figure=ExecutionOnlyIncidents&state=Stopped")).Cases);
         Assert.Equal(new ReliabilityRejectionEvent[]
         {
             new(ids[0], recovered.Id, 1, "implement", 1, "build", "exit-code"),
@@ -484,6 +657,10 @@ public sealed class ReliabilityReportTests
         var report = await ExpectOutcomeAsync(0); // No structured legacy positives.
         await SetRecordAsync(record);
         var positive = await ExpectOutcomeAsync(1);
+        var established = Assert.Single((await ReadCasesAsync(factory, "?repo=repo&figure=AlreadySatisfied")).Cases);
+        Assert.Equal(new ReliabilityCaseTarget(run.Id, original.Number), established.Target);
+        var notEstablished = Assert.Single((await ReadCasesAsync(factory, "?repo=repo&figure=NotEstablished")).Cases);
+        Assert.Equal(new ReliabilityCaseTarget(run.Id, replacement.Number), notEstablished.Target);
         Assert.Equal(report.Total, positive.Total);
         Assert.Equal(report.TaskMetrics, positive.TaskMetrics);
         Assert.Equal(JsonSerializer.Serialize(report.Rejections), JsonSerializer.Serialize(positive.Rejections));
@@ -615,6 +792,28 @@ public sealed class ReliabilityReportTests
         var after = (await ReadAsync(factory, filter)).RepairProgress;
         Assert.Equal(withUnreadable with { TaskReviewClearances = 1 }, after);
 
+        foreach (var (figure, ids) in new (ReliabilityFigure, long[])[]
+        {
+            (ReliabilityFigure.BlockingFindings, [repeated, first, regression]),
+            (ReliabilityFigure.RecordedUnresolvedFindings, [repeated]),
+            (ReliabilityFigure.RecordedRegressionFindings, [regression]),
+            (ReliabilityFigure.HistoricalRepeats, [repeated, advisory]),
+            (ReliabilityFigure.BlockerResolutionUnavailable, [repeated, first, regression]),
+            (ReliabilityFigure.UnreadableFindingReviews, [malformed, invalidSeverity]),
+            (ReliabilityFigure.TaskReviewClearances, [approved]),
+        })
+        {
+            var cases = await ReadCasesAsync(factory, filter + $"&figure={figure}");
+            Assert.Equal(ids.Length, cases.TotalCases);
+            Assert.Equal(ids, cases.Cases.Select(c => c.Evidence!.Id));
+            Assert.All(cases.Cases, row =>
+            {
+                var isReplacement = row.Evidence!.Id == regression;
+                Assert.Equal(new ReliabilityCaseTarget(run.Id, isReplacement ? replacement.Number : original.Number), row.Target);
+                Assert.Equal(isReplacement ? regression : repeated, row.LatestBlockingFinding!.ReviewId);
+            });
+        }
+
         var reader = Assert.IsAssignableFrom<IReliabilityReader>(factory.Store);
         var selected = Assert.Single(await reader.SelectReliabilityRunsAsync(new(Repo: "repo")));
         var progress = ReliabilityTaskRepair.Project(await reader.LoadReliabilityMetricsAsync(selected)).ToDictionary(t => t.TaskNumber);
@@ -661,6 +860,8 @@ public sealed class ReliabilityReportTests
         await UpdateAsync(factory, "UPDATE reviews SET status = $value WHERE id = $id", undated, nameof(ReviewStatus.Pass));
         Assert.Equal(twoClearances with { ClearancesWithUncertainAttribution = 2 },
             (await ReadAsync(factory, filter)).RepairProgress);
+        var uncertain = await ReadCasesAsync(factory, filter + "&figure=ClearancesWithUncertainAttribution");
+        Assert.Equal(new[] { approved, secondApproval }, uncertain.Cases.Select(c => c.Evidence!.Id));
         var withUndatedApproval = ReliabilityTaskRepair.Project(await reader.LoadReliabilityMetricsAsync(selected))
             .Single(t => t.TaskNumber == original.Number);
         Assert.Equal(new[] { approved, secondApproval }, withUndatedApproval.Reviews.Where(r => r.ClearsTaskReview).Select(r => r.ReviewId));
@@ -694,6 +895,105 @@ public sealed class ReliabilityReportTests
             return id;
         }
     }
+
+    [Fact]
+    public async Task Case_pages_sort_all_contributors_before_slicing_and_keep_current_marker_and_decision_count()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var first = await factory.SeedRunAsync(RunState.Stopped, repo: "repo");
+        var second = await factory.SeedRunAsync(RunState.Failed, repo: "repo");
+        var third = await factory.SeedRunAsync(RunState.Failed, repo: "repo");
+        var finish = new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero);
+        foreach (var run in new[] { first, second, third }) await SetFinishAsync(factory, run.Id, finish);
+        var reports = Assert.IsAssignableFrom<IExternalCompletionStore>(factory.Store);
+        Assert.Equal(ExternalCompletionWriteResult.Changed, await reports.SetExternalCompletionAsync(first.Id, new(true, "initial")));
+        Assert.Equal(ExternalCompletionWriteResult.Changed, await reports.SetExternalCompletionAsync(first.Id, new(true, "corrected")));
+        Assert.Equal(ExternalCompletionWriteResult.Changed, await reports.SetExternalCompletionAsync(second.Id, new(true)));
+        Assert.Equal(ExternalCompletionWriteResult.Changed, await reports.SetExternalCompletionAsync(second.Id, new(false)));
+        // A retained report stays current on a succeeded run; the latest withdrawal is not a report.
+        await factory.Store.SetRunStateAsync(first.Id, RunState.Queued);
+        await factory.Store.SetRunStateAsync(first.Id, RunState.Running);
+        await factory.Store.SetRunStateAsync(first.Id, RunState.Succeeded);
+        await SetFinishAsync(factory, first.Id, finish);
+
+        await factory.Store.AddTasksAsync(first.Id, 1, Enumerable.Repeat(new TaskDraft("Same title", "Task", [], []), 110).ToArray());
+        await factory.Store.AddTasksAsync(second.Id, 1, [new("Two attempts", "Task", [], []), new("Tied", "Task", [], [])]);
+        await factory.Store.AddTasksAsync(third.Id, 1, [new("Incomplete", "Task", [], []), new("Tied", "Task", [], [])]);
+        for (var n = 1; n <= 110; n++) await factory.Store.AddExecutionAsync(first.Id, "implement", "implement", "m", 1, n);
+        await factory.Store.AddExecutionAsync(second.Id, "implement", "implement", "m", 1, 1);
+        await factory.Store.AddExecutionAsync(second.Id, "implement", "implement", "m", 2, 1);
+        await factory.Store.AddExecutionAsync(second.Id, "implement", "implement", "m", 1, 2);
+        await factory.Store.AddExecutionAsync(third.Id, "implement", "implement", "m", 0, 1);
+        await factory.Store.AddExecutionAsync(third.Id, "implement", "implement", "m", 1, 2);
+        await factory.Store.AddExecutionAsync(second.Id, "replan", "investigate", "m", 1, 1);
+        var dispatch = await factory.Store.AddExecutionAsync(second.Id, "replan", "investigate", "m", 2, 1);
+        await factory.Store.AddReplanAsync(second.Id, new Replan(1, 1, dispatch.Id, true, "Persisted decision", []));
+
+        const string filter = "?repo=repo&model=m&since=2021-01-04&until=2021-01-04";
+        const string attemptCases = filter + "&figure=AttemptsPerStartedTask";
+        var tied = Enumerable.Range(1, 110).Select(n => new ReliabilityCaseTarget(first.Id, n));
+        var expected = new[] { new ReliabilityCaseTarget(second.Id, 1), new ReliabilityCaseTarget(second.Id, 2) }
+            .Concat(tied).Concat([new(third.Id, 2), new(third.Id, 1)]).ToArray();
+        var page = await ReadCasesAsync(factory, attemptCases);
+        Assert.Equal(114, page.TotalCases);
+        Assert.Equal(50, page.Query.PageSize);
+        Assert.Equal(expected[..50], page.Cases.Select(c => c.Target));
+        Assert.Null(page.PreviousPage);
+        Assert.Equal(1, page.Cases[0].ReplanDecisions);
+        Assert.False(page.Cases[0].Reported);
+        Assert.Equal("Failed", page.Cases[0].Outcome);
+        Assert.True(page.Cases[2].Reported);
+        Assert.Equal("Succeeded", page.Cases[2].Outcome);
+        Assert.Equal(2, page.NextPage);
+        var next = await ReadCasesAsync(factory, attemptCases + $"&page={page.NextPage}");
+        Assert.Equal(1, next.PreviousPage);
+        Assert.Equal(3, next.NextPage);
+        Assert.Equal(expected[50..100], next.Cases.Select(c => c.Target));
+        var last = await ReadCasesAsync(factory, attemptCases + $"&page={next.NextPage}");
+        Assert.Equal(2, last.PreviousPage);
+        Assert.Null(last.NextPage);
+        Assert.Equal(expected[100..], last.Cases.Select(c => c.Target));
+        Assert.Null(last.Cases[^1].Attempts);
+
+        const string sorted = attemptCases + "&sort=AttemptsAscending&pageSize=500";
+        var ascending = await ReadCasesAsync(factory, sorted);
+        Assert.Equal(100, ascending.Query.PageSize);
+        Assert.Equal(100, ascending.Cases.Count);
+        Assert.Equal(new ReliabilityCaseTarget(second.Id, 2), ascending.Cases[0].Target);
+        var ascendingLast = await ReadCasesAsync(factory, sorted + $"&page={ascending.NextPage}");
+        Assert.Null(ascendingLast.NextPage);
+        var ascendingExpected = expected.Skip(1).SkipLast(1).Concat([expected[0], expected[^1]]);
+        Assert.Equal(ascendingExpected, ascending.Cases.Concat(ascendingLast.Cases).Select(c => c.Target));
+        var outOfRange = await ReadCasesAsync(factory, sorted + "&page=2147483647");
+        Assert.Empty(outOfRange.Cases);
+        Assert.Equal(2, outOfRange.PreviousPage);
+        Assert.Null(outOfRange.NextPage);
+
+        var reported = await ReadCasesAsync(factory, filter + "&figure=Reported&isoYear=2021&isoWeek=1");
+        Assert.Equal((await ReadAsync(factory, filter)).Total.Reported, reported.TotalCases);
+        Assert.Equal(new ReliabilityCaseTarget(first.Id, null), Assert.Single(reported.Cases).Target);
+    }
+
+    [Theory]
+    [InlineData("figure=Runs&since=bad")]
+    [InlineData("figure=Runs&since=2021-01-04&until=2021-01-03")]
+    [InlineData("figure=Runs&isoWeek=1")]
+    [InlineData("figure=Runs&isoYear=2021&isoWeek=53")]
+    [InlineData("figure=Runs&basis=Numerator")]
+    [InlineData("figure=Runs&page=0")]
+    [InlineData("figure=Runs&pageSize=-1")]
+    [InlineData("figure=Runs&source=verify")]
+    [InlineData("figure=999")]
+    [InlineData("page=1")]
+    public async Task Cases_reject_invalid_selectors_and_bounds(string filter)
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        using var response = await factory.Http.GetAsync(PathToReport + "/cases?" + filter);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    internal static async Task<ReliabilityCasePageDto> ReadCasesAsync(TestFactory factory, string query) =>
+        (await factory.Http.GetFromJsonAsync<ReliabilityCasePageDto>(PathToReport + "/cases" + query))!;
 
     private static async Task<IReadOnlyList<long>> ReadFeedbackIdsAsync(TestFactory factory, long runId)
     {

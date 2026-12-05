@@ -4,32 +4,38 @@ namespace CFactory.Core.Metrics;
 public sealed record ReliabilityTaskReviewVerdict(int TaskNumber, bool? Approved);
 
 /// <summary>One outer implement execution row. Null identities are missing or invalid in storage.</summary>
-public sealed record ReliabilityOuterExecution(int? TaskNumber, int? Attempt);
+public sealed record ReliabilityOuterExecution(int? TaskNumber, int? Attempt, long ExecutionId);
 
+/// <summary>ExactlyNumberedTasks contains the same task instances as Legacy.Tasks, restricted to rows
+/// with valid persisted task numbers. Legacy may retain rows with narrowed numbers for scorecard parity.</summary>
 public sealed record ReliabilityRunEvidence(RunMetricsData Legacy, IReadOnlyList<ReliabilityTaskReviewVerdict> FirstAttemptVerdicts,
     IReadOnlyList<ReliabilityOuterExecution> OuterExecutions, IReadOnlyList<ReliabilityFeedbackRow> FeedbackRows,
     IReadOnlyList<PlanTask> ExactlyNumberedTasks, IReadOnlyList<ReliabilitySatisfactionReview> SatisfactionReviews)
 {
     public IReadOnlyList<ReliabilityOrdinaryReview> OrdinaryReviews { get; init; } = [];
+    public IReadOnlySet<long> ExecutionsWithInvalidTaskNumbers { get; init; } = new HashSet<long>();
 }
 
 public sealed record ReliabilityStartedTask(long RunId, int Number, TaskState State, int? FixRound,
     int ObservedAttempts, bool IncompleteAttemptIdentity, bool? FirstAttemptApproved);
 
-public sealed record ReliabilityTaskObservations(IReadOnlyList<ReliabilityStartedTask> StartedTasks, int UnattributableExecutionRows)
+public sealed record ReliabilityTaskObservations(IReadOnlyList<ReliabilityStartedTask> StartedTasks,
+    IReadOnlyList<ReliabilityOuterExecution> UnattributableExecutions)
 {
+    public int UnattributableExecutionRows => UnattributableExecutions.Count;
+
     public static ReliabilityTaskObservations Project(ReliabilityRunEvidence evidence)
     {
         var data = evidence.Legacy;
-        var tasks = data.Tasks.ToDictionary(t => t.Number);
+        var tasks = evidence.ExactlyNumberedTasks.ToDictionary(t => t.Number);
         var verdicts = evidence.FirstAttemptVerdicts.ToLookup(v => v.TaskNumber);
         var started = new List<ReliabilityStartedTask>();
-        var unattributable = 0;
+        var unattributable = new List<ReliabilityOuterExecution>();
         foreach (var group in evidence.OuterExecutions.GroupBy(e => e.TaskNumber))
         {
             if (group.Key is not int number || number <= 0 || !tasks.TryGetValue(number, out var task))
             {
-                unattributable += group.Count();
+                unattributable.AddRange(group);
                 continue;
             }
 

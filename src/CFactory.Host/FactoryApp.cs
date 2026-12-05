@@ -218,6 +218,23 @@ public static class FactoryApp
             return Results.Ok(await ReliabilityMapper.GetReportAsync(reader, query));
         });
 
+        api.MapGet("/metrics/reliability/cases", async (string? repo, string? model, string? since, string? until,
+            bool? includeBench, ReliabilityFigure? figure, ReliabilityBasis? basis, int? isoYear, int? isoWeek,
+            bool? finalReviewFixOnly, string? source, string? reason, string? state, string? legacyCause,
+            ReliabilityCaseSort? sort, int? page, int? pageSize, IRunStore store) =>
+        {
+            var (filter, error) = ParseMetricsQuery(repo, model, since, until, includeBench);
+            if (filter is null) return Results.BadRequest(new { error });
+            if (figure is null) return Results.BadRequest(new { error = "A figure is required." });
+            var query = new ReliabilityCaseQuery(filter, figure.Value, basis ?? ReliabilityBasis.All, isoYear, isoWeek,
+                finalReviewFixOnly ?? false, source, reason, state, legacyCause, sort ?? ReliabilityCaseSort.Default,
+                page ?? 1, pageSize ?? 50);
+            if (ReliabilityCases.Validate(query) is { } validation) return Results.BadRequest(new { error = validation });
+            if (store is not IReliabilityReader reader)
+                return Results.Json(new { error = ReliabilityMapper.Unavailable }, statusCode: StatusCodes.Status501NotImplemented);
+            return Results.Ok(await ReliabilityCases.LoadAsync(reader, query));
+        });
+
         api.MapPost("/runs/{id:long}/stop", async (long id, RunActions actions) =>
         {
             var outcome = await actions.StopAsync(id);

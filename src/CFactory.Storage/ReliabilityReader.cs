@@ -54,7 +54,8 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         await using var conn = await OpenAsync();
         var feedback = await ReadReliabilityFeedbackAsync(conn, id);
         var (tasks, exactlyNumbered) = await ReadReliabilityTasksAsync(conn, id);
-        var legacy = new RunMetricsData(run.Run, await ListExecutionsAsync(id), tasks,
+        var (executions, invalidTaskNumbers) = await ReadReliabilityExecutionsAsync(conn, id);
+        var legacy = new RunMetricsData(run.Run, executions, tasks,
             await ListReplansAsync(id), feedback.Select(row => row.Stored).ToList(), await ListReviewsAsync(id, panelOnly: true),
             await ListVerifyResultsAsync(id), await GetSpecificationAsync(id), await ListPausesAsync(id),
             await ListInterventionsAsync(id), await GetPrOutcomeAsync(id));
@@ -62,6 +63,7 @@ public sealed partial class SqliteRunStore : IReliabilityReader
             exactlyNumbered, await ReadSatisfactionReviewsAsync(conn, id))
         {
             OrdinaryReviews = await ReadOrdinaryRepairReviewsAsync(conn, id),
+            ExecutionsWithInvalidTaskNumbers = invalidTaskNumbers,
         };
     }
 
@@ -106,17 +108,40 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         return reviews;
     }
 
+    private static async Task<(List<AgentExecution> Executions, HashSet<long> InvalidTaskNumbers)> ReadReliabilityExecutionsAsync(
+        SqliteConnection conn, long runId)
+    {
+        await using var cmd = Cmd(conn, $"""
+            SELECT {ExecutionColumns}, task IS NULL OR (typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity)
+            FROM executions WHERE run_id = $run ORDER BY id
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$maxIdentity", int.MaxValue);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var executions = new List<AgentExecution>();
+        var invalid = new HashSet<long>();
+        while (await reader.ReadAsync())
+        {
+            var execution = ReadExecution(reader);
+            executions.Add(execution);
+            if (!reader.GetBoolean(reader.FieldCount - 1)) invalid.Add(execution.Id);
+        }
+        return (executions, invalid);
+    }
+
     private static async Task<IReadOnlyList<ReliabilityFeedbackRow>> ReadReliabilityFeedbackAsync(SqliteConnection conn, long runId)
     {
         await using var cmd = Cmd(conn, """
-            SELECT id, step, task, json FROM attempt_feedback WHERE run_id = $run ORDER BY id
+            SELECT id, step, task, json, task IS NULL OR (typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity)
+            FROM attempt_feedback WHERE run_id = $run ORDER BY id
             """);
         cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$maxIdentity", int.MaxValue);
         await using var reader = await cmd.ExecuteReaderAsync();
         var rows = new List<ReliabilityFeedbackRow>();
         while (await reader.ReadAsync())
             rows.Add(new(reader.GetInt64(0), new(reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt32(2),
-                AttemptFeedback.FromJson(reader.GetString(3)))));
+                AttemptFeedback.FromJson(reader.GetString(3))), reader.GetBoolean(4)));
         return rows;
     }
 
@@ -204,7 +229,7 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         // SQLite's INTEGER affinity permits other storage types. Validate before narrowing,
         // and keep every row so invalid task and attempt identities have different coverage.
         await using var cmd = Cmd(conn, """
-            SELECT CASE WHEN typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity THEN task END,
+            SELECT id, CASE WHEN typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity THEN task END,
                    CASE WHEN typeof(attempt) = 'integer' AND attempt BETWEEN 1 AND $maxIdentity THEN attempt END
             FROM executions
             WHERE run_id = $run AND stage COLLATE BINARY = 'implement'
@@ -214,7 +239,8 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         await using var reader = await cmd.ExecuteReaderAsync();
         var rows = new List<ReliabilityOuterExecution>();
         while (await reader.ReadAsync())
-            rows.Add(new(reader.IsDBNull(0) ? null : reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetInt32(1)));
+            rows.Add(new(reader.IsDBNull(1) ? null : reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetInt32(2),
+                reader.GetInt64(0)));
         return rows;
     }
 }

@@ -496,6 +496,17 @@ public class DashboardLinkTests
         Assert.Equal(DateOnly.MinValue, wide.FirstMonday);
         Assert.Equal(new DateOnly(9999, 12, 27), wide.LastMonday);
         Assert.Equal(Assert.Single(linked.PopulatedWeeks), Assert.Single(wide.PopulatedWeeks));
+
+        var caseQuery = new ReliabilityCaseQuery(query, ReliabilityFigure.ExecutionOnlyIncidents, IsoYear: 2020, IsoWeek: 53,
+            State: "Limited");
+        var linkedCases = await rig.Hub.InvokeQueryAsync<ReliabilityCasePageDto>(HubContract.GetReliabilityCases, caseQuery);
+        var httpCases = await ReliabilityReportTests.ReadCasesAsync(rig.Factory,
+            $"?repo={Uri.EscapeDataString(run.Repo!)}&since=2020-12-31&until=2021-01-04&figure=ExecutionOnlyIncidents&isoYear=2020&isoWeek=53&state=Limited");
+        Assert.Equal(caseQuery, linkedCases.Query);
+        var row = Assert.Single(linkedCases.Cases);
+        Assert.Equal(new ReliabilityCaseTarget(run.Id, 1), row.Target);
+        Assert.Equal(new ReliabilityEvidenceRef(ReliabilityEvidenceKind.Execution, limited.Id), row.Evidence);
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(httpCases), System.Text.Json.JsonSerializer.Serialize(linkedCases));
     }
 
     [Fact]

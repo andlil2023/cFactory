@@ -9,6 +9,8 @@ public enum ReliabilityBlockerResolution { Unavailable }
 public sealed record ReliabilityRepairFinding(long ReviewId, int FindingIndex, ReviewFinding Finding, bool? HistoricalRepeat)
 {
     public bool IsBlocking => Finding.Severity == RuleSeverity.Must;
+    public bool RecordedUnresolved => IsBlocking && Finding.Origin == "unresolved";
+    public bool RecordedRegression => IsBlocking && Finding.Origin == "regression";
 
     // The stored ordinary verdict has no structured, individually linked resolution affirmation.
     public ReliabilityBlockerResolution? Resolution => IsBlocking ? ReliabilityBlockerResolution.Unavailable : null;
@@ -120,8 +122,8 @@ public sealed record ReliabilityRepairMetrics(int BlockingFindings, int Recorded
                 if (finding.HistoricalRepeat == true) repeats++;
                 if (!finding.IsBlocking) continue;
                 blockers++;
-                if (finding.Finding.Origin == "unresolved") unresolved++;
-                if (finding.Finding.Origin == "regression") regressions++;
+                if (finding.RecordedUnresolved) unresolved++;
+                if (finding.RecordedRegression) regressions++;
                 if (finding.Resolution == ReliabilityBlockerResolution.Unavailable) unavailable++;
             }
         }
