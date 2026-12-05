@@ -14,8 +14,8 @@ public interface IReliabilityReader
     /// <summary>Returns each matching finished repository run once, without loading task or execution detail.</summary>
     Task<IReadOnlyList<ReliabilityRun>> SelectReliabilityRunsAsync(MetricsFilter filter);
 
-    /// <summary>Loads scorecard inputs for a selected run, without reading its execution output.</summary>
-    Task<RunMetricsData> LoadReliabilityMetricsAsync(ReliabilityRun run);
+    /// <summary>Loads scorecard inputs, outer execution identities and first-attempt verdicts, without execution output.</summary>
+    Task<ReliabilityRunEvidence> LoadReliabilityMetricsAsync(ReliabilityRun run);
 }
 
 public sealed record ReliabilityOutcomes(int Succeeded, int Failed, int Stopped, int NeedsClarification, int Reported)
@@ -25,24 +25,32 @@ public sealed record ReliabilityOutcomes(int Succeeded, int Failed, int Stopped,
     public double? SuccessRate => SuccessDenominator == 0 ? null : (double)Succeeded / SuccessDenominator;
 }
 
-public sealed record ReliabilityWeek(int IsoYear, int IsoWeek, ReliabilityOutcomes Outcomes);
+public sealed record ReliabilityWeek(int IsoYear, int IsoWeek, ReliabilityOutcomes Outcomes, ReliabilityTaskMetrics TaskMetrics);
 
 public sealed record ReliabilityWeekSeries(DateOnly? FirstMonday, DateOnly? LastMonday, IReadOnlyList<ReliabilityWeek> Populated);
 
-public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWeekSeries WeekSeries, MetricsReport Legacy)
+public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWeekSeries WeekSeries, MetricsReport Legacy,
+    ReliabilityTaskMetrics TaskMetrics)
 {
     public static async Task<ReliabilityReport> LoadAsync(IReliabilityReader reader, MetricsFilter filter)
     {
         if (filter.Since > filter.Until) throw new ArgumentException("Since must not be after until.", nameof(filter));
         var selected = await reader.SelectReliabilityRunsAsync(filter);
         var legacyData = new List<RunMetricsData>(selected.Count);
+        var taskData = new Dictionary<long, ReliabilityTaskObservations>(selected.Count);
         foreach (var run in selected)
-            legacyData.Add(await reader.LoadReliabilityMetricsAsync(run));
+        {
+            var evidence = await reader.LoadReliabilityMetricsAsync(run);
+            legacyData.Add(evidence.Legacy);
+            taskData.Add(run.Run.Id, ReliabilityTaskObservations.Project(evidence));
+        }
 
-        return new(Count(selected), WeeksFor(selected, filter), FactoryMetrics.ComputeSelected(legacyData));
+        return new(Count(selected), WeeksFor(selected, filter, taskData), FactoryMetrics.ComputeSelected(legacyData),
+            ReliabilityTaskMetrics.Count(taskData.Values));
     }
 
-    private static ReliabilityWeekSeries WeeksFor(IReadOnlyList<ReliabilityRun> runs, MetricsFilter filter)
+    private static ReliabilityWeekSeries WeeksFor(IReadOnlyList<ReliabilityRun> runs, MetricsFilter filter,
+        IReadOnlyDictionary<long, ReliabilityTaskObservations> taskData)
     {
         if (runs.Count == 0 && (filter.Since is null || filter.Until is null)) return new(null, null, []);
         var first = filter.Since ?? runs.Min(r => r.FinishDay);
@@ -50,7 +58,8 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
         var populated = runs.GroupBy(r => Monday(r.FinishDay)).OrderBy(g => g.Key).Select(g =>
         {
             var monday = DateOnly.FromDayNumber(g.Key).ToDateTime(TimeOnly.MinValue);
-            return new ReliabilityWeek(ISOWeek.GetYear(monday), ISOWeek.GetWeekOfYear(monday), Count(g));
+            return new ReliabilityWeek(ISOWeek.GetYear(monday), ISOWeek.GetWeekOfYear(monday), Count(g),
+                ReliabilityTaskMetrics.Count(g.Select(r => taskData[r.Run.Id])));
         }).ToList();
         return new(DateOnly.FromDayNumber(Monday(first)), DateOnly.FromDayNumber(Monday(last)), populated);
     }

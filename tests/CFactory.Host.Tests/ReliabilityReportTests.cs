@@ -26,8 +26,13 @@ public sealed class ReliabilityReportTests
 
         var bounded = await ReadAsync(factory, "?since=2020-12-31&until=2021-01-04");
         Assert.Equal(new[] { (2020, 53), (2021, 1) }, bounded.Weeks.Select(w => (w.IsoYear, w.IsoWeek)));
-        Assert.All(bounded.Weeks, w => AssertEmpty(w.Outcomes));
+        Assert.All(bounded.Weeks, w =>
+        {
+            AssertEmpty(w.Outcomes);
+            AssertEmptyTaskMetrics(w.TaskMetrics);
+        });
         AssertEmpty(bounded.Total);
+        AssertEmptyTaskMetrics(bounded.TaskMetrics);
         Assert.Empty(bounded.Legacy.Weeks); // The legacy series still contains populated weeks only.
 
         var lastDay = await ReadAsync(factory, "?since=9999-12-31&until=9999-12-31");
@@ -82,9 +87,17 @@ public sealed class ReliabilityReportTests
         var report = await ReadAsync(factory, filter);
         Assert.Equal(new ReliabilityOutcomesDto(4, 1, 1, 1, 1, 0, new(0.5, 1, 2, "runs", 0)), report.Total);
         Assert.Collection(report.Weeks,
-            w => Assert.Equal(new ReliabilityWeekDto(2020, 53, new(2, 1, 1, 0, 0, 0, new(0.5, 1, 2, "runs", 0))), w),
+            w =>
+            {
+                Assert.Equal((2020, 53), (w.IsoYear, w.IsoWeek));
+                Assert.Equal(new ReliabilityOutcomesDto(2, 1, 1, 0, 0, 0, new(0.5, 1, 2, "runs", 0)), w.Outcomes);
+            },
             w => { Assert.Equal((2021, 1), (w.IsoYear, w.IsoWeek)); AssertEmpty(w.Outcomes); },
-            w => Assert.Equal(new ReliabilityWeekDto(2021, 2, new(2, 0, 0, 1, 1, 0, new(null, 0, 0, "runs", 0))), w));
+            w =>
+            {
+                Assert.Equal((2021, 2), (w.IsoYear, w.IsoWeek));
+                Assert.Equal(new ReliabilityOutcomesDto(2, 0, 0, 1, 1, 0, new(null, 0, 0, "runs", 0)), w.Outcomes);
+            });
         Assert.Equal(4, report.Legacy.Total.Runs);
         Assert.Equal(new[] { 2, 2 }, report.Legacy.Weeks.Select(w => w.Figures.Runs));
 
@@ -154,10 +167,188 @@ public sealed class ReliabilityReportTests
         Assert.Equal(2, unbounded.Legacy.Total.Runs);
         Assert.Equal(new FigureDto(1, 1, 0), unbounded.Legacy.Total.FirstPassYield);
         Assert.Equal(new FigureDto(1, 1, 0), unbounded.Legacy.Total.AttemptsPerCommittedTask);
+        AssertRates(unbounded.TaskMetrics.AllStartedTasks, new(1, 2, 2, "started tasks", 0), new(null, 0, 0, "started tasks", 2));
         Assert.Null(unbounded.Legacy.Total.CostPerSucceededRun.Value);
         Assert.Equal(1, unbounded.Legacy.Total.PrCompleted);
         Assert.Equal(3600d, unbounded.Legacy.Total.ActiveTimeMedianSeconds.Value);
         Assert.Equal(0.5, unbounded.Legacy.Total.InterventionsPerRun.Value);
+    }
+
+    [Fact]
+    public async Task First_attempt_acceptance_uses_persisted_task_verdicts_not_repairs_or_panel_passes()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var a = await factory.SeedRunAsync(RunState.Succeeded, repo: "repo");
+        var b = await factory.SeedRunAsync(RunState.Succeeded, repo: "repo");
+        var c = await factory.SeedRunAsync(RunState.Stopped, repo: "repo");
+        var finish = new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero);
+        foreach (var run in new[] { a, b, c })
+        {
+            await SetFinishAsync(factory, run.Id, run.Id == c.Id ? finish.AddDays(7) : finish);
+            await factory.Store.AddTasksAsync(run.Id, 1, [new("Task", "Description", [], [])]);
+            await RunExecutionAsync(run, "implement", "implement", 1, run.Id == a.Id ? ExecutionState.Succeeded
+                : run.Id == b.Id ? ExecutionState.Failed : ExecutionState.Stopped);
+        }
+        await RunExecutionAsync(a, "implement-repair", "implement", 1, ExecutionState.Succeeded);
+        await RunExecutionAsync(a, "implement-repair", "implement", 1, ExecutionState.Succeeded);
+        await AddVerdictAsync(a, 1, true);
+        await AddVerdictAsync(b, 1, false);
+        await RunExecutionAsync(b, "implement", "implement", 2, ExecutionState.Succeeded);
+        await AddVerdictAsync(b, 2, true);
+        // A successful review-agent execution (including an unreadable verdict and rerun) is not a verdict.
+        await RunExecutionAsync(c, "review", "review", 1, ExecutionState.Succeeded);
+        await RunExecutionAsync(c, "review", "review", 1, ExecutionState.Succeeded);
+        await factory.Store.SetTaskStateAsync(c.Id, 1, TaskState.Stopped);
+
+        var baseline = await ReadAsync(factory, "?repo=repo&model=m");
+        AssertRates(baseline.TaskMetrics.AllStartedTasks, new(4d / 3, 4, 3, "started tasks", 0), new(0.5, 1, 2, "started tasks", 1));
+        Assert.Collection(baseline.Weeks,
+            w => AssertRates(w.TaskMetrics.AllStartedTasks, new(1.5, 3, 2, "started tasks", 0), new(0.5, 1, 2, "started tasks", 0)),
+            w =>
+            {
+                Assert.Equal(1, w.Outcomes.Stopped);
+                AssertRates(w.TaskMetrics.AllStartedTasks, new(1, 1, 1, "started tasks", 0), new(null, 0, 0, "started tasks", 1));
+            });
+
+        var panel = await RunExecutionAsync(c, "review-panel", "review", 1, ExecutionState.Succeeded);
+        await factory.Store.AddReviewAsync(c.Id, new Review(1, panel.Id, true, "Panel pass", [], [], Task: 1)
+            { Reviewer = "acceptance", Round = 1, Status = ReviewStatus.Pass });
+        var afterPanel = await ReadAsync(factory);
+        Assert.Equal(baseline.TaskMetrics, afterPanel.TaskMetrics);
+        Assert.Equal(baseline.Weeks[1].TaskMetrics, afterPanel.Weeks[1].TaskMetrics);
+        var stoppedWeek = await ReadAsync(factory, "?since=2021-01-11&until=2021-01-11");
+        Assert.Equal(afterPanel.Weeks[1].TaskMetrics, stoppedWeek.TaskMetrics);
+        Assert.Equal(1, stoppedWeek.Total.Stopped);
+
+        var duplicate = await AddVerdictAsync(a, 1, true);
+        Assert.Equal(baseline.TaskMetrics, (await ReadAsync(factory)).TaskMetrics);
+
+        // A non-Boolean stored value cannot be discarded or coerced to match the valid approval.
+        const string setApproval = "UPDATE reviews SET approved = $value WHERE id = $id";
+        await UpdateAsync(factory, setApproval, duplicate, "2");
+        var unreadable = await ReadAsync(factory);
+        AssertRates(unreadable.TaskMetrics.AllStartedTasks, new(4d / 3, 4, 3, "started tasks", 0), new(0, 0, 1, "started tasks", 2));
+
+        await UpdateAsync(factory, setApproval, duplicate, "1");
+        const string setStatus = "UPDATE reviews SET status = $value WHERE id = $id";
+        await UpdateAsync(factory, setStatus, duplicate, "Unreadable");
+        var unreadableStatus = await ReadAsync(factory);
+        AssertRates(unreadableStatus.TaskMetrics.AllStartedTasks, new(4d / 3, 4, 3, "started tasks", 0), new(0, 0, 1, "started tasks", 2));
+        AssertRates(unreadableStatus.Weeks[0].TaskMetrics.AllStartedTasks, new(1.5, 3, 2, "started tasks", 0), new(0, 0, 1, "started tasks", 1));
+
+        var reader = Assert.IsAssignableFrom<IReliabilityReader>(factory.Store);
+        var stopped = (await reader.SelectReliabilityRunsAsync(new())).Single(r => r.Run.Id == c.Id);
+        var panelReview = Assert.Single((await reader.LoadReliabilityMetricsAsync(stopped)).Legacy.Reviews);
+        Assert.Equal(panel.Id, panelReview.ExecutionId);
+        Assert.Equal(ReviewStatus.Pass, panelReview.Status);
+
+        await UpdateAsync(factory, setStatus, duplicate, null);
+        await AddVerdictAsync(a, 1, false);
+        var conflict = await ReadAsync(factory);
+        AssertRates(conflict.TaskMetrics.AllStartedTasks, new(4d / 3, 4, 3, "started tasks", 0), new(0, 0, 1, "started tasks", 2));
+
+        async Task<AgentExecution> RunExecutionAsync(Run run, string stage, string role, int attempt, ExecutionState state)
+        {
+            var execution = await factory.Store.AddExecutionAsync(run.Id, stage, role, "m", attempt, task: 1);
+            return await factory.Store.FinishExecutionAsync(execution.Id, state, 0, 0, null);
+        }
+
+        async Task<long> AddVerdictAsync(Run run, int attempt, bool approved)
+        {
+            var review = await RunExecutionAsync(run, "review", "review", attempt, ExecutionState.Succeeded);
+            return await factory.Store.AddReviewAsync(run.Id, new Review(attempt, review.Id, approved, "Task verdict", [], [], Task: 1));
+        }
+    }
+
+    [Fact]
+    public async Task Attempts_count_distinct_outer_identities_and_keep_incomplete_and_unattributable_evidence_separate()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var run = await factory.SeedRunAsync(RunState.Failed, repo: "repo");
+        await SetFinishAsync(factory, run.Id, new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero));
+        await factory.Store.AddTasksAsync(run.Id, 1, [new("Shared title", "Original", [], []), new("Planned only", "Never started", [], [])]);
+        await factory.Store.SetTaskStateAsync(run.Id, 1, TaskState.Replaced);
+        await factory.Store.AddTasksAsync(run.Id, 2,
+            [new("Shared title", "Replacement", [], []), new("Fix", "Final review fix", [], [], FixRound: 2), new("Incomplete", "No positive identity", [], [])]);
+        await AddOuterAsync(1, 1, ExecutionState.Failed);
+        await AddOuterAsync(1, 1, ExecutionState.Failed);
+        await AddOuterAsync(1, 3, ExecutionState.Limited);
+        // A legacy inner row without a matching outer identity must not add another attempt.
+        await factory.Store.AddExecutionAsync(run.Id, "implement-repair", "implement", "m", 2, task: 1);
+        await AddOuterAsync(3, 0, ExecutionState.Failed);
+        await AddOuterAsync(3, -1, ExecutionState.Failed);
+        await AddOuterAsync(3, 2, ExecutionState.Succeeded);
+        await AddOuterAsync(4, 1, ExecutionState.Succeeded);
+        await AddOuterAsync(5, -1, ExecutionState.Stopped);
+        await AddOuterAsync(null, 1, ExecutionState.Failed);
+        await AddOuterAsync(null, 1, ExecutionState.Failed);
+        await AddOuterAsync(0, 1, ExecutionState.Failed);
+        await AddOuterAsync(99, 1, ExecutionState.Failed);
+        await factory.Store.AddExecutionAsync(run.Id, "retry", "factory", "", 6, task: 1);
+        await factory.Store.AddExecutionAsync(run.Id, "replan", "investigate", "m", 7, task: 1);
+        await factory.Store.AddFeedbackAsync(run.Id, "implement",
+            AttemptFeedback.Create(3, "task-review-handoff", "incomplete-handoff", "Correction required", "", []), task: 1);
+        // A review alone cannot start a planned task. Taskless reviews cannot be assigned to started tasks.
+        var review = await factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", 1, task: 2);
+        await factory.Store.AddReviewAsync(run.Id, new Review(1, review.Id, true, "Planned only", [], [], Task: 2));
+        await factory.Store.AddReviewAsync(run.Id, new Review(1, review.Id, true, "Taskless", [], []));
+        var fixReview = await factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", 1, task: 4);
+        await factory.Store.AddReviewAsync(run.Id, new Review(1, fixReview.Id, true, "Fix approved", [], [], Task: 4));
+
+        var report = await ReadAsync(factory);
+        AssertRates(report.TaskMetrics.AllStartedTasks, new(null, 4, 4, "started tasks", 2), new(1, 1, 1, "started tasks", 3));
+        AssertRates(report.TaskMetrics.FinalReviewFixTasks, new(1, 1, 1, "started tasks", 0), new(1, 1, 1, "started tasks", 0));
+        Assert.Equal(4, report.TaskMetrics.UnattributableExecutionRows);
+        Assert.Equal(report.TaskMetrics, Assert.Single(report.Weeks).TaskMetrics);
+
+        var reader = Assert.IsAssignableFrom<IReliabilityReader>(factory.Store);
+        var selected = Assert.Single(await reader.SelectReliabilityRunsAsync(new()));
+        var tasks = ReliabilityTaskObservations.Project(await reader.LoadReliabilityMetricsAsync(selected)).StartedTasks;
+        Assert.All(tasks, task => Assert.Equal(run.Id, task.RunId));
+        Assert.Equal(new[] { 1, 3, 4, 5 }, tasks.Select(t => t.Number).Order());
+        Assert.Equal(TaskState.Replaced, tasks.Single(t => t.Number == 1).State);
+        Assert.Equal(2, tasks.Single(t => t.Number == 1).ObservedAttempts);
+        Assert.Equal(2, tasks.Single(t => t.Number == 4).FixRound);
+        Assert.Equal(0, tasks.Single(t => t.Number == 5).ObservedAttempts);
+
+        async Task AddOuterAsync(int? task, int attempt, ExecutionState state)
+        {
+            var execution = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt, task);
+            await factory.Store.FinishExecutionAsync(execution.Id, state, 0, 0, null);
+        }
+    }
+
+    [Fact]
+    public async Task Fractional_outer_execution_identities_are_not_truncated_to_numbered_tasks_or_attempts()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var run = await factory.SeedRunAsync(RunState.Stopped, repo: "repo");
+        await SetFinishAsync(factory, run.Id, new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero));
+        await factory.Store.AddTasksAsync(run.Id, 1, [new("Task", "Description", [], [])]);
+        var invalidAttempt = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt: 1, task: 1);
+        var invalidTask = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt: 2, task: 1);
+        // Noninteger numeric literals remain REAL in these SQLite INTEGER-affinity columns.
+        await UpdateAsync(factory, "UPDATE executions SET attempt = 1.5 WHERE id = $id", invalidAttempt.Id, null);
+        await UpdateAsync(factory, "UPDATE executions SET task = 1.5 WHERE id = $id", invalidTask.Id, null);
+
+        var report = await ReadAsync(factory);
+        AssertRates(report.TaskMetrics.AllStartedTasks, new(null, 0, 1, "started tasks", 1), new(null, 0, 0, "started tasks", 1));
+        Assert.Equal(1, report.TaskMetrics.UnattributableExecutionRows);
+        Assert.Equal(report.TaskMetrics, Assert.Single(report.Weeks).TaskMetrics);
+    }
+
+    private static void AssertRates(ReliabilityTaskRatesDto rates, ReliabilityRateDto attempts, ReliabilityRateDto acceptance)
+    {
+        Assert.Equal(attempts, rates.AttemptsPerStartedTask);
+        Assert.Equal(acceptance, rates.FirstAttemptReviewAcceptance);
+    }
+
+    private static void AssertEmptyTaskMetrics(ReliabilityTaskMetricsDto metrics)
+    {
+        var empty = new ReliabilityRateDto(null, 0, 0, "started tasks", 0);
+        AssertRates(metrics.AllStartedTasks, empty, empty);
+        AssertRates(metrics.FinalReviewFixTasks, empty, empty);
+        Assert.Equal(0, metrics.UnattributableExecutionRows);
     }
 
     private static void AssertEmpty(ReliabilityOutcomesDto outcomes) =>

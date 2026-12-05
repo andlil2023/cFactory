@@ -34,18 +34,30 @@ public sealed record ReliabilityRateDto(double? Value, int Numerator, int Denomi
 public sealed record ReliabilityOutcomesDto(int Runs, int Succeeded, int Failed, int Stopped, int NeedsClarification,
     int Reported, ReliabilityRateDto SuccessRate);
 
-public sealed record ReliabilityWeekDto(int IsoYear, int IsoWeek, ReliabilityOutcomesDto Outcomes);
+/// <summary>Acceptance unknowns are excluded from its denominator; attempt unknowns are included in its denominator.</summary>
+public sealed record ReliabilityTaskRatesDto(ReliabilityRateDto AttemptsPerStartedTask, ReliabilityRateDto FirstAttemptReviewAcceptance);
+
+/// <summary>Final review fix tasks are a subset of all started tasks. Unattributable executions are rows, not tasks.</summary>
+public sealed record ReliabilityTaskMetricsDto(ReliabilityTaskRatesDto AllStartedTasks, ReliabilityTaskRatesDto FinalReviewFixTasks,
+    int UnattributableExecutionRows)
+{
+    internal static ReliabilityTaskMetricsDto Empty { get; } = new(EmptyRates, EmptyRates, 0);
+
+    private static ReliabilityTaskRatesDto EmptyRates => new(new(null, 0, 0, "started tasks", 0), new(null, 0, 0, "started tasks", 0));
+}
+
+public sealed record ReliabilityWeekDto(int IsoYear, int IsoWeek, ReliabilityOutcomesDto Outcomes, ReliabilityTaskMetricsDto TaskMetrics);
 
 /// <summary>Weeks use UTC factory finish, including empty weeks between the effective bounds.</summary>
 public sealed record ReliabilityReportDto(MetricsQuery Query, ReliabilityOutcomesDto Total,
-    IReadOnlyList<ReliabilityWeekDto> Weeks, MetricsDto Legacy);
+    IReadOnlyList<ReliabilityWeekDto> Weeks, MetricsDto Legacy, ReliabilityTaskMetricsDto TaskMetrics);
 
 /// <summary>
 /// Compact link response: the inclusive Monday bounds and populated bins describe the entire series
 /// without sending a SignalR completion entry for every empty week. Null bounds mean no series.
 /// </summary>
 public sealed record ReliabilityLinkReportDto(MetricsQuery Query, ReliabilityOutcomesDto Total, DateOnly? FirstMonday,
-    DateOnly? LastMonday, IReadOnlyList<ReliabilityWeekDto> PopulatedWeeks, MetricsDto Legacy)
+    DateOnly? LastMonday, IReadOnlyList<ReliabilityWeekDto> PopulatedWeeks, MetricsDto Legacy, ReliabilityTaskMetricsDto TaskMetrics)
 {
     public IEnumerable<ReliabilityWeekDto> EnumerateWeeks()
     {
@@ -57,7 +69,7 @@ public sealed record ReliabilityLinkReportDto(MetricsQuery Query, ReliabilityOut
         {
             var monday = DateOnly.FromDayNumber(day).ToDateTime(TimeOnly.MinValue);
             var key = (System.Globalization.ISOWeek.GetYear(monday), System.Globalization.ISOWeek.GetWeekOfYear(monday));
-            yield return populated.TryGetValue(key, out var week) ? week : new(key.Item1, key.Item2, empty);
+            yield return populated.TryGetValue(key, out var week) ? week : new(key.Item1, key.Item2, empty, ReliabilityTaskMetricsDto.Empty);
         }
     }
 }

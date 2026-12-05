@@ -459,6 +459,8 @@ public class DashboardLinkTests
         await using var rig = await ActionRig.StartAsync(startScheduler: false);
         var run = await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
         await ReliabilityReportTests.SetFinishAsync(rig.Factory, run.Id, new DateTimeOffset(2020, 12, 31, 12, 0, 0, TimeSpan.Zero));
+        await rig.Factory.Store.AddTasksAsync(run.Id, 1, [new("Started task", "Not committed", [], [])]);
+        await rig.Factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", task: 1);
         var query = new MetricsQuery(run.Repo, Since: new DateOnly(2020, 12, 31), Until: new DateOnly(2021, 1, 4));
         var linked = await rig.Hub.InvokeQueryAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport, query);
         var http = await ReliabilityReportTests.ReadAsync(rig.Factory, $"?repo={Uri.EscapeDataString(run.Repo!)}&since=2020-12-31&until=2021-01-04");
@@ -468,7 +470,8 @@ public class DashboardLinkTests
         Assert.Single(linked.PopulatedWeeks);
         var weeks = linked.EnumerateWeeks().ToList();
         Assert.Equal(new[] { 1, 0 }, weeks.Select(w => w.Outcomes.Runs));
-        var expanded = new ReliabilityReportDto(linked.Query, linked.Total, weeks, linked.Legacy);
+        Assert.Equal(new ReliabilityRateDto(1, 1, 1, "started tasks", 0), linked.TaskMetrics.AllStartedTasks.AttemptsPerStartedTask);
+        var expanded = new ReliabilityReportDto(linked.Query, linked.Total, weeks, linked.Legacy, linked.TaskMetrics);
         Assert.Equal(System.Text.Json.JsonSerializer.Serialize(http), System.Text.Json.JsonSerializer.Serialize(expanded));
 
         // The entire supported date range would not fit as one dense SignalR result.

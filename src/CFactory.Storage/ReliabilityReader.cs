@@ -1,4 +1,5 @@
 using CFactory.Core.Metrics;
+using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
@@ -42,5 +43,58 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         return runs;
     }
 
-    public Task<RunMetricsData> LoadReliabilityMetricsAsync(ReliabilityRun run) => RunMetricsData.LoadAsync(this, run.Run);
+    public async Task<ReliabilityRunEvidence> LoadReliabilityMetricsAsync(ReliabilityRun run)
+    {
+        var id = run.Run.Id;
+        // The scorecard only consumes panel reviews. Ordinary reviews go straight to the
+        // verdict projection, without parsing their status enum, findings or criteria.
+        var legacy = new RunMetricsData(run.Run, await ListExecutionsAsync(id), await ListTasksAsync(id),
+            await ListReplansAsync(id), await ListStoredFeedbackAsync(id), await ListReviewsAsync(id, panelOnly: true),
+            await ListVerifyResultsAsync(id), await GetSpecificationAsync(id), await ListPausesAsync(id),
+            await ListInterventionsAsync(id), await GetPrOutcomeAsync(id));
+        await using var conn = await OpenAsync();
+        return new(legacy, await ReadFirstAttemptVerdictsAsync(conn, id), await ReadOuterExecutionsAsync(conn, id));
+    }
+
+    private static async Task<IReadOnlyList<ReliabilityTaskReviewVerdict>> ReadFirstAttemptVerdictsAsync(
+        SqliteConnection conn, long runId)
+    {
+        // Keep unreadable rows so that a readable duplicate cannot hide incomplete evidence for that task.
+        await using var cmd = Cmd(conn, """
+            SELECT task, CASE WHEN typeof(approved) = 'integer' AND approved IN (0, 1)
+                                    AND (status IS NULL OR status IN ('Pass', 'Fail')) THEN approved END
+            FROM reviews
+            WHERE run_id = $run AND typeof(attempt) = 'integer' AND attempt = 1
+                AND typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity
+                AND reviewer IS NULL AND round IS NULL
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$maxIdentity", int.MaxValue);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var verdicts = new List<ReliabilityTaskReviewVerdict>();
+        while (await reader.ReadAsync())
+            verdicts.Add(new(reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetBoolean(1)));
+        return verdicts;
+    }
+
+    private static async Task<IReadOnlyList<ReliabilityOuterExecution>> ReadOuterExecutionsAsync(
+        SqliteConnection conn, long runId)
+    {
+        // Stage, not role: verification repairs can also run with the implement role.
+        // SQLite's INTEGER affinity permits other storage types. Validate before narrowing,
+        // and keep every row so invalid task and attempt identities have different coverage.
+        await using var cmd = Cmd(conn, """
+            SELECT CASE WHEN typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity THEN task END,
+                   CASE WHEN typeof(attempt) = 'integer' AND attempt BETWEEN 1 AND $maxIdentity THEN attempt END
+            FROM executions
+            WHERE run_id = $run AND stage COLLATE BINARY = 'implement'
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$maxIdentity", int.MaxValue);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var rows = new List<ReliabilityOuterExecution>();
+        while (await reader.ReadAsync())
+            rows.Add(new(reader.IsDBNull(0) ? null : reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetInt32(1)));
+        return rows;
+    }
 }

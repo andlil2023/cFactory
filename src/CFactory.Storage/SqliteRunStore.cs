@@ -502,11 +502,14 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         });
     }
 
-    public async Task<IReadOnlyList<Review>> ListReviewsAsync(long runId)
+    public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => ListReviewsAsync(runId, panelOnly: false);
+
+    private async Task<IReadOnlyList<Review>> ListReviewsAsync(long runId, bool panelOnly)
     {
         await using var conn = await OpenAsync();
+        var panelFilter = panelOnly ? " AND reviewer IS NOT NULL AND round IS NOT NULL" : "";
         await using var cmd = Cmd(conn,
-            "SELECT attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria, id, reviewer, round, model, status FROM reviews WHERE run_id = $run ORDER BY id");
+            $"SELECT attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria, id, reviewer, round, model, status FROM reviews WHERE run_id = $run{panelFilter} ORDER BY id");
         cmd.Parameters.AddWithValue("$run", runId);
         var list = new List<Review>();
         await using var r = await cmd.ExecuteReaderAsync();
