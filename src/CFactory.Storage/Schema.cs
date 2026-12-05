@@ -89,6 +89,20 @@ internal static class Schema
         ALTER TABLE review_decisions ADD COLUMN carry_pending_dismissals INTEGER NULL;
         """;
 
+    /// <summary>User_version 24 to 25: append-only operator reports, with no legacy backfill.</summary>
+    public const string UpgradeToV25 = """
+        -- Older migration fixtures can reset user_version while leaving this independent table in place.
+        CREATE TABLE IF NOT EXISTS external_completion_revisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            reported INTEGER NOT NULL CHECK (reported IN (0, 1)),
+            note_utf8 BLOB NULL CHECK (note_utf8 IS NULL OR reported = 1),
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_external_completion_revisions_run
+            ON external_completion_revisions(run_id, id);
+        """;
+
     public const string Create = """
         CREATE TABLE IF NOT EXISTS runs (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
