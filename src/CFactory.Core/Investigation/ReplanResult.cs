@@ -32,7 +32,12 @@ public sealed record ReplanResult(bool Solvable, string Reason, IReadOnlyList<Ta
     /// </summary>
     public static ReplanResult? Parse(string? finalText, IReadOnlyList<string> criteriaIds,
         IReadOnlyList<string> mustCover, IReadOnlySet<string> coveredByDone, int limit,
-        IReadOnlyList<string>? dependencies, IReadOnlyList<string>? replacedBlockedOn, out string? rejection)
+        IReadOnlyList<string>? dependencies, IReadOnlyList<string>? replacedBlockedOn, out string? rejection) =>
+        Parse(finalText, criteriaIds, mustCover, coveredByDone, limit, dependencies, replacedBlockedOn, null, out rejection);
+
+    internal static ReplanResult? Parse(string? finalText, IReadOnlyList<string> criteriaIds,
+        IReadOnlyList<string> mustCover, IReadOnlySet<string> coveredByDone, int limit,
+        IReadOnlyList<string>? dependencies, IReadOnlyList<string>? replacedBlockedOn, TaskRecoveryDecision? decision, out string? rejection)
     {
         rejection = null;
         using var document = FinalJson.LastObject(finalText);
@@ -52,7 +57,11 @@ public sealed record ReplanResult(bool Solvable, string Reason, IReadOnlyList<Ta
         var met = ReadMet(root, criteriaIds, out rejection);
         if (met is null) return null;
 
-        if (solvableItem.ValueKind == JsonValueKind.False) return new ReplanResult(false, reason, [], met);
+        if (solvableItem.ValueKind == JsonValueKind.False)
+        {
+            if (decision is not null && met.Count > 0) { rejection = "an operator decision cannot mark criteria met"; return null; }
+            return new ReplanResult(false, reason, [], met);
+        }
 
         // Missing tasks are an empty list. Coverage is checked below, across the Done tasks, the new tasks and met.
         IReadOnlyList<TaskDraft>? tasks = [];
@@ -76,6 +85,50 @@ public sealed record ReplanResult(bool Solvable, string Reason, IReadOnlyList<Ta
         {
             rejection = $"criteria not covered: {string.Join(", ", missing)}";
             return null;
+        }
+        if (decision is not null)
+        {
+            if (decision.Trigger == RecoveryTrigger.OverlappingCriteria && decision.Overlap.Any(id => tasks.Count(t => t.Criteria.Contains(id)) != 1))
+            {
+                rejection = "give each overlapping criterion one replacement owner";
+                return null;
+            }
+            if (met.Except(mustCover).Any() || decision.Blockers.Any(b => met.Contains(b.Finding.Criterion ?? "")))
+            {
+                rejection = "manual obligations and open blockers cannot be marked met";
+                return null;
+            }
+            if (decision.Blockers.Length > 0 && (!root.TryGetProperty("planChange", out var change) ||
+                change.ValueKind != JsonValueKind.String || change.GetString() is not ("ownership" or "ordering" or "scope" or "prerequisite")))
+            {
+                rejection = "identify the concrete planChange and explain it in reason";
+                return null;
+            }
+            var unassigned = decision.Blockers.ToDictionary(b => b.Id);
+            var drafts = tasks.ToArray();
+            for (var i = 0; i < drafts.Length; i++)
+            {
+                if (!taskItems[i].TryGetProperty("blockerIds", out var ids)) continue;
+                if (ids.ValueKind != JsonValueKind.Array) { rejection = "blockerIds must be an array"; return null; }
+                var assigned = new List<AssignedBlocker>();
+                foreach (var id in ids.EnumerateArray())
+                {
+                    if (id.ValueKind != JsonValueKind.String || !unassigned.Remove(id.GetString()!, out var blocker))
+                    {
+                        rejection = "unknown or multiply assigned blocker ID";
+                        return null;
+                    }
+                    if (blocker.Finding.Criterion is { } ac && criteriaIds.Contains(ac) && !drafts[i].Criteria.Contains(ac))
+                    {
+                        rejection = $"owner of {blocker.Id} must cover {ac}";
+                        return null;
+                    }
+                    assigned.Add(blocker);
+                }
+                drafts[i] = drafts[i] with { AssignedBlockers = assigned };
+            }
+            if (unassigned.Count > 0) { rejection = "unassigned blockers: " + string.Join(", ", unassigned.Keys); return null; }
+            tasks = drafts;
         }
         return new ReplanResult(true, reason, tasks, met);
     }

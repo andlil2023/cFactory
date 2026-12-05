@@ -30,7 +30,7 @@ public sealed class FinalVerificationHistoryTests
             {
                 await conn.OpenAsync();
                 await using var cmd = conn.CreateCommand();
-                cmd.CommandText = "DROP TABLE final_verification_outcomes; DROP TABLE final_verification_invocations; PRAGMA user_version=25;";
+                cmd.CommandText = "ALTER TABLE tasks DROP COLUMN assigned_blockers; DROP TABLE final_verification_outcomes; DROP TABLE final_verification_invocations; PRAGMA user_version=25;";
                 await cmd.ExecuteNonQueryAsync();
             }
             await using var upgraded = new SqliteRunStore(path, TimeProvider.System);

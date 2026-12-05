@@ -67,7 +67,7 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task Repeated_blockage_reaches_configured_replanner_without_reopening_completed_tasks()
+    public async Task Repeated_blockage_stops_for_operator_without_reopening_completed_tasks()
     {
         await using var h = new Harness(startLoop: false, review: true, investigate: false, verify: BuildAndTest,
             maxAttempts: 4, maxReplans: 2);
@@ -92,8 +92,9 @@ public partial class RunSchedulerTests
         Assert.Equal(savedReview, Assert.Single(await h.Store.ListReviewsAsync(run.Id)));
         Assert.Equal(2, h.Runner.Requests.Count(r => r.Role == "implement"));
         Assert.Empty(h.Commands.Requests);
-        Assert.False(Assert.Single(await h.Store.ListReplansAsync(run.Id)).Solvable);
-        Assert.Contains("reset", h.Workspaces.Calls);
+        Assert.Empty(await h.Store.ListReplansAsync(run.Id));
+        Assert.Contains("R9001-B1: Unresolved", await ReasonOf(h, run.Id));
+        Assert.DoesNotContain("reset", h.Workspaces.Calls);
         Assert.DoesNotContain("commit", h.Workspaces.Calls);
         Assert.Equal([1, 2, 2], (await h.Store.ListStoredFeedbackAsync(run.Id))
             .Where(f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason).Select(f => f.Task));

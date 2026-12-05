@@ -272,7 +272,7 @@ public partial class RunSchedulerTests
             await reopened.InitializeAsync();
             await using var h = new Harness(verify: BuildAndTest, review: true, maxReplans: 1, startLoop: false, wrapStore: _ => reopened);
             var initial = new AgentResult(true, null, 5, 3, """
-                {"summary":"docs","criteria":[{"id":"AC1","text":"Candidate dates","check":"review"}],"gaps":[],"tasks":[{"title":"Dates","description":"Compare implementation","criteria":["AC1"],"evidence":{"criterion":"AC1","condition":"candidate merged before original","expected":"excluded"}}]}
+                {"summary":"docs","criteria":[{"id":"AC1","text":"Candidate dates","check":"review"}],"gaps":[],"tasks":[{"title":"Dates","description":"Compare implementation","criteria":["AC1"],"evidence":{"criterion":"AC1","condition":"candidate merged before original","expected":"excluded"}},{"title":"Overlapping verification","criteria":["AC1"]}]}
                 """);
             var replacement = Replanned("""
                 {"solvable":true,"reason":"replace","met":[],"tasks":[{"title":"Replacement","description":"Compare implementation","criteria":["AC1"],"evidence":{"criterion":"AC1","condition":"otherwise qualifying candidate merged exactly 30 days later","expected":"included"}}]}
@@ -513,7 +513,7 @@ public partial class RunSchedulerTests
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal("Task 2 of 3 'Second' did not succeed after 3 attempts: build failed with exit code 1.",
+        Assert.Equal("Task 2 of 3 'Second' did not succeed after 3 attempts: build failed with exit code 1. Lifetime replan budget exhausted (0/0).",
             (await h.Store.GetRunAsync(run.Id))!.FailureReason);
         Assert.Equal([TaskState.Done, TaskState.Failed, TaskState.Pending], (await h.Store.ListTasksAsync(run.Id)).Select(t => t.State));
         Assert.Single(h.Workspaces.CommitMessages);

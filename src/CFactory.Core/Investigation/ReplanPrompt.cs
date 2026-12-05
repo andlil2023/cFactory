@@ -34,7 +34,7 @@ public static class ReplanPrompt
             "change a developer would make in one commit, that builds and passes the tests on its own. " +
             "Use at most <limit>. Put the tasks in the order they must be done.",
         InvestigationPrompt.EvidenceExample,
-        "- Every criterion must be covered: by a finished task, by one of your tasks, or by met.",
+        "- Every non-manual criterion must be covered: by a finished task, by one of your tasks, or by met.",
         "- List a criterion in met only when you have read the code that already meets it, as committed, " +
             "and name that code in reason.",
         "- When no plan can work, for example because the PBI cannot be met in this repository or the same error would " +
@@ -81,7 +81,7 @@ public static class ReplanPrompt
     /// <summary>As above; a rejection reason of the previous answer is added as a factory message outside the blocks.</summary>
     public static string Build(Run run, Specification? specification, IReadOnlyList<PlanTask> tasks, PlanTask failed,
         IReadOnlyList<AttemptFeedback> feedback, int limit, IReadOnlyList<ExternalDependency>? dependencies,
-        string? previousRejection, string? handoff = null)
+        string? previousRejection, string? handoff = null, string? recovery = null)
     {
         var nl = Environment.NewLine;
         var count = limit == 1 ? "1 task" : $"{limit.ToString(CultureInfo.InvariantCulture)} tasks";
@@ -93,6 +93,7 @@ public static class ReplanPrompt
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
             Block("pbi", run.Snapshot.Text),
         };
+        if (recovery is not null) parts.Add(recovery);
         if (handoff is not null) parts.Add(handoff);
         if (specification is not null) parts.Add(SpecificationPrompt.Block(specification));
         var plan = Plan(tasks, failed).ToList();
@@ -137,6 +138,8 @@ public static class ReplanPrompt
             ["title"] = t.Title,
             ["description"] = t.Description,
             ["criteria"] = t.Criteria,
+            ["areas"] = t.Areas,
+            ["evidence"] = t.Evidence,
             ["state"] = RulePrompt.Lower(t.State),
         };
         if (t.BlockedOn is not null) entry["blockedOn"] = t.BlockedOn;

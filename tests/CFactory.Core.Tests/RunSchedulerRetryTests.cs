@@ -485,19 +485,22 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task A_retried_run_gets_its_replan_budget_back()
+    public async Task A_retried_run_counts_legacy_replans_without_an_execution()
     {
         await using var h = new Harness(maxReplans: 1, verify: BuildAndTest);
         AnswerReplan(h, Investigation("Only task"), Replanned(
             """{"solvable":false,"reason":"No."}"""));
         h.Commands.On(Build, FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Fail(1));
         var run = await SeedEndedRunAsync(h, RunState.Failed, "task failed", TaskState.Failed);
+        await h.Store.AddTasksAsync(run.Id, 1, [new TaskDraft("Overlap", "", ["AC1"], [])]);
         await h.Store.AddReplanAsync(run.Id, new Replan(1, 1, 0, true, "earlier", []));
 
         await h.Scheduler.RetryAsync(run.Id, null);
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Single(await ReplanExecutions(h.Store, run.Id));
+        Assert.Empty(await ReplanExecutions(h.Store, run.Id));
+        Assert.Contains("Lifetime replan budget exhausted (1/1)", await ReasonOf(h, run.Id));
+        Assert.Single(await h.Store.ListReplansAsync(run.Id));
     }
 
     [Fact]

@@ -20,7 +20,7 @@ public static class TaskRecoveryPlan
     }
 
     public static (IReadOnlyList<int> Numbers, IReadOnlyList<TaskDraft> Drafts) Replacements(
-        IReadOnlyList<PlanTask> latest, Run run, string? note)
+        IReadOnlyList<PlanTask> latest, Run run, string? note, IReadOnlyList<Review>? reviews = null)
     {
         var why = run.State == RunState.Stopped ? "stopped by the developer" : run.FailureReason ?? "it failed";
         var drafts = new List<TaskDraft>();
@@ -34,10 +34,17 @@ public static class TaskRecoveryPlan
                 description += $"\n\nAn earlier try of this task ended: {why}." +
                     (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
             }
-            drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound, Evidence: t.Evidence));
+            var assigned = t.AssignedBlockers;
+            if (t.FixRound is null && t.State != TaskState.Pending)
+            {
+                var last = reviews?.Where(r => r.Task == t.Number && r.Reviewer is null && r.Round is null).MaxBy(r => r.ExecutionId);
+                if (AssignedBlocker.FromReview(last) is { Length: > 0 } open)
+                    assigned = open.Concat(assigned ?? []).DistinctBy(b => b.Id).ToArray();
+            }
+            drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound, Evidence: t.Evidence, AssignedBlockers: assigned));
         }
         drafts.AddRange(latest.Where(t => t.State == TaskState.Blocked)
-            .Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason, t.Evidence)));
+            .Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason, t.Evidence, t.AssignedBlockers)));
         return (numbers, drafts);
     }
 

@@ -580,7 +580,7 @@ public sealed class ReviewRoutingRoundTests
         {
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
-            command.CommandText = "ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; PRAGMA user_version=23;";
+            command.CommandText = "ALTER TABLE tasks DROP COLUMN assigned_blockers; ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; PRAGMA user_version=23;";
             await command.ExecuteNonQueryAsync();
         }
         await h.ReopenAsync();
@@ -820,7 +820,7 @@ public sealed class ReviewRoutingRoundTests
             await using var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = h.DatabasePath }.ToString());
             await conn.OpenAsync();
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; DROP TABLE legacy_review_round_evidence; PRAGMA user_version=21;";
+            cmd.CommandText = "ALTER TABLE tasks DROP COLUMN assigned_blockers; ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; DROP TABLE legacy_review_round_evidence; PRAGMA user_version=21;";
             await cmd.ExecuteNonQueryAsync();
         }
         await h.ReopenAsync(config => restoreOwner

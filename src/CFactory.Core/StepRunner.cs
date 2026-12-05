@@ -23,7 +23,7 @@ public sealed class UsageLimitException(long executionId, DateTimeOffset? resets
 /// step failed for another reason (an agent error, say), which is never a rejection.
 /// </summary>
 internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = null, int Attempt = 0, bool Final = false,
-    long? ExecutionId = null, bool ProviderFailure = false);
+    long? ExecutionId = null, bool ProviderFailure = false, string FailureKind = "unknown failure");
 
 /// <summary>
 /// Executes one step of a run and records its executions and output. Run state belongs to the scheduler:
@@ -337,6 +337,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             prompt += await TaskRecoveryPlan.HandoffPromptAsync(store, handoff);
                             await provider.ValidateCheckpointAsync(resumedWorkspace, handoff.Checkpoint.Workspace, ct);
                         }
+                        if (step is ImplementStep && context.ReplanHandoff?.Task == context.TaskNumber &&
+                            context.RetainedCheckpoint is { } retained)
+                        {
+                            await ((IWorkspaceCheckpointProvider)workspaces).ValidateCheckpointAsync(context.Workspace!, retained, ct);
+                            context.RetainedCheckpoint = null;
+                        }
                         if (step is ImplementStep && precedingPass is not null)
                             prompt += precedingPass;
                         return new AgentRequest(step.Role, model, prompt,
@@ -410,7 +416,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             {
                 // The agent of this step or of a check failed. An agent error is not a rejected attempt: it is not
                 // retried. The message already names the step that failed.
-                return new AgentStepEnd(ex.Message, ExecutionId: ex.ExecutionId, ProviderFailure: ex.ProviderFailure);
+                return new AgentStepEnd(ex.Message, ExecutionId: ex.ExecutionId, ProviderFailure: ex.ProviderFailure, FailureKind: ex.FailureKind);
             }
 
             finally
@@ -480,6 +486,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         ExecutionUsage? usage = null;
         string? error;
         var providerFailure = false;
+        var failureKind = "tool or unknown failure";
 
         // Every failure after the execution row exists finishes it: it is never left Running.
         try
@@ -512,6 +519,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             }
             error = result.Error;
             providerFailure = true;
+            failureKind = "provider failure";
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
@@ -541,10 +549,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         catch (Exception ex)
         {
             error = ex.Message;
+            if (ex is WorkspaceException) failureKind = "workspace failure";
+            if (ex is CommandStartException) failureKind = "tool failure";
         }
 
         await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, error, usage);
-        throw new StepFailedException(stage, error ?? "", execution.Id, providerFailure && stage == "implement");
+        throw new StepFailedException(stage, error ?? "", execution.Id, providerFailure && stage == "implement", failureKind);
     }
 
     /// <summary>

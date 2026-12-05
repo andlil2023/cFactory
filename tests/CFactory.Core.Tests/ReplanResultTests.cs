@@ -16,6 +16,21 @@ public class ReplanResultTests
         IReadOnlySet<string>? coveredByDone = null, IReadOnlyList<string>? replacedBlockedOn = null) =>
         ReplanResult.Parse(text, Ids, MustCover, coveredByDone ?? new HashSet<string>(), 3, null, replacedBlockedOn, out rejection);
 
+    [Theory]
+    [InlineData("[]", "[]", "unassigned blockers")]
+    [InlineData("[\"R10-B1\",\"R11-B1\"]", "[]", "unknown or multiply assigned")]
+    [InlineData("[\"R10-B1\",\"R10-B1\"]", "[]", "unknown or multiply assigned")]
+    [InlineData("[\"R10-B1\"]", "[\"AC1\"]", "cannot be marked met")]
+    [InlineData("[\"R10-B1\"]", "[\"AC3\"]", "cannot be marked met")]
+    public void A_recovery_decision_cannot_waive_blockers_or_manual_obligations(string ids, string met, string error)
+    {
+        var decision = new TaskRecoveryDecision("ordinary review rejection", RecoveryTrigger.ReviewExhaustion, [],
+            [new AssignedBlocker("R10-B1", new ReviewFinding(RuleSeverity.Must, null, null, null, "Incorrect result", null, "AC1"))]);
+        var json = $$"""{"solvable":true,"reason":"Move the fix into the query task.","planChange":"ownership","met":{{met}},"tasks":[{"title":"Query","criteria":["AC1","AC2"],"blockerIds":{{ids}}}]}""";
+        Assert.Null(ReplanResult.Parse(json, Ids, MustCover, new HashSet<string>(), 3, [], [], decision, out var rejection));
+        Assert.Contains(error, rejection);
+    }
+
     [Fact]
     public void A_manual_criterion_need_not_be_covered()
     {

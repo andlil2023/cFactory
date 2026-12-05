@@ -86,7 +86,7 @@ public sealed record FactoryConfig
     public int MaxVerifyRepairs { get; init; } = 3;
     /// <summary>The most tasks a plan may hold.</summary>
     public int MaxTasks { get; init; } = 8;
-    /// <summary>How many times one run may be re-planned; 0 turns re-planning off.</summary>
+    /// <summary>Lifetime recovery decisions per run ID, including failed/unreadable decisions; retry does not reset this limit.</summary>
     public int MaxReplans { get; init; } = 1;
     /// <summary>MaxTasks, at least 1.</summary>
     [JsonIgnore] public int EffectiveMaxTasks => Math.Max(1, MaxTasks);

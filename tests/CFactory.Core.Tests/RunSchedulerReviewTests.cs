@@ -280,7 +280,9 @@ public partial class RunSchedulerTests
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
         var stored = (await h.Store.GetRunAsync(run.Id))!;
-        Assert.Equal("Step 'implement' did not succeed after 2 attempts: Review found 1 blocking finding. Repair blockers: 1 unresolved.", stored.FailureReason);
+        Assert.StartsWith("Step 'implement' did not succeed after 2 attempts: Review found 1 blocking finding. Repair blockers: 1 unresolved.", stored.FailureReason);
+        var latest = (await h.Store.ListReviewsAsync(run.Id)).Last();
+        Assert.Contains($"R{latest.ExecutionId}-B1", stored.FailureReason);
         Assert.Null(stored.CommitSha);
         Assert.DoesNotContain("commit", h.Workspaces.Calls);
         Assert.Equal(4, h.Runner.Calls.Count);

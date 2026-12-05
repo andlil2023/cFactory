@@ -42,7 +42,7 @@ public sealed class TaskRecoveryTests
         private string _title = "";
         private readonly bool _providerFailure;
 
-        public Harness(bool providerFailure = false, bool immediate = false, int maxReplans = 0, bool verify = true)
+        public Harness(bool providerFailure = false, bool immediate = false, int maxReplans = 0, bool verify = true, bool twoBlockers = false)
         {
             _providerFailure = providerFailure;
             Directory.CreateDirectory(Repo);
@@ -101,9 +101,12 @@ public sealed class TaskRecoveryTests
                     else if (_title == "Partial" && (!Recovering || GateFailure == "review"))
                     {
                         _partialReviews++;
-                        response = JsonSerializer.Serialize(new { summary = "rejected case", findings = new object[] {
+                        var findings = new List<object> {
                             new { severity = "must", criterion = "AC1", file = "seed.txt", line = 1, problem = _partialReviews == 1 ? "old blocker" : "remaining blocker", fix = "Prove the missing case" },
-                            new { severity = "should", file = "seed.txt", line = 2, problem = "advice only", fix = "optional" } } });
+                            new { severity = "should", file = "seed.txt", line = 2, problem = "advice only", fix = "optional" } };
+                        if (twoBlockers) findings.Add(new { severity = "must", criterion = "AC1", file = "seed.txt", line = 1,
+                            problem = $"Missing edge case {_partialReviews}", fix = "Cover edge case" });
+                        response = JsonSerializer.Serialize(new { summary = "rejected case", findings });
                     }
                     else response = Pass;
                 }
@@ -465,10 +468,12 @@ public sealed class TaskRecoveryTests
     [InlineData("green", "unsolvable", true)]
     [InlineData("green", "empty", true)]
     [InlineData("green", "empty", false)]
+    [InlineData("green", "tampered", true)]
+    [InlineData("green", "unchanged", true)]
     public async Task Automatic_replan_retains_only_verified_work_and_cleans_up_without_replacements(
         string verification, string outcome, bool acceptedTask)
     {
-        await using var h = new Harness(maxReplans: 1, verify: verification != "no-checks");
+        await using var h = new Harness(maxReplans: 1, verify: verification != "no-checks", twoBlockers: true);
         if (verification != "no-checks")
             h.Config.Repos["r"].Verify.Add(new() { Name = "second-check", Command = "check-more" });
         if (verification is "final-failure" or "last-check-failure")
@@ -480,6 +485,7 @@ public sealed class TaskRecoveryTests
         var replacementPrompts = new List<string>();
         var replacing = false;
         var checksAtDispatch = 0;
+        var decisions = 0;
         h.Runner.Handler = async (call, index, ct) =>
         {
             var request = call.Request;
@@ -491,11 +497,25 @@ public sealed class TaskRecoveryTests
                 Assert.Equal("untracked 2\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "partial.txt")));
                 Assert.Equal(acceptedTask, File.Exists(Path.Combine(request.WorkingDirectory, "accepted.txt")));
                 replacing = true;
+                if (outcome == "tampered") File.WriteAllText(Path.Combine(request.WorkingDirectory, "seed.txt"), "not what was verified");
+                var review = (await h.Store.ListReviewsAsync(1)).Last(r => !r.Approved);
+                var ids = new[] { $"R{review.ExecutionId}-B1", $"R{review.ExecutionId}-B2" };
+                var split = verification is "green" or "no-checks";
+                // The first proposal silently drops the second current blocker. Correction must name it.
+                decisions++;
+                if (verification == "green" && outcome == "replace" && decisions == 1)
+                    return new AgentResult(true, null, 1, 1, JsonSerializer.Serialize(new { solvable = true, planChange = "ownership",
+                        reason = "Assign one fix", tasks = new[] { new { title = "Only one", criteria = new[] { "AC1" }, blockerIds = ids[..1] } } }));
                 var json = outcome switch
                 {
-                    "unsolvable" => """{"solvable":false,"reason":"cannot solve"}""",
+                    "unchanged" => JsonSerializer.Serialize(new { solvable = true, planChange = "scope", reason = "Retry.",
+                        tasks = new[] { new { title = "Renamed", criteria = new[] { "AC1" }, blockerIds = ids },
+                            new { title = "Renamed again", criteria = new[] { "AC1" }, blockerIds = Array.Empty<string>() } } }),
+                    "unsolvable" => """{"solvable":false,"reason":"Which deployment is authoritative?"}""",
                     "empty" => """{"solvable":true,"reason":"committed code meets AC1","tasks":[],"met":["AC1"]}""",
-                    _ => """{"solvable":true,"reason":"finish remaining work","tasks":[{"title":"Replacement","criteria":["AC1"]},{"title":"Later","criteria":["AC1"]}]}"""
+                    _ => JsonSerializer.Serialize(new { solvable = true, planChange = "ownership", reason = "Separate implementation and edge-case evidence.",
+                        tasks = new[] { new { title = "Replacement", criteria = new[] { "AC1" }, blockerIds = split ? ids[..1] : ids },
+                            new { title = "Later", criteria = split ? new[] { "AC1" } : Array.Empty<string>(), blockerIds = split ? ids[1..] : Array.Empty<string>() } } })
                 };
                 return new AgentResult(true, null, 1, 1, json);
             }
@@ -523,13 +543,33 @@ public sealed class TaskRecoveryTests
             return await original(call, index, ct);
         };
 
-        var expected = outcome == "unsolvable" || (outcome == "empty" && !acceptedTask) ? RunState.Failed : RunState.Succeeded;
+        var expected = outcome == "replace" ? RunState.Succeeded : RunState.Failed;
         var run = await h.FailAsync(expected);
         Assert.NotNull(replanPrompt);
         if (acceptedTask)
             Assert.Equal((await h.Store.ListTasksAsync(run.Id)).First(t => t.Number == 1).CommitSha, head);
-        if (outcome != "replace")
+        if (outcome == "tampered")
         {
+            Assert.Contains("checkpoint is stale", run.FailureReason);
+            Assert.Contains("Open blockers:", run.FailureReason);
+            Assert.Empty(replacementPrompts);
+            Assert.Empty(await h.Store.ListReplansAsync(run.Id));
+            return;
+        }
+        if (outcome is "empty" or "unchanged")
+        {
+            if (outcome == "unchanged") Assert.Contains("unchanged obligations and owners", replanPrompt);
+            Assert.Contains("Open blockers:", run.FailureReason);
+            Assert.Equal(2, (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Stage == "replan"));
+            Assert.Empty(await h.Store.ListReplansAsync(run.Id));
+            Assert.Empty(replacementPrompts);
+            Assert.True(File.Exists(Path.Combine(run.WorktreePath!, "partial.txt")));
+            return;
+        }
+        if (outcome == "unsolvable")
+        {
+            Assert.Contains("Which deployment is authoritative?", run.FailureReason);
+            Assert.Contains("Open blockers:", run.FailureReason);
             Assert.Empty(Harness.Git(run.WorktreePath!, "status", "--porcelain", "--untracked-files=all"));
             Assert.Equal(head, Harness.Git(run.WorktreePath!, "rev-parse", "HEAD"));
             Assert.Equal("base\n", File.ReadAllText(Path.Combine(run.WorktreePath!, "seed.txt")));
@@ -550,17 +590,47 @@ public sealed class TaskRecoveryTests
                 Assert.Contains("uncommitted work", prompt);
                 Assert.Contains("seed.txt", prompt);
                 Assert.Contains("partial.txt", prompt);
-                var block = prompt.Split("<replan_handoff>")[1].Split("</replan_handoff>")[0];
-                Assert.Contains($"R{reviews[^1].ExecutionId}-B1", block);
-                Assert.DoesNotContain($"R{reviews[0].ExecutionId}-B1", block);
-                Assert.DoesNotContain("advice only", block);
+                Assert.Contains($"R{reviews[^1].ExecutionId}-B1", prompt);
                 Assert.DoesNotContain("changes were discarded", prompt);
                 Assert.DoesNotContain("will not survive that reset", prompt);
             }
+            var evidence = replanPrompt!.Split("<recovery_evidence>")[1].Split("</recovery_evidence>")[0];
+            Assert.DoesNotContain($"R{reviews[0].ExecutionId}-B1", evidence);
+            Assert.DoesNotContain("advice only", evidence);
+            for (var i = 0; i < 2; i++)
+            {
+                var own = $"R{reviews[^1].ExecutionId}-B{i + 1}";
+                Assert.Contains(own, replacementPrompts[i]);
+                Assert.DoesNotContain($"R{reviews[^1].ExecutionId}-B{2 - i}", replacementPrompts[i]);
+                Assert.Equal(own, Assert.Single((await h.Store.ListTasksAsync(run.Id))[3 + i].AssignedBlockers!).Id);
+            }
+            Assert.Equal(2, decisions);
+            Assert.Contains($"unassigned blockers: R{reviews[^1].ExecutionId}-B2", replanPrompt);
             Assert.Contains("If you return replacement tasks", replanPrompt);
             Assert.Contains("Plan only the remaining work", replanPrompt);
         }
         else Assert.DoesNotContain("<replan_handoff>", replacementPrompts[0]);
+    }
+
+    [Fact]
+    public async Task Unreadable_decision_consumes_one_lifetime_slot_across_reopen_and_operator_retry()
+    {
+        await using var h = new Harness(maxReplans: 1);
+        // The script returns investigation JSON (no solvable decision) on both replan dispatches.
+        var failed = await h.FailAsync();
+        var attempts = (await h.Store.ListExecutionsAsync(failed.Id)).Where(e => e.Stage == "replan").ToArray();
+        Assert.Equal(new[] { 1, 2 }, attempts.Select(e => e.Attempt));
+        Assert.Empty(await h.Store.ListReplansAsync(failed.Id));
+        await h.ReopenAsync(start: false);
+        h.Recovering = false;
+        await h.Scheduler.RetryAsync(failed.Id, null);
+        h.Start();
+        await h.Notifier.WaitForRunStateAsync(failed.Id, RunState.Failed);
+        var reason = (await h.Store.GetRunAsync(failed.Id))!.FailureReason;
+        Assert.Contains("Lifetime replan budget exhausted (1/1)", reason);
+        Assert.Contains("Open blockers:", reason);
+        Assert.Equal(attempts.Select(e => e.Id),
+            (await h.Store.ListExecutionsAsync(failed.Id)).Where(e => e.Stage == "replan").Select(e => e.Id));
     }
 
     [Theory]

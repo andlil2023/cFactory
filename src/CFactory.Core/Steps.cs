@@ -13,6 +13,7 @@ public sealed class RunContext(Run run, string workingDirectory)
 
     // Automatic replan continuation, scoped to this run and only the first replacement task.
     internal (int Task, string Prompt)? ReplanHandoff { get; set; }
+    internal WorkspaceCheckpoint? RetainedCheckpoint { get; set; }
     internal int? RetainedReplan { get; set; }
 
     // Only compare to the exact review whose findings we are repairing. No stale baseline after restart/replan.
@@ -50,11 +51,12 @@ public sealed class RunContext(Run run, string workingDirectory)
 }
 
 /// <summary>A step other than the one running failed the run: StepRunner returns Message as the run's failure reason.</summary>
-public sealed class StepFailedException(string step, string error, long? executionId = null, bool providerFailure = false)
+public sealed class StepFailedException(string step, string error, long? executionId = null, bool providerFailure = false, string failureKind = "tool or unknown failure")
     : Exception($"Step '{step}' failed: {error}")
 {
     public long? ExecutionId { get; } = executionId;
     public bool ProviderFailure { get; } = providerFailure;
+    public string FailureKind { get; } = failureKind;
 }
 
 /// <summary>
