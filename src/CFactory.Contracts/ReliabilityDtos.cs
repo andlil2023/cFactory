@@ -67,10 +67,20 @@ public sealed record ReliabilityRejectionMetricsDto(IReadOnlyList<ReliabilityRej
 /// <summary>Counts persisted tasks in the cohort. Not established means no qualifying evidence, not a rejection.</summary>
 public sealed record ReliabilitySatisfactionMetricsDto(int Established, int NotEstablished);
 
+/// <summary>
+/// Independent counts of recorded must findings and task-review clearance events, not a stacked total.
+/// A repeat can also have a recorded origin. Clearance does not resolve any individual blocker.
+/// ClearancesWithUncertainAttribution is a subset of TaskReviewClearances: the known review order
+/// establishes those events, but an undated approval makes it unclear which review first cleared the task.
+/// </summary>
+public sealed record ReliabilityRepairMetricsDto(int BlockingFindings, int RecordedUnresolvedFindings, int RecordedRegressionFindings,
+    int HistoricalRepeats, int TaskReviewClearances, int BlockerResolutionUnavailable, int UnreadableFindingReviews,
+    int ClearancesWithUncertainAttribution);
+
 /// <summary>Weeks use UTC factory finish, including empty weeks between the effective bounds.</summary>
 public sealed record ReliabilityReportDto(MetricsQuery Query, ReliabilityOutcomesDto Total,
     IReadOnlyList<ReliabilityWeekDto> Weeks, MetricsDto Legacy, ReliabilityTaskMetricsDto TaskMetrics,
-    ReliabilityRejectionMetricsDto Rejections, ReliabilitySatisfactionMetricsDto AlreadySatisfied);
+    ReliabilityRejectionMetricsDto Rejections, ReliabilitySatisfactionMetricsDto AlreadySatisfied, ReliabilityRepairMetricsDto RepairProgress);
 
 /// <summary>
 /// Compact link response: the inclusive Monday bounds and populated bins describe the entire series
@@ -78,7 +88,7 @@ public sealed record ReliabilityReportDto(MetricsQuery Query, ReliabilityOutcome
 /// </summary>
 public sealed record ReliabilityLinkReportDto(MetricsQuery Query, ReliabilityOutcomesDto Total, DateOnly? FirstMonday,
     DateOnly? LastMonday, IReadOnlyList<ReliabilityWeekDto> PopulatedWeeks, MetricsDto Legacy, ReliabilityTaskMetricsDto TaskMetrics,
-    ReliabilityRejectionMetricsDto Rejections, ReliabilitySatisfactionMetricsDto AlreadySatisfied)
+    ReliabilityRejectionMetricsDto Rejections, ReliabilitySatisfactionMetricsDto AlreadySatisfied, ReliabilityRepairMetricsDto RepairProgress)
 {
     public IEnumerable<ReliabilityWeekDto> EnumerateWeeks()
     {

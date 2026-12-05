@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json;
 using CFactory.Core;
 using CFactory.Core.Metrics;
 using Microsoft.Data.Sqlite;
@@ -47,8 +49,8 @@ public sealed partial class SqliteRunStore : IReliabilityReader
     public async Task<ReliabilityRunEvidence> LoadReliabilityMetricsAsync(ReliabilityRun run)
     {
         var id = run.Run.Id;
-        // The scorecard only consumes panel reviews. Ordinary reviews go straight to the
-        // verdict projection, without parsing their status enum, findings or criteria.
+        // The scorecard only consumes panel reviews. Ordinary verdict and repair projections
+        // read only the fields they need and do not load execution output.
         await using var conn = await OpenAsync();
         var feedback = await ReadReliabilityFeedbackAsync(conn, id);
         var (tasks, exactlyNumbered) = await ReadReliabilityTasksAsync(conn, id);
@@ -57,7 +59,10 @@ public sealed partial class SqliteRunStore : IReliabilityReader
             await ListVerifyResultsAsync(id), await GetSpecificationAsync(id), await ListPausesAsync(id),
             await ListInterventionsAsync(id), await GetPrOutcomeAsync(id));
         return new(legacy, await ReadFirstAttemptVerdictsAsync(conn, id), await ReadOuterExecutionsAsync(conn, id), feedback,
-            exactlyNumbered, await ReadSatisfactionReviewsAsync(conn, id));
+            exactlyNumbered, await ReadSatisfactionReviewsAsync(conn, id))
+        {
+            OrdinaryReviews = await ReadOrdinaryRepairReviewsAsync(conn, id),
+        };
     }
 
     private static async Task<(List<PlanTask> All, List<PlanTask> ExactlyNumbered)> ReadReliabilityTasksAsync(
@@ -134,6 +139,62 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         while (await reader.ReadAsync())
             verdicts.Add(new(reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetBoolean(1)));
         return verdicts;
+    }
+
+    private static async Task<IReadOnlyList<ReliabilityOrdinaryReview>> ReadOrdinaryRepairReviewsAsync(
+        SqliteConnection conn, long runId)
+    {
+        await using var cmd = Cmd(conn, """
+            SELECT id, execution_id, task, created_at,
+                   CASE WHEN typeof(approved) = 'integer' THEN CASE
+                       WHEN approved = 1 AND (status IS NULL OR status = 'Pass') THEN 1
+                       WHEN approved = 0 AND (status IS NULL OR status = 'Fail') THEN 0 END END,
+                   CASE WHEN typeof(findings) = 'text' THEN findings END
+            FROM reviews
+            WHERE run_id = $run AND reviewer IS NULL AND round IS NULL
+                AND typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$maxIdentity", int.MaxValue);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var rows = new List<ReliabilityOrdinaryReview>();
+        while (await reader.ReadAsync())
+        {
+            var at = DateTimeOffset.TryParse(Text(reader, 3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time)
+                ? (DateTimeOffset?)time : null;
+            rows.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2), at,
+                reader.IsDBNull(4) ? null : reader.GetBoolean(4), ReadRepairFindings(Text(reader, 5))));
+        }
+        return rows;
+    }
+
+    private static IReadOnlyList<ReviewFinding>? ReadRepairFindings(string? json)
+    {
+        if (json is null) return null;
+        try
+        {
+            if (JsonSerializer.Deserialize<StoredFinding?[]>(json, FindingJson) is not { } stored) return null;
+            var findings = new List<ReviewFinding>(stored.Length);
+            foreach (var finding in stored)
+            {
+                if (finding is null || string.IsNullOrWhiteSpace(finding.Problem)) return null;
+                var severity = finding.Severity switch
+                {
+                    string name when name.Equals(nameof(RuleSeverity.Must), StringComparison.OrdinalIgnoreCase) => RuleSeverity.Must,
+                    string name when name.Equals(nameof(RuleSeverity.Should), StringComparison.OrdinalIgnoreCase) => RuleSeverity.Should,
+                    _ => (RuleSeverity?)null,
+                };
+                if (severity is null) return null;
+                findings.Add(new(severity.Value, finding.Rule, finding.File, finding.Line, finding.Problem, finding.Fix,
+                    finding.Criterion, finding.Origin));
+            }
+            return findings;
+        }
+        catch (JsonException)
+        {
+            // Legacy or malformed findings are unavailable, not an empty verdict or a failed report.
+            return null;
+        }
     }
 
     private static async Task<IReadOnlyList<ReliabilityOuterExecution>> ReadOuterExecutionsAsync(

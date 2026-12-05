@@ -36,6 +36,7 @@ public sealed class ReliabilityReportTests
         Assert.Empty(bounded.Rejections.BySourceAndReason);
         Assert.Empty(bounded.Rejections.ExecutionOnlyByState);
         Assert.Empty(bounded.Rejections.AmbiguousFeedbackByState);
+        Assert.Equal(new ReliabilityRepairMetricsDto(0, 0, 0, 0, 0, 0, 0, 0), bounded.RepairProgress);
         Assert.Empty(bounded.Legacy.Weeks); // The legacy series still contains populated weeks only.
 
         var lastDay = await ReadAsync(factory, "?since=9999-12-31&until=9999-12-31");
@@ -562,6 +563,135 @@ public sealed class ReliabilityReportTests
             await UpdateAsync(factory, sql, run.Id, changed);
             await ExpectOutcomeAsync(0);
             await UpdateAsync(factory, sql, run.Id, restored);
+        }
+    }
+
+    [Fact]
+    public async Task Repair_progress_uses_numbered_review_history_without_inferring_blocker_resolution()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var run = await factory.SeedRunAsync(RunState.Failed, repo: "repo");
+        var finish = new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero);
+        await SetFinishAsync(factory, run.Id, finish);
+        TaskDraft draft = new("Shared title", "Description", ["AC1"], []);
+        var original = Assert.Single(await factory.Store.AddTasksAsync(run.Id, 1, [draft]));
+        await factory.Store.SetTaskStateAsync(run.Id, original.Number, TaskState.Replaced);
+        var replacement = Assert.Single(await factory.Store.AddTasksAsync(run.Id, 2, [draft]));
+        var must = new ReviewFinding(RuleSeverity.Must, null, "src/File.cs", 1, "A guard is missing", null, Criterion: "AC1");
+
+        // Deliberately insert out of order. Neither ID nor attempt alone defines chronology.
+        var repeated = await ReviewAsync(original.Number, 2, false, 2, [must with { Criterion = "ac1", Origin = "unresolved" }]);
+        var first = await ReviewAsync(original.Number, 1, false, 1, [must]);
+        var regression = await ReviewAsync(replacement.Number, 1, false, 3, [must with { Origin = "regression", History = "repeat" }]);
+        // A task number alone does not make a panel verdict ordinary. Same wording without findings is not a resolution.
+        await ReviewAsync(original.Number, 3, true, 4, [], panel: true);
+        await ReviewAsync(null, 3, false, 5, [must with { Origin = "unresolved" }]);
+        await ReviewAsync(original.Number, 3, false, 6, []);
+        var malformed = await ReviewAsync(original.Number, 4, true, 7, []);
+        await UpdateAsync(factory, "UPDATE reviews SET findings = $value WHERE id = $id", malformed, "not JSON");
+        var contradictory = await ReviewAsync(original.Number, 4, true, 8, [], status: ReviewStatus.Fail);
+
+        const string filter = "?repo=repo&since=2021-01-04&until=2021-01-04";
+        var before = (await ReadAsync(factory, filter)).RepairProgress;
+        Assert.Equal(new ReliabilityRepairMetricsDto(3, 1, 1, 1, 0, 3, 1, 0), before);
+
+        var advisory = await ReviewAsync(original.Number, 4, false, 9, [must with { Severity = RuleSeverity.Should }]);
+        var withAdvisory = before with { HistoricalRepeats = 2 };
+        Assert.Equal(withAdvisory, (await ReadAsync(factory, filter)).RepairProgress);
+
+        var undated = await ReviewAsync(original.Number, 4, true, 10, [], status: ReviewStatus.Fail);
+        await UpdateAsync(factory, "UPDATE reviews SET created_at = $value WHERE id = $id", undated, "unreadable time");
+        Assert.Equal(withAdvisory, (await ReadAsync(factory, filter)).RepairProgress);
+
+        var invalidSeverity = await ReviewAsync(original.Number, 4, true, 11, [], status: ReviewStatus.Pass);
+        await UpdateAsync(factory, "UPDATE reviews SET findings = $value WHERE id = $id", invalidSeverity,
+            """[{"severity":"must, should","problem":"Invalid severity is not a clean verdict"}]""");
+        var withUnreadable = withAdvisory with { UnreadableFindingReviews = 2 };
+        Assert.Equal(withUnreadable, (await ReadAsync(factory, filter)).RepairProgress);
+
+        // A later review can have a lower attempt number after a retry.
+        var approved = await ReviewAsync(original.Number, 1, true, 12, [], status: ReviewStatus.Pass);
+        var approvedAgain = await ReviewAsync(original.Number, 2, true, 13, []);
+        var after = (await ReadAsync(factory, filter)).RepairProgress;
+        Assert.Equal(withUnreadable with { TaskReviewClearances = 1 }, after);
+
+        var reader = Assert.IsAssignableFrom<IReliabilityReader>(factory.Store);
+        var selected = Assert.Single(await reader.SelectReliabilityRunsAsync(new(Repo: "repo")));
+        var progress = ReliabilityTaskRepair.Project(await reader.LoadReliabilityMetricsAsync(selected)).ToDictionary(t => t.TaskNumber);
+        Assert.Equal(2, progress.Count);
+        var originalProgress = progress[original.Number];
+        Assert.Equal(run.Id, originalProgress.RunId);
+        var datedReviews = originalProgress.Reviews.Where(r => r.ReviewId != undated).ToArray();
+        Assert.Equal(first, datedReviews[0].ReviewId);
+        Assert.Equal(repeated, datedReviews[1].ReviewId);
+        var firstBlocker = Assert.Single(datedReviews[0].BlockingFindings);
+        Assert.Null(firstBlocker.Finding.Origin);
+        Assert.False(firstBlocker.HistoricalRepeat);
+        var repeat = Assert.Single(datedReviews[1].BlockingFindings);
+        Assert.Equal("unresolved", repeat.Finding.Origin);
+        Assert.True(repeat.HistoricalRepeat);
+        Assert.Equal(repeat, originalProgress.LatestRecordedBlockingFinding);
+        var advisoryReview = originalProgress.Reviews.Single(r => r.ReviewId == advisory);
+        var advisoryRepeat = Assert.Single(advisoryReview.Findings);
+        Assert.True(advisoryRepeat.HistoricalRepeat);
+        Assert.Null(advisoryRepeat.Resolution);
+        Assert.Empty(advisoryReview.BlockingFindings);
+        Assert.Equal(approved, Assert.Single(originalProgress.Reviews, r => r.ClearsTaskReview).ReviewId);
+        Assert.False(originalProgress.Reviews.Single(r => r.ReviewId == malformed).FindingsAvailable);
+        var invalidReview = originalProgress.Reviews.Single(r => r.ReviewId == invalidSeverity);
+        Assert.False(invalidReview.FindingsAvailable);
+        Assert.False(invalidReview.ClearsTaskReview);
+        Assert.False(originalProgress.Reviews.Single(r => r.ReviewId == contradictory).ClearsTaskReview);
+        Assert.False(originalProgress.Reviews.Single(r => r.ReviewId == approvedAgain).ClearsTaskReview);
+        var replacementBlocker = Assert.Single(Assert.Single(progress[replacement.Number].Reviews).BlockingFindings);
+        Assert.Equal(regression, replacementBlocker.ReviewId);
+        Assert.Equal("regression", replacementBlocker.Finding.Origin);
+        Assert.False(replacementBlocker.HistoricalRepeat);
+        Assert.All(progress.Values.SelectMany(t => t.Reviews).SelectMany(r => r.BlockingFindings),
+            b => Assert.Equal(ReliabilityBlockerResolution.Unavailable, b.Resolution));
+
+        // A second dated rejection/approval pair establishes another clearance on the same task.
+        await ReviewAsync(original.Number, 3, false, 14, []);
+        var secondApproval = await ReviewAsync(original.Number, 4, true, 15, [], status: ReviewStatus.Pass);
+        var twoClearances = after with { TaskReviewClearances = 2 };
+        Assert.Equal(twoClearances, (await ReadAsync(factory, filter)).RepairProgress);
+
+        // The extra clean approval has an unreadable timestamp. It might be the first approval
+        // for either pair, but does not erase the two clearances established by the dated order.
+        await UpdateAsync(factory, "UPDATE reviews SET status = $value WHERE id = $id", undated, nameof(ReviewStatus.Pass));
+        Assert.Equal(twoClearances with { ClearancesWithUncertainAttribution = 2 },
+            (await ReadAsync(factory, filter)).RepairProgress);
+        var withUndatedApproval = ReliabilityTaskRepair.Project(await reader.LoadReliabilityMetricsAsync(selected))
+            .Single(t => t.TaskNumber == original.Number);
+        Assert.Equal(new[] { approved, secondApproval }, withUndatedApproval.Reviews.Where(r => r.ClearsTaskReview).Select(r => r.ReviewId));
+        Assert.Equal(new[] { approved, secondApproval }, withUndatedApproval.Reviews
+            .Where(r => r.ClearanceAttributionUncertain).Select(r => r.ReviewId));
+
+        // With a blocker the undated row cannot clear anything, but can now be an earlier
+        // match for the first dated blocker without undoing established dated matches.
+        await UpdateAsync(factory, "UPDATE reviews SET findings = $value WHERE id = $id", undated,
+            """[{"severity":"must","file":"src/File.cs","criterion":"AC1","problem":"Undated guard finding"}]""");
+        Assert.Equal(twoClearances with { BlockingFindings = 4, BlockerResolutionUnavailable = 4 },
+            (await ReadAsync(factory, filter)).RepairProgress);
+        var ambiguousOrder = ReliabilityTaskRepair.Project(await reader.LoadReliabilityMetricsAsync(selected))
+            .Single(t => t.TaskNumber == original.Number);
+        Assert.Null(Assert.Single(ambiguousOrder.Reviews.Single(r => r.ReviewId == first).BlockingFindings).HistoricalRepeat);
+        Assert.True(Assert.Single(ambiguousOrder.Reviews.Single(r => r.ReviewId == repeated).BlockingFindings).HistoricalRepeat);
+        Assert.Null(ambiguousOrder.LatestRecordedBlockingFinding);
+
+        async Task<long> ReviewAsync(int? task, int attempt, bool approved, int minute, IReadOnlyList<ReviewFinding> findings,
+            bool panel = false, ReviewStatus? status = null)
+        {
+            var execution = await factory.Store.AddExecutionAsync(run.Id, panel ? "final-review" : "review", "review", "m", attempt, task);
+            await factory.Store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
+            var id = await factory.Store.AddReviewAsync(run.Id, new Review(attempt, execution.Id, approved,
+                "The prior guard was resolved", [], findings, Task: task)
+            {
+                Round = panel ? 1 : null, Reviewer = panel ? "panel" : null, Status = status,
+            });
+            await UpdateAsync(factory, "UPDATE reviews SET created_at = $value WHERE id = $id", id,
+                finish.AddMinutes(minute - 15).ToString("O", CultureInfo.InvariantCulture));
+            return id;
         }
     }
 

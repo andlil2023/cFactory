@@ -30,7 +30,8 @@ public sealed record ReliabilityWeek(int IsoYear, int IsoWeek, ReliabilityOutcom
 public sealed record ReliabilityWeekSeries(DateOnly? FirstMonday, DateOnly? LastMonday, IReadOnlyList<ReliabilityWeek> Populated);
 
 public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWeekSeries WeekSeries, MetricsReport Legacy,
-    ReliabilityTaskMetrics TaskMetrics, ReliabilityRejectionMetrics Rejections, ReliabilitySatisfactionMetrics AlreadySatisfied)
+    ReliabilityTaskMetrics TaskMetrics, ReliabilityRejectionMetrics Rejections, ReliabilitySatisfactionMetrics AlreadySatisfied,
+    ReliabilityRepairMetrics RepairProgress)
 {
     public static async Task<ReliabilityReport> LoadAsync(IReliabilityReader reader, MetricsFilter filter)
     {
@@ -40,6 +41,7 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
         var taskData = new Dictionary<long, ReliabilityTaskObservations>(selected.Count);
         var rejectionData = new List<ReliabilityRejectionObservations>(selected.Count);
         int established = 0, notEstablished = 0;
+        ReliabilityRepairMetrics repairProgress = new(0, 0, 0, 0, 0, 0, 0, 0);
         foreach (var run in selected)
         {
             var evidence = await reader.LoadReliabilityMetricsAsync(run);
@@ -49,11 +51,12 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
             var establishedOnRun = ReliabilitySatisfactionMetrics.EstablishedTasks(evidence).Count;
             established += establishedOnRun;
             notEstablished += evidence.Legacy.Tasks.Count - establishedOnRun;
+            repairProgress = repairProgress.Add(ReliabilityRepairMetrics.Count(ReliabilityTaskRepair.Project(evidence)));
         }
 
         return new(Count(selected), WeeksFor(selected, filter, taskData), FactoryMetrics.ComputeSelected(legacyData),
             ReliabilityTaskMetrics.Count(taskData.Values), ReliabilityRejectionMetrics.Count(rejectionData),
-            new(established, notEstablished));
+            new(established, notEstablished), repairProgress);
     }
 
     private static ReliabilityWeekSeries WeeksFor(IReadOnlyList<ReliabilityRun> runs, MetricsFilter filter,

@@ -13,7 +13,7 @@ internal static class ReliabilityMapper
     {
         var report = await LoadAsync(reader, query);
         return new(query, report.Total, report.EnumerateWeeks().ToList(), report.Legacy, report.TaskMetrics, report.Rejections,
-            report.AlreadySatisfied);
+            report.AlreadySatisfied, report.RepairProgress);
     }
 
     public static Task<ReliabilityLinkReportDto> GetLinkedReportAsync(IReliabilityReader? reader, MetricsQuery query)
@@ -31,8 +31,13 @@ internal static class ReliabilityMapper
         return new(query, ToDto(report.Total), weeks.FirstMonday, weeks.LastMonday,
             weeks.Populated.Select(w => new ReliabilityWeekDto(w.IsoYear, w.IsoWeek, ToDto(w.Outcomes), ToDto(w.TaskMetrics))).ToList(),
             MetricsMapper.ToDto(query, report.Legacy), ToDto(report.TaskMetrics), ToDto(report.Rejections),
-            new(report.AlreadySatisfied.Established, report.AlreadySatisfied.NotEstablished));
+            new(report.AlreadySatisfied.Established, report.AlreadySatisfied.NotEstablished), ToDto(report.RepairProgress));
     }
+
+    private static ReliabilityRepairMetricsDto ToDto(ReliabilityRepairMetrics metrics) =>
+        new(metrics.BlockingFindings, metrics.RecordedUnresolvedFindings, metrics.RecordedRegressionFindings,
+            metrics.HistoricalRepeats, metrics.TaskReviewClearances, metrics.BlockerResolutionUnavailable, metrics.UnreadableFindingReviews,
+            metrics.ClearancesWithUncertainAttribution);
 
     private static ReliabilityRejectionMetricsDto ToDto(ReliabilityRejectionMetrics metrics) =>
         new(metrics.BySourceAndReason.Select(c => new ReliabilityRejectionCauseDto(c.Source, c.Reason, c.Events)).ToList(),

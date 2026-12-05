@@ -467,6 +467,10 @@ public class DashboardLinkTests
         await rig.Factory.Store.AddFeedbackAsync(run.Id, "implement",
             AttemptFeedback.Create(1, "implement", "no-changes", "No changes", "", []), task: 1);
         await rig.Factory.Store.FinishExecutionAsync(resumed.Id, ExecutionState.Failed, 0, 0, "No changes");
+        var review = await rig.Factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", attempt: 1, task: 1);
+        await rig.Factory.Store.FinishExecutionAsync(review.Id, ExecutionState.Succeeded, 0, 0, null);
+        await rig.Factory.Store.AddReviewAsync(run.Id, new Review(1, review.Id, false, "Rejected", [],
+            [new(RuleSeverity.Must, "R1", "src/File.cs", 1, "Still blocked", null, Origin: "unresolved")], Task: 1));
         var query = new MetricsQuery(run.Repo, Since: new DateOnly(2020, 12, 31), Until: new DateOnly(2021, 1, 4));
         var linked = await rig.Hub.InvokeQueryAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport, query);
         var http = await ReliabilityReportTests.ReadAsync(rig.Factory, $"?repo={Uri.EscapeDataString(run.Repo!)}&since=2020-12-31&until=2021-01-04");
@@ -481,8 +485,9 @@ public class DashboardLinkTests
         Assert.Equal(new ReliabilityIncidentCountDto("Limited", 1), Assert.Single(linked.Rejections.ExecutionOnlyByState));
         Assert.Equal(new ReliabilityIncidentCountDto("Failed", 1), Assert.Single(linked.Rejections.AmbiguousFeedbackByState));
         Assert.Equal(new ReliabilitySatisfactionMetricsDto(0, 1), linked.AlreadySatisfied);
+        Assert.Equal(new ReliabilityRepairMetricsDto(1, 1, 0, 0, 0, 1, 0, 0), linked.RepairProgress);
         var expanded = new ReliabilityReportDto(linked.Query, linked.Total, weeks, linked.Legacy, linked.TaskMetrics, linked.Rejections,
-            linked.AlreadySatisfied);
+            linked.AlreadySatisfied, linked.RepairProgress);
         Assert.Equal(System.Text.Json.JsonSerializer.Serialize(http), System.Text.Json.JsonSerializer.Serialize(expanded));
 
         // The entire supported date range would not fit as one dense SignalR result.

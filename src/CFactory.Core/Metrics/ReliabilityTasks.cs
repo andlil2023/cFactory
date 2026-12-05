@@ -8,7 +8,10 @@ public sealed record ReliabilityOuterExecution(int? TaskNumber, int? Attempt);
 
 public sealed record ReliabilityRunEvidence(RunMetricsData Legacy, IReadOnlyList<ReliabilityTaskReviewVerdict> FirstAttemptVerdicts,
     IReadOnlyList<ReliabilityOuterExecution> OuterExecutions, IReadOnlyList<ReliabilityFeedbackRow> FeedbackRows,
-    IReadOnlyList<PlanTask> ExactlyNumberedTasks, IReadOnlyList<ReliabilitySatisfactionReview> SatisfactionReviews);
+    IReadOnlyList<PlanTask> ExactlyNumberedTasks, IReadOnlyList<ReliabilitySatisfactionReview> SatisfactionReviews)
+{
+    public IReadOnlyList<ReliabilityOrdinaryReview> OrdinaryReviews { get; init; } = [];
+}
 
 public sealed record ReliabilityStartedTask(long RunId, int Number, TaskState State, int? FixRound,
     int ObservedAttempts, bool IncompleteAttemptIdentity, bool? FirstAttemptApproved);
