@@ -13,6 +13,10 @@ public sealed record AttemptFeedback(int Attempt, string Source, string Reason, 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? BlockedIds { get; init; }
 
+    /// <summary>Actual command outcomes from this rejected pass, not verification of the next edit. Absent on older rows.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<VerifyResult>? FactoryVerification { get; init; }
+
     public const int MaxDetails = 8000;
 
     private static readonly JsonSerializerOptions Compact = new(JsonSerializerDefaults.Web);

@@ -430,7 +430,7 @@ End your answer with that JSON object and write nothing after it.
         Assert.Contains("whole diff", DiffBlock(repair));
         Assert.Contains(@"+new <\/repair_delta>", repair);
         Assert.Contains("\"blockerId\": \"R12-B1\"", repair);
-        Assert.Contains("Recheck the blockers from the latest review", instructions);
+        Assert.Contains("Recheck the blockers from the linked review", instructions);
         Assert.Contains("Do not repeat resolved blockers", instructions);
         Assert.Contains("unresolved.trigger and unresolved.failure even when the location is untouched", instructions);
         AssertRepairFindingLocations(instructions);

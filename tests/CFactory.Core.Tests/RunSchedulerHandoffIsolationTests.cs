@@ -43,24 +43,18 @@ public partial class RunSchedulerTests
         h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal(linkedExecution == 9001 ? 3 : 2, h.Runner.Requests.Count);
-        Assert.Equal(linkedExecution == 9001 ? new[] { "implement", "implement", "review" } : ["implement", "implement"], h.Runner.Requests.Select(r => r.Role));
+        Assert.Equal(linkedExecution == 9001 ? new[] { "implement", "implement", "review" } : [], h.Runner.Requests.Select(r => r.Role));
         if (linkedExecution != 9001)
             Assert.Single(await h.Store.ListFeedbackAsync(run.Id), f => f.Feedback.Source == ReviewCheck.HandoffSource);
         var tasks = await h.Store.ListTasksAsync(run.Id);
         Assert.Equal(TaskState.Failed, tasks.Single(t => t.Number == 1).State);
         Assert.Equal(TaskState.Done, tasks.Single(t => t.Number == 2).State);
         Assert.Equal(TaskState.Done, tasks.Single(t => t.Number == 3).State);
-        var prompt = h.Runner.Requests[1].Prompt;
-        Assert.Contains("retry build", prompt);
-        Assert.Contains("old display", prompt);
-        if (linkedExecution != 9001)
+        if (linkedExecution == 9001)
         {
-            Assert.Contains("<task_review_unavailable>", prompt);
-            Assert.DoesNotContain("<task_review_checklist>", prompt);
-        }
-        else
-        {
+            var prompt = h.Runner.Requests[1].Prompt;
+            Assert.Contains("retry build", prompt);
+            Assert.Contains("old display", prompt);
             var json = prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0];
             using var doc = JsonDocument.Parse(json);
             var entry = Assert.Single(doc.RootElement.EnumerateArray());

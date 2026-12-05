@@ -432,7 +432,7 @@ public sealed class FinalVerificationSchedulerTests
         } } };
         internal SqliteRunStore Store = null!;
         internal RunScheduler Scheduler = null!;
-        internal RecordingNotifier Notifier = new();
+        internal RecordingNotifier Notifier = null!;
         internal FakeCommandRunner Commands = new();
         internal CandidateWorkspace Workspaces = new();
         internal ScriptedRunner Agents = new();
@@ -442,7 +442,8 @@ public sealed class FinalVerificationSchedulerTests
         {
             Store = new SqliteRunStore(Path.Combine(Root, "runs.db"), TimeProvider.System);
             await Store.InitializeAsync();
-            Notifier = new RecordingNotifier();
+            // This wait spans the whole SQLite-backed pipeline, including the final suite and panel.
+            Notifier = new RecordingNotifier { WaitTimeout = TimeSpan.FromSeconds(30) };
             Agents = new ScriptedRunner();
             Agents.Handler = (call, index, ct) => Task.FromResult(new AgentResult(true, null, 1, 1,
                 call.Request.Role == "review" ? "{\"summary\":\"pass\",\"findings\":[]}" : null));
@@ -455,7 +456,12 @@ public sealed class FinalVerificationSchedulerTests
         {
             Start();
             try { await Notifier.WaitForRunStateAsync(id, state); }
-            catch (TimeoutException) { var run = await Store.GetRunAsync(id); throw new Exception($"Expected {state}, got {run?.State}: {run?.FailureReason}"); }
+            catch (TimeoutException ex)
+            {
+                var run = await Store.GetRunAsync(id);
+                throw new TimeoutException($"No {state} notification for run {id} within {Notifier.WaitTimeout}. " +
+                    $"Stored state after timeout: {run?.State}; failure: {run?.FailureReason}", ex);
+            }
         }
         internal async Task Close()
         {

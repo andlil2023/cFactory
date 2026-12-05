@@ -32,11 +32,10 @@ public partial class RunSchedulerTests
     [InlineData("missing")]
     [InlineData("reference")]
     [InlineData("commentary")]
-    public async Task Invalid_handoff_consumes_attempt_without_review_then_allows_response_only_correction(string kind)
+    public async Task Invalid_handoff_gets_one_read_only_correction_inside_the_last_attempt(string kind)
     {
-        await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest, maxAttempts: 3);
-        // First implementation changes A; repair changes B; final attempt corrects only the response on B.
-        h.Workspaces.Snapshots = ["A", "B", "B"];
+        await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest, maxAttempts: 2);
+        h.Workspaces.Snapshots = ["A", "B"];
         h.Runner.Handler = async (call, index, _) =>
         {
             if (index == 0) return Ok;
@@ -60,25 +59,30 @@ public partial class RunSchedulerTests
         Assert.Equal(["implement", "review", "implement", "implement", "review"], h.Runner.Requests.Select(r => r.Role));
         var gate = Assert.Single(await h.Store.ListFeedbackAsync(run.Id), f => f.Feedback.Source == ReviewCheck.HandoffSource).Feedback;
         Assert.Equal(2, gate.Attempt);
-        Assert.Equal(ReviewCheck.HandoffReason, gate.Reason);
+        Assert.Equal(ReviewCheck.CorrectionRequested, gate.Reason);
+        Assert.Equal(ToolProfile.WorktreeRead, h.Runner.Requests[3].Tools);
+        var correction = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "handoff-correction");
+        Assert.Equal(2, correction.Attempt);
         Assert.Contains(kind == "reference" ? "reference" : "disposition", gate.Details);
         Assert.Contains(gate.Summary, h.Runner.Requests[3].Prompt);
-        Assert.Equal([1, 3], (await Reviews(h.Store, run.Id)).Select(r => r.Attempt));
-        Assert.Equal(3, h.Commands.Requests.Count(r => r.Args.Contains("build")));
-        Assert.Equal(3, (await Implements(h.Store, run.Id)).Count);
+        Assert.Equal([1, 2], (await Reviews(h.Store, run.Id)).Select(r => r.Attempt));
+        Assert.Equal(2, h.Commands.Requests.Count(r => r.Args.Contains("build")));
+        Assert.Equal(2, (await Implements(h.Store, run.Id)).Count);
     }
 
     [Fact]
-    public async Task Invalid_handoffs_exhaust_existing_budget_without_commit_or_extra_review()
+    public async Task A_second_invalid_response_escalates_without_spending_remaining_implementation_attempts()
     {
         await using var h = new Harness(review: true, investigate: false, maxAttempts: 3);
         h.Workspaces.Snapshots = ["A", "B", "B"];
         h.Runner.Script(Ok, Reject, Ok with { FinalText = "not JSON" });
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
-        Assert.Equal(3, (await Implements(h.Store, run.Id)).Count);
+        Assert.Equal(2, (await Implements(h.Store, run.Id)).Count);
         Assert.Single(await Reviews(h.Store, run.Id));
-        Assert.Equal(2, (await h.Store.ListFeedbackAsync(run.Id)).Count(f => f.Feedback.Source == ReviewCheck.HandoffSource));
+        var protocol = (await h.Store.ListFeedbackAsync(run.Id)).Where(f => f.Feedback.Source == ReviewCheck.HandoffSource);
+        Assert.Equal([ReviewCheck.CorrectionRequested, ReviewCheck.CorrectionExhausted], protocol.Select(f => f.Feedback.Reason));
+        Assert.All(protocol, f => Assert.Equal(2, f.Feedback.Attempt));
         Assert.Null((await h.Store.GetRunAsync(run.Id))!.CommitSha);
         Assert.DoesNotContain("commit", h.Workspaces.Calls);
     }
@@ -115,11 +119,39 @@ public partial class RunSchedulerTests
         });
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
-        Assert.Equal(["implement", "review", "implement", "implement"], h.Runner.Requests.Select(r => r.Role));
+        Assert.Equal(["implement", "review", "implement", "implement", "implement"], h.Runner.Requests.Select(r => r.Role));
+        Assert.Equal(ToolProfile.WorktreeRead, h.Runner.Requests[^1].Tools);
         Assert.Single(await Reviews(h.Store, run.Id));
-        var gate = Assert.Single(await h.Store.ListFeedbackAsync(run.Id), f => f.Feedback.Source == ReviewCheck.HandoffSource);
+        var gate = Assert.Single(await h.Store.ListFeedbackAsync(run.Id), f => f.Feedback.Reason == ReviewCheck.CorrectionExhausted);
         Assert.Equal(2, gate.Feedback.Attempt);
         Assert.Null((await h.Store.GetRunAsync(run.Id))!.CommitSha);
+    }
+
+    [Fact]
+    public async Task Verification_repairs_share_the_outer_attempts_protocol_reservation()
+    {
+        await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest, maxAttempts: 4, maxVerifyRepairs: 2);
+        h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1, "compiler failure"));
+        h.Runner.Handler = (call, index, _) => Task.FromResult(index switch
+        {
+            0 => Ok, 1 => Reject, 3 => CompleteRepairClaims(call.Request, Ok), _ => Ok with { FinalText = "malformed" }
+        });
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        var attempts = await Implements(h.Store, run.Id);
+        Assert.Equal(2, attempts.Count);
+        Assert.Single(await Reviews(h.Store, run.Id));
+        Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "handoff-correction");
+        var rejected = (await h.Store.ListFeedbackAsync(run.Id)).Select(row => row.Feedback).ToArray();
+        Assert.Equal([ReviewFeedback.Reason, ReviewCheck.CorrectionRequested, "exit-code", ReviewCheck.CorrectionExhausted],
+            rejected.Select(f => f.Reason));
+        using var prior = JsonDocument.Parse(h.Runner.Requests[^1].Prompt.Split("<previous_attempts>")[1].Split("</previous_attempts>")[0]);
+        var build = prior.RootElement[2];
+        Assert.Contains("compiler failure", build.GetProperty("details").GetString());
+        Assert.False(build.GetProperty("factoryVerification")[0].GetProperty("passed").GetBoolean());
+        using var history = History(h.Runner.Requests[^1].Prompt);
+        using var corrected = JsonDocument.Parse(history.RootElement.GetProperty("finalText").GetString()!);
+        Assert.Equal($"R{rejected[0].ReviewExecutionId}-B1", corrected.RootElement.GetProperty("dispositions")[0].GetProperty("id").GetString());
     }
 
     [Theory]

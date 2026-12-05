@@ -287,7 +287,7 @@ public static class ReviewPrompt
         "Use the changed post-image line in repair_delta, not a context line in the same hunk.";
 
     private const string OrdinaryRepairInstructions =
-        "This is a repair review. Recheck the blockers from the latest review in previous_reviews and account for each in the summary. " +
+        "This is a repair review. Recheck the blockers from the linked review in task_repair_claims if supplied, otherwise the latest review in previous_reviews. Account for each in the summary. " +
         "Do not repeat resolved blockers. If a blocker still fails, put its latest blocker ID and the current failing case in the finding itself: " +
         "\"origin\": \"unresolved\", \"priorBlockerId\": \"R123-B1\", \"unresolved\": {\"trigger\": \"steps to recheck\", \"failure\": \"what still goes wrong\"}. " +
         "Fill unresolved.trigger and unresolved.failure even when the location is untouched or the repair only partly fixed the problem. " +

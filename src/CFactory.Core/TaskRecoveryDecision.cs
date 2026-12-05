@@ -14,7 +14,8 @@ internal sealed record TaskRecoveryDecision(string Outcome, RecoveryTrigger Trig
             .OrderBy(r => r.ExecutionId).ToArray();
         var latest = ordinary.LastOrDefault();
         var linked = TaskReviewHandoff.Resolve(failed.Number, history, ordinary)?.Review;
-        var current = AssignedBlocker.FromReview(latest);
+        // An unresolvable feedback link cannot be repaired by assigning IDs from some other verdict.
+        var current = AssignedBlocker.FromReview(final is { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.SourceUnavailable } ? null : latest);
         var remaining = TaskPlan.Current(tasks).Where(t => t.State != TaskState.Done && t.Number != failed.Number).ToArray();
         var blockers = current.Concat(remaining.Append(failed).SelectMany(t => t.AssignedBlockers ?? []))
             .DistinctBy(b => b.Id).ToArray();
