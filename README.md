@@ -581,7 +581,7 @@ To opt in for just one repository, leave the top-level setting unset (or set it 
 - **`all`** keeps the existing selection in config order: enabled reviewers for the repository in round one, then reviewers whose items were sent back, plus configured `acceptance` when a fix task ran. An error-only send-back reruns the affected reviewers without a fix task. There is no changed-file routing query, selection log or routing skip badge in this mode.
 - **`changed-files`** selects from the repository's enabled reviewers using net changes from the run's base commit to the current worktree. This includes committed and uncommitted changes and nonignored untracked files. Changes reverted to their base state do not count. If the optional changed-name query is unsupported, fails, or returns no names, every otherwise eligible reviewer is selected, even with restrictive `paths`. This fallback does not bypass cancellation, workspace safety checks or required review diff failures.
 
-In either mode, `acceptance` does not run without criteria. Routing applies only to the final panel, not to task review, and does not create a panel for summary-only runs or repositories with review disabled.
+In either mode, `acceptance` does not run without criteria. Routing selects only the final panel, not the investigator, ordinary task reviewer, implementation retries or replanner. It does not create a panel for summary-only runs or repositories with review disabled. See the [final-review routing audit](docs/final-review-routing-audit.md) to compare private cohorts and distinguish retention-only rereviews from task rework.
 
 | Reviewer | Default selection in `changed-files` when `paths` is omitted |
 |---|---|
