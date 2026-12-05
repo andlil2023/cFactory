@@ -115,7 +115,7 @@ public class ReplanPromptTests
         Assert.Contains("- List a criterion in met only when you have read the code that already meets it, as committed, " +
             "and name that code in reason.", prompt);
         Assert.Contains("\"met\": [\"AC2\"]", prompt);
-        Assert.Contains("Every criterion must be covered: by a finished task, by one of your tasks, or by met.", prompt);
+        Assert.Contains("Every non-manual criterion must be covered: by a finished task, by one of your tasks, or by met.", prompt);
     }
 
     [Fact]

@@ -36,6 +36,7 @@ public static class TaskPrompt
         criteria = scope.Task.Criteria,
         areas = scope.Task.Areas,
         evidence = scope.Task.Evidence,
+        assignedBlockers = scope.Task.AssignedBlockers,
     }, Indented));
 
     /// <summary>

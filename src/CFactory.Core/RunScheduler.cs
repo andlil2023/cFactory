@@ -104,7 +104,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 if (tasks.Count > 0)
                     await store.AddTasksAsync(proceeded.Id, 1,
                         [.. tasks.OrderBy(t => t.Number).Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas,
-                            BlockedOn: t.BlockedOn, BlockedReason: t.BlockedReason, Evidence: t.Evidence))]);
+                            BlockedOn: t.BlockedOn, BlockedReason: t.BlockedReason, Evidence: t.Evidence, AssignedBlockers: t.AssignedBlockers))]);
             }
             catch (Exception)
             {
@@ -320,7 +320,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 : $"retry: {open} task(s) to run again";
             if (!string.IsNullOrWhiteSpace(note)) line += $". Note: {note}";
 
-            // The retry execution is written first: TaskLoop counts re-plans only after the latest one. If replacing the tasks
+            // The retry execution is audit history, not a budget reset. If replacing the tasks
             // or queueing fails, the execution is marked Failed, so the log never shows a retry that did not happen, and a
             // second retry starts from the tasks as they are then.
             execution = await store.AddExecutionAsync(runId, "retry", "factory", "");
@@ -342,7 +342,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 }
                 else if (latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
                 {
-                    var (replaceNumbers, drafts) = TaskRecoveryPlan.Replacements(latest, run, note);
+                    var (replaceNumbers, drafts) = TaskRecoveryPlan.Replacements(latest, run, note, await store.ListReviewsAsync(runId));
                     await store.ReplaceTasksAsync(runId, latestPlan, replaceNumbers, drafts);
                 }
                 execution = await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);

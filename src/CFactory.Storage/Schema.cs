@@ -118,6 +118,9 @@ internal static class Schema
         );
         """;
 
+    /// <summary>Legacy tasks have no factory-assigned recovery blockers.</summary>
+    public const string UpgradeToV27 = "ALTER TABLE tasks ADD COLUMN assigned_blockers TEXT NULL;";
+
     public const string PassHistory = """
         CREATE TABLE IF NOT EXISTS pass_history (
             run_id INTEGER NOT NULL REFERENCES runs(id),

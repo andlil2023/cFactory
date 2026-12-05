@@ -17,7 +17,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         + "cache_creation_tokens, cache_read_tokens, cost_usd, turns, api_duration_ms, agent_backend, provider";
 
     private const string TaskColumns =
-        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation, lines_added, lines_removed, blocked_on, blocked_reason, evidence";
+        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation, lines_added, lines_removed, blocked_on, blocked_reason, evidence, assigned_blockers";
 
     private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
 
@@ -94,6 +94,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             if (current < 24) await ExecAsync(conn, Schema.UpgradeToV24 + "\nPRAGMA user_version = 24;");
             if (current < 25) await ExecAsync(conn, Schema.UpgradeToV25 + "\nPRAGMA user_version = 25;");
             if (current < 26) await ExecAsync(conn, Schema.UpgradeToV26 + "\nPRAGMA user_version = 26;");
+            if (current < 27) await ExecAsync(conn, Schema.UpgradeToV27 + "\nPRAGMA user_version = 27;");
 
 
             await ExecAsync(conn, "COMMIT");
@@ -523,6 +524,11 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
     public async Task<IReadOnlyList<Review>> ListReviewsAsync(long runId)
     {
         await using var conn = await OpenAsync();
+        return await ListReviewsAsync(conn, runId);
+    }
+
+    private static async Task<IReadOnlyList<Review>> ListReviewsAsync(SqliteConnection conn, long runId)
+    {
         await using var cmd = Cmd(conn,
             "SELECT attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria, id, reviewer, round, model, status FROM reviews WHERE run_id = $run ORDER BY id");
         cmd.Parameters.AddWithValue("$run", runId);
@@ -734,10 +740,10 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 await using var cmd = Cmd(conn,
                     """
                     INSERT INTO tasks (run_id, number, plan, title, description, criteria, areas, state, created_at, fix_round,
-                                       blocked_on, blocked_reason, evidence)
+                                       blocked_on, blocked_reason, evidence, assigned_blockers)
                     VALUES ($run, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE run_id = $run),
                             $plan, $title, $description, $criteria, $areas, $state, $now, $fixRound,
-                            $blockedOn, $blockedReason, $evidence)
+                            $blockedOn, $blockedReason, $evidence, $blockers)
                     RETURNING number
                     """);
                 cmd.Transaction = tx;
@@ -753,6 +759,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 cmd.Parameters.AddWithValue("$blockedOn", (object?)draft.BlockedOn ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$blockedReason", draft.BlockedOn is null ? DBNull.Value : (object?)draft.BlockedReason ?? DBNull.Value);
 
+                cmd.Parameters.AddWithValue("$blockers", draft.AssignedBlockers is null ? DBNull.Value : JsonSerializer.Serialize(draft.AssignedBlockers, FindingJson));
                 cmd.Parameters.AddWithValue("$evidence", draft.Evidence is null ? DBNull.Value : JsonSerializer.Serialize(draft.Evidence, FindingJson));
 
                 try { numbers.Add(Convert.ToInt32(await cmd.ExecuteScalarAsync())); }
@@ -1539,7 +1546,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         r.IsDBNull(11) ? null : r.GetInt32(11),
         r.IsDBNull(12) ? null : r.GetInt32(12),
         Text(r, 13), Text(r, 14),
-        r.IsDBNull(15) ? null : JsonSerializer.Deserialize<TaskEvidence>(r.GetString(15), FindingJson));
+        r.IsDBNull(15) ? null : JsonSerializer.Deserialize<TaskEvidence>(r.GetString(15), FindingJson),
+        r.IsDBNull(16) ? null : JsonSerializer.Deserialize<AssignedBlocker[]>(r.GetString(16), FindingJson));
 
     private static Run ReadRun(SqliteDataReader r) => new(
         r.GetInt64(0), r.GetString(1), r.GetString(2),

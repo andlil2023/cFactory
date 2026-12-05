@@ -45,7 +45,7 @@ public sealed partial class SqliteRunStore
             checkpoint = new TaskCheckpoint(claim.RunId, claim.Plan, claim.TaskNumber, claim.ExecutionId,
                 JsonSerializer.Deserialize<WorkspaceCheckpoint>(reader.GetString(0))!, reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2));
         }
-        var (numbers, drafts) = TaskRecoveryPlan.Replacements(latest, run, note);
+        var (numbers, drafts) = TaskRecoveryPlan.Replacements(latest, run, note, await ListReviewsAsync(conn, claim.RunId));
         var replacements = await WriteTaskRowsAsync(conn, tx, claim.RunId, claim.Plan, drafts, true, numbers, false);
         if (checkpoint is not null)
         {
