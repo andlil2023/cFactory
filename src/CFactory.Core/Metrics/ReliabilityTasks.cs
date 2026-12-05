@@ -7,7 +7,8 @@ public sealed record ReliabilityTaskReviewVerdict(int TaskNumber, bool? Approved
 public sealed record ReliabilityOuterExecution(int? TaskNumber, int? Attempt);
 
 public sealed record ReliabilityRunEvidence(RunMetricsData Legacy, IReadOnlyList<ReliabilityTaskReviewVerdict> FirstAttemptVerdicts,
-    IReadOnlyList<ReliabilityOuterExecution> OuterExecutions, IReadOnlyList<ReliabilityFeedbackRow> FeedbackRows);
+    IReadOnlyList<ReliabilityOuterExecution> OuterExecutions, IReadOnlyList<ReliabilityFeedbackRow> FeedbackRows,
+    IReadOnlyList<PlanTask> ExactlyNumberedTasks, IReadOnlyList<ReliabilitySatisfactionReview> SatisfactionReviews);
 
 public sealed record ReliabilityStartedTask(long RunId, int Number, TaskState State, int? FixRound,
     int ObservedAttempts, bool IncompleteAttemptIdentity, bool? FirstAttemptApproved);

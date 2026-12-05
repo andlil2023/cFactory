@@ -64,10 +64,13 @@ public sealed record ReliabilityRejectionMetricsDto(IReadOnlyList<ReliabilityRej
     public int ExecutionOnlyRows => ExecutionOnlyByState.Sum(c => c.ExecutionRows);
 }
 
+/// <summary>Counts persisted tasks in the cohort. Not established means no qualifying evidence, not a rejection.</summary>
+public sealed record ReliabilitySatisfactionMetricsDto(int Established, int NotEstablished);
+
 /// <summary>Weeks use UTC factory finish, including empty weeks between the effective bounds.</summary>
 public sealed record ReliabilityReportDto(MetricsQuery Query, ReliabilityOutcomesDto Total,
     IReadOnlyList<ReliabilityWeekDto> Weeks, MetricsDto Legacy, ReliabilityTaskMetricsDto TaskMetrics,
-    ReliabilityRejectionMetricsDto Rejections);
+    ReliabilityRejectionMetricsDto Rejections, ReliabilitySatisfactionMetricsDto AlreadySatisfied);
 
 /// <summary>
 /// Compact link response: the inclusive Monday bounds and populated bins describe the entire series
@@ -75,7 +78,7 @@ public sealed record ReliabilityReportDto(MetricsQuery Query, ReliabilityOutcome
 /// </summary>
 public sealed record ReliabilityLinkReportDto(MetricsQuery Query, ReliabilityOutcomesDto Total, DateOnly? FirstMonday,
     DateOnly? LastMonday, IReadOnlyList<ReliabilityWeekDto> PopulatedWeeks, MetricsDto Legacy, ReliabilityTaskMetricsDto TaskMetrics,
-    ReliabilityRejectionMetricsDto Rejections)
+    ReliabilityRejectionMetricsDto Rejections, ReliabilitySatisfactionMetricsDto AlreadySatisfied)
 {
     public IEnumerable<ReliabilityWeekDto> EnumerateWeeks()
     {

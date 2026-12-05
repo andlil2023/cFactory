@@ -51,11 +51,54 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         // verdict projection, without parsing their status enum, findings or criteria.
         await using var conn = await OpenAsync();
         var feedback = await ReadReliabilityFeedbackAsync(conn, id);
-        var legacy = new RunMetricsData(run.Run, await ListExecutionsAsync(id), await ListTasksAsync(id),
+        var (tasks, exactlyNumbered) = await ReadReliabilityTasksAsync(conn, id);
+        var legacy = new RunMetricsData(run.Run, await ListExecutionsAsync(id), tasks,
             await ListReplansAsync(id), feedback.Select(row => row.Stored).ToList(), await ListReviewsAsync(id, panelOnly: true),
             await ListVerifyResultsAsync(id), await GetSpecificationAsync(id), await ListPausesAsync(id),
             await ListInterventionsAsync(id), await GetPrOutcomeAsync(id));
-        return new(legacy, await ReadFirstAttemptVerdictsAsync(conn, id), await ReadOuterExecutionsAsync(conn, id), feedback);
+        return new(legacy, await ReadFirstAttemptVerdictsAsync(conn, id), await ReadOuterExecutionsAsync(conn, id), feedback,
+            exactlyNumbered, await ReadSatisfactionReviewsAsync(conn, id));
+    }
+
+    private static async Task<(List<PlanTask> All, List<PlanTask> ExactlyNumbered)> ReadReliabilityTasksAsync(
+        SqliteConnection conn, long runId)
+    {
+        // Use the ordinary task projection for legacy figures, but only pass exact persisted
+        // numbers to the satisfaction matcher. GetInt32 alone can coerce a fractional number.
+        await using var cmd = Cmd(conn, $"""
+            SELECT {TaskColumns}, typeof(number) = 'integer' AND number BETWEEN 1 AND $maxIdentity
+            FROM tasks WHERE run_id = $run ORDER BY number
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$maxIdentity", int.MaxValue);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var all = new List<PlanTask>();
+        var exact = new List<PlanTask>();
+        while (await reader.ReadAsync())
+        {
+            var hasExactNumber = reader.GetBoolean(reader.FieldCount - 1);
+            var task = ReadTask(reader);
+            all.Add(task);
+            if (hasExactNumber) exact.Add(task);
+        }
+        return (all, exact);
+    }
+
+    private static async Task<IReadOnlyList<ReliabilitySatisfactionReview>> ReadSatisfactionReviewsAsync(
+        SqliteConnection conn, long runId)
+    {
+        await using var cmd = Cmd(conn, """
+            SELECT id, task FROM executions
+            WHERE run_id = $run AND stage COLLATE BINARY = 'already-satisfied-review' AND state = 'Succeeded'
+                AND role COLLATE BINARY = 'review'
+                AND typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$maxIdentity", int.MaxValue);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var reviews = new List<ReliabilitySatisfactionReview>();
+        while (await reader.ReadAsync()) reviews.Add(new(reader.GetInt64(0), reader.GetInt32(1)));
+        return reviews;
     }
 
     private static async Task<IReadOnlyList<ReliabilityFeedbackRow>> ReadReliabilityFeedbackAsync(SqliteConnection conn, long runId)

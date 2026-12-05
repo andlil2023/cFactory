@@ -446,6 +446,125 @@ public sealed class ReliabilityReportTests
         Assert.Empty(report.Rejections.AmbiguousFeedbackByState);
     }
 
+    [Fact]
+    public async Task Already_satisfied_requires_the_v1_record_and_the_exact_successful_task_review()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var run = await factory.SeedRunAsync(RunState.Succeeded, repo: "repo");
+        var other = await factory.SeedRunAsync(RunState.Succeeded, repo: "other");
+        var finish = new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero);
+        await SetFinishAsync(factory, run.Id, finish);
+        await SetFinishAsync(factory, other.Id, finish);
+        TaskDraft draft = new("Same title", "Owns AC1", ["AC1"], []);
+        var original = Assert.Single(await factory.Store.AddTasksAsync(run.Id, 1, [draft]));
+        Assert.Equal(1, original.Number);
+        await factory.Store.SetTaskStateAsync(run.Id, original.Number, TaskState.Done);
+        var replacement = Assert.Single(await factory.Store.AddTasksAsync(run.Id, 2, [draft]));
+        await factory.Store.SetTaskStateAsync(run.Id, replacement.Number, TaskState.Done);
+        await UpdateAsync(factory, $"UPDATE tasks SET explanation = $value WHERE run_id = $id AND number = {replacement.Number}",
+            run.Id, "The implementer said it was already done.");
+
+        var review = await factory.Store.AddExecutionAsync(run.Id, "already-satisfied-review", "review", "m", attempt: 1, task: original.Number);
+        await factory.Store.FinishExecutionAsync(review.Id, ExecutionState.Succeeded, 0, 0, null);
+        var panel = await factory.Store.AddExecutionAsync(run.Id, "final-review", "review", "m");
+        await factory.Store.FinishExecutionAsync(panel.Id, ExecutionState.Succeeded, 0, 0, null);
+        await factory.Store.AddReviewAsync(run.Id, new Review(1, panel.Id, true, "Panel passed", [], [])
+            { Round = 1, Reviewer = "panel-reviewer", Status = ReviewStatus.Pass });
+        await factory.Store.AddFeedbackAsync(run.Id, "implement",
+            AttemptFeedback.Create(1, "implement", "no-changes", "No changes", "", []), task: replacement.Number);
+
+        // Literal synthetic output from #77 SatisfactionRecord.Encode (7650a9b); only the generated ID is bound.
+        const string wire = """
+            cfactory:already-satisfied:v1:{"reviewExecutionId":123,"candidate":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","proposal":[{"criterion":"AC1","file":"src/Example.cs","line":7,"observation":"The guard exists","verification":"guard regression","verificationFile":"tests/ExampleTests.cs","verificationLine":12,"command":"host-tests"}],"independentEvidence":[{"criterion":"AC1","file":"src/Example.cs","line":7,"observation":"Reviewed the guard and test","verification":"guard regression","verificationFile":"tests/ExampleTests.cs","verificationLine":12,"command":"host-tests"}]}
+            """;
+        var record = wire.Replace("\"reviewExecutionId\":123", $"\"reviewExecutionId\":{review.Id.ToString(CultureInfo.InvariantCulture)}",
+            StringComparison.Ordinal);
+        const string originalRow = "WHERE run_id = $id AND number = 1";
+        var report = await ExpectOutcomeAsync(0); // No structured legacy positives.
+        await SetRecordAsync(record);
+        var positive = await ExpectOutcomeAsync(1);
+        Assert.Equal(report.Total, positive.Total);
+        Assert.Equal(report.TaskMetrics, positive.TaskMetrics);
+        Assert.Equal(JsonSerializer.Serialize(report.Rejections), JsonSerializer.Serialize(positive.Rejections));
+        Assert.Equal(JsonSerializer.Serialize(report.Legacy), JsonSerializer.Serialize(positive.Legacy));
+
+        var malformedRecords = new[]
+        {
+            record.Replace("v1:", "v2:", StringComparison.Ordinal),
+            record[..^1], // invalid JSON
+            record.Replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", " ", StringComparison.Ordinal),
+            record.Replace("\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"", "{\"unrelated\":\"x\"}", StringComparison.Ordinal),
+            record.Replace("\"proposal\":[", "\"other\":[", StringComparison.Ordinal),
+            record.Replace("\"proposal\":[{\"criterion\":\"AC1\"", "\"proposal\":[{\"criterion\":\"AC2\"", StringComparison.Ordinal),
+            record.Replace("\"independentEvidence\":[{\"criterion\":\"AC1\"", "\"independentEvidence\":[{\"criterion\":\"AC2\"", StringComparison.Ordinal),
+            record[..record.IndexOf("\"independentEvidence\":", StringComparison.Ordinal)] + "\"independentEvidence\":[]}",
+            record.Replace("\"line\":7", "\"line\":0", StringComparison.Ordinal),
+            record.Replace("\"The guard exists\"", "{\"unrelated\":\"x\"}", StringComparison.Ordinal),
+            record.Replace("\"verificationLine\":12", "\"verificationLine\":\"12\"", StringComparison.Ordinal),
+            // Valid JSON string tokens with an unpaired surrogate must fail when decoded.
+            record.Replace("\"command\":\"host-tests\"}]}", "\"command\":\"\\uD800\"}]}", StringComparison.Ordinal),
+            record.Replace("\"verificationFile\":\"tests/ExampleTests.cs\"", "\"verificationFile\":\"\\uD800\"", StringComparison.Ordinal),
+        };
+        foreach (var malformed in malformedRecords)
+        {
+            await SetRecordAsync(malformed);
+            await ExpectOutcomeAsync(0);
+        }
+        await SetRecordAsync(record.Replace("\"verificationLine\":12", "\"verificationLine\":null", StringComparison.Ordinal)
+            .Replace("\"tests/ExampleTests.cs\"", "null", StringComparison.Ordinal)
+            .Replace("\"host-tests\"", "null", StringComparison.Ordinal));
+        await ExpectOutcomeAsync(1);
+        await SetRecordAsync(record);
+
+        // Keep the entire canonical record but move the review to the same-title replacement, another run,
+        // a different stage or role, a failed execution, or a fractional identity that would narrow to the original.
+        await RejectExecutionMutationAsync("task", replacement.Number.ToString(CultureInfo.InvariantCulture), "1");
+        await RejectExecutionMutationAsync("run_id", other.Id.ToString(CultureInfo.InvariantCulture), run.Id.ToString(CultureInfo.InvariantCulture));
+        await RejectExecutionMutationAsync("stage", "review", "already-satisfied-review");
+        await RejectExecutionMutationAsync("role", "implement", "review");
+        await RejectExecutionMutationAsync("state", "Failed", "Succeeded");
+        await RejectExecutionMutationAsync("task", "1.5", "1");
+
+        await RejectTaskMutationAsync("criteria", "[\"AC1\",\"AC2\"]", "[\"AC1\"]");
+        await RejectTaskMutationAsync("state", "Replaced", "Done");
+        await RejectTaskMutationAsync("fix_round", "1", null);
+        await RejectTaskMutationAsync("commit_sha", "task-commit", null);
+
+        // R83-B2: the execution still has integer task 1; only the persisted Done task number changes.
+        await UpdateAsync(factory, $"UPDATE tasks SET number = 1.5 {originalRow}", run.Id, null);
+        await ExpectOutcomeAsync(0);
+        await UpdateAsync(factory, "UPDATE tasks SET number = 1 WHERE run_id = $id AND number = 1.5", run.Id, null);
+        await ExpectOutcomeAsync(1);
+
+        Task SetRecordAsync(string explanation) =>
+            UpdateAsync(factory, $"UPDATE tasks SET explanation = $value {originalRow}", run.Id, explanation);
+
+        async Task<ReliabilityReportDto> ExpectOutcomeAsync(int established)
+        {
+            var current = await ReadAsync(factory, "?repo=repo");
+            Assert.Equal(new ReliabilitySatisfactionMetricsDto(established, 2 - established), current.AlreadySatisfied);
+            Assert.Equal(1, current.Rejections.FeedbackEvents);
+            Assert.Equal(new ReliabilityRejectionCauseDto("implement", "no-changes", 1), Assert.Single(current.Rejections.BySourceAndReason));
+            return current;
+        }
+
+        async Task RejectExecutionMutationAsync(string column, string changed, string restored)
+        {
+            var sql = $"UPDATE executions SET {column} = $value WHERE id = $id";
+            await UpdateAsync(factory, sql, review.Id, changed);
+            await ExpectOutcomeAsync(0);
+            await UpdateAsync(factory, sql, review.Id, restored);
+        }
+
+        async Task RejectTaskMutationAsync(string column, string changed, string? restored)
+        {
+            var sql = $"UPDATE tasks SET {column} = $value {originalRow}";
+            await UpdateAsync(factory, sql, run.Id, changed);
+            await ExpectOutcomeAsync(0);
+            await UpdateAsync(factory, sql, run.Id, restored);
+        }
+    }
+
     private static async Task<IReadOnlyList<long>> ReadFeedbackIdsAsync(TestFactory factory, long runId)
     {
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder

@@ -480,7 +480,9 @@ public class DashboardLinkTests
         Assert.Equal(new ReliabilityRejectionCauseDto("implement", "no-changes", 1), Assert.Single(linked.Rejections.BySourceAndReason));
         Assert.Equal(new ReliabilityIncidentCountDto("Limited", 1), Assert.Single(linked.Rejections.ExecutionOnlyByState));
         Assert.Equal(new ReliabilityIncidentCountDto("Failed", 1), Assert.Single(linked.Rejections.AmbiguousFeedbackByState));
-        var expanded = new ReliabilityReportDto(linked.Query, linked.Total, weeks, linked.Legacy, linked.TaskMetrics, linked.Rejections);
+        Assert.Equal(new ReliabilitySatisfactionMetricsDto(0, 1), linked.AlreadySatisfied);
+        var expanded = new ReliabilityReportDto(linked.Query, linked.Total, weeks, linked.Legacy, linked.TaskMetrics, linked.Rejections,
+            linked.AlreadySatisfied);
         Assert.Equal(System.Text.Json.JsonSerializer.Serialize(http), System.Text.Json.JsonSerializer.Serialize(expanded));
 
         // The entire supported date range would not fit as one dense SignalR result.

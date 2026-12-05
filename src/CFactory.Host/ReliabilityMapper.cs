@@ -12,7 +12,8 @@ internal static class ReliabilityMapper
     public static async Task<ReliabilityReportDto> GetReportAsync(IReliabilityReader reader, MetricsQuery query)
     {
         var report = await LoadAsync(reader, query);
-        return new(query, report.Total, report.EnumerateWeeks().ToList(), report.Legacy, report.TaskMetrics, report.Rejections);
+        return new(query, report.Total, report.EnumerateWeeks().ToList(), report.Legacy, report.TaskMetrics, report.Rejections,
+            report.AlreadySatisfied);
     }
 
     public static Task<ReliabilityLinkReportDto> GetLinkedReportAsync(IReliabilityReader? reader, MetricsQuery query)
@@ -29,7 +30,8 @@ internal static class ReliabilityMapper
         var weeks = report.WeekSeries;
         return new(query, ToDto(report.Total), weeks.FirstMonday, weeks.LastMonday,
             weeks.Populated.Select(w => new ReliabilityWeekDto(w.IsoYear, w.IsoWeek, ToDto(w.Outcomes), ToDto(w.TaskMetrics))).ToList(),
-            MetricsMapper.ToDto(query, report.Legacy), ToDto(report.TaskMetrics), ToDto(report.Rejections));
+            MetricsMapper.ToDto(query, report.Legacy), ToDto(report.TaskMetrics), ToDto(report.Rejections),
+            new(report.AlreadySatisfied.Established, report.AlreadySatisfied.NotEstablished));
     }
 
     private static ReliabilityRejectionMetricsDto ToDto(ReliabilityRejectionMetrics metrics) =>
