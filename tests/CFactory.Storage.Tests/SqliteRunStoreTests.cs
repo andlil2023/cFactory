@@ -186,6 +186,30 @@ public sealed class SqliteRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Already_satisfied_completion_is_atomic_and_survives_reopen()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        var task = Assert.Single(await store.AddTasksAsync(run.Id, 1, [new TaskDraft("T", "D", ["AC1"], [])]));
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+        var item = new SatisfactionEvidence("AC1", "src/a.cs", 1, "behavior", "suite passed");
+        var evidence = new SatisfactionRecord(12, "abc123", [item], [item]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.CompleteAlreadySatisfiedAsync(run.Id, task.Number, evidence));
+        Assert.Null(Assert.Single(await store.ListTasksAsync(run.Id)).AlreadySatisfied);
+        await store.SetTaskStateAsync(run.Id, task.Number, TaskState.Running);
+        await store.SetRunCommitAsync(run.Id, "different", []);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.CompleteAlreadySatisfiedAsync(run.Id, task.Number, evidence));
+        await store.SetRunCommitAsync(run.Id, "abc123", []);
+        await store.CompleteAlreadySatisfiedAsync(run.Id, task.Number, evidence);
+        var reopened = await OpenAsync();
+        var read = Assert.Single(await reopened.ListTasksAsync(run.Id));
+        Assert.Equal(TaskState.Done, read.State);
+        Assert.Null(read.CommitSha);
+        Assert.Equal("abc123", read.AlreadySatisfied!.Candidate);
+        Assert.Equal(item, Assert.Single(read.AlreadySatisfied.IndependentEvidence));
+    }
+
+    [Fact]
     public async Task A_run_without_a_specification_has_none()
     {
         var store = await OpenAsync();

@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IAsyncDisposable
+public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAlreadySatisfiedStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
@@ -927,6 +927,40 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             if (await cmd.ExecuteNonQueryAsync() == 0)
                 throw new KeyNotFoundException($"Task {number} of run {runId} not found.");
             return (await GetTaskAsync(conn, runId, number))!;
+        });
+    }
+
+    public async Task<PlanTask> CompleteAlreadySatisfiedAsync(long runId, int task, SatisfactionRecord evidence)
+    {
+        return await WriteAsync(async conn =>
+        {
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+            await using var candidate = Cmd(conn, """
+                UPDATE runs SET commit_sha = COALESCE(commit_sha, $candidate),
+                    changed_files = COALESCE(changed_files, '[]')
+                WHERE id = $run AND state = 'Running' AND (commit_sha IS NULL OR commit_sha = $candidate)
+                """);
+            candidate.Transaction = tx;
+            candidate.Parameters.AddWithValue("$run", runId);
+            candidate.Parameters.AddWithValue("$candidate", evidence.Candidate);
+            if (await candidate.ExecuteNonQueryAsync() != 1)
+                throw new InvalidOperationException("The candidate changed before no-change completion.");
+            await using var cmd = Cmd(conn, """
+                UPDATE tasks SET state = 'Done', explanation = $evidence, commit_sha = NULL,
+                    changed_files = '[]', lines_added = 0, lines_removed = 0, finished_at = $now
+                WHERE run_id = $run AND number = $task AND state = 'Running' AND fix_round IS NULL
+                  AND EXISTS (SELECT 1 FROM runs WHERE id = $run AND commit_sha = $candidate)
+                """);
+            cmd.Transaction = tx;
+            cmd.Parameters.AddWithValue("$candidate", evidence.Candidate);
+            cmd.Parameters.AddWithValue("$evidence", SatisfactionRecord.Encode(evidence));
+            cmd.Parameters.AddWithValue("$now", Now());
+            cmd.Parameters.AddWithValue("$run", runId);
+            cmd.Parameters.AddWithValue("$task", task);
+            if (await cmd.ExecuteNonQueryAsync() != 1)
+                throw new InvalidOperationException($"Task {task} of run {runId} is not a running ordinary task.");
+            await tx.CommitAsync();
+            return (await GetTaskAsync(conn, runId, task))!;
         });
     }
 

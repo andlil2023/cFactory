@@ -31,7 +31,12 @@ public sealed class DtoMapper
     public TaskDto ToDto(PlanTask t, IReadOnlyList<AgentExecution> executions) => new(
         t.Number, t.Plan, t.Title, t.Description, t.Criteria, t.Areas, t.State.ToString(),
         executions.Where(e => e.Stage == "implement" && e.Task == t.Number).Select(e => e.Attempt).DefaultIfEmpty(0).Max(),
-        t.CommitSha, t.ChangedFiles ?? [], t.FixRound, t.Explanation, t.BlockedOn, t.BlockedReason);
+        t.CommitSha, t.ChangedFiles ?? [], t.FixRound, t.AlreadySatisfied is null ? t.Explanation : null, t.BlockedOn, t.BlockedReason,
+        t.AlreadySatisfied is { } satisfied ? new SatisfactionDto(satisfied.ReviewExecutionId, satisfied.Candidate,
+            [.. satisfied.Proposal.Select(SatisfactionEvidence)], [.. satisfied.IndependentEvidence.Select(SatisfactionEvidence)]) : null);
+
+    private static SatisfactionEvidenceDto SatisfactionEvidence(SatisfactionEvidence e) =>
+        new(e.Criterion, e.File, e.Line, e.Observation, e.Verification, e.VerificationFile, e.VerificationLine, e.Command);
 
     public ReplanDto ToDto(Replan r) => new(r.Plan, r.FailedTask, r.Solvable, r.Reason, r.Met, r.At);
 

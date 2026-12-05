@@ -23,6 +23,8 @@ public sealed class RunContext(Run run, string workingDirectory)
 
     // The status observed by NoChangesCheck before verification changes the worktree.
     internal IReadOnlyList<string>? PassChangedFiles { get; set; }
+    internal IReadOnlyList<SatisfactionEvidence>? SatisfactionProposal { get; set; }
+    internal SatisfactionRecord? VerifiedSatisfaction { get; set; }
     internal (int? Task, string History)? RejectedPassHistory { get; set; }
 
     /// <summary>Set by LoadRulesStep; empty for a run without a repository.</summary>
