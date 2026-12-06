@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using Bunit;
 using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Core.Tests;
 using CFactory.Dashboard;
+using CFactory.Dashboard.Components.Pages;
 using CFactory.Host;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -507,6 +509,42 @@ public class DashboardLinkTests
         Assert.Equal(new ReliabilityCaseTarget(run.Id, 1), row.Target);
         Assert.Equal(new ReliabilityEvidenceRef(ReliabilityEvidenceKind.Execution, limited.Id), row.Evidence);
         Assert.Equal(System.Text.Json.JsonSerializer.Serialize(httpCases), System.Text.Json.JsonSerializer.Serialize(linkedCases));
+    }
+
+    [Fact]
+    public async Task Open_run_detail_reads_an_http_report_when_the_same_run_succeeds()
+    {
+        await using var hub = await HubHost.StartAsync();
+        DashboardLink link = null!;
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false,
+            notifiers: store => [link = new DashboardLink(hub.Url, store, FastRetry)]);
+        await WaitForAsync(() => hub.Store.FactoryConnected, "factory connected");
+        var run = await ApiTests.SeedFailedRepoRunAsync(factory);
+        await link.RunChangedAsync(run);
+        using var ui = new BunitContext();
+        ui.JSInterop.Mode = JSRuntimeMode.Loose;
+        ui.Services.AddFactoryHub();
+        ui.Services.AddSingleton(hub.Store);
+        var page = ui.Render<RunDetail>(p => p.Add(c => c.Id, run.Id));
+        var wait = TimeSpan.FromSeconds(10);
+        page.WaitForAssertion(() => Assert.Equal("Not reported", page.Find(".external-completion-marker").TextContent), wait);
+
+        const string note = "saved through HTTP while this page was open";
+        using var saved = await factory.Http.PostAsJsonAsync($"/api/runs/{run.Id}/external-completion", new ExternalCompletionRequest(true, note));
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Queued);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        var succeeded = await factory.Store.SetRunStateAsync(run.Id, RunState.Succeeded);
+        await link.RunChangedAsync(succeeded);
+
+        // The same mounted page gets only the final snapshot; no refresh, reconnect or local submit.
+        page.WaitForAssertion(() =>
+        {
+            Assert.Contains("Succeeded", page.Find(".run-header").TextContent);
+            Assert.Equal("Reported completed outside factory", page.Find(".external-completion-marker").TextContent);
+            Assert.Equal(note, Assert.Single(page.FindAll(".external-completion-history .external-completion-evidence")).TextContent);
+            Assert.Empty(page.FindAll(".external-completion-note, .external-completion-save, .external-completion-correct, .external-completion-withdraw"));
+        }, wait);
     }
 
     [Fact]
