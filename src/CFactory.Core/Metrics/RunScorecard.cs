@@ -114,9 +114,9 @@ public sealed record RunScorecard(
         var rejections = data.Feedback.GroupBy(f => CauseOf(f.Feedback))
             .ToDictionary(g => g.Key, g => g.Count());
 
-        var panel = data.Reviews.Where(r => r.Round != null && r.Reviewer != null).ToList();
-        var rounds = panel.Count == 0 ? 0 : panel.Max(r => r.Round!.Value);
-        var reviewers = panel.Where(r => r.Round == rounds).GroupBy(r => r.Reviewer!)
+        var panel = data.PanelReviews;
+        var rounds = panel.Count == 0 ? 0 : panel.Max(r => r.Round);
+        var reviewers = panel.Where(r => r.Round == rounds).GroupBy(r => r.Reviewer)
             .Select(g => new ReviewerFinal(g.Key, g.OrderByDescending(r => r.Id).First().Status)).ToList();
 
         var interventions = data.Interventions.GroupBy(i => i.Kind).ToDictionary(g => g.Key, g => g.Count());

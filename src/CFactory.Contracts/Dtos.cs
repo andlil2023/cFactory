@@ -63,6 +63,8 @@ public sealed record ReviewFindingDto(string Severity, string? Rule, string? Fil
 public sealed record ReviewDto(int Attempt, long ExecutionId, string Outcome, string Summary,
     IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset? At, int? Task = null, IReadOnlyList<ReviewCriterionDto>? CriteriaResults = null) // "approved" | "rejected"
 {
+    public bool FindingsUnavailable { get; init; }
+
     /// <summary>Persisted review identity, when supplied by the store.</summary>
     public long? Id { get; init; }
 
@@ -100,6 +102,8 @@ public sealed record ReviewerFindingDto(string Ref, string Severity, string? Fil
 public sealed record ReviewerResultDto(string Name, string? Model, int Round, string Status, string Summary, long ExecutionId,
     IReadOnlyList<ReviewerFindingDto> Findings, IReadOnlyList<string> UnmetCriteria)
 {
+    public bool FindingsUnavailable { get; init; }
+
     /// <summary>Item references of the unmet criteria, parallel to UnmetCriteria ("&lt;reviewId&gt;:criterion:&lt;id&gt;").</summary>
     public IReadOnlyList<string> UnmetRefs { get; init; } = [];
     /// <summary>Item reference of an errored reviewer ("&lt;reviewId&gt;:error"), else null.</summary>

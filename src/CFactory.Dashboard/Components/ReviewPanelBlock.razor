@@ -15,7 +15,11 @@
             <p class="panel-accepted">@AcceptedText(accepted)</p>
         }
 
-        @if (Failed)
+        @if (Failed && InRound(Latest).Any(r => r.FindingsUnavailable))
+        {
+            <p>Panel actions unavailable while recorded findings cannot be read.</p>
+        }
+        else if (Failed)
         {
             <div class="panel-controls">
                 <label>Note <input type="text" class="panel-note" value="@_note" @oninput="e => _note = e.Value?.ToString() ?? string.Empty" /></label>
@@ -159,7 +163,7 @@
                 <span class="reviewer-badge badge-@r.Status">@StatusLabel(r.Status)</span>
                 <strong class="reviewer-name">@r.Name</strong>
                 <span class="reviewer-model">@(r.Model ?? RunFormat.None)</span>
-                <span class="reviewer-counts">@must blocking, @advisory advisory</span>
+                <span class="reviewer-counts">@(r.FindingsUnavailable ? "Findings unavailable" : $"{must} blocking, {advisory} advisory")</span>
             </summary>
             @if (selection is not null)
             {

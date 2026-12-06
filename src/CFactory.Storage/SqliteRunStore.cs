@@ -503,36 +503,33 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         });
     }
 
-    public Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) => ListReviewsAsync(runId, panelOnly: false);
-
-    private async Task<IReadOnlyList<Review>> ListReviewsAsync(long runId, bool panelOnly) =>
-        [.. (await ReadReviewRowsAsync(runId, panelOnly, tolerateUnreadableTime: panelOnly)).Select(row => row.Review)];
+    public async Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) =>
+        [.. (await ReadReviewRowsAsync(runId, forDisplay: false)).Select(row => row.Review)];
 
     public Task<IReadOnlyList<RunDetailReview>> ListRunDetailReviewsAsync(long runId) =>
-        ReadReviewRowsAsync(runId, panelOnly: false, tolerateUnreadableTime: true);
+        ReadReviewRowsAsync(runId, forDisplay: true);
 
-    private async Task<IReadOnlyList<RunDetailReview>> ReadReviewRowsAsync(long runId, bool panelOnly, bool tolerateUnreadableTime)
+    private async Task<IReadOnlyList<RunDetailReview>> ReadReviewRowsAsync(long runId, bool forDisplay)
     {
         await using var conn = await OpenAsync();
-        var panelFilter = panelOnly ? " AND reviewer IS NOT NULL AND round IS NOT NULL" : "";
         await using var cmd = Cmd(conn,
-            $"SELECT attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria, id, reviewer, round, model, status FROM reviews WHERE run_id = $run{panelFilter} ORDER BY id");
+            "SELECT attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria, id, reviewer, round, model, status FROM reviews WHERE run_id = $run ORDER BY id");
         cmd.Parameters.AddWithValue("$run", runId);
         var list = new List<RunDetailReview>();
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync())
         {
-            var findings = JsonSerializer.Deserialize<StoredFinding[]>(r.GetString(5), FindingJson)!
+            var findings = forDisplay ? ReadDisplayFindings(Text(r, 5)) : JsonSerializer.Deserialize<StoredFinding[]>(r.GetString(5), FindingJson)!
                 .Select(f => new ReviewFinding(Enum.Parse<RuleSeverity>(f.Severity, ignoreCase: true),
                     f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.Origin) { History = f.History })
                 .ToList();
-            DateTimeOffset? recordedAt = tolerateUnreadableTime
+            DateTimeOffset? recordedAt = forDisplay
                 ? (DateTimeOffset.TryParse(Text(r, 6), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) ? at : null)
                 : ParseTime(r.GetString(6));
             // Keep the execution-path Review contract strict; the display and reporting paths
             // use the nullable recorded time instead of interpreting the Review default as evidence.
             var review = new Review(r.GetInt32(0), r.GetInt64(1), r.GetInt64(2) != 0, r.GetString(3),
-                JsonSerializer.Deserialize<string[]>(r.GetString(4))!, findings, recordedAt.GetValueOrDefault(),
+                JsonSerializer.Deserialize<string[]>(r.GetString(4))!, findings ?? [], recordedAt.GetValueOrDefault(),
                 r.IsDBNull(7) ? null : r.GetInt32(7),
                 JsonSerializer.Deserialize<StoredCriterionResult[]>(r.GetString(8), FindingJson)!
                     .Select(c => new CriterionResult(c.Id, c.Met, c.Reason,
@@ -544,7 +541,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 Model = Text(r, 12),
                 Status = Text(r, 13) is { } status ? Enum.Parse<ReviewStatus>(status) : null,
             };
-            list.Add(new(review, recordedAt));
+            list.Add(new(review, recordedAt, FindingsUnavailable: findings is null));
         }
         return list;
     }

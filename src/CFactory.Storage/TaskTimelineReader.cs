@@ -65,7 +65,7 @@ public sealed partial class SqliteRunStore : ITaskTimelineReader
             var isRouting = ReviewerRoutingRound.IsRoutingExecution(execution);
             if (execution.Stage == "replan") replans.Add(execution);
             else if (isRouting && execution.State == ExecutionState.Succeeded) routing.Add(execution);
-            else if ((!isRouting || execution.State is ExecutionState.Failed or ExecutionState.Stopped) &&
+            else if ((!isRouting || execution.State is ExecutionState.Failed or ExecutionState.Stopped or ExecutionState.Limited) &&
                 !reader.IsDBNull(reader.FieldCount - 3) && reader.GetBoolean(reader.FieldCount - 3))
             {
                 task.Add(reader.GetBoolean(reader.FieldCount - 2) ? execution : execution with { Attempt = 0 });
@@ -128,7 +128,7 @@ public sealed partial class SqliteRunStore : ITaskTimelineReader
                 ? (DateTimeOffset?)time : null;
             (ordinary ? taskReviews : panelReviews).Add(new(reader.GetInt64(0), reader.GetInt64(1), at,
                 reader.IsDBNull(3) ? null : reader.GetInt32(3), reviewer, reader.IsDBNull(5) ? null : reader.GetInt32(5),
-                Text(reader, 6), reader.GetString(7), ReadRepairFindings(Text(reader, 8))));
+                Text(reader, 6), reader.GetString(7), ReadDisplayFindings(Text(reader, 8))));
         }
         return (taskReviews, panelReviews);
     }

@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed partial class SqliteRunStore : IReliabilityReader
+public sealed partial class SqliteRunStore : IReliabilityReader, IScorecardPanelReader
 {
     public async Task<IReadOnlyList<ReliabilityRun>> SelectReliabilityRunsAsync(MetricsFilter filter)
     {
@@ -56,7 +56,7 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         var (tasks, exactlyNumbered) = await ReadReliabilityTasksAsync(conn, id);
         var (executions, invalidTaskNumbers) = await ReadReliabilityExecutionsAsync(conn, id);
         var legacy = new RunMetricsData(run.Run, executions, tasks,
-            await ListReplansAsync(id), feedback.Select(row => row.Stored).ToList(), await ListReviewsAsync(id, panelOnly: true),
+            await ListReplansAsync(id), feedback.Select(row => row.Stored).ToList(), await ReadScorecardPanelAsync(conn, id),
             await ListVerifyResultsAsync(id), await GetSpecificationAsync(id), await ListPausesAsync(id),
             await ListInterventionsAsync(id), await GetPrOutcomeAsync(id));
         var (ordinaryReviews, runReviews) = await ReadReliabilityReviewsAsync(conn, id);
@@ -67,6 +67,28 @@ public sealed partial class SqliteRunStore : IReliabilityReader
             RunReviews = runReviews,
             ExecutionsWithInvalidTaskNumbers = invalidTaskNumbers,
         };
+    }
+
+    public async Task<IReadOnlyList<ScorecardPanelReview>> ListScorecardPanelAsync(long runId)
+    {
+        await using var conn = await OpenAsync();
+        return await ReadScorecardPanelAsync(conn, runId);
+    }
+
+    private static async Task<IReadOnlyList<ScorecardPanelReview>> ReadScorecardPanelAsync(SqliteConnection conn, long runId)
+    {
+        // Scorecards consume panel identity and status, not individual findings or their timestamps.
+        await using var cmd = Cmd(conn, """
+            SELECT id, reviewer, round, status FROM reviews
+            WHERE run_id = $run AND reviewer IS NOT NULL AND round IS NOT NULL ORDER BY id
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var rows = new List<ScorecardPanelReview>();
+        while (await reader.ReadAsync())
+            rows.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2),
+                Text(reader, 3) switch { "Pass" => ReviewStatus.Pass, "Fail" => ReviewStatus.Fail, "Error" => ReviewStatus.Error, _ => null }));
+        return rows;
     }
 
     private static async Task<(List<PlanTask> All, List<PlanTask> ExactlyNumbered)> ReadReliabilityTasksAsync(
@@ -195,7 +217,7 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         {
             var at = DateTimeOffset.TryParse(Text(reader, 3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time)
                 ? (DateTimeOffset?)time : null;
-            var findings = ReadRepairFindings(Text(reader, 5));
+            var findings = ReadDisplayFindings(Text(reader, 5));
             if (reader.IsDBNull(2)) run.Add(new(reader.GetInt64(0), at, findings));
             else ordinary.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2), at,
                 reader.IsDBNull(4) ? null : reader.GetBoolean(4), findings));
@@ -203,7 +225,7 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         return (ordinary, run);
     }
 
-    private static IReadOnlyList<ReviewFinding>? ReadRepairFindings(string? json)
+    private static IReadOnlyList<ReviewFinding>? ReadDisplayFindings(string? json)
     {
         if (json is null) return null;
         try
@@ -221,7 +243,7 @@ public sealed partial class SqliteRunStore : IReliabilityReader
                 };
                 if (severity is null) return null;
                 findings.Add(new(severity.Value, finding.Rule, finding.File, finding.Line, finding.Problem, finding.Fix,
-                    finding.Criterion, finding.Origin));
+                    finding.Criterion, finding.Origin) { History = finding.History });
             }
             return findings;
         }

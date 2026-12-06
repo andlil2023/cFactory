@@ -17,8 +17,11 @@ namespace CFactory.Host.Tests;
 
 public sealed class TaskTimelineTests
 {
-    [Fact]
-    public async Task Case_links_open_exact_tasks_and_keep_dispatches_separate_from_persisted_decisions_and_verdicts()
+    [Theory]
+    [InlineData(ExecutionState.Failed)]
+    [InlineData(ExecutionState.Stopped)]
+    [InlineData(ExecutionState.Limited)]
+    public async Task Case_links_open_exact_tasks_and_keep_dispatches_separate_from_persisted_decisions_and_verdicts(ExecutionState routingState)
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
         var store = factory.Store;
@@ -47,7 +50,7 @@ public sealed class TaskTimelineTests
 
         var routed = await AddRoutingAsync(1, ExecutionState.Succeeded,
             [new("security", true, "Selected by routing"), new("code-quality", true, "General coverage")]);
-        var failedRouting = await AddRoutingAsync(2, ExecutionState.Failed,
+        var failedRouting = await AddRoutingAsync(2, routingState,
             [new("draft-only", true, "Not committed")], original.Number);
         var panelExecution = await store.AddExecutionAsync(run.Id, "review:code-quality#1", "review", "model");
         var panelVerdict = await store.AddReviewAsync(run.Id, new Review(1, panelExecution.Id, true, "Panel approval", [], [])
@@ -65,7 +68,7 @@ public sealed class TaskTimelineTests
         await SetIntervalAsync(factory, repair.Id, 1, 5);
         await SetIntervalAsync(factory, firstReview.Id, 6, 7);
         await SetIntervalAsync(factory, rerun.Id, 7, 9);
-        await SetIntervalAsync(factory, failedRouting.Id, 10, 11, ExecutionState.Failed);
+        await SetIntervalAsync(factory, failedRouting.Id, 10, 11, routingState);
         // A full-detail or transcript reader would trip over this unrelated output, even on a selected execution.
         await store.AppendOutputAsync(routed.Id, "text", "unrelated transcript");
         await store.AppendOutputAsync(replacementOuter.Id, "text", "other task transcript");
@@ -112,7 +115,7 @@ public sealed class TaskTimelineTests
         Assert.DoesNotContain(timeline.Events, e => e.Kind == TaskTimelineEventKind.Review && e.Id == legacyVerdict);
 
         var incidents = Assert.IsType<ReliabilityCasePageDto>(await factory.Http.GetFromJsonAsync<ReliabilityCasePageDto>(
-            "/api/metrics/reliability/cases?repo=repo&figure=ExecutionOnlyIncidents&state=Failed"));
+            "/api/metrics/reliability/cases?repo=repo&figure=ExecutionOnlyIncidents"));
         var dispatchCase = Assert.Single(incidents.Cases, row => row.Evidence?.Id == firstDispatch.Id);
         Assert.Equal(oldTarget, dispatchCase.Target);
         var routingCase = Assert.Single(incidents.Cases, row => row.Evidence?.Id == failedRouting.Id);
@@ -180,7 +183,7 @@ public sealed class TaskTimelineTests
             page.WaitForAssertion(() =>
             {
                 var target = Assert.Single(page.FindAll($"#execution-{failedRouting.Id}"));
-                Assert.Contains("review-routing · Failed", target.TextContent);
+                Assert.Contains($"review-routing · {routingState}", target.TextContent);
                 Assert.DoesNotContain("draft-only", page.Markup);
             });
 

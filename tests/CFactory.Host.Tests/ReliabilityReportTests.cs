@@ -369,7 +369,7 @@ public sealed class ReliabilityReportTests
             });
 
         var panel = await RunExecutionAsync(c, "review-panel", "review", 1, ExecutionState.Succeeded);
-        await factory.Store.AddReviewAsync(c.Id, new Review(1, panel.Id, true, "Panel pass", [], [], Task: 1)
+        var panelId = await factory.Store.AddReviewAsync(c.Id, new Review(1, panel.Id, true, "Panel pass", [], [], Task: 1)
             { Reviewer = "acceptance", Round = 1, Status = ReviewStatus.Pass });
         var afterPanel = await ReadAsync(factory);
         Assert.Equal(baseline.TaskMetrics, afterPanel.TaskMetrics);
@@ -405,8 +405,8 @@ public sealed class ReliabilityReportTests
 
         var reader = Assert.IsAssignableFrom<IReliabilityReader>(factory.Store);
         var stopped = (await reader.SelectReliabilityRunsAsync(new())).Single(r => r.Run.Id == c.Id);
-        var panelReview = Assert.Single((await reader.LoadReliabilityMetricsAsync(stopped)).Legacy.Reviews);
-        Assert.Equal(panel.Id, panelReview.ExecutionId);
+        var panelReview = Assert.Single((await reader.LoadReliabilityMetricsAsync(stopped)).Legacy.PanelReviews);
+        Assert.Equal(panelId, panelReview.Id);
         Assert.Equal(ReviewStatus.Pass, panelReview.Status);
 
         await UpdateAsync(factory, setStatus, duplicate, "Fail");
@@ -779,6 +779,21 @@ public sealed class ReliabilityReportTests
             Assert.Empty(router.FindAll(".exec-table tr[aria-current=true]"));
         });
 
+        await UpdateAsync(factory, "UPDATE reviews SET findings = $value WHERE id = $id", reviewId, MixedSeverityFindings);
+        Assert.Equal(1, (await ReadAsync(factory)).Total.Stopped);
+        var counted = Assert.Single((await ReadCasesAsync(factory, "?figure=Runs")).Cases);
+        Assert.Equal(run.Id, counted.Target.RunId);
+        Assert.True(counted.LatestBlockingFindingUnavailable);
+        Assert.Null(counted.LatestBlockingFinding);
+        navigation.NavigateTo(executionLinks[0]!);
+        // Reopen against the amended persisted panel, not the previously rendered detail.
+        var damaged = context.Render<RunDetail>(p => p.Add(c => c.Id, run.Id));
+        damaged.WaitForAssertion(() =>
+        {
+            Assert.Contains("Findings unavailable", damaged.Find(".reviewer-counts").TextContent);
+            Assert.NotEmpty(damaged.FindAll($"#execution-{executionIds[0]}"));
+        });
+
         void CheckSelectionAfterNavigation(string href, long id, string summary)
         {
             navigation.NavigateTo(href);
@@ -1006,6 +1021,9 @@ public sealed class ReliabilityReportTests
         }
     }
 
+    private const string MixedSeverityFindings =
+        """[{"severity":"must","problem":"Missing guard"},{"severity":"invalid","problem":"Unreadable sibling"}]""";
+
     [Fact]
     public async Task Case_blocker_summary_distinguishes_unreadable_findings_from_no_findings()
     {
@@ -1018,8 +1036,7 @@ public sealed class ReliabilityReportTests
         var reviewId = await factory.Store.AddReviewAsync(run.Id, new Review(1, review.Id, false, "Review", [], [], Task: task.Number));
 
         var readable = await ReadRowsAsync();
-        await UpdateAsync(factory, "UPDATE reviews SET findings = $value WHERE id = $id", reviewId,
-            """[{"severity":"must","problem":"Missing guard"},{"severity":"invalid","problem":"Unreadable sibling"}]""");
+        await UpdateAsync(factory, "UPDATE reviews SET findings = $value WHERE id = $id", reviewId, MixedSeverityFindings);
         var unreadable = await ReadRowsAsync();
         Assert.All(readable, row =>
         {
@@ -1032,6 +1049,11 @@ public sealed class ReliabilityReportTests
             Assert.True(row.LatestBlockingFindingUnavailable);
         });
         using var context = new BunitContext();
+        context.JSInterop.Mode = JSRuntimeMode.Loose;
+        var store = new FactoryStateStore();
+        context.Services.AddSingleton(store);
+        context.Services.AddSingleton<IRunActionSource>(store);
+        context.Services.AddSingleton<IRunDetailSource>(new HttpRunDetailSource(factory.Http));
         var table = context.Render<ReliabilityCaseTable>(p => p.Add(c => c.Cases, readable.Concat(unreadable).ToArray()));
         var rows = table.FindAll("tbody tr");
         Assert.Equal(4, rows.Count);
@@ -1041,6 +1063,19 @@ public sealed class ReliabilityReportTests
             Assert.Contains("Latest blocking finding unavailable", row.TextContent);
             Assert.DoesNotContain("None recorded", row.TextContent);
         });
+
+        var href = rows[2].QuerySelector("th[scope=row] a")!.GetAttribute("href");
+        Assert.Equal($"/runs/{run.Id}", href);
+        context.Services.GetRequiredService<NavigationManager>().NavigateTo(href!);
+        using var detailResponse = await factory.Http.GetAsync($"/api/runs/{run.Id}");
+        Assert.Equal(System.Net.HttpStatusCode.OK, detailResponse.StatusCode);
+        var destination = context.Render<RunDetail>(p => p.Add(c => c.Id, run.Id));
+        destination.WaitForAssertion(() =>
+        {
+            Assert.Contains("Findings unavailable", destination.Find(".reviews").TextContent);
+            Assert.Single(destination.FindAll($"#execution-{review.Id}"));
+        });
+        await Assert.ThrowsAsync<ArgumentException>(() => factory.Store.ListReviewsAsync(run.Id));
 
         await UpdateAsync(factory, "UPDATE reviews SET created_at = $value WHERE id = $id", reviewId, "2021-01-03T00:00:00Z");
         var laterExecution = await factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", attempt: 2, task: task.Number);

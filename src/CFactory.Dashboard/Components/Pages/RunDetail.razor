@@ -211,7 +211,11 @@
                                     </table>
                                 </div>
                             }
-                            @if (review.Findings.Count > 0)
+                            @if (review.FindingsUnavailable)
+                            {
+                                <p>Findings unavailable: the recorded findings could not be read.</p>
+                            }
+                            else if (review.Findings.Count > 0)
                             {
                                 var withCriterion = review.Findings.Any(f => f.Criterion is not null);
                                 var blockingNumber = 0;

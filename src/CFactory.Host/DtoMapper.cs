@@ -104,7 +104,7 @@ public sealed class DtoMapper
                     [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
                         f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.History, f.Origin))],
                     row.RecordedAt, r.Task, [.. r.Criteria.Select(c => new ReviewCriterionDto(c.Id, c.Met, c.Reason))])
-                    { Id = r.Id > 0 ? r.Id : null };
+                    { Id = r.Id > 0 ? r.Id : null, FindingsUnavailable = row.FindingsUnavailable };
             })
             .ToList();
 
@@ -133,7 +133,7 @@ public sealed class DtoMapper
 
     private const string AcceptanceName = "acceptance";
 
-    private sealed record Entry(Review Review, string Name, int Round, string Status);
+    private sealed record Entry(Review Review, string Name, int Round, string Status, bool FindingsUnavailable);
 
     private async Task<EvidenceDto?> BuildEvidenceAsync(IRunStore store, long runId, Specification? specification,
         IReadOnlyList<RunDetailReview> reviewRows, IReadOnlyList<AgentExecution> executions, IReadOnlyList<ReviewRoutingRoundDto> routingRounds,
@@ -154,8 +154,9 @@ public sealed class DtoMapper
         var finalReview = finalOrderUnavailable ? null : finalReviews
             .OrderBy(row => row.RecordedAt).ThenBy(row => row.Review.ExecutionId).LastOrDefault()?.Review;
         var entries = new List<Entry>();
-        foreach (var r in allReviews)
+        foreach (var row in reviewRows)
         {
+            var r = row.Review;
             if (r.Reviewer is not null && r.Round is { } round)
                 entries.Add(new Entry(r, r.Reviewer, round, r.Status switch
                 {
@@ -163,9 +164,9 @@ public sealed class DtoMapper
                     ReviewStatus.Error => "error",
                     ReviewStatus.Fail => "fail",
                     _ => r.Approved ? "pass" : "fail",
-                }));
+                }, row.FindingsUnavailable));
             else if (Review.IsLegacyFinalAcceptance(r.Task.HasValue, r.Reviewer is not null, r.Criteria.Count > 0))
-                entries.Add(new Entry(r, AcceptanceName, 1, r.Approved ? "pass" : "fail"));
+                entries.Add(new Entry(r, AcceptanceName, 1, r.Approved ? "pass" : "fail", row.FindingsUnavailable));
         }
 
         // A retry runs an errored reviewer again in the same round: its later review replaces the error.
@@ -203,6 +204,7 @@ public sealed class DtoMapper
             foreach (var e in entries.Where(x => x.Round == d.Round && x.Status is "fail" or "error")
                          .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.MaxBy(x => x.Review.Id)!))
             {
+                if (e.FindingsUnavailable) continue; // Cannot establish that all blockers were dismissed.
                 var blocking = BlockingRefs(e, DismissedCriteria(decisions, e.Round));
                 if (blocking.Count == 0 || !blocking.All(dismissed.Contains)) continue;
                 if (entries.Any(x => x.Round == next && string.Equals(x.Name, e.Name, StringComparison.OrdinalIgnoreCase))) continue;
@@ -296,6 +298,7 @@ public sealed class DtoMapper
         return new ReviewerResultDto(e.Name, review.Model, e.Round, e.Status, review.Summary, review.ExecutionId, findings,
             [.. unmet.Select(c => $"{c.Id}: {c.Reason}")])
         {
+            FindingsUnavailable = e.FindingsUnavailable,
             UnmetRefs = [.. unmet.Select(c => new ReviewItemRef(review.Id, ReviewItemKind.Criterion, null, c.Id).ToString())],
             ErrorRef = e.Status == "error" ? new ReviewItemRef(review.Id, ReviewItemKind.Error, null, null).ToString() : null,
         };
