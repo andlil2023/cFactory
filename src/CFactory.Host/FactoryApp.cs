@@ -194,6 +194,15 @@ public static class FactoryApp
             };
         });
 
+        api.MapGet("/runs/{id:long}/tasks/{taskNumber:int}/timeline", async (long id, int taskNumber, IRunStore store, DtoMapper mapper) =>
+        {
+            if (id <= 0 || taskNumber <= 0) return Results.BadRequest(new { error = "A positive run ID and task number are required." });
+            if (store is not ITaskTimelineReader reader)
+                return Results.Json(new { error = ReliabilityMapper.Unavailable }, statusCode: StatusCodes.Status501NotImplemented);
+            var timeline = await TaskTimelineMapper.LoadAsync(reader, mapper, new(id, taskNumber));
+            return timeline is null ? Results.NotFound() : Results.Ok(timeline);
+        });
+
         api.MapGet("/runs/{id:long}/scorecard", async (long id, IRunStore store) =>
         {
             var scorecard = await MetricsMapper.GetScorecardAsync(store, id);

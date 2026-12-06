@@ -1,11 +1,19 @@
 using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Bunit;
 using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Core.Metrics;
 using CFactory.Core.Tests;
+using CFactory.Dashboard;
+using CFactory.Dashboard.Components;
+using CFactory.Dashboard.Components.Pages;
+using CFactory.Host;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CFactory.Host.Tests;
 
@@ -655,12 +663,25 @@ public sealed class ReliabilityReportTests
             StringComparison.Ordinal);
         const string originalRow = "WHERE run_id = $id AND number = 1";
         var report = await ExpectOutcomeAsync(0); // No structured legacy positives.
+        Assert.Null((await ReadTimelineAsync()).AlreadySatisfied); // A successful execution alone is not evidence.
         await SetRecordAsync(record);
         var positive = await ExpectOutcomeAsync(1);
         var established = Assert.Single((await ReadCasesAsync(factory, "?repo=repo&figure=AlreadySatisfied")).Cases);
         Assert.Equal(new ReliabilityCaseTarget(run.Id, original.Number), established.Target);
         var notEstablished = Assert.Single((await ReadCasesAsync(factory, "?repo=repo&figure=NotEstablished")).Cases);
         Assert.Equal(new ReliabilityCaseTarget(run.Id, replacement.Number), notEstablished.Target);
+        var timeline = await ReadTimelineAsync(established.Target);
+        var satisfaction = Assert.IsType<TaskTimelineSatisfactionDto>(timeline.AlreadySatisfied);
+        Assert.Equal(review.Id, satisfaction.ReviewExecutionId);
+        Assert.Equal("already-satisfied-review", Assert.Single(timeline.Events, e => e.Execution?.Id == review.Id).Execution?.Stage);
+        Assert.Equal("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", satisfaction.Candidate);
+        Assert.Equal("The guard exists", Assert.Single(satisfaction.Proposal).Observation);
+        Assert.Equal(new TaskTimelineCriterionEvidenceDto("AC1", "src/Example.cs", 7, "Reviewed the guard and test",
+            "guard regression", "tests/ExampleTests.cs", 12, "host-tests"), Assert.Single(satisfaction.IndependentEvidence));
+        Assert.Null((await ReadTimelineAsync(notEstablished.Target)).AlreadySatisfied);
+        // The dashboard must show recorded material literally, even if it looks like markup.
+        await SetRecordAsync(record.Replace("Reviewed the guard and test", "Reviewed the guard and test <em>reference</em>", StringComparison.Ordinal));
+        await AssertRenderedEvidenceAsync(established.Target);
         Assert.Equal(report.Total, positive.Total);
         Assert.Equal(report.TaskMetrics, positive.TaskMetrics);
         Assert.Equal(JsonSerializer.Serialize(report.Rejections), JsonSerializer.Serialize(positive.Rejections));
@@ -687,6 +708,7 @@ public sealed class ReliabilityReportTests
         {
             await SetRecordAsync(malformed);
             await ExpectOutcomeAsync(0);
+            Assert.Null((await ReadTimelineAsync()).AlreadySatisfied);
         }
         await SetRecordAsync(record.Replace("\"verificationLine\":12", "\"verificationLine\":null", StringComparison.Ordinal)
             .Replace("\"tests/ExampleTests.cs\"", "null", StringComparison.Ordinal)
@@ -726,11 +748,62 @@ public sealed class ReliabilityReportTests
             return current;
         }
 
+        async Task<TaskTimelineDto> ReadTimelineAsync(ReliabilityCaseTarget? target = null)
+        {
+            target ??= new(run.Id, original.Number);
+            return Assert.IsType<TaskTimelineDto>(await factory.Http.GetFromJsonAsync<TaskTimelineDto>(
+                $"/api/runs/{target.RunId}/tasks/{target.TaskNumber}/timeline"));
+        }
+
+        async Task AssertRenderedEvidenceAsync(ReliabilityCaseTarget target)
+        {
+            await using var hub = await HubHost.StartAsync();
+            using var link = new DashboardLink(hub.Url, factory.Store, TimeSpan.FromMilliseconds(100));
+            await link.StartAsync(CancellationToken.None);
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                while (!hub.Store.FactoryConnected) await Task.Delay(20, timeout.Token);
+
+                using var context = new BunitContext();
+                context.Services.AddSingleton(hub.Store);
+                context.Services.AddSingleton<ITaskTimelineSource>(hub.Store);
+                var href = context.Render<ReliabilityCaseLink>(p => p.Add(c => c.Target, target)).Find("a").GetAttribute("href");
+                context.Services.GetRequiredService<NavigationManager>().NavigateTo(href!);
+                RenderFragment<RouteData> found = route => builder =>
+                {
+                    builder.OpenComponent<RouteView>(0);
+                    builder.AddAttribute(1, nameof(RouteView.RouteData), route);
+                    builder.CloseComponent();
+                };
+                var router = context.Render<Router>(p => p.Add(c => c.AppAssembly, typeof(TaskTimeline).Assembly).Add(c => c.Found, found));
+                var page = router.FindComponent<TaskTimeline>();
+                page.WaitForAssertion(() =>
+                {
+                    var section = page.Find("section[aria-labelledby=task-timeline-satisfaction]");
+                    Assert.Contains("Already satisfied — recorded evidence", section.TextContent);
+                    Assert.Contains("Independent evidence", section.TextContent);
+                    Assert.Contains("AC1 · src/Example.cs:7 · Reviewed the guard and test <em>reference</em>", section.TextContent);
+                    Assert.Empty(section.QuerySelectorAll("em"));
+                    Assert.Contains("tests/ExampleTests.cs:12", section.TextContent);
+                    Assert.Contains("Recorded command: host-tests", section.TextContent);
+                    var executionLink = Assert.Single(section.QuerySelectorAll("a"));
+                    Assert.Equal($"{href}#execution-{review.Id}", executionLink.GetAttribute("href"));
+                    Assert.Contains("already-satisfied-review · Succeeded", page.Find($"#execution-{review.Id}").TextContent);
+                });
+            }
+            finally
+            {
+                await link.StopAsync(CancellationToken.None);
+            }
+        }
+
         async Task RejectExecutionMutationAsync(string column, string changed, string restored)
         {
             var sql = $"UPDATE executions SET {column} = $value WHERE id = $id";
             await UpdateAsync(factory, sql, review.Id, changed);
             await ExpectOutcomeAsync(0);
+            Assert.Null((await ReadTimelineAsync()).AlreadySatisfied);
             await UpdateAsync(factory, sql, review.Id, restored);
         }
 

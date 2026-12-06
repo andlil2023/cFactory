@@ -28,6 +28,7 @@ public static class FactoryHubExtensions
         services.AddSingleton<IMetricsSource>(sp => sp.GetRequiredService<FactoryStateStore>());
         services.AddSingleton<IRunActionSource>(sp => sp.GetRequiredService<FactoryStateStore>());
         services.AddSingleton<IReliabilitySource>(sp => sp.GetRequiredService<FactoryStateStore>());
+        services.AddSingleton<ITaskTimelineSource>(sp => sp.GetRequiredService<FactoryStateStore>());
         return services;
     }
 

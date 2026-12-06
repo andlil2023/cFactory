@@ -110,7 +110,8 @@
             {
                 @* Retain disclosure state through incomplete same-run snapshots. *@
                 <div class="run-tasks-slot" hidden="@(!ShowTasks || _detail.Tasks is null)">
-                    <TasksBlock Tasks="@(_detail.Tasks ?? [])" Replans="_detail.Replans" InitiallyCollapsed="true" />
+                    <TasksBlock Tasks="@(_detail.Tasks ?? [])" Replans="_detail.Replans" InitiallyCollapsed="true"
+                                TimelineRunId="@(_hasTimelineSource && Store.FactoryConnected && _loadedVersion == Store.ConnectionVersion ? Id : (long?)null)" />
                 </div>
             }
 
@@ -415,11 +416,13 @@
     private VerificationProgress _verification = new();
 
     private IReliabilitySource? _reliability;
+    private bool _hasTimelineSource;
 
     protected override void OnInitialized()
     {
         _reliability = Services.GetService(typeof(IReliabilitySource)) as IReliabilitySource;
         Store.Changed += OnStoreChanged;
+        _hasTimelineSource = Services.GetService(typeof(ITaskTimelineSource)) is not null;
         Store.OutputAppended += OnOutputAppended;
     }
 

@@ -24,6 +24,7 @@ public static class HubContract
     public const string GetMetrics = "GetMetrics";
     public const string GetReliabilityReport = "GetReliabilityReport";
     public const string GetReliabilityCases = "GetReliabilityCases";
+    public const string GetTaskTimeline = "GetTaskTimeline";
     public const string StopRun = "StopRun";
     public const string HoldRun = "HoldRun";
     public const string UnholdRun = "UnholdRun";

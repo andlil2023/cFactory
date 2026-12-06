@@ -1,0 +1,174 @@
+using System.Globalization;
+using System.Text.Json;
+using CFactory.Core;
+using CFactory.Core.Metrics;
+using Microsoft.Data.Sqlite;
+
+namespace CFactory.Storage;
+
+public sealed partial class SqliteRunStore : ITaskTimelineReader
+{
+    public async Task<TaskTimelineEvidence?> LoadTaskTimelineAsync(long runId, int taskNumber)
+    {
+        if (runId <= 0 || taskNumber <= 0) return null;
+        await using var conn = await OpenAsync();
+        var task = await ReadTimelineTaskAsync(conn, runId, taskNumber);
+        if (task is null) return null;
+
+        // Read persisted decisions/verdicts before their execution records. They can arrive while a run is active.
+        var reviews = await ReadTimelineReviewsAsync(conn, runId, taskNumber);
+        var feedback = await ReadTimelineFeedbackAsync(conn, runId, taskNumber);
+        var replans = await ListReplansAsync(runId);
+        var retries = await ReadTimelineRetriesAsync(conn, runId);
+        var (taskExecutions, dispatches, routingExecutions, satisfactionReviews) = await ReadTimelineExecutionsAsync(conn, runId, taskNumber);
+        var routing = new List<TaskTimelineRouting>();
+        foreach (var execution in routingExecutions)
+            routing.Add(new(execution.Id, await ReadTimelineRoutingAsync(conn, execution)));
+
+        return new(task, taskExecutions, feedback,
+            reviews.Where(r => r.Reviewer is null && r.Round is null).ToList(), dispatches, replans, retries, routing,
+            reviews.Where(r => r.Reviewer is not null && r.Round is not null).ToList(), satisfactionReviews);
+    }
+
+    private static async Task<PlanTask?> ReadTimelineTaskAsync(SqliteConnection conn, long runId, int taskNumber)
+    {
+        await using var cmd = Cmd(conn, $"""
+            SELECT {TaskColumns} FROM tasks WHERE run_id = $run AND number = $task AND typeof(number) = 'integer'
+            """);
+        BindTimelineTarget(cmd, runId, taskNumber);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        return await reader.ReadAsync() ? ReadTask(reader) : null;
+    }
+
+    private static async Task<(List<AgentExecution> Task, List<AgentExecution> Replan, List<AgentExecution> Routing,
+        HashSet<ReliabilitySatisfactionReview> SatisfactionReviews)> ReadTimelineExecutionsAsync(
+        SqliteConnection conn, long runId, int taskNumber)
+    {
+        await using var cmd = Cmd(conn, $"""
+            SELECT {ExecutionColumns}, typeof(task) = 'integer' AND task = $task,
+                typeof(attempt) = 'integer' AND attempt BETWEEN 1 AND {int.MaxValue},
+                {SuccessfulSatisfactionReview}
+            FROM executions WHERE run_id = $run AND (
+                (typeof(task) = 'integer' AND task = $task) OR stage = 'replan' OR
+                (stage = $routing AND role = 'factory' AND state = 'Succeeded'))
+            ORDER BY id
+            """);
+        BindTimelineTarget(cmd, runId, taskNumber);
+        cmd.Parameters.AddWithValue("$routing", ReviewerRoutingRound.Stage);
+        var task = new List<AgentExecution>();
+        var replans = new List<AgentExecution>();
+        var routing = new List<AgentExecution>();
+        var satisfactionReviews = new HashSet<ReliabilitySatisfactionReview>();
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            var execution = ReadExecution(reader);
+            if (execution.Stage == "replan") replans.Add(execution);
+            else if (ReviewerRoutingRound.IsRoutingExecution(execution))
+            {
+                if (execution.State == ExecutionState.Succeeded) routing.Add(execution);
+            }
+            else if (!reader.IsDBNull(reader.FieldCount - 3) && reader.GetBoolean(reader.FieldCount - 3))
+            {
+                task.Add(reader.GetBoolean(reader.FieldCount - 2) ? execution : execution with { Attempt = 0 });
+                if (reader.GetBoolean(reader.FieldCount - 1)) satisfactionReviews.Add(new(execution.Id, taskNumber));
+            }
+        }
+        return (task, replans, routing, satisfactionReviews);
+    }
+
+    private static async Task<IReadOnlyList<TaskTimelineFeedback>> ReadTimelineFeedbackAsync(
+        SqliteConnection conn, long runId, int taskNumber)
+    {
+        await using var cmd = Cmd(conn, """
+            SELECT id, created_at, step, json FROM attempt_feedback
+            WHERE run_id = $run AND typeof(task) = 'integer' AND task = $task ORDER BY id
+            """);
+        BindTimelineTarget(cmd, runId, taskNumber);
+        var feedback = new List<TaskTimelineFeedback>();
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            AttemptFeedback? item;
+            try { item = AttemptFeedback.FromJson(reader.GetString(3)); }
+            catch (JsonException) { item = null; }
+            feedback.Add(new(reader.GetInt64(0), ParseTime(reader.GetString(1)), reader.GetString(2), item));
+        }
+        return feedback;
+    }
+
+    private static async Task<IReadOnlyList<TaskTimelineReview>> ReadTimelineReviewsAsync(
+        SqliteConnection conn, long runId, int taskNumber)
+    {
+        await using var cmd = Cmd(conn, $"""
+            SELECT id, execution_id, created_at,
+                CASE WHEN typeof(attempt) = 'integer' AND attempt BETWEEN 1 AND {int.MaxValue} THEN attempt END,
+                reviewer, round,
+                CASE
+                    WHEN status = 'Error' THEN 'error (no verdict)'
+                    WHEN typeof(approved) = 'integer' AND approved = 1 AND (status IS NULL OR status = 'Pass') THEN 'approved'
+                    WHEN typeof(approved) = 'integer' AND approved = 0 AND (status IS NULL OR status = 'Fail') THEN 'rejected'
+                END,
+                summary, CASE WHEN typeof(findings) = 'text' THEN findings END
+            FROM reviews WHERE run_id = $run AND (
+                (typeof(task) = 'integer' AND task = $task AND reviewer IS NULL AND round IS NULL) OR
+                (reviewer IS NOT NULL AND round IS NOT NULL))
+            ORDER BY id
+            """);
+        BindTimelineTarget(cmd, runId, taskNumber);
+        var reviews = new List<TaskTimelineReview>();
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            var at = DateTimeOffset.TryParse(Text(reader, 2), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time)
+                ? (DateTimeOffset?)time : null;
+            reviews.Add(new(reader.GetInt64(0), reader.GetInt64(1), at, reader.IsDBNull(3) ? null : reader.GetInt32(3),
+                Text(reader, 4), reader.IsDBNull(5) ? null : reader.GetInt32(5), Text(reader, 6), reader.GetString(7),
+                ReadRepairFindings(Text(reader, 8))));
+        }
+        return reviews;
+    }
+
+    private static async Task<IReadOnlyList<Intervention>> ReadTimelineRetriesAsync(SqliteConnection conn, long runId)
+    {
+        await using var cmd = Cmd(conn, "SELECT id, at, note FROM interventions WHERE run_id = $run AND kind = 'retry' ORDER BY id");
+        cmd.Parameters.AddWithValue("$run", runId);
+        var retries = new List<Intervention>();
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+            retries.Add(new(reader.GetInt64(0), runId, "retry", ParseTime(reader.GetString(1)), Text(reader, 2)));
+        return retries;
+    }
+
+    private static async Task<ReviewerRoutingRound?> ReadTimelineRoutingAsync(SqliteConnection conn, AgentExecution execution)
+    {
+        // Do not load transcripts or prompts. ReadCommitted applies the same commit rule as run detail.
+        await using var cmd = Cmd(conn, """
+            SELECT seq, at, text FROM output_events WHERE execution_id = $id AND kind = $kind ORDER BY seq LIMIT 2
+            """);
+        cmd.Parameters.AddWithValue("$id", execution.Id);
+        cmd.Parameters.AddWithValue("$kind", ReviewerRoutingRound.OutputKind);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        try
+        {
+            var output = new List<OutputEvent>();
+            while (await reader.ReadAsync())
+                output.Add(new(execution.Id, reader.GetInt32(0), ParseTime(reader.GetString(1)),
+                    ReviewerRoutingRound.OutputKind, reader.GetString(2)));
+            if (output.Count != 1) return null;
+            var round = ReviewerRoutingRound.ReadCommitted(execution, output);
+            return round is { Round: > 0, Decisions: not null } && round.Decisions.All(d => d is not null &&
+                !string.IsNullOrWhiteSpace(d.Name) && d.Reason is not null) ? round : null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+        {
+            return null;
+        }
+    }
+
+    private static void BindTimelineTarget(SqliteCommand cmd, long runId, int taskNumber)
+    {
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$task", taskNumber);
+    }
+}

@@ -7,12 +7,14 @@ internal static class SatisfactionRecordReader
 {
     private const string Prefix = "cfactory:already-satisfied:v1:";
 
-    public static bool TryReadReviewId(PlanTask task, out long reviewId)
+    public static RecordedSatisfaction? ReadEstablished(PlanTask task, IReadOnlySet<ReliabilitySatisfactionReview> reviews) =>
+        Read(task) is { } record && reviews.Contains(new(record.ReviewExecutionId, task.Number)) ? record : null;
+
+    private static RecordedSatisfaction? Read(PlanTask task)
     {
-        reviewId = 0;
         if (task.State != TaskState.Done || task.CommitSha is not null || task.FixRound is not null ||
             task.Criteria is null || task.Explanation is not { } explanation ||
-            !explanation.StartsWith(Prefix, StringComparison.Ordinal)) return false;
+            !explanation.StartsWith(Prefix, StringComparison.Ordinal)) return null;
 
         try
         {
@@ -20,40 +22,47 @@ internal static class SatisfactionRecordReader
             var record = document.RootElement;
             if (!IsUnambiguousObject(record) ||
                 !record.TryGetProperty("reviewExecutionId", out var id) || id.ValueKind != JsonValueKind.Number ||
-                !id.TryGetInt64(out var parsedId) || parsedId <= 0 || !HasText(record, "candidate") ||
-                !CoversOwnedCriteria(record, "proposal", task.Criteria) ||
-                !CoversOwnedCriteria(record, "independentEvidence", task.Criteria)) return false;
+                !id.TryGetInt64(out var parsedId) || parsedId <= 0 || ReadText(record, "candidate") is not { } candidate ||
+                ReadEvidence(record, "proposal", task.Criteria) is not { } proposal ||
+                ReadEvidence(record, "independentEvidence", task.Criteria) is not { } independent) return null;
 
-            reviewId = parsedId;
-            return true;
+            return new(parsedId, candidate, proposal, independent);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             // Invalid escaped text can fail when a parsed JSON string or property name is decoded.
-            return false;
+            return null;
         }
     }
 
-    private static bool CoversOwnedCriteria(JsonElement record, string property, IReadOnlyList<string> owned)
+    private static IReadOnlyList<RecordedCriterionEvidence>? ReadEvidence(
+        JsonElement record, string property, IReadOnlyList<string> owned)
     {
         if (!record.TryGetProperty(property, out var array) || array.ValueKind != JsonValueKind.Array ||
-            array.GetArrayLength() == 0) return false;
+            array.GetArrayLength() == 0) return null;
 
         var covered = new HashSet<string>(StringComparer.Ordinal);
+        var evidence = new List<RecordedCriterionEvidence>();
         foreach (var item in array.EnumerateArray())
         {
-            if (!IsUnambiguousObject(item) || !HasText(item, "criterion") || !HasText(item, "file") ||
-                !HasText(item, "observation") || !HasText(item, "verification") ||
+            if (!IsUnambiguousObject(item) || ReadText(item, "criterion") is not { } criterion ||
+                ReadText(item, "file") is not { } file || ReadText(item, "observation") is not { } observation ||
+                ReadText(item, "verification") is not { } verification ||
                 !item.TryGetProperty("line", out var line) || line.ValueKind != JsonValueKind.Number ||
                 !line.TryGetInt32(out var number) || number <= 0 ||
-                !IsOptionalText(item, "verificationFile") || !IsOptionalText(item, "command") ||
-                (item.TryGetProperty("verificationLine", out var verificationLine) &&
-                    verificationLine.ValueKind != JsonValueKind.Null &&
-                    (verificationLine.ValueKind != JsonValueKind.Number || !verificationLine.TryGetInt32(out _)))) return false;
+                !TryReadOptionalText(item, "verificationFile", out var verificationFile) ||
+                !TryReadOptionalText(item, "command", out var command)) return null;
 
-            covered.Add(item.GetProperty("criterion").GetString()!);
+            int? verificationLine = null;
+            if (item.TryGetProperty("verificationLine", out var value) && value.ValueKind != JsonValueKind.Null)
+            {
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var parsedLine)) return null;
+                verificationLine = parsedLine;
+            }
+            covered.Add(criterion);
+            evidence.Add(new(criterion, file, number, observation, verification, verificationFile, verificationLine, command));
         }
-        return owned.All(covered.Contains);
+        return owned.All(covered.Contains) ? evidence : null;
     }
 
     private static bool IsUnambiguousObject(JsonElement value)
@@ -63,14 +72,23 @@ internal static class SatisfactionRecordReader
         return value.EnumerateObject().All(property => names.Add(property.Name));
     }
 
-    private static bool HasText(JsonElement item, string name) =>
+    private static string? ReadText(JsonElement item, string name) =>
         item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String &&
-        !string.IsNullOrWhiteSpace(value.GetString());
+        value.GetString() is { } text && !string.IsNullOrWhiteSpace(text) ? text : null;
 
-    private static bool IsOptionalText(JsonElement item, string name) =>
-        !item.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null ||
-        (value.ValueKind == JsonValueKind.String && value.GetString() is not null);
+    private static bool TryReadOptionalText(JsonElement item, string name, out string? text)
+    {
+        text = null;
+        return !item.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null ||
+            (value.ValueKind == JsonValueKind.String && (text = value.GetString()) is not null);
+    }
 }
+
+public sealed record RecordedSatisfaction(long ReviewExecutionId, string Candidate,
+    IReadOnlyList<RecordedCriterionEvidence> Proposal, IReadOnlyList<RecordedCriterionEvidence> IndependentEvidence);
+
+public sealed record RecordedCriterionEvidence(string Criterion, string File, int Line, string Observation,
+    string Verification, string? VerificationFile, int? VerificationLine, string? Command);
 
 /// <summary>A successful #77 review from the selected run, with its checked persisted task identity.</summary>
 public sealed record ReliabilitySatisfactionReview(long ExecutionId, int TaskNumber);
@@ -81,8 +99,7 @@ public sealed record ReliabilitySatisfactionMetrics(int Established, int NotEsta
     public static IReadOnlySet<int> EstablishedTasks(ReliabilityRunEvidence evidence)
     {
         var reviews = evidence.SatisfactionReviews.ToHashSet();
-        return evidence.ExactlyNumberedTasks.Where(task =>
-                SatisfactionRecordReader.TryReadReviewId(task, out var reviewId) && reviews.Contains(new(reviewId, task.Number)))
+        return evidence.ExactlyNumberedTasks.Where(task => SatisfactionRecordReader.ReadEstablished(task, reviews) is not null)
             .Select(task => task.Number).ToHashSet();
     }
 }

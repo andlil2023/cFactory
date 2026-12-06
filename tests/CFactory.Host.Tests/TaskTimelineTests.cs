@@ -1,0 +1,240 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Bunit;
+using CFactory.Contracts;
+using CFactory.Core;
+using CFactory.Dashboard;
+using CFactory.Dashboard.Components;
+using CFactory.Dashboard.Components.Pages;
+using CFactory.Host;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Routing;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace CFactory.Host.Tests;
+
+public sealed class TaskTimelineTests
+{
+    [Fact]
+    public async Task Case_links_open_exact_tasks_and_keep_dispatches_separate_from_persisted_decisions_and_verdicts()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var store = factory.Store;
+        var run = await factory.SeedRunAsync(RunState.Stopped, repo: "repo");
+        var draft = new TaskDraft("Same title", "Description", ["AC1"], []);
+        var original = Assert.Single(await store.AddTasksAsync(run.Id, 1, [draft]));
+        var replacement = Assert.Single(await store.ReplacePendingTasksAsync(run.Id, 2, [draft with { FixRound = 2 }]));
+        var outer = await store.AddExecutionAsync(run.Id, "implement", "implement", "model", 1, original.Number);
+        var repair = await store.AddExecutionAsync(run.Id, "implement-repair", "implement", "model", 1, original.Number);
+        var firstReview = await store.AddExecutionAsync(run.Id, "review", "review", "model", 1, original.Number);
+        var rerun = await store.AddExecutionAsync(run.Id, "review", "review", "model", 1, original.Number);
+        var finding = new ReviewFinding(RuleSeverity.Must, "guard", "src/File.cs", 7, "Original needs a guard", "Add a guard", "AC1", "regression");
+        var verdict = await store.AddReviewAsync(run.Id, new Review(1, rerun.Id, false, "Rejected replacement-free change", [], [finding], Task: original.Number));
+        await store.AddFeedbackAsync(run.Id, "implement", AttemptFeedback.Create(1, "verify", "failed", "Verification failed", "Check failed", []), original.Number);
+        await store.AddFeedbackAsync(run.Id, "implement", AttemptFeedback.Create(1, ReviewCheck.HandoffSource, ReviewCheck.HandoffReason,
+            "Handoff needs correction", "Address blocker", []), original.Number);
+        var replacementOuter = await store.AddExecutionAsync(run.Id, "implement", "implement", "model", 3, replacement.Number);
+        await store.AddFeedbackAsync(run.Id, "implement", AttemptFeedback.Create(3, "verify", "failed", "Replacement-only evidence", null, []), replacement.Number);
+
+        var firstDispatch = await store.AddExecutionAsync(run.Id, "replan", "investigate", "model", task: original.Number);
+        var secondDispatch = await store.AddExecutionAsync(run.Id, "replan", "investigate", "model", task: original.Number);
+        await store.AddReplanAsync(run.Id, new Replan(2, original.Number, secondDispatch.Id, true, "Persisted decision", []));
+        await store.AddInterventionAsync(run.Id, "retry", "Operator retried the run");
+        await store.AddInterventionAsync(run.Id, "stop");
+
+        var routed = await AddRoutingAsync(1, ExecutionState.Succeeded,
+            [new("security", true, "Selected by routing"), new("code-quality", true, "General coverage")]);
+        await AddRoutingAsync(2, ExecutionState.Failed, [new("draft-only", true, "Not committed")]);
+        var panelExecution = await store.AddExecutionAsync(run.Id, "review:code-quality#1", "review", "model");
+        var panelVerdict = await store.AddReviewAsync(run.Id, new Review(1, panelExecution.Id, true, "Panel approval", [], [])
+        {
+            Reviewer = "code-quality", Round = 1, Status = ReviewStatus.Pass,
+        });
+
+        await SetIntervalAsync(factory, outer.Id, 0, 10);
+        await SetIntervalAsync(factory, repair.Id, 1, 5);
+        await SetIntervalAsync(factory, firstReview.Id, 6, 7);
+        await SetIntervalAsync(factory, rerun.Id, 7, 9);
+        // A full-detail or transcript reader would trip over this unrelated output, even on a selected execution.
+        await store.AppendOutputAsync(routed.Id, "text", "unrelated transcript");
+        await store.AppendOutputAsync(replacementOuter.Id, "text", "other task transcript");
+        await ExecuteAsync(factory, "UPDATE output_events SET at = 'not a timestamp' WHERE kind = 'text'");
+
+        var cases = Assert.IsType<ReliabilityCasePageDto>(await factory.Http.GetFromJsonAsync<ReliabilityCasePageDto>(
+            "/api/metrics/reliability/cases?repo=repo&figure=AttemptsPerStartedTask"));
+        Assert.Equal(2, cases.TotalCases);
+        var oldTarget = Assert.Single(cases.Cases, row => row.Target.TaskNumber == original.Number).Target;
+        var newTarget = Assert.Single(cases.Cases, row => row.Target.TaskNumber == replacement.Number).Target;
+        var timeline = Assert.IsType<TaskTimelineDto>(await factory.Http.GetFromJsonAsync<TaskTimelineDto>(
+            $"/api/runs/{oldTarget.RunId}/tasks/{oldTarget.TaskNumber}/timeline"));
+        Assert.Equal(new TaskTimelineQuery(run.Id, original.Number), timeline.Target);
+        Assert.Equal(("Same title", 1, "Replaced"), (timeline.Title, timeline.Plan, timeline.State));
+        var implementations = Assert.Single(timeline.Events, e => e.Kind == TaskTimelineEventKind.OuterImplement);
+        Assert.Equal((outer.Id, (int?)1), (implementations.Id, implementations.Attempt));
+        var inner = Assert.Single(timeline.Events, e => e.Kind == TaskTimelineEventKind.VerificationRepair);
+        Assert.Equal(repair.Id, inner.Id);
+        Assert.Equal((int?)1, inner.Attempt);
+        var outerExecution = Assert.IsType<ExecutionDto>(implementations.Execution);
+        var innerExecution = Assert.IsType<ExecutionDto>(inner.Execution);
+        Assert.True(outerExecution.StartedAt < innerExecution.StartedAt && innerExecution.FinishedAt < outerExecution.FinishedAt);
+        Assert.Equal(firstReview.Id, Assert.Single(timeline.Events, e => e.Kind == TaskTimelineEventKind.ReviewDispatch).Id);
+        Assert.Equal(rerun.Id, Assert.Single(timeline.Events, e => e.Kind == TaskTimelineEventKind.RepeatReviewDispatch).Id);
+        Assert.Equal(new[] { outer.Id, repair.Id, firstReview.Id, rerun.Id },
+            timeline.Events.Where(e => e.Execution is not null).Select(e => e.Id));
+        Assert.Equal(verdict, Assert.Single(timeline.Events, e => e.Kind == TaskTimelineEventKind.Review).Id);
+        Assert.Equal("verify", Assert.Single(timeline.Events, e => e.Kind == TaskTimelineEventKind.Feedback).Feedback?.Source);
+        Assert.Equal(ReviewCheck.HandoffReason, Assert.Single(timeline.Events, e => e.Kind == TaskTimelineEventKind.HandoffFeedback).Feedback?.Reason);
+        Assert.Equal(new[] { firstDispatch.Id, secondDispatch.Id }, timeline.ReplanDispatches.Select(e => e.Id));
+        Assert.Equal(secondDispatch.Id, Assert.Single(timeline.ReplanDecisions).ExecutionId);
+        Assert.Equal("Operator retried the run", Assert.Single(timeline.OperatorRetries).Note);
+        Assert.Equal(routed.Id, Assert.Single(timeline.PanelRouting).ExecutionId);
+        Assert.Equal(panelVerdict, Assert.Single(timeline.PanelReviews).Id);
+        Assert.DoesNotContain("Replacement-only evidence", JsonSerializer.Serialize(timeline));
+
+        await using var hub = await HubHost.StartAsync();
+        using var link = new DashboardLink(hub.Url, store, TimeSpan.FromMilliseconds(100));
+        await link.StartAsync(CancellationToken.None);
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while (!hub.Store.FactoryConnected) await Task.Delay(20, timeout.Token);
+
+            using var context = new BunitContext();
+            context.Services.AddSingleton(hub.Store);
+            context.Services.AddSingleton<ITaskTimelineSource>(hub.Store);
+            var nav = context.Services.GetRequiredService<NavigationManager>();
+            var oldLink = context.Render<ReliabilityCaseLink>(p => p.Add(c => c.Target, oldTarget)).Find("a");
+            var newLink = context.Render<ReliabilityCaseLink>(p => p.Add(c => c.Target, newTarget)).Find("a");
+            var runLink = context.Render<ReliabilityCaseLink>(p => p.Add(c => c.Target, new ReliabilityCaseTarget(run.Id, null))).Find("a");
+            Assert.Equal($"/runs/{run.Id}", runLink.GetAttribute("href"));
+
+            nav.NavigateTo(oldLink.GetAttribute("href")!);
+            RenderFragment<RouteData> found = route => builder =>
+            {
+                builder.OpenComponent<RouteView>(0);
+                builder.AddAttribute(1, nameof(RouteView.RouteData), route);
+                builder.CloseComponent();
+            };
+            var router = context.Render<Router>(p => p.Add(c => c.AppAssembly, typeof(TaskTimeline).Assembly).Add(c => c.Found, found));
+            var page = router.FindComponent<TaskTimeline>();
+            page.WaitForAssertion(() =>
+            {
+                Assert.Contains("Plan 1 · Replaced", page.Find("#task-timeline-heading + p").TextContent);
+                Assert.Contains("2026-01-02 00:01:00 UTC", page.Find($"#execution-{repair.Id}").TextContent);
+                Assert.Contains("2026-01-02 00:05:00 UTC", page.Find($"#execution-{repair.Id}").TextContent);
+                Assert.Contains("2026-01-02 00:10:00 UTC", page.Find($"#execution-{outer.Id}").TextContent);
+                Assert.DoesNotContain("Total execution time", page.Markup);
+                Assert.Contains("Task review rerun", page.Find($"#execution-{rerun.Id}").TextContent);
+                Assert.Contains("Original needs a guard", page.Find($"#review-{verdict}-finding-0").TextContent);
+                Assert.Contains("Handoff needs correction", page.Markup);
+                Assert.Contains("Replan dispatches (2)", page.Markup);
+                Assert.Contains("Persisted replan decisions (1)", page.Markup);
+                Assert.Contains("Operator retries (1)", page.Markup);
+                var security = Assert.Single(page.FindAll("li"), li => li.TextContent.StartsWith("security · Selected", StringComparison.Ordinal));
+                Assert.Contains("No recorded verdict", security.TextContent);
+                Assert.Contains("code-quality · approved", page.Find($"#review-{panelVerdict}").TextContent);
+                Assert.DoesNotContain("draft-only", page.Markup);
+                Assert.DoesNotContain("Replacement-only evidence", page.Markup);
+            });
+
+            nav.NavigateTo(newLink.GetAttribute("href")!);
+            router.WaitForAssertion(() => Assert.Equal(replacement.Number, router.FindComponent<TaskTimeline>().Instance.TaskNumber));
+            var current = router.FindComponent<TaskTimeline>();
+            current.WaitForAssertion(() =>
+            {
+                Assert.Contains($"task #{replacement.Number}", current.Find("h1").TextContent);
+                Assert.Contains("Plan 2 · Pending", current.Find("#task-timeline-heading + p").TextContent);
+                Assert.Contains("Final-review fix task (round 2)", current.Markup);
+                Assert.Contains("Attempt 3", current.Find($"#execution-{replacementOuter.Id}").TextContent);
+                Assert.Contains("Replacement-only evidence", current.Markup);
+                Assert.DoesNotContain("Original needs a guard", current.Markup);
+            });
+        }
+        finally
+        {
+            await link.StopAsync(CancellationToken.None);
+        }
+
+        async Task<AgentExecution> AddRoutingAsync(int round, ExecutionState state, IReadOnlyList<ReviewerRoutingDecision> selections)
+        {
+            var execution = await store.AddExecutionAsync(run.Id, ReviewerRoutingRound.Stage, "factory", "");
+            await store.AppendOutputAsync(execution.Id, ReviewerRoutingRound.OutputKind,
+                JsonSerializer.Serialize(new ReviewerRoutingRound(round, selections)));
+            return await store.FinishExecutionAsync(execution.Id, state, 0, 0, null);
+        }
+    }
+
+    [Fact]
+    public async Task Lookup_does_not_read_another_tasks_rows_or_coerce_fractional_identity()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var run = await factory.SeedRunAsync(RunState.Failed, repo: "repo");
+        var tasks = await factory.Store.AddTasksAsync(run.Id, 1, [new("First", "", [], []), new("Second", "", [], [])]);
+        var other = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "model", task: tasks[1].Number);
+        await ExecuteAsync(factory, "UPDATE executions SET state = 'unreadable' WHERE id = $id", other.Id);
+        var fractional = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "model", task: tasks[0].Number);
+        await ExecuteAsync(factory, "UPDATE executions SET task = 1.5 WHERE id = $id", fractional.Id);
+        var otherRun = await factory.SeedRunAsync(RunState.Stopped, repo: "repo");
+        var foreignTask = Assert.Single(await factory.Store.AddTasksAsync(otherRun.Id, 1, [new("First", "", [], [])]));
+        Assert.Equal(tasks[0].Number, foreignTask.Number);
+        var foreignExecution = await factory.Store.AddExecutionAsync(otherRun.Id, "implement", "implement", "model", task: foreignTask.Number);
+        await ExecuteAsync(factory, "UPDATE executions SET state = 'unreadable' WHERE id = $id", foreignExecution.Id);
+        var timeline = Assert.IsType<TaskTimelineDto>(await factory.Http.GetFromJsonAsync<TaskTimelineDto>(
+            $"/api/runs/{run.Id}/tasks/{tasks[0].Number}/timeline"));
+        Assert.Empty(timeline.Events);
+        using var invalid = await factory.Http.GetAsync($"/api/runs/{run.Id}/tasks/0/timeline");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var missing = await factory.Http.GetAsync($"/api/runs/{run.Id}/tasks/999/timeline");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    [Fact]
+    public void Connected_failure_clears_loading_and_allows_reload_of_the_same_task()
+    {
+        using var context = new BunitContext();
+        var state = new FactoryStateStore();
+        state.SetConnected("factory", new("test", []));
+        var target = new TaskTimelineQuery(3, 5);
+        var source = new FailOnceTimelineSource(target);
+        context.Services.AddSingleton(state);
+        context.Services.AddSingleton<ITaskTimelineSource>(source);
+        var page = context.Render<TaskTimeline>(p => p.Add(c => c.RunId, target.RunId).Add(c => c.TaskNumber, target.TaskNumber));
+        Assert.Equal("Could not load the task timeline.", page.Find("[role=alert]").TextContent);
+        page.Find("button").Click();
+        Assert.Equal(2, source.Calls);
+        Assert.Equal("Recovered task", page.Find("#task-timeline-heading").TextContent);
+        Assert.Contains("No recorded events for this task.", page.Markup);
+        Assert.Empty(page.FindAll("[role=alert]"));
+    }
+
+    private sealed class FailOnceTimelineSource(TaskTimelineQuery target) : ITaskTimelineSource
+    {
+        public int Calls { get; private set; }
+
+        public Task<TaskTimelineDto?> GetTaskTimelineAsync(TaskTimelineQuery query, long connectionGeneration, CancellationToken cancellationToken)
+        {
+            Assert.Equal(target, query);
+            Calls++;
+            return Calls == 1 ? Task.FromException<TaskTimelineDto?>(new InvalidOperationException("query failed"))
+                : Task.FromResult<TaskTimelineDto?>(new(target, "Recovered task", 1, "Pending", null, [], [], [], [], [], []));
+        }
+    }
+
+    private static Task SetIntervalAsync(TestFactory factory, long id, int start, int end) => ExecuteAsync(factory,
+        $"UPDATE executions SET started_at = '2026-01-02T00:{start:00}:00Z', finished_at = '2026-01-02T00:{end:00}:00Z', state = 'Succeeded' WHERE id = $id", id);
+
+    private static async Task ExecuteAsync(TestFactory factory, string sql, long? id = null)
+    {
+        await using var conn = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(factory.Directory, "factory.db"), Pooling = false,
+        }.ToString());
+        await conn.OpenAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        if (id is not null) cmd.Parameters.AddWithValue("$id", id.Value);
+        await cmd.ExecuteNonQueryAsync();
+    }
+}

@@ -7,7 +7,7 @@ namespace CFactory.Dashboard;
 
 /// <summary>In-memory picture of the factory, fed by <see cref="FactoryHub"/>. Nothing here is durable.</summary>
 public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogger<FactoryStateStore>? logger = null)
-    : IRunDetailSource, IRunActionSource, IMetricsSource, IReliabilitySource
+    : IRunDetailSource, IRunActionSource, IMetricsSource, IReliabilitySource, ITaskTimelineSource
 {
     private static readonly TimeSpan ActionTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan DetailTimeout = TimeSpan.FromSeconds(15);
@@ -224,6 +224,28 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     public Task<RunActionResultDto> SetExternalCompletionAsync(long runId, long connectionGeneration,
         ExternalCompletionRequest request) => Task.Run(() =>
             InvokeActionAsync(HubContract.SetExternalCompletion, runId, request, connectionGeneration));
+
+    public Task<TaskTimelineDto?> GetTaskTimelineAsync(TaskTimelineQuery query, long connectionGeneration,
+        CancellationToken cancellationToken) => Task.Run(async () =>
+    {
+        string? connectionId;
+        lock (_lock) connectionId = _generation == connectionGeneration ? _connectionId : null;
+        if (connectionId is null || hub is null) throw new InvalidOperationException("Factory connection unavailable.");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(DetailTimeout);
+        var response = await hub.Clients.Client(connectionId)
+            .InvokeAsync<TaskTimelineDto?>(HubContract.GetTaskTimeline, query, timeout.Token);
+        timeout.Token.ThrowIfCancellationRequested();
+        lock (_lock)
+        {
+            if (_connectionId != connectionId || _generation != connectionGeneration)
+                throw new InvalidOperationException("Factory connection changed.");
+        }
+        if (response is not null && response.Target != query)
+            throw new InvalidOperationException("Factory returned a different task timeline.");
+        return response;
+    }, cancellationToken);
 
     private async Task<T?> InvokeQueryAsync<T>(string method, object argument)
     {

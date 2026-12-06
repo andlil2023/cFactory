@@ -18,7 +18,16 @@
                     @foreach (var task in ordered)
                     {
                         <tr class="@(task.State is "Failed" or "Replaced" ? "task-muted" : null)">
-                            <td>@task.Number</td>
+                            <td>
+                                @if (TimelineRunId is { } runId && task.Number > 0)
+                                {
+                                    <ReliabilityCaseLink Target="@(new ReliabilityCaseTarget(runId, task.Number))" Text="@(task.Number.ToString())" />
+                                }
+                                else
+                                {
+                                    @task.Number
+                                }
+                            </td>
                             <td>@task.Title@if (!string.IsNullOrWhiteSpace(task.Explanation)) { <div class="task-explanation">Implementer: @task.Explanation</div> }@if (task.State == "Blocked") { <div class="task-blocked-on">Waits for <span class="task-dependency">@task.BlockedOn</span>@if (!string.IsNullOrWhiteSpace(task.BlockedReason)) { <span class="task-blocked-reason">: @task.BlockedReason</span> }</div> }</td>
                             <td>@(task.Criteria.Count > 0 ? string.Join(' ', task.Criteria) : RunFormat.None)</td>
                             <td>@if (task.State == "Blocked") { <span class="task-blocked">Blocked</span> } else { @task.State }</td>
@@ -54,6 +63,8 @@
     [Parameter] public IReadOnlyList<ReplanDto>? Replans { get; set; }
 
     [Parameter] public bool InitiallyCollapsed { get; set; }
+
+    [Parameter] public long? TimelineRunId { get; set; }
 
     private readonly string _contentId = $"tasks-{Guid.NewGuid():N}";
     private bool _open = true;

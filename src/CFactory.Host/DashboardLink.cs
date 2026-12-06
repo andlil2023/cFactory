@@ -161,6 +161,8 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
             query => ReliabilityMapper.GetLinkedReportAsync(store as IReliabilityReader, query ?? new MetricsQuery()));
         connection.On<ReliabilityCaseQuery, ReliabilityCasePageDto>(HubContract.GetReliabilityCases,
             query => ReliabilityCases.GetLinkedAsync(store as IReliabilityReader, query));
+        connection.On<TaskTimelineQuery, TaskTimelineDto?>(HubContract.GetTaskTimeline,
+            query => TaskTimelineMapper.GetLinkedAsync(store as ITaskTimelineReader, _mapper, query));
         connection.On<long, RunActionResultDto>(HubContract.StopRun, id => ActAsync(a => a.StopAsync(id)));
         connection.On<long, RunActionResultDto>(HubContract.HoldRun, id => ActAsync(a => a.SetRunHeldAsync(id, true)));
         connection.On<long, RunActionResultDto>(HubContract.UnholdRun, id => ActAsync(a => a.SetRunHeldAsync(id, false)));

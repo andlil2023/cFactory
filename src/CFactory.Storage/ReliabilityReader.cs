@@ -91,13 +91,16 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         return (all, exact);
     }
 
+    private const string SuccessfulSatisfactionReview = """
+        stage COLLATE BINARY = 'already-satisfied-review' AND state = 'Succeeded' AND role COLLATE BINARY = 'review'
+        """;
+
     private static async Task<IReadOnlyList<ReliabilitySatisfactionReview>> ReadSatisfactionReviewsAsync(
         SqliteConnection conn, long runId)
     {
-        await using var cmd = Cmd(conn, """
+        await using var cmd = Cmd(conn, $"""
             SELECT id, task FROM executions
-            WHERE run_id = $run AND stage COLLATE BINARY = 'already-satisfied-review' AND state = 'Succeeded'
-                AND role COLLATE BINARY = 'review'
+            WHERE run_id = $run AND {SuccessfulSatisfactionReview}
                 AND typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity
             """);
         cmd.Parameters.AddWithValue("$run", runId);
