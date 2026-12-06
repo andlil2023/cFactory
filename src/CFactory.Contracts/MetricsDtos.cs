@@ -9,6 +9,9 @@ public sealed record FigureDto(double? Value, int BasedOn, int LeftOut);
 
 public sealed record CauseCountDto(string Cause, int Count);
 
+/// <summary>Observed terms before rounding. Scale is 100 for a per-100 rate.</summary>
+public sealed record LegacyRateTermsDto(decimal Numerator, long Denominator, string Unit, int Scale = 1);
+
 public sealed record MetricsFiguresDto(
     int Runs, int Succeeded, int Failed, int Stopped, int NeedsClarification,
     FigureDto SuccessRate, FigureDto FirstPassYield, FigureDto AttemptsPerCommittedTask,
@@ -19,7 +22,10 @@ public sealed record MetricsFiguresDto(
     int PrCompleted = 0, int PrAbandoned = 0, int PrActive = 0,
     FigureDto? PrYield = null, FigureDto? MergedAsIsRate = null, FigureDto? HumanLinesShare = null,
     FigureDto? TimeToMergeMedianSeconds = null, FigureDto? TimeToMergeP90Seconds = null,
-    FigureDto? PossibleRevertRate = null);
+    FigureDto? PossibleRevertRate = null)
+{
+    public IReadOnlyDictionary<ReliabilityFigure, LegacyRateTermsDto>? RateTerms { get; init; }
+}
 
 public sealed record WeekMetricsDto(int IsoYear, int IsoWeek, string Label, MetricsFiguresDto Figures);
 

@@ -1,0 +1,87 @@
+<div class="table-scroll" tabindex="0" role="region" aria-label="Contributing records">
+    <table class="metrics-table reliability-cases">
+        <caption>Contributing records</caption>
+        <thead><tr><th scope="col">Run / task</th><th scope="col">Outer attempts</th><th scope="col">Run replan decisions</th><th scope="col">Factory outcome</th><th scope="col">Latest recorded blocking finding</th><th scope="col">External completion</th><th scope="col">Contributing evidence</th></tr></thead>
+        <tbody>
+            @foreach (var row in Cases)
+            {
+                <tr>
+                    <th scope="row">
+                        <ReliabilityCaseLink Target="row.Target" />
+                        @if (row.FixRound is { } fix)
+                        {
+                            <div>Final-review fix task (round @fix)</div>
+                        }
+                    </th>
+                    <td>
+                        @(row.Attempts?.ToString() ?? "Unavailable")
+                        @if (row.Attempts is null && row.ObservedAttempts is { } observed)
+                        {
+                            <span>(@observed observed)</span>
+                        }
+                        @if (row.LegacyAttemptContribution is { } legacy)
+                        {
+                            <div>Legacy attempt value: @legacy</div>
+                        }
+                    </td>
+                    <td>@row.ReplanDecisions</td>
+                    <td>@(row.Outcome == "NeedsClarification" ? "Needs clarification" : row.Outcome)</td>
+                    <td>
+                        @if (row.LatestBlockingFinding is { } finding)
+                        {
+                            <a href="@FindingPath(row.Target.RunId, finding)">Task #@finding.TaskNumber, review #@finding.ReviewId</a>
+                            <div>@finding.Problem</div>
+                            @if (finding.File is { } file)
+                            {
+                                <div>@file@(finding.Line is { } line ? $":{line}" : "")</div>
+                            }
+                            <div>@finding.Rule @finding.Criterion</div>
+                        }
+                        else
+                        {
+                            <span>None recorded in available evidence</span>
+                        }
+                    </td>
+                    <td>@(row.Reported ? "Reported completed outside factory" : "Not reported")</td>
+                    <td>
+                        @if (row.Evidence is { } evidence)
+                        {
+                            var (label, anchor) = Evidence(evidence);
+                            @if (row.Target.TaskNumber.HasValue)
+                            {
+                                <a href="@($"{ReliabilityCaseLink.PathFor(row.Target)}#{anchor}")">@label</a>
+                            }
+                            else if (evidence.Kind == ReliabilityEvidenceKind.Feedback)
+                            {
+                                <a href="@($"{ReliabilityCaseLink.PathFor(row.Target)}?feedback={evidence.Id}")">@label</a>
+                            }
+                            else
+                            {
+                                <ReliabilityCaseLink Target="row.Target" Text="@label" />
+                            }
+                        }
+                        else
+                        {
+                            <span>—</span>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<ReliabilityCaseDto> Cases { get; set; } = [];
+
+    private static string FindingPath(long run, ReliabilityBlockingFindingDto finding) =>
+        $"{ReliabilityCaseLink.PathFor(new(run, finding.TaskNumber))}#review-{finding.ReviewId}-finding-{finding.FindingIndex}";
+
+    private static (string Label, string Anchor) Evidence(ReliabilityEvidenceRef evidence) => evidence.Kind switch
+    {
+        ReliabilityEvidenceKind.Feedback => ($"Feedback #{evidence.Id}", $"feedback-{evidence.Id}"),
+        ReliabilityEvidenceKind.Execution => ($"Execution #{evidence.Id}", $"execution-{evidence.Id}"),
+        ReliabilityEvidenceKind.ReviewFinding => ($"Review #{evidence.Id}, finding #{evidence.FindingIndex + 1}", $"review-{evidence.Id}-finding-{evidence.FindingIndex}"),
+        _ => ($"Review #{evidence.Id}", $"review-{evidence.Id}"),
+    };
+}

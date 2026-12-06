@@ -36,4 +36,7 @@ public sealed record TaskScope(PlanTask Task, int Position, int Size, IReadOnlyL
     string? FailedTaskTitle = null, bool EvidenceOnly = false);
 
 /// <summary>Task: the task the feedback belongs to, or null.</summary>
-public sealed record StoredFeedback(string Step, int? Task, AttemptFeedback Feedback);
+public sealed record StoredFeedback(string Step, int? Task, AttemptFeedback Feedback)
+{
+    public long? Id { get; init; }
+}

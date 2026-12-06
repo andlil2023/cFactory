@@ -3,7 +3,12 @@ using System.Globalization;
 namespace CFactory.Core.Metrics;
 
 /// <summary>A figure: Value is null when unknown. BasedOn runs went into it, LeftOut runs were left out for an unknown value.</summary>
-public sealed record Figure<T>(T? Value, int BasedOn, int LeftOut) where T : struct;
+public sealed record Figure<T>(T? Value, int BasedOn, int LeftOut) where T : struct
+{
+    public RateTerms? Terms { get; init; }
+}
+
+public sealed record RateTerms(decimal Numerator, long Denominator, string Unit, int Scale = 1);
 
 /// <summary>Since and Until are inclusive UTC dates of finished_at.</summary>
 public sealed record MetricsFilter(string? Repo = null, string? Model = null, DateOnly? Since = null, DateOnly? Until = null,
@@ -95,39 +100,29 @@ public static class FactoryMetrics
         var taskRuns = withTasks.Where(c => c.AttemptKnownTasks == c.CommittedTasks).ToList();
         var taskLeftOut = withTasks.Count - taskRuns.Count;
         var committed = taskRuns.Sum(c => c.CommittedTasks);
-        var firstPass = committed == 0 ? Unknown<double>(taskRuns.Count, taskLeftOut)
-            : new Figure<double>((double)taskRuns.Sum(c => c.FirstPassTasks) / committed, taskRuns.Count, taskLeftOut);
-        var attempts = committed == 0 ? Unknown<double>(taskRuns.Count, taskLeftOut)
-            : new Figure<double>((double)taskRuns.Sum(c => c.AttemptsTotal) / committed, taskRuns.Count, taskLeftOut);
+        var firstPass = Rate(taskRuns.Sum(c => (long)c.FirstPassTasks), committed, "committed tasks", taskRuns.Count, taskLeftOut);
+        var attempts = Rate(taskRuns.Sum(c => (long)c.AttemptsTotal), committed, "committed tasks", taskRuns.Count, taskLeftOut);
 
         // Interventions: runs recorded before metrics only have the derivable ones, so they are left out.
         var recorded = cards.Where(c => !c.InterventionsPartial).ToList();
-        var interventionsPerRun = recorded.Count == 0
-            ? Unknown<double>(0, cards.Count)
-            : new Figure<double>((double)recorded.Sum(c => c.InterventionCount) / recorded.Count, recorded.Count,
-                cards.Count - recorded.Count);
+        var interventionsPerRun = Rate(recorded.Sum(c => (long)c.InterventionCount), recorded.Count, "runs",
+            recorded.Count, cards.Count - recorded.Count);
         var succeededRecorded = succeeded.Where(c => !c.InterventionsPartial).ToList();
-        var withoutIntervention = succeededRecorded.Count == 0
-            ? Unknown<double>(0, succeeded.Count)
-            : new Figure<double>((double)succeededRecorded.Count(c => c.InterventionCount == 0) / succeededRecorded.Count,
-                succeededRecorded.Count, succeeded.Count - succeededRecorded.Count);
+        var withoutIntervention = Rate(succeededRecorded.Count(c => c.InterventionCount == 0), succeededRecorded.Count,
+            "succeeded runs", succeededRecorded.Count, succeeded.Count - succeededRecorded.Count);
 
         // Cost and tokens: all finished runs in the numerator, Succeeded runs in the denominator. A run with an
         // unknown cost is left out of both.
         var costKnown = cards.Where(c => c.Cost is not null).ToList();
         var costLeftOut = cards.Count - costKnown.Count;
         var succeededCostKnown = costKnown.Count(c => c.Outcome == ScorecardOutcome.Succeeded);
-        var costPerRun = succeededCostKnown == 0
-            ? Unknown<decimal>(costKnown.Count, costLeftOut)
-            : new Figure<decimal>(costKnown.Sum(c => c.Cost!.Value) / succeededCostKnown, costKnown.Count, costLeftOut);
+        var costPerRun = CostRate(costKnown.Sum(c => c.Cost!.Value), succeededCostKnown, "succeeded runs", costKnown.Count, costLeftOut);
 
         var tokensKnown = cards.Where(c => c.TotalUsage.TotalTokens is not null).ToList();
         var tokensLeftOut = cards.Count - tokensKnown.Count;
         var succeededTokensKnown = tokensKnown.Count(c => c.Outcome == ScorecardOutcome.Succeeded);
-        var tokensPerRun = succeededTokensKnown == 0
-            ? Unknown<double>(tokensKnown.Count, tokensLeftOut)
-            : new Figure<double>((double)tokensKnown.Sum(c => (long)c.TotalUsage.TotalTokens!.Value) / succeededTokensKnown,
-                tokensKnown.Count, tokensLeftOut);
+        var tokensPerRun = Rate(tokensKnown.Sum(c => (long)c.TotalUsage.TotalTokens!.Value), succeededTokensKnown,
+            "succeeded runs", tokensKnown.Count, tokensLeftOut);
 
         // Cost per 100 changed lines: a Succeeded run needs both cost and lines; other runs only need cost.
         var perLines = cards.Where(c => c.Cost is not null
@@ -135,9 +130,7 @@ public static class FactoryMetrics
         var lines = perLines.Where(c => c.Outcome == ScorecardOutcome.Succeeded)
             .Sum(c => (long)c.LinesAdded!.Value + c.LinesRemoved!.Value);
         var perLinesLeftOut = cards.Count - perLines.Count;
-        var costPer100 = lines == 0
-            ? Unknown<decimal>(perLines.Count, perLinesLeftOut)
-            : new Figure<decimal>(perLines.Sum(c => c.Cost!.Value) / lines * 100, perLines.Count, perLinesLeftOut);
+        var costPer100 = CostRate(perLines.Sum(c => c.Cost!.Value), lines, "changed lines", perLines.Count, perLinesLeftOut, 100);
 
         // Active time of Succeeded runs.
         var active = succeeded.Where(c => c.Active is not null).Select(c => c.Active!.Value).OrderBy(t => t).ToList();
@@ -157,21 +150,17 @@ public static class FactoryMetrics
         var abandoned = withPr.Count(c => c.Pr!.Status == "abandoned");
         var prActive = withPr.Count(c => c.Pr!.Status == "active");
         var prDecided = completed.Count + abandoned;
-        var prYield = prDecided == 0 ? Unknown<double>(0, 0)
-            : new Figure<double>((double)completed.Count / prDecided, prDecided, 0);
+        var prYield = Rate(completed.Count, prDecided, "decided PRs", prDecided, 0);
 
         var asIsKnown = completed.Where(c => c.MergedAsIs is not null).ToList();
-        var asIsRate = asIsKnown.Count == 0 ? Unknown<double>(0, completed.Count)
-            : new Figure<double>((double)asIsKnown.Count(c => c.MergedAsIs == true) / asIsKnown.Count, asIsKnown.Count,
-                completed.Count - asIsKnown.Count);
+        var asIsRate = Rate(asIsKnown.Count(c => c.MergedAsIs == true), asIsKnown.Count,
+            "completed PRs", asIsKnown.Count, completed.Count - asIsKnown.Count);
 
         var shareKnown = completed.Where(c => c.HumanLinesAdded is not null && c.HumanLinesRemoved is not null
             && c.LinesAdded is not null && c.LinesRemoved is not null).ToList();
         var humanSum = shareKnown.Sum(c => (long)c.HumanLinesAdded!.Value + c.HumanLinesRemoved!.Value);
         var factorySum = shareKnown.Sum(c => (long)c.LinesAdded!.Value + c.LinesRemoved!.Value);
-        var humanShare = shareKnown.Count == 0 || humanSum + factorySum == 0
-            ? Unknown<double>(shareKnown.Count, completed.Count - shareKnown.Count)
-            : new Figure<double>((double)humanSum / (humanSum + factorySum), shareKnown.Count, completed.Count - shareKnown.Count);
+        var humanShare = Rate(humanSum, humanSum + factorySum, "changed lines", shareKnown.Count, completed.Count - shareKnown.Count);
 
         var merge = completed.Where(c => c.Pr!.ClosedAt is not null)
             .Select(c => c.Pr!.ClosedAt!.Value - c.Pr.CreatedAt).OrderBy(t => t).ToList();
@@ -182,14 +171,11 @@ public static class FactoryMetrics
             : new Figure<TimeSpan>(merge[(int)Math.Ceiling(0.9 * merge.Count) - 1], merge.Count, mergeLeftOut);
 
         var finalCompleted = completed.Where(c => c.Pr!.Final).ToList();
-        var revertRate = finalCompleted.Count == 0 ? Unknown<double>(0, completed.Count)
-            : new Figure<double>((double)finalCompleted.Count(c => c.Pr!.RevertPrId is not null) / finalCompleted.Count,
-                finalCompleted.Count, completed.Count - finalCompleted.Count);
+        var revertRate = Rate(finalCompleted.Count(c => c.Pr!.RevertPrId is not null), finalCompleted.Count,
+            "final completed PRs", finalCompleted.Count, completed.Count - finalCompleted.Count);
 
         var rateRuns = succeeded.Count + failed;
-        var successRate = rateRuns == 0
-            ? Unknown<double>(0, 0)
-            : new Figure<double>((double)succeeded.Count / rateRuns, rateRuns, 0);
+        var successRate = Rate(succeeded.Count, rateRuns, "succeeded or failed runs", rateRuns, 0);
 
         return new MetricsFigures(cards.Count, succeeded.Count, failed,
             cards.Count(c => c.Outcome == ScorecardOutcome.Stopped),
@@ -198,6 +184,14 @@ public static class FactoryMetrics
             costPer100, median, p90, causes,
             completed.Count, abandoned, prActive, prYield, asIsRate, humanShare, mergeMedian, mergeP90, revertRate);
     }
+
+    private static Figure<double> Rate(long numerator, long denominator, string unit, int basedOn, int leftOut) =>
+        new(denominator == 0 ? null : (double)numerator / denominator, basedOn, leftOut)
+        { Terms = new(numerator, denominator, unit) };
+
+    private static Figure<decimal> CostRate(decimal numerator, long denominator, string unit, int basedOn, int leftOut, int scale = 1) =>
+        new(denominator == 0 ? null : numerator / denominator * scale, basedOn, leftOut)
+        { Terms = new(numerator, denominator, unit, scale) };
 
     private static Figure<T> Unknown<T>(int basedOn, int leftOut) where T : struct => new(null, basedOn, leftOut);
 

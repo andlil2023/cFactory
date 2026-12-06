@@ -209,6 +209,45 @@ public sealed class ReliabilityReportTests
         Assert.Equal(3600d, unbounded.Legacy.Total.ActiveTimeMedianSeconds.Value);
         Assert.Equal(0.5, unbounded.Legacy.Total.InterventionsPerRun.Value);
 
+        // Render the actual dispatched legacy figures: one observed run contributed two committed tasks.
+        using (var context = new BunitContext())
+        {
+            ReliabilityCaseQuery? selectedCase = null;
+            var cut = context.Render<LegacyMetrics>(p => p.Add(c => c.Metrics, unbounded.Legacy)
+                .Add(c => c.Open, (ValueTuple<ReliabilityCaseQuery, string> selection) => { selectedCase = selection.Item1; }));
+            var total = cut.FindAll(".totals-table tbody tr").Single(row => row.QuerySelector("td")?.TextContent == "First-pass yield");
+            Assert.Equal("1 / 2 committed tasks", total.QuerySelector(".legacy-rate-terms")!.TextContent.Trim());
+            Assert.Contains("based on 1", total.QuerySelector(".legacy-coverage")!.TextContent);
+            var firstWeek = cut.FindAll(".weeks-table tbody tr")[0];
+            Assert.Equal("1 / 2 committed tasks", firstWeek.QuerySelector("td:nth-child(5) .legacy-rate-terms")!.TextContent.Trim());
+            Assert.Equal("3 / 2 committed tasks", firstWeek.QuerySelector("td:nth-child(6) .legacy-rate-terms")!.TextContent.Trim());
+            Assert.Equal("1 / 1 decided PRs", firstWeek.QuerySelector(".pr-yield .legacy-rate-terms")!.TextContent.Trim());
+
+            await cut.InvokeAsync(() =>
+            {
+                var cost = cut.FindAll(".weeks-table tbody tr")[1].QuerySelector(".week-cost")!;
+                Assert.Equal("-", cost.QuerySelector("button")!.TextContent);
+                var observed = cost.QuerySelector("button[aria-label*='observed coverage']")!;
+                Assert.Equal("1", observed.TextContent);
+                observed.Click();
+            });
+            Assert.Equal(new ReliabilityCaseQuery(unbounded.Query, ReliabilityFigure.LegacyCostPerSucceededRun,
+                ReliabilityBasis.Observed, 2010, 4), selectedCase);
+            var contributors = await ReadCasesAsync(factory, "?repo=repo&figure=LegacyCostPerSucceededRun&basis=Observed&isoYear=2010&isoWeek=4");
+            Assert.Equal(new ReliabilityCaseTarget(stopped.Id, null), Assert.Single(contributors.Cases).Target);
+
+            // EventCallback can re-render the fragment. Find the button in the current DOM on the renderer dispatcher.
+            await cut.InvokeAsync(() =>
+            {
+                var unknown = cut.FindAll(".weeks-table tbody tr")[0]
+                    .QuerySelector(".week-cost button[aria-label*='unknown coverage']")!;
+                Assert.Equal("(1 unknown)", unknown.TextContent);
+                unknown.Click();
+            });
+            Assert.Equal(new ReliabilityCaseQuery(unbounded.Query, ReliabilityFigure.LegacyCostPerSucceededRun,
+                ReliabilityBasis.Unknown, 2010, 2), selectedCase);
+        }
+
         foreach (var (figure, basis, expectedIds) in new (ReliabilityFigure, ReliabilityBasis, long[])[]
         {
             (ReliabilityFigure.LegacyFirstPassYield, ReliabilityBasis.Observed, [done.Id]),
@@ -606,6 +645,69 @@ public sealed class ReliabilityReportTests
             var execution = await factory.Store.AddExecutionAsync(run.Id, stage, role, "m", attempt, task);
             return await factory.Store.FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, "Execution failed");
         }
+    }
+
+    [Fact]
+    public async Task Taskless_feedback_cases_open_the_exact_persisted_event_on_run_detail()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var run = await factory.SeedRunAsync(RunState.Stopped, repo: "repo");
+        await SetFinishAsync(factory, run.Id, new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero));
+        await factory.Store.AddFeedbackAsync(run.Id, "implement", AttemptFeedback.Create(1, "build", "exit-code", "First event", "", []));
+        await factory.Store.AddFeedbackAsync(run.Id, "implement", AttemptFeedback.Create(1, "build", "exit-code", "Second event", "", []));
+        var page = await ReadCasesAsync(factory, "?figure=FeedbackEvents&source=build&reason=exit-code");
+        var ids = await ReadFeedbackIdsAsync(factory, run.Id);
+        Assert.Equal(2, page.TotalCases);
+        Assert.Equal(ids, page.Cases.Select(row => row.Evidence!.Id));
+        Assert.All(page.Cases, row => Assert.Equal(new ReliabilityCaseTarget(run.Id, null), row.Target));
+
+        var detail = Assert.IsType<RunDetailDto>(await factory.Http.GetFromJsonAsync<RunDetailDto>($"/api/runs/{run.Id}"));
+        Assert.Equal(ids.Select(id => (long?)id), detail.Feedback!.Select(f => f.Id));
+        using var context = new BunitContext();
+        context.JSInterop.Mode = JSRuntimeMode.Loose;
+        var store = new FactoryStateStore();
+        context.Services.AddSingleton(store);
+        context.Services.AddSingleton<IRunActionSource>(store);
+        context.Services.AddSingleton<IRunDetailSource>(new RecordedRunDetail(detail));
+        var cases = context.Render<ReliabilityCaseTable>(p => p.Add(c => c.Cases, page.Cases));
+        var links = cases.FindAll("td:last-child a").Select(a => a.GetAttribute("href")).ToArray();
+        Assert.Equal(ids.Select(id => $"/runs/{run.Id}?feedback={id}"), links);
+
+        var navigation = context.Services.GetRequiredService<NavigationManager>();
+        navigation.NavigateTo(links[0]!);
+        RenderFragment<RouteData> found = route => builder =>
+        {
+            builder.OpenComponent<RouteView>(0);
+            builder.AddAttribute(1, nameof(RouteView.RouteData), route);
+            builder.CloseComponent();
+        };
+        var router = context.Render<Router>(p => p.Add(c => c.AppAssembly, typeof(RunDetail).Assembly).Add(c => c.Found, found));
+        CheckSelection(ids[0], "First event");
+        navigation.NavigateTo(links[1]!);
+        CheckSelection(ids[1], "Second event");
+        navigation.NavigateTo($"/runs/{run.Id}");
+        router.WaitForAssertion(() =>
+        {
+            Assert.Empty(router.FindAll("article.attempt[aria-current=true]"));
+            Assert.Equal(ids.Select(id => $"feedback-{id}"), router.FindAll("article.attempt").Select(a => a.Id));
+        });
+
+        void CheckSelection(long id, string summary)
+        {
+            router.WaitForAssertion(() =>
+            {
+                Assert.False(router.Find("#run-detail-attempts").HasAttribute("hidden"));
+                var selected = Assert.Single(router.FindAll("article.attempt[aria-current=true]"));
+                Assert.Equal($"feedback-{id}", selected.Id);
+                Assert.Equal($"Selected feedback #{id}", selected.QuerySelector(".feedback-selection")!.TextContent);
+                Assert.Equal(summary, selected.QuerySelector(".attempt-summary")!.TextContent);
+            });
+        }
+    }
+
+    private sealed class RecordedRunDetail(RunDetailDto detail) : IRunDetailSource
+    {
+        public Task<RunDetailDto?> GetRunDetailAsync(long runId) => Task.FromResult<RunDetailDto?>(detail.Run.Id == runId ? detail : null);
     }
 
     [Fact]

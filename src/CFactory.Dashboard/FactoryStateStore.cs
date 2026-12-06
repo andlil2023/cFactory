@@ -7,7 +7,7 @@ namespace CFactory.Dashboard;
 
 /// <summary>In-memory picture of the factory, fed by <see cref="FactoryHub"/>. Nothing here is durable.</summary>
 public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogger<FactoryStateStore>? logger = null)
-    : IRunDetailSource, IRunActionSource, IMetricsSource, IReliabilitySource, ITaskTimelineSource
+    : IRunDetailSource, IRunActionSource, IMetricsSource, IReliabilitySource, ITaskTimelineSource, IReliabilityMetricsSource
 {
     private static readonly TimeSpan ActionTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan DetailTimeout = TimeSpan.FromSeconds(15);
@@ -34,6 +34,11 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     public long ConnectionGeneration
     {
         get { lock (_lock) return _generation; }
+    }
+
+    internal (long Generation, bool Connected) ConnectionSnapshot
+    {
+        get { lock (_lock) return (_generation, _connectionId is not null); }
     }
 
     // A full-state resend invalidates rendered action callbacks without replacing the connection.
@@ -245,6 +250,42 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
         if (response is not null && response.Target != query)
             throw new InvalidOperationException("Factory returned a different task timeline.");
         return response;
+    }, cancellationToken);
+
+    public async Task<ReliabilityLinkReportDto> GetReliabilityReportAsync(MetricsQuery query, long generation,
+        CancellationToken cancellationToken)
+    {
+        var response = await InvokeReliabilityAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport, query,
+            generation, cancellationToken).ConfigureAwait(false);
+        return response.Query == query ? response : throw new InvalidOperationException("Factory returned a different report.");
+    }
+
+    public async Task<ReliabilityCasePageDto> GetReliabilityCasesAsync(ReliabilityCaseQuery query, long generation,
+        CancellationToken cancellationToken)
+    {
+        var response = await InvokeReliabilityAsync<ReliabilityCasePageDto>(HubContract.GetReliabilityCases, query,
+            generation, cancellationToken).ConfigureAwait(false);
+        return response.Query == (query with { PageSize = Math.Min(100, query.PageSize) })
+            ? response : throw new InvalidOperationException("Factory returned a different case page.");
+    }
+
+    private Task<T> InvokeReliabilityAsync<T>(string method, object query, long generation,
+        CancellationToken cancellationToken) where T : class => Task.Run(async () =>
+    {
+        string? connectionId;
+        lock (_lock) connectionId = _generation == generation ? _connectionId : null;
+        if (connectionId is null || hub is null) throw new InvalidOperationException("Factory connection unavailable.");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(DetailTimeout);
+        var response = await hub.Clients.Client(connectionId).InvokeAsync<T?>(method, query, timeout.Token);
+        timeout.Token.ThrowIfCancellationRequested();
+        lock (_lock)
+        {
+            if (_connectionId != connectionId || _generation != generation)
+                throw new InvalidOperationException("Factory connection changed.");
+        }
+        return response ?? throw new InvalidOperationException("The factory sent no answer.");
     }, cancellationToken);
 
     private async Task<T?> InvokeQueryAsync<T>(string method, object argument)

@@ -450,7 +450,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         await using var conn = await OpenAsync();
         await using var cmd = Cmd(conn,
             """
-            SELECT step, task, json FROM attempt_feedback
+            SELECT step, task, json, id FROM attempt_feedback
             WHERE run_id = $run AND ($step IS NULL OR step = $step) AND ($task IS NULL OR task = $task)
             ORDER BY id
             """);
@@ -460,7 +460,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         var list = new List<StoredFeedback>();
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync())
-            list.Add(new StoredFeedback(r.GetString(0), r.IsDBNull(1) ? null : r.GetInt32(1), AttemptFeedback.FromJson(r.GetString(2))));
+            list.Add(new StoredFeedback(r.GetString(0), r.IsDBNull(1) ? null : r.GetInt32(1), AttemptFeedback.FromJson(r.GetString(2)))
+            { Id = r.GetInt64(3) });
         return list;
     }
 

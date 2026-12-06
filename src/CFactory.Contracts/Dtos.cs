@@ -52,7 +52,10 @@ public sealed record ReplanDto(int Plan, int FailedTask, bool Solvable, string R
 public sealed record OutputEventDto(long ExecutionId, int Seq, DateTimeOffset At, string Kind, string Text);
 
 public sealed record AttemptFeedbackDto(string Step, int Attempt, string Source, string Reason, string Summary,
-    string Details, IReadOnlyList<string> ChangedFiles, int? Task = null);
+    string Details, IReadOnlyList<string> ChangedFiles, int? Task = null)
+{
+    public long? Id { get; init; }
+}
 
 public sealed record ReviewFindingDto(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
     string? Criterion = null, string? History = null, string? Origin = null); // origin is reviewer-reported for repair blockers

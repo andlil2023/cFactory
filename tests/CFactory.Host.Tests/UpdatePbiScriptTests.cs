@@ -469,8 +469,12 @@ public class UpdatePbiScriptTests : IDisposable
 
         var (exitCode, output) = await RunAsync(shell, json, apply: true, azExit: "1");
 
-        Assert.True(exitCode != 0, output);
-        Assert.Contains("ERROR: stand-in az refused the update.", output);
+        var azCalled = AzUpdateWasCalled();
+        var diagnostic = $"Shell: {shell}; exit code: {exitCode} (0x{exitCode:X8}); " +
+            $"cfactory recorded: {File.Exists(_cfactoryRecord)}; az update recorded: {azCalled}; output: {output}";
+        Assert.True(exitCode == 1, diagnostic);
+        Assert.True(azCalled, diagnostic);
+        Assert.True(output.Contains("ERROR: stand-in az refused the update.", StringComparison.Ordinal), diagnostic);
         Assert.DoesNotContain("acceptance criteria to PBI", output);
         AssertNoProposalLeftBehind(shell);
     }

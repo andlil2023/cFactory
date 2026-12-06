@@ -1,4 +1,5 @@
 @page "/runs/{Id:long}"
+@using Microsoft.AspNetCore.WebUtilities
 @implements IDisposable
 @inject FactoryStateStore Store
 @inject IRunDetailSource Source
@@ -86,8 +87,14 @@
                     <h2>Attempts</h2>
                     @foreach (var item in feedback)
                     {
-                        <article class="attempt">
-                            <p class="attempt-head">@Prefix(item.Task)Attempt @item.Attempt · @item.Step · @item.Reason</p>
+                        var anchor = item.Id is { } feedbackId ? $"feedback-{feedbackId}" : null;
+                        var selected = item.Id is not null && item.Id == _selectedFeedback;
+                        <article id="@anchor" class="attempt" aria-current="@(selected ? "true" : null)">
+                            @if (selected)
+                            {
+                                <span @ref="_feedbackFocus" tabindex="-1" class="feedback-selection">Selected feedback #@item.Id</span>
+                            }
+                            <p class="attempt-head">@Prefix(item.Task)Attempt @item.Attempt · @item.Step · @item.Reason @if (!selected && item.Id is not null) { <text>· Feedback #@item.Id</text> }</p>
                             <p class="attempt-summary">@item.Summary</p>
                             @if (item.Reason == "review-rejected" && _feedbackTargets.GetValueOrDefault(item) is { } target)
                             {
@@ -295,6 +302,22 @@
 @code {
     [Parameter] public long Id { get; set; }
 
+    private long? _selectedFeedback;
+    private bool _focusFeedback;
+    private ElementReference _feedbackFocus;
+
+    private void SelectFeedback()
+    {
+        var query = QueryHelpers.ParseQuery(Navigation.ToAbsoluteUri(Navigation.Uri).Query);
+        var selected = query.TryGetValue("feedback", out var feedback) && feedback.Count == 1 &&
+            long.TryParse(feedback[0], out var id) && id > 0 ? id : (long?)null;
+        if (selected == _selectedFeedback) return;
+        _selectedFeedback = selected;
+        _feedbackFocus = default;
+        _focusFeedback = selected.HasValue;
+        if (_focusFeedback) Sections["attempts"] = true;
+    }
+
     private RunDto? _run;
     private RunDetailDto? _detail;
     private List<(ReviewDto Review, string? Anchor)> _reviewArticles = [];
@@ -424,13 +447,33 @@
         Store.Changed += OnStoreChanged;
         _hasTimelineSource = Services.GetService(typeof(ITaskTimelineSource)) is not null;
         Store.OutputAppended += OnOutputAppended;
+        Navigation.LocationChanged += OnLocationChanged;
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs args)
+    {
+        if (!string.Equals(Navigation.ToAbsoluteUri(args.Location).AbsolutePath.TrimEnd('/'), $"/runs/{Id}", StringComparison.OrdinalIgnoreCase)) return;
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            SelectFeedback();
+            StateHasChanged();
+        });
     }
 
     protected override async Task OnParametersSetAsync()
     {
-        if (_currentId == Id) return;
+        if (_currentId == Id)
+        {
+            SelectFeedback();
+            return;
+        }
         _currentId = Id;
         Sections = NewSections();
+        _selectedFeedback = null;
+        _feedbackFocus = default;
+        _focusFeedback = false;
+        SelectFeedback();
         _reviewArticles = [];
         _reviewTargets = [];
         _feedbackTargets = new(ReferenceEqualityComparer.Instance);
@@ -456,6 +499,13 @@
     {
         if (firstRender)
             _ticker = new Timer(_ => Refresh(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+
+        if (_focusFeedback && _feedbackFocus.Id is not null)
+        {
+            _focusFeedback = false;
+            try { await _feedbackFocus.FocusAsync(); }
+            catch (Exception ex) when (ex is JSDisconnectedException or ObjectDisposedException or InvalidOperationException) { }
+        }
 
         if (_pendingReview is { } target)
         {
@@ -687,6 +737,7 @@
         _disposed = true;
         Store.Changed -= OnStoreChanged;
         Store.OutputAppended -= OnOutputAppended;
+        Navigation.LocationChanged -= OnLocationChanged;
         _ticker?.Dispose();
     }
 }
