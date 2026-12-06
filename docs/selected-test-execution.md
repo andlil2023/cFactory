@@ -1,6 +1,6 @@
 # Selected xUnit test execution (opt-in capability)
 
-Issue #67 / factory run #79 adds a standalone Core capability. Nothing calls it from
+Issue #67 / factory run #79 added a standalone capability (now in `src/CFactory.SelectedTests`; not shipped in the factory host). Nothing calls it from
 RunScheduler, the host, task verification, or Pi tools. Existing configured verify
 commands and implementation-time quick checks are unchanged. Quick checks are not
 authoritative selection evidence.

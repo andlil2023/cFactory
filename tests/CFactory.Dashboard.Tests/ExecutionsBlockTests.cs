@@ -15,6 +15,21 @@ public class ExecutionsBlockTests : BunitContext
     private IRenderedComponent<ExecutionsBlock> RenderBlock(params ExecutionDto[] executions) =>
         Render<ExecutionsBlock>(p => p.Add(c => c.Executions, executions));
 
+    [Fact]
+    public void Separates_measured_agent_and_verification_time_without_double_counting_replayed_events()
+    {
+        var timing = new VerificationProgress();
+        var check = new OutputEventDto(1, 2, T0, "task-check-ms", "3500");
+        timing.Observe(new(1, 1, T0, "agent-work-ms", "20200"));
+        timing.Observe(check); timing.Observe(check);
+        timing.Observe(new(1, 4, T0, "test-runner-ms", "2700"));
+        timing.Observe(new(1, 3, T0, "task-check-ms", "1500"));
+        var cut = Render<ExecutionsBlock>(p => p.Add(c => c.Executions, [Execution(1, "implement", "implement", "model")]).Add(c => c.Timing, timing));
+        Assert.Contains("0:20.2", Rows(cut)[0]);
+        Assert.Contains("0:05.0", Rows(cut)[0]);
+        Assert.Contains("0:02.7", Rows(cut)[0]);
+    }
+
     private static string[][] Rows(IRenderedComponent<ExecutionsBlock> cut) =>
         [.. cut.FindAll("table.exec-table tbody tr").Select(r => r.QuerySelectorAll("td").Select(c => c.TextContent.Trim()).ToArray())];
 

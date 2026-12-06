@@ -8,7 +8,7 @@ internal sealed record PanelEntry(ReviewerConfig Reviewer, string Model, Reviewe
 
 /// <summary>The round the panel runs: its number, the reviewers of the repo in config order, and the entries still to run.</summary>
 internal sealed record PanelPlan(int Round, IReadOnlyList<string> Configured, IReadOnlyList<PanelEntry> Entries,
-    ReviewerRoutingRound? Routing, bool RecordRouting, bool RecordEmptyLegacyCompletion = false);
+    ReviewerRoutingRound? Routing, bool RecordEmptyLegacyCompletion = false);
 
 /// <summary>
 /// After the last task: the review panel. Each selected reviewer reads the whole branch against the whole PBI as its own
@@ -122,8 +122,7 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         var reviews = await store.ListReviewsAsync(run.Id);
         var hasCriteria = context.Specification is { Criteria.Count: > 0 };
         var all = configured.Select(c => c.Name).ToList();
-        // A committed decision belongs to the round, even if the host resumes under different routing settings.
-        // The current setting applies only when there is no decision for this round.
+        // Honor already-committed pre-upgrade rounds; never create a new routing snapshot.
         var executions = await store.ListExecutionsAsync(run.Id);
         var routingHistory = await ReviewerRoutingRound.ListCommittedAsync(store, executions);
         var routing = routingHistory.SingleOrDefault(r => r.Round == round);
@@ -135,24 +134,12 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
         var legacyCompleted = routing is null && !legacyStarted
             && (await store.ListLegacyReviewRoundEvidenceAsync(run.Id)).Any(e => e.Round == round && e.Completed);
 
-        var recordRouting = false;
         IReadOnlyList<string> names;
-        if (routing is not null || (!legacyStarted && !legacyCompleted && config.ReviewRoutingFor(repo) == "changed-files"))
+        if (routing is not null)
         {
             var routingWorkspace = context.Workspace ?? throw new InvalidOperationException("The run has no workspace to review.");
             // Even a plan that skips everyone must not finish successfully in an unsafe worktree.
             await workspaces.VerifyAsync(routingWorkspace, ct);
-            if (routing is null)
-            {
-                var previouslySelected = EarlierSelections(round, configured, routingHistory, reviews, executions);
-
-                var paths = committed is not null
-                    ? await committed.ChangedFilesAtCommitAsync(routingWorkspace, run.CommitSha!, ct)
-                    : await ReadRoutingPathsAsync(routingWorkspace, ct);
-                routing = new ReviewerRoutingRound(round,
-                    ReviewerRouting.Select(configured, paths, context.Specification, hasCriteria, previouslySelected));
-                recordRouting = true;
-            }
             names = routing.Decisions.Where(d => d.Selected && !HasVerdict(reviews, round, d.Name))
                 .Select(d => d.Name).ToList();
         }
@@ -161,7 +148,7 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
             names = Selected(round, configured, previous, reviews, hasCriteria);
         }
         if (names.Count == 0)
-            return new PanelPlan(round, all, [], routing, recordRouting,
+            return new PanelPlan(round, all, [], routing,
                 RecordEmptyLegacyCompletion: routing is null && !legacyStarted && !legacyCompleted);
 
         var workspace = context.Workspace ?? throw new InvalidOperationException("The run has no workspace to review.");
@@ -230,48 +217,7 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
                 isAcceptance ? dismissed : new HashSet<string>(), isAcceptance ? replanMet : null, history);
             entries.Add(new PanelEntry(reviewer, model, step));
         }
-        return new PanelPlan(round, all, entries, routing, recordRouting);
+        return new PanelPlan(round, all, entries, routing);
     }
 
-    private static Dictionary<string, int> EarlierSelections(int round, IReadOnlyList<ReviewerConfig> configured,
-        IReadOnlyList<ReviewerRoutingRound> history, IReadOnlyList<Review> reviews, IReadOnlyList<AgentExecution> executions)
-    {
-        var selected = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var routedByRound = history.ToLookup(r => r.Round);
-        for (var earlier = 1; earlier < round; earlier++)
-        {
-            if (routedByRound.Contains(earlier))
-            {
-                foreach (var decision in routedByRound[earlier].SelectMany(s => s.Decisions).Where(d => d.Selected))
-                    selected.TryAdd(decision.Name, earlier);
-                continue;
-            }
-
-            // A legacy round has no snapshot. Only real reviewer work establishes selection there;
-            // passed-by-decision is a display projection, not a reviewer execution or verdict.
-            foreach (var reviewer in configured)
-                if (reviews.Any(r => r.Round == earlier && string.Equals(r.Reviewer, reviewer.Name, StringComparison.OrdinalIgnoreCase))
-                    || executions.Any(e => IsReviewerExecution(e, earlier)
-                        && string.Equals(e.Stage, $"review:{reviewer.Name}#{earlier}", StringComparison.OrdinalIgnoreCase)))
-                    selected.TryAdd(reviewer.Name, earlier);
-        }
-        return selected;
-    }
-
-    private async Task<IReadOnlyList<string>?> ReadRoutingPathsAsync(Workspace workspace, CancellationToken ct)
-    {
-        try
-        {
-            var paths = await workspaces.ChangedFilesFromBaseAsync(workspace, ct);
-            ct.ThrowIfCancellationRequested();
-            return paths;
-        }
-        // Only this optional query fails open. WorkspaceException from it signals an unsafe workspace,
-        // not an ordinary name-read failure. Required status and diff operations are outside this catch.
-        catch (Exception ex) when (ex is not (WorkspaceException or OperationCanceledException))
-        {
-            ct.ThrowIfCancellationRequested();
-            return null;
-        }
-    }
 }

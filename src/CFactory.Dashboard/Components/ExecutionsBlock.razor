@@ -1,5 +1,6 @@
 <section class="executions" data-section="executions">
     <h2>Executions</h2>
+    @if (withTiming) { <p>Duration is wall time, including nested checks and reviews on implement rows. Agent work includes reading, writing code/tests and any in-agent checks. Verification includes selection, build and test commands; the TRX test-runner interval is part of verification, not additional time. Repair-agent time is on its own row.</p> }
     <div class="table-scroll">
         <table class="exec-table">
             <thead>
@@ -7,6 +8,7 @@
                     <th>Stage</th>
                     @if (ShowTask) { <th>Task</th> }
                     <th>Attempt</th><th>Role</th>@if (withBackend) { <th>Backend</th> }<th>Model</th><th>State</th><th class="num">Duration</th>
+                    @if (withTiming) { <th class="num">Agent work</th><th class="num">Factory verification</th><th class="num">Test runner (observed)</th> }
                     <th class="num">Input tokens</th><th class="num">Output tokens</th>
                     @if (withError) { <th>Error</th> }
                 </tr>
@@ -33,6 +35,7 @@
                         <td>@RunFormat.Model(execution)</td>
                         <td class="@RunFormat.ExecutionStateClass(execution.State)">@RunFormat.ExecutionStateLabel(execution.State)</td>
                         <td class="num">@RunFormat.Duration(execution, Now ?? DateTimeOffset.UtcNow, RunState is null or "Running")</td>
+                        @if (withTiming) { <td class="num">@Phase(execution.Id, "agent-work-ms")</td><td class="num">@Phase(execution.Id, "task-check-ms")</td><td class="num">@Phase(execution.Id, "test-runner-ms")</td> }
                         <td class="num">@RunFormat.Number(execution.InputTokens)</td>
                         <td class="num">@RunFormat.Number(execution.OutputTokens)</td>
                         @if (withError) { <td>@execution.Error</td> }
@@ -72,6 +75,9 @@
         catch (Exception ex) when (ex is JSDisconnectedException or ObjectDisposedException or InvalidOperationException) { }
     }
 
+    [Parameter] public VerificationProgress? Timing { get; set; }
+    private string Phase(long id, string kind) => Timing?.Milliseconds(id, kind) is long ms ? $"{ms / 60000}:{ms / 1000 % 60:00}.{ms / 100 % 10}" : RunFormat.None;
+    private bool withTiming => Executions.Any(e => Timing?.Milliseconds(e.Id, "agent-work-ms") is not null || Timing?.Milliseconds(e.Id, "task-check-ms") is not null);
     private IEnumerable<ExecutionDto> ordered => Executions.OrderBy(e => e.Id);
     private bool withBackend => Executions.Any(e => e.AgentBackend is not null);
     private bool withError => Executions.Any(e => !string.IsNullOrEmpty(e.Error));

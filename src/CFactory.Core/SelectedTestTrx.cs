@@ -84,7 +84,11 @@ public static class SelectedTestTrx
                     GroupActual = group
                 };
             }).ToArray();
-            return new SelectedTestProjectEvidence(project, evidence, actual.ToArray(), null);
+            var times = root.Element(ns + "Times");
+            DateTimeOffset? Time(string name) => DateTimeOffset.TryParse((string?)times?.Attribute(name),
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var value) ? value : null;
+            return new SelectedTestProjectEvidence(project, evidence, actual.ToArray(), null)
+                { StartedAt = Time("start"), FinishedAt = Time("finish") };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or FormatException or ArgumentException)
         {

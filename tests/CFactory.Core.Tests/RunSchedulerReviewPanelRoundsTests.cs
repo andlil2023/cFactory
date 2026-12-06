@@ -369,13 +369,10 @@ public partial class RunSchedulerTests
         Assert.Empty(ReviewPanelStep.Selected(1, Configured, null, [.. reviews, Rev(4, "ui", 1)], true));
     }
 
-    [Theory]
-    [InlineData("all")]
-    [InlineData("changed-files")]
-    public async Task A_retry_runs_only_the_reviewer_that_ended_in_error_and_stays_in_the_round(string routing)
+    [Fact]
+    public async Task A_retry_runs_only_the_reviewer_that_ended_in_error_and_stays_in_the_round()
     {
         await using var h = new Harness(review: true, reviewers: Panel(("acceptance", null), ("code-quality", null)));
-        h.Config.Repos["r"] = h.Config.Repos["r"] with { ReviewRouting = routing };
         var qualityCalls = 0;
         Answer(h, Investigation("Only task"), (call, _, _) =>
         {

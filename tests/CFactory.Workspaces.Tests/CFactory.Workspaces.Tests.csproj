@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\CFactory.Workspaces\CFactory.Workspaces.csproj" />
+    <ProjectReference Include="..\..\src\CFactory.SelectedTests\CFactory.SelectedTests.csproj" />
   </ItemGroup>
 
 </Project>

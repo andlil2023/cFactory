@@ -5,7 +5,8 @@ namespace CFactory.Core;
 /// the end of the command's output as feedback. A command that cannot be started is not a rejection (the agent cannot
 /// fix a missing tool): the <see cref="CommandStartException"/> propagates and fails the run.
 /// </summary>
-public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner runner) : IAttemptCheck
+public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner runner,
+    Action<CommandResult, IReadOnlyCollection<string>>? inspect = null) : IAttemptCheck
 {
     public const int MaxLineLength = 2000;
     public const int MaxStoredLines = 5000;
@@ -45,6 +46,7 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
 
         if (lines > MaxStoredLines) await services.WriteAsync("system", $"verify {name}: {lines - MaxStoredLines} more lines not shown");
 
+        inspect?.Invoke(result, buffer);
         if (result.TimedOut)
         {
             context.VerifyResults.Add(new VerifyResult(name, false, null, result.Duration));

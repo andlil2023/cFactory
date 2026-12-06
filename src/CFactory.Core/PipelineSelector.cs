@@ -25,8 +25,9 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         var checks = new List<IAttemptCheck> { new NoChangesCheck(workspaces, store, satisfaction) };
         pilot?.Validate(verify);
         var taskVerify = pilot is null ? verify : verify.Where(v => !pilot.Replaces.Contains(v.Name)).ToArray();
-        checks.AddRange(taskVerify.Select(v => new VerifyCommandCheck(v, commands)));
-        if (pilot is not null) checks.Add(new TestImpactCheck(pilot, workspaces, commands, store: store));
+        foreach (var command in verify)
+            checks.Add(pilot?.Replaces.Contains(command.Name) == true
+                ? new TestImpactCheck(command, workspaces, commands) : new VerifyCommandCheck(command, commands));
         if (satisfaction) checks.Add(new SatisfactionCheck(workspaces, verify));
         if (configured && repo.Review) checks.Add(new ReviewCheck(store, workspaces, taskVerify));
 

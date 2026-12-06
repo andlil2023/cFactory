@@ -67,14 +67,10 @@ public sealed class SelectedTestExecutionFixtureTests
             // A change in First's SharedContract selects one dependent consumer in Second, not its suite.
             // Second's unrelated test deliberately fails; a whole-project fallback would fail this fixture.
             var consumer = new SelectedTest("Second", "SelectedTestFixtures.Second.ConsumerTests.Shared_contract_regression");
-            var selection = new ImpactSelection(true, null,
-                [new(consumer, "First.SharedContract.Reply is consumed by Second; AC1 requires the delivered reply", ["AC1"])], []);
-            Assert.Null(TestImpactEvidence.Validate(selection, ["AC1"], ["First", "Second"]));
             var consumerResults = await Run(consumer);
-            var mapped = TestImpactEvidence.Reconcile(1, 1, selection, ["AC1"], consumerResults);
-            Assert.True(mapped.Satisfied);
+            Assert.True(consumerResults.Satisfied);
             Assert.Equal(consumer.Method, Assert.Single(Assert.Single(consumerResults.Projects).Actual).Method);
-            Assert.Equal(SelectedTestOutcome.Passed, Assert.Single(Assert.Single(mapped.Criteria).Tests).Outcome);
+            Assert.Equal(SelectedTestOutcome.Passed, Assert.Single(Assert.Single(consumerResults.Projects).Tests).Outcome);
 
             // Collision's deceptive display name cannot authorize its lowercase method; no bodies run.
             var marker = Path.Combine(Path.GetDirectoryName(targets["First"].AssemblyPath)!, "executed.marker");

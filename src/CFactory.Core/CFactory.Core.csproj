@@ -6,7 +6,5 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="CFactory.Core.Tests" />
-    <PackageReference Include="Microsoft.TestPlatform.TranslationLayer" Version="17.14.1" />
-    <PackageReference Include="Microsoft.TestPlatform.ObjectModel" Version="17.14.1" />
   </ItemGroup>
 </Project>
