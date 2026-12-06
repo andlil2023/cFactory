@@ -61,7 +61,7 @@ public sealed record ReviewFindingDto(string Severity, string? Rule, string? Fil
     string? Criterion = null, string? History = null, string? Origin = null); // origin is reviewer-reported for repair blockers
 
 public sealed record ReviewDto(int Attempt, long ExecutionId, string Outcome, string Summary,
-    IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset? At, int? Task = null, IReadOnlyList<ReviewCriterionDto>? CriteriaResults = null) // "approved" | "rejected"
+    IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset? At, int? Task = null, IReadOnlyList<ReviewCriterionDto>? CriteriaResults = null) // "approved" | "rejected" | "unavailable"
 {
     public bool FindingsUnavailable { get; init; }
 
@@ -98,7 +98,7 @@ public sealed record VerifyResultDto(string Name, bool Passed, int? ExitCode, lo
 public sealed record ReviewerFindingDto(string Ref, string Severity, string? File, int? Line, string Problem, string? Fix,
     string Decision, string? History = null);
 
-/// <summary>Status is "pass" | "fail" | "error" | "passed-by-decision".</summary>
+/// <summary>Status is "pass" | "fail" | "error" | "unavailable" | "passed-by-decision".</summary>
 public sealed record ReviewerResultDto(string Name, string? Model, int Round, string Status, string Summary, long ExecutionId,
     IReadOnlyList<ReviewerFindingDto> Findings, IReadOnlyList<string> UnmetCriteria)
 {
@@ -123,6 +123,8 @@ public sealed record EvidenceDto(IReadOnlyList<EvidenceCriterionDto> Criteria, I
     IReadOnlyList<ReviewerResultDto>? ReviewerResults = null, IReadOnlyList<ReviewDecisionDto>? DecisionList = null,
     int MaxReviewRounds = 3)
 {
+    /// <summary>Some persisted review evidence is unreadable, including in superseded or non-panel reviews.</summary>
+    public bool ReviewHistoryUnreadable { get; init; }
     public IReadOnlyList<ReviewerResultDto> Reviewers { get; init; } = ReviewerResults ?? [];
     public IReadOnlyList<ReviewDecisionDto> Decisions { get; init; } = DecisionList ?? [];
     public IReadOnlyList<ReviewRoutingRoundDto> RoutingRounds { get; init; } = [];

@@ -8,16 +8,16 @@
             @if (Failed) { <StateBadge State="@State" /> }
         </h2>
 
-        @RoundRows(Latest, InRound(Latest).ToList(), Failed)
+        @RoundRows(Latest, InRound(Latest).ToList(), Failed && !HistoryUnreadable)
 
         @if (Accepted is { } accepted)
         {
             <p class="panel-accepted">@AcceptedText(accepted)</p>
         }
 
-        @if (Failed && InRound(Latest).Any(r => r.FindingsUnavailable))
+        @if (Failed && HistoryUnreadable)
         {
-            <p>Panel actions unavailable while recorded findings cannot be read.</p>
+            <p>Panel actions unavailable: send-back and acceptance require readable review history, including earlier rounds.</p>
         }
         else if (Failed)
         {
@@ -63,6 +63,7 @@
     private bool _busy;
     private RunActionResultDto? _result;
 
+    private bool HistoryUnreadable => Evidence.ReviewHistoryUnreadable || Evidence.Reviewers.Any(r => r.FindingsUnavailable);
     private bool Failed => State == "ReviewFailed";
     private bool Busy => _busy;
     private IEnumerable<int> Rounds => Evidence.Reviewers.Select(r => r.Round)
@@ -100,12 +101,19 @@
     {
         var failed = rows.Count(r => r.Status is "fail" or "error");
         var text = $"Round {round} ({rows.Count} {(rows.Count == 1 ? "reviewer" : "reviewers")}, {failed} failed";
+        var unknown = rows.Count(r => r.Status == "unavailable");
+        if (unknown != 0) text += $", {unknown} unavailable";
         if (decision is { Action: "send-back" })
             text += $", sent back {decision.Selected.Count} {(decision.Selected.Count == 1 ? "item" : "items")}";
         return text + ")";
     }
 
-    private static string StatusLabel(string status) => status == "passed-by-decision" ? "passed by decision" : status;
+    private static string StatusLabel(string status) => status switch
+    {
+        "passed-by-decision" => "passed by decision",
+        "unavailable" => "Verdict unavailable",
+        _ => status,
+    };
 
     private static string DecisionLabel(string decision) => decision switch
     {
@@ -220,7 +228,7 @@
 
     private async Task RunAsync(Func<Task<RunActionResultDto>> act)
     {
-        if (_busy) return;
+        if (_busy || HistoryUnreadable) return;
         _busy = true;
         _result = null;
         try

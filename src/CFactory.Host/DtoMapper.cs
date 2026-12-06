@@ -100,7 +100,7 @@ public sealed class DtoMapper
             .Select(row =>
             {
                 var r = row.Review;
-                return new ReviewDto(r.Attempt, r.ExecutionId, r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
+                return new ReviewDto(r.Attempt, r.ExecutionId, row.StatusUnavailable ? "unavailable" : r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
                     [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
                         f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.History, f.Origin))],
                     row.RecordedAt, r.Task, [.. r.Criteria.Select(c => new ReviewCriterionDto(c.Id, c.Met, c.Reason))])
@@ -158,7 +158,7 @@ public sealed class DtoMapper
         {
             var r = row.Review;
             if (r.Reviewer is not null && r.Round is { } round)
-                entries.Add(new Entry(r, r.Reviewer, round, r.Status switch
+                entries.Add(new Entry(r, r.Reviewer, round, row.StatusUnavailable ? "unavailable" : r.Status switch
                 {
                     ReviewStatus.Pass => "pass",
                     ReviewStatus.Error => "error",
@@ -166,7 +166,7 @@ public sealed class DtoMapper
                     _ => r.Approved ? "pass" : "fail",
                 }, row.FindingsUnavailable));
             else if (Review.IsLegacyFinalAcceptance(r.Task.HasValue, r.Reviewer is not null, r.Criteria.Count > 0))
-                entries.Add(new Entry(r, AcceptanceName, 1, r.Approved ? "pass" : "fail", row.FindingsUnavailable));
+                entries.Add(new Entry(r, AcceptanceName, 1, row.StatusUnavailable ? "unavailable" : r.Approved ? "pass" : "fail", row.FindingsUnavailable));
         }
 
         // A retry runs an errored reviewer again in the same round: its later review replaces the error.
@@ -232,6 +232,7 @@ public sealed class DtoMapper
             x.Selected, x.Dismissed, x.Note, x.At)).ToList();
         return new EvidenceDto(rows, verify, reviewers, decisionDtos, Config?.EffectiveMaxReviewRounds ?? 3)
         {
+            ReviewHistoryUnreadable = reviewRows.Any(row => row.HasUnreadableEvidence),
             RoutingRounds = [.. routingRounds.OrderBy(r => r.Round)],
             // Migration-only evidence preserves carry-forward but does not prove that a panel ran.
             LatestEmptyLegacyReviewRound = latestRoutingRound is { } latest

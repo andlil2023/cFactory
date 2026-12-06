@@ -1021,6 +1021,81 @@ public sealed class ReliabilityReportTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Run_case_opens_with_unavailable_verdict_but_preserves_legacy_absent_status(bool panel)
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var run = await factory.SeedRunAsync(RunState.Stopped, repo: "repo");
+        var task = Assert.Single(await factory.Store.AddTasksAsync(run.Id, 1, [new("Task", "Description", [], [])]));
+        var execution = await factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", task: panel ? null : task.Number);
+        var id = await factory.Store.AddReviewAsync(run.Id, new Review(1, execution.Id, true, "Persisted review", [], [], Task: execution.Task)
+            { Reviewer = panel ? "acceptance" : null, Round = panel ? 1 : null });
+        var path = $"/api/runs/{run.Id}";
+        var legacy = Assert.IsType<RunDetailDto>(await factory.Http.GetFromJsonAsync<RunDetailDto>(path));
+        Assert.Equal("approved", Assert.Single(legacy.Reviews!).Outcome);
+        if (panel) Assert.Equal("pass", Assert.Single(legacy.Evidence!.Reviewers).Status);
+
+        await UpdateAsync(factory, "UPDATE reviews SET status = $value WHERE id = $id", id, "Unreadable");
+        var counted = Assert.Single((await ReadCasesAsync(factory, "?figure=Runs")).Cases);
+        using var ui = new BunitContext();
+        ui.JSInterop.Mode = JSRuntimeMode.Loose;
+        var store = new FactoryStateStore();
+        ui.Services.AddSingleton(store);
+        ui.Services.AddSingleton<IRunActionSource>(store);
+        ui.Services.AddSingleton<IRunDetailSource>(new HttpRunDetailSource(factory.Http));
+        var table = ui.Render<ReliabilityCaseTable>(p => p.Add(c => c.Cases, new[] { counted }));
+        var href = table.Find("th[scope=row] a").GetAttribute("href");
+        Assert.Equal($"/runs/{run.Id}", href);
+        ui.Services.GetRequiredService<NavigationManager>().NavigateTo(href!);
+        using var response = await factory.Http.GetAsync(path);
+        Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
+        var detail = Assert.IsType<RunDetailDto>(await response.Content.ReadFromJsonAsync<RunDetailDto>());
+        Assert.Equal("unavailable", Assert.Single(detail.Reviews!).Outcome);
+        if (panel) Assert.Equal("unavailable", Assert.Single(detail.Evidence!.Reviewers).Status);
+        var page = ui.Render<RunDetail>(p => p.Add(c => c.Id, run.Id));
+        page.WaitForAssertion(() =>
+        {
+            Assert.Equal("Verdict unavailable", page.Find(".review-outcome").TextContent);
+            if (panel) Assert.Equal("Verdict unavailable", page.Find(".reviewer-badge").TextContent);
+            Assert.Single(page.FindAll($"#execution-{execution.Id}"));
+        });
+        await Assert.ThrowsAsync<ArgumentException>(() => factory.Store.ListReviewsAsync(run.Id));
+    }
+
+    [Fact]
+    public async Task Historical_unreadable_panel_blocks_actions_without_hiding_current_verdict()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var run = await factory.SeedRunAsync(RunState.ReviewFailed, repo: "repo");
+        var finding = new ReviewFinding(RuleSeverity.Must, null, null, null, "Missing guard", null);
+        async Task<long> Round(int round)
+        {
+            var execution = await factory.Store.AddExecutionAsync(run.Id, $"review:acceptance#{round}", "review", "m");
+            return await factory.Store.AddReviewAsync(run.Id, new Review(1, execution.Id, false, "Panel verdict", [], [finding])
+                { Reviewer = "acceptance", Round = round, Status = ReviewStatus.Fail });
+        }
+        var earlier = await Round(1);
+        await Round(2);
+        using var ui = new BunitContext();
+        ui.Services.AddSingleton<IRunActionSource>(new FactoryStateStore());
+        async Task<IRenderedComponent<ReviewPanelBlock>> RenderPanelAsync()
+        {
+            var detail = Assert.IsType<RunDetailDto>(await factory.Http.GetFromJsonAsync<RunDetailDto>($"/api/runs/{run.Id}"));
+            return ui.Render<ReviewPanelBlock>(p => p.Add(c => c.Evidence, detail.Evidence!).Add(c => c.State, detail.Run.State).Add(c => c.RunId, run.Id));
+        }
+        var healthy = await RenderPanelAsync();
+        Assert.False(healthy.Find(".panel-accept").HasAttribute("disabled"));
+        Assert.False(healthy.Find(".panel-send-all").HasAttribute("disabled"));
+        await UpdateAsync(factory, "UPDATE reviews SET findings = $value WHERE id = $id", earlier, MixedSeverityFindings);
+        var damaged = await RenderPanelAsync();
+        Assert.Contains("Panel actions unavailable", damaged.Markup);
+        Assert.Empty(damaged.FindAll(".panel-controls, .panel-check"));
+        Assert.Contains("Missing guard", damaged.Find(".reviewer-fail").TextContent);
+        await Assert.ThrowsAsync<ArgumentException>(() => factory.Store.ListReviewsAsync(run.Id));
+    }
+
     private const string MixedSeverityFindings =
         """[{"severity":"must","problem":"Missing guard"},{"severity":"invalid","problem":"Unreadable sibling"}]""";
 

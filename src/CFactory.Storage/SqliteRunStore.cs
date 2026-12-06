@@ -526,8 +526,10 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             DateTimeOffset? recordedAt = forDisplay
                 ? (DateTimeOffset.TryParse(Text(r, 6), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) ? at : null)
                 : ParseTime(r.GetString(6));
-            // Keep the execution-path Review contract strict; the display and reporting paths
-            // use the nullable recorded time instead of interpreting the Review default as evidence.
+            // Only an absent legacy status allows display to fall back to the stored approval bit.
+            var rawStatus = Text(r, 13);
+            var status = forDisplay ? ReadDisplayStatus(rawStatus)
+                : rawStatus is null ? (ReviewStatus?)null : Enum.Parse<ReviewStatus>(rawStatus);
             var review = new Review(r.GetInt32(0), r.GetInt64(1), r.GetInt64(2) != 0, r.GetString(3),
                 JsonSerializer.Deserialize<string[]>(r.GetString(4))!, findings ?? [], recordedAt.GetValueOrDefault(),
                 r.IsDBNull(7) ? null : r.GetInt32(7),
@@ -539,9 +541,9 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 Reviewer = Text(r, 10),
                 Round = r.IsDBNull(11) ? null : r.GetInt32(11),
                 Model = Text(r, 12),
-                Status = Text(r, 13) is { } status ? Enum.Parse<ReviewStatus>(status) : null,
+                Status = status,
             };
-            list.Add(new(review, recordedAt, FindingsUnavailable: findings is null));
+            list.Add(new(review, recordedAt, FindingsUnavailable: findings is null, StatusUnavailable: rawStatus is not null && status is null));
         }
         return list;
     }

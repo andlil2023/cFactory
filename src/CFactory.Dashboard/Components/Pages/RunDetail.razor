@@ -186,11 +186,11 @@
                         <article id="@article.Anchor" class="review @(IsFinal(review) ? "final-review" : "")">
                             @if (IsFinal(review))
                             {
-                                <p class="review-head"><strong>Final review</strong> <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
+                                <p class="review-head"><strong>Final review</strong> <span class="review-outcome outcome-@review.Outcome">@VerdictLabel(review)</span></p>
                             }
                             else
                             {
-                                <p class="review-head">@Prefix(review.Task)Attempt @review.Attempt <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
+                                <p class="review-head">@Prefix(review.Task)Attempt @review.Attempt <span class="review-outcome outcome-@review.Outcome">@VerdictLabel(review)</span></p>
                             }
                             <p class="review-summary">@review.Summary</p>
                             @if (review.Criteria.Count > 0)
@@ -307,6 +307,8 @@
 </div>
 
 @code {
+    private static string VerdictLabel(ReviewDto review) => review.Outcome == "unavailable" ? "Verdict unavailable" : review.Outcome;
+
     [Parameter] public long Id { get; set; }
 
     private long? _selectedFeedback;

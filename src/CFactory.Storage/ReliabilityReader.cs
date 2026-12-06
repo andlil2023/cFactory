@@ -87,9 +87,17 @@ public sealed partial class SqliteRunStore : IReliabilityReader, IScorecardPanel
         var rows = new List<ScorecardPanelReview>();
         while (await reader.ReadAsync())
             rows.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2),
-                Text(reader, 3) switch { "Pass" => ReviewStatus.Pass, "Fail" => ReviewStatus.Fail, "Error" => ReviewStatus.Error, _ => null }));
+                ReadDisplayStatus(Text(reader, 3))));
         return rows;
     }
+
+    private static ReviewStatus? ReadDisplayStatus(string? value) => value switch
+    {
+        nameof(ReviewStatus.Pass) => ReviewStatus.Pass,
+        nameof(ReviewStatus.Fail) => ReviewStatus.Fail,
+        nameof(ReviewStatus.Error) => ReviewStatus.Error,
+        _ => null,
+    };
 
     private static async Task<(List<PlanTask> All, List<PlanTask> ExactlyNumbered)> ReadReliabilityTasksAsync(
         SqliteConnection conn, long runId)

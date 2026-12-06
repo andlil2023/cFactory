@@ -28,13 +28,17 @@ public sealed record Review(int Attempt, long ExecutionId, bool Approved, string
         !hasTask && !hasReviewer && hasCriteria;
 }
 
-/// <summary>Optional presentation read that can retain verdicts with unreadable timestamps or findings.</summary>
+/// <summary>Optional presentation read that can retain verdicts with unreadable timestamps, findings or verdict status.</summary>
 public interface IRunDetailReviewReader
 {
     Task<IReadOnlyList<RunDetailReview>> ListRunDetailReviewsAsync(long runId);
 }
 
-public sealed record RunDetailReview(Review Review, DateTimeOffset? RecordedAt, bool FindingsUnavailable = false);
+public sealed record RunDetailReview(Review Review, DateTimeOffset? RecordedAt, bool FindingsUnavailable = false, bool StatusUnavailable = false)
+{
+    // Panel actions read every persisted review strictly, not just the visible panel round.
+    public bool HasUnreadableEvidence => FindingsUnavailable || StatusUnavailable || RecordedAt is null;
+}
 
 public enum ReviewStatus { Pass, Fail, Error }
 
