@@ -1,0 +1,31 @@
+@if (!Reported || Correcting)
+{
+    <label>
+        @(Reported ? "Replacement note (optional; blank removes the current note)" : "Note or evidence reference (optional)")
+        <textarea class="external-completion-note" @bind:get="Note" @bind:set="SetNoteAsync" @bind:event="oninput" disabled="@Saving"></textarea>
+    </label>
+    <button type="button" class="external-completion-save" @onclick="OnSave" disabled="@Saving">
+        @(Reported ? "Save correction" : "Report completed outside factory")
+    </button>
+}
+@if (Reported)
+{
+    @if (!Correcting)
+    {
+        <button type="button" class="external-completion-correct" @onclick="OnCorrect" disabled="@Saving">Correct report</button>
+    }
+    <button type="button" class="external-completion-withdraw" @onclick="OnWithdraw" disabled="@Saving">Withdraw report</button>
+}
+
+@code {
+    [Parameter] public bool Reported { get; set; }
+    [Parameter] public bool Correcting { get; set; }
+    [Parameter] public bool Saving { get; set; }
+    [Parameter] public string Note { get; set; } = "";
+    [Parameter] public EventCallback<string> NoteChanged { get; set; }
+    [Parameter] public EventCallback OnSave { get; set; }
+    [Parameter] public EventCallback OnCorrect { get; set; }
+    [Parameter] public EventCallback OnWithdraw { get; set; }
+
+    private Task SetNoteAsync(string value) => NoteChanged.InvokeAsync(value);
+}

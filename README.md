@@ -935,11 +935,47 @@ The scorecard of one run shows the pull request status, the time from run finish
 
 ## Metrics
 
-The factory turns the stored data of each run into a **scorecard**, and aggregates the same figures over many runs into **factory metrics**. Both are computed by the same code from the same stored data, so they cannot disagree.
+Open **Metrics → Reliability & Rework** to compare factory outcomes, review acceptance and task rework, and to see which runs operators report completing outside the factory. The page also shows **Legacy metrics**, which aggregate the existing run scorecards. The two sections use different task populations; their rates are not interchangeable.
 
-### Unknown values
+### Reliability & Rework: filters and weekly trends
 
-An unknown value (an older run, a field missing in the agent output) is never counted as `0`. It is shown as `-`, is left out of sums and averages, and every figure shows how many runs it is based on and how many were left out.
+- The report counts each repository run ID once if it has a finish timestamp and its **current** factory state is Succeeded, Failed, Stopped or Needs clarification. A replan or retry does not add another run. Benchmarks are excluded on the page.
+- Repository, implement model and date filters apply to totals, weekly trends and contributing cases. The model is the latest `implement` execution's model, not any model used on the run. Both dates are inclusive UTC **finish** dates. A visit to `/metrics` without filters starts at today and the preceding 29 UTC dates; legacy API and CLI queries have no rolling default.
+- Enter dates as `YYYY-MM-DD`; leave a date blank for an open bound, then choose **Apply**. Malformed or reversed dates show a validation message instead of applying the edit (metrics API requests with malformed or reversed dates return HTTP 400). For API open bounds, omit the corresponding query parameter.
+- Weekly trends use the ISO year and week of the run's UTC finish, not the report time or individual task execution time. Two explicit bounds show every week they intersect, even if no runs finished in some or all of them. A missing bound uses the earliest or latest matching finish; with no matches and an open bound there are no weeks to show. Use **Earlier weeks** and **Later weeks** to move through the tables. The bars show the same values printed beside them; an unavailable rate has no bar.
+
+**Factory success rate** is succeeded runs / (succeeded + failed runs). Stopped and needs-clarification runs are counted separately. This is not an autonomous completion rate. **Reported completed outside factory** counts the latest active operator report per run separately from its factory outcome. A withdrawn report does not count; a report retained after successful retry still counts alongside the success, in the week of the run's current finish.
+
+### Task rates and evidence
+
+A started task is a numbered task with an observed outer `implement` execution, identified by **run ID and task number**, not title. Planned-only tasks are excluded. Stopped, failed and replaced tasks can count, and numbered final-review fix tasks are also shown as a labeled subset.
+
+| Figure | What it counts | Coverage |
+| --- | --- | --- |
+| First-attempt review acceptance | Started tasks approved by an ordinary task review on outer attempt 1 / started tasks with a known verdict on that attempt. Agreeing duplicate verdicts count once. | Missing, unreadable or conflicting verdicts count as one unknown task each and are excluded from the denominator. A later approval, a panel verdict or a successful review-agent execution is not an attempt-one verdict. |
+| Outer attempts per started task | Distinct positive attempt numbers per run and task, summed across started tasks / attributable started tasks. | If any attributable start has missing or invalid attempt identity, the observed counts are shown but the mean is unavailable. Outer executions that cannot be attributed to a numbered task are reported separately in **execution rows**, not tasks. |
+
+For example, if task A is approved on attempt 1 after two inner verification repairs, B is rejected on 1 and approved on 2, and C stops on 1 without a verdict, acceptance is **1/2 tasks** with one unknown and the attempts mean is **4/3**. Inner repairs, handoff corrections, review reruns, replan dispatches, operator retries and panel rounds are not themselves outer attempts. Rates show their numerator, observed denominator, unit and unknown coverage. An empty denominator means **Unavailable**, not 0%; zero counts can be valid. A partial-data message points to coverage gaps, which are different from no matching runs, a disconnected factory or a load error.
+
+- **Rejection causes** count persisted attempt-feedback **events** by recorded source and reason, including no-changes rejections. Verification and review feedback on the same attempt are two events, not two failed runs. Execution-only incidents and rows whose feedback linkage is ambiguous are reported separately. Do not add these to feedback counts as independent failures or use their frequency to infer a run's terminal cause.
+- **Already-satisfied task evidence** is a task outcome, not a rejection. **Established** and **Not established** together count every stored task row in the selected runs, not just started tasks or ordinary Done tasks. That includes planned-only, replaced, committed and final-review fix tasks. Established requires an ordinary Done task with no task commit, a valid `cfactory:already-satisfied:v1:` record with a nonempty candidate and proposal and independent evidence covering the owned criteria, and a linked successful `already-satisfied-review` execution on that exact run and task. Without that evidence the result is **Not established**, not proof that the work was missing. Plain-text explanations, empty diffs and later panel approvals do not qualify. The report reads stored records; it does not inspect referenced files or run commands.
+- **Task-review repair progress** uses chronological ordinary reviews on the same numbered task. Recorded unresolved and regression origins are reported as recorded. A historical repeat matches an earlier blocking finding on that task: both must name exactly the same file (case-sensitive). If either finding has a rule ID, both must have the same rule ID, ignoring case. Only when neither has a rule ID do matching criterion IDs (ignoring case) establish a repeat. A same-title replacement has separate history. A later unambiguous approval without blockers can clear the **task review** at that point. It does not resolve individual blockers: without explicit linked resolution evidence those are **unclassified / unavailable**, even if a finding disappears. The categories can overlap, so do not sum them.
+
+### Follow a figure to its records
+
+1. Select the count or rate in the relevant total, weekly row or evidence category. For a reliability rate, select its numerator, denominator or unknown count to inspect that part separately. For example, choose the unknown count on a week's **First-attempt review acceptance** row to see that week's started tasks without a known first verdict. Cases keep the applied filters and the selected week, evidence category or rate basis where applicable.
+2. Use **Sort cases**, **Previous page** and **Next page** to inspect the results, or **Back to figures** to choose another figure. The default is 50 rows per page (the case API caps page size at 100), ordered by known attempts descending (unknown last), then run replan decisions descending, run ID and task number ascending. Rows show the current factory outcome and external marker, attempts, the run's persisted replan decision count and the latest recorded blocking finding when available. Evidence counts can have several rows leading to the same task.
+3. Open a run-only link for run detail, or a numbered task link for that exact task's timeline, including replaced tasks. Evidence links can take you to a specific feedback event, execution or finding. The timeline loads on demand and shows outer attempts, verification repairs and recorded review evidence. Its run-level context separates replan dispatches from persisted decisions (two dispatches may produce one decision), and recorded panel reviewer selections from actual verdicts. Execution intervals can overlap; do not sum them to obtain elapsed time.
+
+### Report completion outside the factory
+
+In **External completion** on run detail, use **Report completed outside factory** on a finished repository run that is currently Failed or Stopped. The optional note or evidence reference is plain text, never fetched, executed or rendered as markup. Blank means no note; otherwise text is preserved, including case and whitespace. **Correct report** and **Save correction** replace the current note (leave it blank to remove the note without withdrawing). **Withdraw report** takes no note and changes the marker to **Not reported**; it does not delete history.
+
+The latest revision determines the marker. With no revisions the run is **Not reported**; unavailable history is not the same as no report. A correction that changes the note, a withdrawal, or re-reporting after withdrawal appends a server-timestamped UTC revision. Repeating an equivalent eligible request does not append or retimestamp it. Reports do not change factory state or finish time, trigger a retry or schedule work. History stays with the run across retries and is read-only after a successful retry. If a stale edit is refused because the run is no longer eligible, inspect **Report history** rather than assuming it was saved.
+
+### Legacy metrics: unknown values
+
+An unknown value (for example, a field missing from an older run or from agent output) is not counted as `0`. Legacy metrics use a dash for unavailable figures. Read the basis alongside each figure where shown: coverage can be counted in runs or pull requests and isn't necessarily the rate's denominator. For example, first-pass yield divides by committed tasks, not by the number of runs in its coverage.
 
 Cost is **notional cost**: the factory runs on a subscription, so `total_cost_usd` is not billed, but it is the one unit that compares runs across models.
 
@@ -947,8 +983,9 @@ Cost is **notional cost**: the factory runs on a subscription, so `total_cost_us
 
 - **Outcome**: the final state: Succeeded, Failed, Stopped or NeedsClarification. A run that is not finished (including Review failed) has outcome `open`.
 - **Tasks**: committed tasks / planned tasks (latest plan), and the number of re-plans.
-- **First-pass yield**: committed tasks whose commit came from attempt 1 / committed tasks.
-- **Attempts per committed task**: implement attempts of committed tasks / committed tasks.
+- For these legacy rates, a task's attempt value is the highest attempt number recorded for that task on an `implement`-role execution that did not end in `Limited`. If there is no positive number, the value is unknown. This is not a count of distinct outer attempts.
+- **First-pass yield**: committed tasks with an attempt value of 1 / committed tasks.
+- **Attempts per committed task**: sum of committed task attempt values / committed tasks. Both task rates are unavailable for a run with no committed tasks or with any unknown committed task attempt value.
 - **Rejections by cause**: rejected attempts per cause: `no-change`, `verify:<name>`, `review`, `other`, read from the stored attempt feedback.
 - **Review panel**: the number of rounds, and per reviewer the final status (its latest review in the last round).
 - **Interventions**: count per kind: `proceed`, `retry`, `fix`, `accept`, `stop`, `resume` (manual resume only; the automatic resume at the reset time is not one).
@@ -964,7 +1001,7 @@ Computed over finished repository runs that match the filter, in total and per I
 
 - **Runs**: count per outcome.
 - **Success rate**: Succeeded / (Succeeded + Failed). Stopped and NeedsClarification are shown separately.
-- **First-pass yield** and **attempts per committed task**: over all committed tasks in the range.
+- **First-pass yield** and **attempts per committed task**: both use committed tasks only from runs in the range with known attempt values for every committed task. Here “committed” means the task is `Done`; no commit SHA is required. A `Done` task with no SHA can contribute regardless of whether already-satisfied evidence is established. One unknown attempt value excludes the whole run, even its tasks with known values. Coverage counts included runs and runs with committed tasks left out for unknown values; the denominator is the number of committed tasks in the included runs.
 - **Interventions per run**: total interventions / runs.
 - **Runs without intervention**: Succeeded runs with zero interventions / Succeeded runs.
 - **Cost per succeeded run**: notional cost of all finished runs in the range (failed and stopped included) / Succeeded runs.
@@ -973,11 +1010,13 @@ Computed over finished repository runs that match the filter, in total and per I
 - **Active time**: median and 90th percentile, Succeeded runs only.
 - **Top rejection causes**: the five most frequent causes.
 
-### Where to read them
+### Where to read metrics
 
-- Dashboard: the Scorecard block on the run page (after Executions) and the Metrics page in the top bar, with repository, implement model, since and until filters.
-- API: `GET /api/runs/{id}/scorecard` (404 for an unknown run) and `GET /api/metrics?repo=&model=&since=&until=` (dates inclusive).
-- CLI: `cfactory metrics [--repo <name>] [--model <name>] [--since <yyyy-mm-dd>] [--until <yyyy-mm-dd>]` prints the totals and a table per week. It needs a running factory, like `cfactory status`.
+- Dashboard: the **Scorecard** block on the run page (after Executions), and **Reliability & Rework** and **Legacy metrics** on the Metrics page.
+- Legacy API: `GET /api/runs/{id}/scorecard` (404 for an unknown run) and `GET /api/metrics` with optional `repo`, `model`, `since` and `until` filters.
+- Legacy CLI: `cfactory metrics [--repo <name>] [--model <name>] [--since <yyyy-mm-dd>] [--until <yyyy-mm-dd>]` prints the totals and a table per week. It needs a running factory, like `cfactory status`.
+- Reliability API: for example, `GET /api/metrics/reliability?since=2026-01-01&until=2026-01-31` returns the January UTC cohort. Use the same filter on `GET /api/metrics/reliability/cases?since=2026-01-01&until=2026-01-31&figure=Reported` to inspect the runs contributing to the current report count. Numbered task evidence is available at `GET /api/runs/{id}/tasks/{taskNumber}/timeline`.
+- External-completion API: read history with `GET /api/runs/{id}/external-completion`. Send `POST` to the same route with `{"reported":true,"note":"Ticket OPS-42"}` to report or correct, or `{"reported":false}` to withdraw. The boolean intent is required. An invalid intent returns 400, an unknown run 404, and a currently ineligible run 409, even if the request matches its last revision.
 
 ### Assumptions
 
@@ -988,7 +1027,9 @@ Computed over finished repository runs that match the filter, in total and per I
 - Lines changed come from `git diff --numstat` of the task's commit (binary files count 0). If counting fails they stay unknown.
 - Older runs (before the metrics upgrade) have unknown cache, cost, turns and lines. Their interventions are only derived from review decisions (`fix`, `accept`) and `proceeds_from`; stops, retries and resumes are not guessed, so they are left out of the intervention figures and counted as left out. Their paused time is 0 when no execution hit a usage limit, otherwise unknown.
 
-`cfactory metrics --include-bench` (API: `includeBench=true`) also counts benchmark runs. By default they are left out.
+To include benchmark runs, use `cfactory metrics --include-bench` for legacy CLI metrics or `includeBench=true` on a metrics API request. This does not change the dashboard filter.
+
+The [offline run reliability report](docs/run-reliability.md) is a separate Python tool that reads a SQLite snapshot. It has its own cohort and evidence definitions; it does not power the Metrics page or write external-completion reports.
 
 ## Benchmark
 

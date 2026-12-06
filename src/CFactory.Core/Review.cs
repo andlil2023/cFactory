@@ -23,6 +23,21 @@ public sealed record Review(int Attempt, long ExecutionId, bool Approved, string
     public int? Round { get; init; }
     public string? Model { get; init; }
     public ReviewStatus? Status { get; init; }
+
+    public static bool IsLegacyFinalAcceptance(bool hasTask, bool hasReviewer, bool hasCriteria) =>
+        !hasTask && !hasReviewer && hasCriteria;
+}
+
+/// <summary>Optional presentation read that can retain verdicts with unreadable timestamps, findings or verdict status.</summary>
+public interface IRunDetailReviewReader
+{
+    Task<IReadOnlyList<RunDetailReview>> ListRunDetailReviewsAsync(long runId);
+}
+
+public sealed record RunDetailReview(Review Review, DateTimeOffset? RecordedAt, bool FindingsUnavailable = false, bool StatusUnavailable = false)
+{
+    // Panel actions read every persisted review strictly, not just the visible panel round.
+    public bool HasUnreadableEvidence => FindingsUnavailable || StatusUnavailable || RecordedAt is null;
 }
 
 public enum ReviewStatus { Pass, Fail, Error }

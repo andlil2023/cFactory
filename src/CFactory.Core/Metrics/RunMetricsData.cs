@@ -1,5 +1,17 @@
 namespace CFactory.Core.Metrics;
 
+public sealed record ScorecardPanelReview(long Id, string Reviewer, int Round, ReviewStatus? Status)
+{
+    public static IReadOnlyList<ScorecardPanelReview> FromReviews(IEnumerable<Review> reviews) =>
+        [.. reviews.Where(r => r.Reviewer is not null && r.Round.HasValue)
+            .Select(r => new ScorecardPanelReview(r.Id, r.Reviewer!, r.Round!.Value, r.Status))];
+}
+
+public interface IScorecardPanelReader
+{
+    Task<IReadOnlyList<ScorecardPanelReview>> ListScorecardPanelAsync(long runId);
+}
+
 /// <summary>The stored data of one run that the scorecard is computed from.</summary>
 public sealed record RunMetricsData(
     Run Run,
@@ -7,7 +19,7 @@ public sealed record RunMetricsData(
     IReadOnlyList<PlanTask> Tasks,
     IReadOnlyList<Replan> Replans,
     IReadOnlyList<StoredFeedback> Feedback,
-    IReadOnlyList<Review> Reviews,
+    IReadOnlyList<ScorecardPanelReview> PanelReviews,
     IReadOnlyList<VerifyResult> VerifyResults,
     Specification? Specification,
     IReadOnlyList<RunPause> Pauses,
@@ -30,7 +42,8 @@ public sealed record RunMetricsData(
         await store.ListTasksAsync(run.Id),
         await store.ListReplansAsync(run.Id),
         await store.ListStoredFeedbackAsync(run.Id),
-        await store.ListReviewsAsync(run.Id),
+        store is IScorecardPanelReader panel ? await panel.ListScorecardPanelAsync(run.Id)
+            : ScorecardPanelReview.FromReviews(await store.ListReviewsAsync(run.Id)),
         await store.ListVerifyResultsAsync(run.Id),
         await store.GetSpecificationAsync(run.Id),
         await store.ListPausesAsync(run.Id),

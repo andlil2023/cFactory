@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace CFactory.Dashboard;
 
@@ -27,6 +28,10 @@ public static class FactoryHubExtensions
         services.AddSingleton<IRunDetailSource>(sp => sp.GetRequiredService<FactoryStateStore>());
         services.AddSingleton<IMetricsSource>(sp => sp.GetRequiredService<FactoryStateStore>());
         services.AddSingleton<IRunActionSource>(sp => sp.GetRequiredService<FactoryStateStore>());
+        services.AddSingleton<IReliabilitySource>(sp => sp.GetRequiredService<FactoryStateStore>());
+        services.AddSingleton<ITaskTimelineSource>(sp => sp.GetRequiredService<FactoryStateStore>());
+        services.AddSingleton<IReliabilityMetricsSource>(sp => sp.GetRequiredService<FactoryStateStore>());
+        services.TryAddSingleton(TimeProvider.System);
         return services;
     }
 

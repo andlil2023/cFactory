@@ -14,8 +14,15 @@
             <tbody>
                 @foreach (var execution in ordered)
                 {
-                    <tr>
-                        <td>@execution.Stage</td>
+                    var selected = execution.Id == SelectedExecution;
+                    <tr id="@($"execution-{execution.Id}")" aria-current="@(selected ? "true" : null)">
+                        <td>
+                            @execution.Stage
+                            @if (selected)
+                            {
+                                <span @ref="_selection" tabindex="-1"> · Selected execution #@execution.Id</span>
+                            }
+                        </td>
                         @if (ShowTask) { <td>@(execution.Task?.ToString() ?? RunFormat.None)</td> }
                         <td class="num">@execution.Attempt</td>
                         <td>@execution.Role</td>
@@ -47,6 +54,23 @@
 
     /// <summary>Adds a Task column after Stage, for a run with several tasks.</summary>
     [Parameter] public bool ShowTask { get; set; }
+
+    [Parameter] public long? SelectedExecution { get; set; }
+    private long? _focusedExecution;
+    private ElementReference _selection;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (SelectedExecution is null || !Executions.Any(e => e.Id == SelectedExecution))
+        {
+            _focusedExecution = null;
+            return;
+        }
+        if (_focusedExecution == SelectedExecution || _selection.Id is null) return;
+        _focusedExecution = SelectedExecution;
+        try { await _selection.FocusAsync(); }
+        catch (Exception ex) when (ex is JSDisconnectedException or ObjectDisposedException or InvalidOperationException) { }
+    }
 
     private IEnumerable<ExecutionDto> ordered => Executions.OrderBy(e => e.Id);
     private bool withBackend => Executions.Any(e => e.AgentBackend is not null);

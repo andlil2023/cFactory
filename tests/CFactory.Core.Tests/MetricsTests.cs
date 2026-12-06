@@ -24,7 +24,7 @@ public class MetricsTests
     private static RunMetricsData Data(Run run, IEnumerable<AgentExecution>? executions = null, IEnumerable<PlanTask>? tasks = null,
         IEnumerable<StoredFeedback>? feedback = null, IEnumerable<RunPause>? pauses = null,
         IEnumerable<Intervention>? interventions = null, IEnumerable<Review>? reviews = null) =>
-        new(run, (executions ?? []).ToList(), (tasks ?? []).ToList(), [], (feedback ?? []).ToList(), (reviews ?? []).ToList(), [],
+        new(run, (executions ?? []).ToList(), (tasks ?? []).ToList(), [], (feedback ?? []).ToList(), ScorecardPanelReview.FromReviews(reviews ?? []), [],
             null, (pauses ?? []).ToList(), (interventions ?? []).ToList());
 
     private static StoredFeedback Fb(string source, string reason) =>

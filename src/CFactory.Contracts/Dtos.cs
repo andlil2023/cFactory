@@ -20,7 +20,12 @@ public sealed record RunDto(long Id, string Source, string Title, string State, 
 public sealed record SubmitGitHubIssueRequest(string Issue, string? Repo = null);
 
 /// <summary>Result of a dashboard action. PullRequestUrl is set only by a successful OpenPullRequest.</summary>
-public sealed record RunActionResultDto(bool Success, string Message, string? PullRequestUrl = null);
+public sealed record RunActionResultDto(bool Success, string Message, string? PullRequestUrl = null)
+{
+    /// <summary>The factory refused an external-completion write because the run is no longer eligible.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ExternalCompletionIneligible { get; init; }
+}
 
 /// <summary>Send review items back. Findings are item references ("12:0", "12:criterion:AC2", "12:error"); All selects every blocking item.</summary>
 public sealed record FixRequest(IReadOnlyList<string> Findings, string? Note = null, bool All = false);
@@ -53,14 +58,22 @@ public sealed record ReplanDto(int Plan, int FailedTask, bool Solvable, string R
 public sealed record OutputEventDto(long ExecutionId, int Seq, DateTimeOffset At, string Kind, string Text);
 
 public sealed record AttemptFeedbackDto(string Step, int Attempt, string Source, string Reason, string Summary,
-    string Details, IReadOnlyList<string> ChangedFiles, int? Task = null);
+    string Details, IReadOnlyList<string> ChangedFiles, int? Task = null)
+{
+    public long? Id { get; init; }
+}
 
 public sealed record ReviewFindingDto(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
     string? Criterion = null, string? History = null, string? Origin = null); // origin is reviewer-reported for repair blockers
 
 public sealed record ReviewDto(int Attempt, long ExecutionId, string Outcome, string Summary,
-    IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset At, int? Task = null, IReadOnlyList<ReviewCriterionDto>? CriteriaResults = null) // "approved" | "rejected"
+    IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset? At, int? Task = null, IReadOnlyList<ReviewCriterionDto>? CriteriaResults = null) // "approved" | "rejected" | "unavailable"
 {
+    public bool FindingsUnavailable { get; init; }
+
+    /// <summary>Persisted review identity, when supplied by the store.</summary>
+    public long? Id { get; init; }
+
     /// <summary>Per-criterion results of a final review; empty for a task review.</summary>
     public IReadOnlyList<ReviewCriterionDto> Criteria { get; init; } = CriteriaResults ?? [];
 }
@@ -81,7 +94,7 @@ public sealed record ProposalDto(int PbiId, string SnapshotText, IReadOnlyList<s
 
 public sealed record EvidenceEntryDto(string File, int? Line, string Note);
 
-/// <summary>Status: "met" | "not met" | "manual" | "not judged". Check: "test" | "review" | "manual".</summary>
+/// <summary>Status: "met" | "not met" | "manual" | "not judged" | "unavailable". Check: "test" | "review" | "manual".</summary>
 public sealed record EvidenceCriterionDto(string Id, string Text, string Check, string Status, string Reason,
     IReadOnlyList<EvidenceEntryDto> Evidence);
 
@@ -91,10 +104,12 @@ public sealed record VerifyResultDto(string Name, bool Passed, int? ExitCode, lo
 public sealed record ReviewerFindingDto(string Ref, string Severity, string? File, int? Line, string Problem, string? Fix,
     string Decision, string? History = null);
 
-/// <summary>Status is "pass" | "fail" | "error" | "passed-by-decision".</summary>
+/// <summary>Status is "pass" | "fail" | "error" | "unavailable" | "passed-by-decision".</summary>
 public sealed record ReviewerResultDto(string Name, string? Model, int Round, string Status, string Summary, long ExecutionId,
     IReadOnlyList<ReviewerFindingDto> Findings, IReadOnlyList<string> UnmetCriteria)
 {
+    public bool FindingsUnavailable { get; init; }
+
     /// <summary>Item references of the unmet criteria, parallel to UnmetCriteria ("&lt;reviewId&gt;:criterion:&lt;id&gt;").</summary>
     public IReadOnlyList<string> UnmetRefs { get; init; } = [];
     /// <summary>Item reference of an errored reviewer ("&lt;reviewId&gt;:error"), else null.</summary>
@@ -114,6 +129,8 @@ public sealed record EvidenceDto(IReadOnlyList<EvidenceCriterionDto> Criteria, I
     IReadOnlyList<ReviewerResultDto>? ReviewerResults = null, IReadOnlyList<ReviewDecisionDto>? DecisionList = null,
     int MaxReviewRounds = 3)
 {
+    /// <summary>Some persisted review evidence is unreadable, including in superseded or non-panel reviews.</summary>
+    public bool ReviewHistoryUnreadable { get; init; }
     public IReadOnlyList<ReviewerResultDto> Reviewers { get; init; } = ReviewerResults ?? [];
     public IReadOnlyList<ReviewDecisionDto> Decisions { get; init; } = DecisionList ?? [];
     public IReadOnlyList<ReviewRoutingRoundDto> RoutingRounds { get; init; } = [];

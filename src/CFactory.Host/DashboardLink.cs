@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using CFactory.Contracts;
 using CFactory.Core;
+using CFactory.Core.Metrics;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -53,13 +54,17 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         set => _mapper.Config = value;
     }
 
-    private async Task<RunActionResultDto> ActAsync(Func<RunActions, Task<RunActionOutcome>> act)
+    private async Task<RunActionResultDto> ActAsync(Func<RunActions, Task<RunActionOutcome>> act, bool externalCompletion = false)
     {
         var actions = Actions;
         if (actions is null) return new RunActionResultDto(false, "The factory is not ready yet. Try again in a moment.");
         try
         {
-            return (await act(actions)).ToDto();
+            var outcome = await act(actions);
+            var result = outcome.ToDto();
+            return externalCompletion && outcome.Kind == RunActionKind.Refused
+                ? result with { ExternalCompletionIneligible = true }
+                : result;
         }
         catch (Exception ex)
         {
@@ -136,8 +141,28 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         connection.ServerTimeout = HubContract.ClientTimeoutInterval;
 
         connection.On<long, RunDetailDto?>(HubContract.GetRunDetail, runId => _mapper.BuildDetailAsync(store, runId));
+        connection.On<long, ExternalCompletionMarkerDto?>(HubContract.GetExternalCompletion, id =>
+            store is IExternalCompletionStore reports ? DtoMapper.GetExternalCompletionMarkerAsync(reports, id)
+                : Task.FromResult<ExternalCompletionMarkerDto?>(null));
+        connection.On<ExternalCompletionPageQuery, ExternalCompletionPageDto?>(HubContract.ListExternalCompletionRevisions,
+            async query => store is IExternalCompletionStore reports && query is not null
+                ? await DtoMapper.ListExternalCompletionRevisionsAsync(reports, query) : null);
+        // Bound each completion message even for a single very large note. SignalR JSON sends bytes as base64.
+        const int noteChunkBytes = 32 * 1024;
+        connection.On<ExternalCompletionNoteQuery, byte[]?>(HubContract.GetExternalCompletionNoteChunk,
+            query => store is IExternalCompletionStore reports && query is not null
+                ? reports.ReadExternalCompletionNoteChunkAsync(query.RunId, query.RevisionId, query.Offset, noteChunkBytes)
+                : Task.FromResult<byte[]?>(null));
+        connection.On<long, ExternalCompletionRequest?, RunActionResultDto>(HubContract.SetExternalCompletion,
+            (id, request) => ActAsync(a => a.SetExternalCompletionAsync(id, request), externalCompletion: true));
         connection.On<long, ScorecardDto?>(HubContract.GetScorecard, runId => MetricsMapper.GetScorecardAsync(store, runId));
         connection.On<MetricsQuery, MetricsDto>(HubContract.GetMetrics, query => MetricsMapper.GetMetricsAsync(store, query ?? new MetricsQuery()));
+        connection.On<MetricsQuery, ReliabilityLinkReportDto>(HubContract.GetReliabilityReport,
+            query => ReliabilityMapper.GetLinkedReportAsync(store as IReliabilityReader, query ?? new MetricsQuery()));
+        connection.On<ReliabilityCaseQuery, ReliabilityCasePageDto>(HubContract.GetReliabilityCases,
+            query => ReliabilityCases.GetLinkedAsync(store as IReliabilityReader, query));
+        connection.On<TaskTimelineQuery, TaskTimelineDto?>(HubContract.GetTaskTimeline,
+            query => TaskTimelineMapper.GetLinkedAsync(store as ITaskTimelineReader, _mapper, query));
         connection.On<long, RunActionResultDto>(HubContract.StopRun, id => ActAsync(a => a.StopAsync(id)));
         connection.On<long, RunActionResultDto>(HubContract.HoldRun, id => ActAsync(a => a.SetRunHeldAsync(id, true)));
         connection.On<long, RunActionResultDto>(HubContract.UnholdRun, id => ActAsync(a => a.SetRunHeldAsync(id, false)));

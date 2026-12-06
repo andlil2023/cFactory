@@ -136,26 +136,32 @@ public class MetricsApiTests
     }
 
     [Fact]
-    public async Task Cli_metrics_prints_the_figures_of_the_api_dto_for_the_same_filter()
+    public async Task Cli_metrics_prints_api_figures_with_explicit_bounds_and_without_a_date_default()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos);
-        await FinishedRunAsync(factory, RunState.Succeeded);
+        var succeeded = await FinishedRunAsync(factory, RunState.Succeeded);
+        await ReliabilityReportTests.SetFinishAsync(factory, succeeded.Id, new DateTimeOffset(2010, 1, 11, 0, 0, 0, TimeSpan.Zero));
         await FinishedRunAsync(factory, RunState.Failed);
 
         var stdout = new StringWriter();
         var context = new CliContext(factory.Directory, stdout, new StringWriter(), new FakeDashboardLauncher(),
             _ => new FakeAgentRunner(), _ => new FakeWorkspaceProvider(), TimeProvider.System)
             { CreateCommandRunner = _ => new FakeCommandRunner() };
-        var exit = await Commands.RunAsync(
-            ["metrics", "--repo", "cfactory", "--since", "2000-01-01", "--until", "2100-01-01"], context);
-        Assert.Equal(0, exit);
+        await CompareAsync(["metrics", "--repo", "cfactory"], "/api/metrics?repo=cfactory", 2);
+        await CompareAsync(["metrics", "--repo", "cfactory", "--since", "2010-01-11", "--until", "2010-01-11"],
+            "/api/metrics?repo=cfactory&since=2010-01-11&until=2010-01-11", 1);
 
-        var dto = await factory.Http.GetFromJsonAsync<MetricsDto>(
-            "/api/metrics?repo=cfactory&since=2000-01-01&until=2100-01-01");
-        var expected = new StringWriter();
-        MetricsFormatter.Write(expected, dto!);
-        Assert.Equal(expected.ToString().ReplaceLineEndings(), stdout.ToString().ReplaceLineEndings());
-        Assert.Contains("Runs: 2 (succeeded 1, failed 1", stdout.ToString());
+        async Task CompareAsync(string[] args, string path, int expectedRuns)
+        {
+            stdout.GetStringBuilder().Clear();
+            Assert.Equal(0, await Commands.RunAsync(args, context));
+            var dto = await factory.Http.GetFromJsonAsync<MetricsDto>(path);
+            Assert.Equal(expectedRuns, dto!.Total.Runs);
+            var expected = new StringWriter();
+            MetricsFormatter.Write(expected, dto);
+            Assert.Equal(expected.ToString().ReplaceLineEndings(), stdout.ToString().ReplaceLineEndings());
+            Assert.Contains($"Runs: {expectedRuns} ", stdout.ToString());
+        }
     }
 
     [Fact]
@@ -190,11 +196,43 @@ public class MetricsApiTests
         Assert.Contains("Runs: 2 ", Run("metrics", "--include-bench"));
     }
 
-    [Fact]
-    public async Task Metrics_with_a_bad_date_is_400()
+    [Theory]
+    [InlineData("/api/metrics?repo=&model=&since=&until=")]
+    [InlineData("/api/metrics?since=%20&until=%20")]
+    public async Task Legacy_metrics_treat_blank_bounds_as_omitted(string path)
     {
-        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner());
-        var response = await factory.Http.GetAsync("/api/metrics?since=yesterday");
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, startScheduler: false);
+        var run = await FinishedRunAsync(factory, RunState.Succeeded);
+        await ReliabilityReportTests.SetFinishAsync(factory, run.Id, new DateTimeOffset(2010, 1, 11, 0, 0, 0, TimeSpan.Zero));
+
+        using var unfiltered = await factory.Http.GetAsync("/api/metrics");
+        using var blankBounds = await factory.Http.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, unfiltered.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, blankBounds.StatusCode);
+        Assert.Equal(1, (await unfiltered.Content.ReadFromJsonAsync<MetricsDto>())!.Total.Runs);
+        Assert.Equal(await unfiltered.Content.ReadAsStringAsync(), await blankBounds.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData("since=yesterday")]
+    [InlineData("until=2024-02-30")]
+    [InlineData("since=2021-01-02&until=2021-01-01")]
+    public async Task Metrics_endpoints_reject_malformed_or_reversed_dates(string filter)
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        using var legacy = await factory.Http.GetAsync($"/api/metrics?{filter}");
+        using var reliability = await factory.Http.GetAsync($"/api/metrics/reliability?{filter}");
+        Assert.Equal(HttpStatusCode.BadRequest, legacy.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, reliability.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("since=")]
+    [InlineData("until=")]
+    public async Task Reliability_endpoint_rejects_explicit_blank_bounds(string filter)
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        using var response = await factory.Http.GetAsync($"/api/metrics/reliability?{filter}");
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 

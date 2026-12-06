@@ -1,0 +1,329 @@
+@page "/runs/{RunId:long}/tasks/{TaskNumber:int}"
+@implements IDisposable
+@inject FactoryStateStore Store
+@inject ITaskTimelineSource Source
+
+<PageTitle>Run #@RunId, task #@TaskNumber - cFactory</PageTitle>
+
+<h1>Run #@RunId, task #@TaskNumber</h1>
+<p><ReliabilityCaseLink Target="@(new ReliabilityCaseTarget(RunId, null))" Text="Back to run detail" /></p>
+@if (!Store.FactoryConnected)
+{
+    <p role="status">Task timeline unavailable while the factory is disconnected.</p>
+}
+else if (_loading)
+{
+    <p role="status">Loading task timeline…</p>
+}
+else if (_failed)
+{
+    <p role="alert">Could not load the task timeline.</p>
+    <button type="button" @onclick="ReloadAsync">Reload timeline</button>
+}
+else if (_timeline is not { } timeline)
+{
+    <p role="status">Task not found.</p>
+}
+else
+{
+    <section aria-labelledby="task-timeline-heading">
+        <h2 id="task-timeline-heading">@timeline.Title</h2>
+        <p>Plan @timeline.Plan · @timeline.State
+            @if (timeline.FixRound is { } fixRound)
+            {
+                <span> · Final-review fix task (round @fixRound)</span>
+            }
+        </p>
+        @if (timeline.AlreadySatisfied is { } satisfaction)
+        {
+            var taskPath = ReliabilityCaseLink.PathFor(new(RunId, TaskNumber));
+            <section aria-labelledby="task-timeline-satisfaction">
+                <h3 id="task-timeline-satisfaction">Already satisfied — recorded evidence</h3>
+                <p>Candidate: <code>@satisfaction.Candidate</code></p>
+                <p>Linked successful review: <a href="@($"{taskPath}#execution-{satisfaction.ReviewExecutionId}")">Execution #@satisfaction.ReviewExecutionId</a></p>
+                @foreach (var (label, items) in new[] { ("Proposal", satisfaction.Proposal), ("Independent evidence", satisfaction.IndependentEvidence) })
+                {
+                    <h4>@label</h4>
+                    <ul>
+                        @foreach (var item in items)
+                        {
+                            <li>
+                                <p>@item.Criterion · @($"{item.File}:{item.Line}") · @item.Observation</p>
+                                <p>Verification: @item.Verification</p>
+                                @if (item.VerificationFile is { } file)
+                                {
+                                    <p>Recorded verification file: @(item.VerificationLine is { } line ? $"{file}:{line}" : file)</p>
+                                }
+                                else if (item.VerificationLine is { } verificationLine)
+                                {
+                                    <p>Recorded verification line: @verificationLine</p>
+                                }
+                                @if (item.Command is not null)
+                                {
+                                    <p>Recorded command: <code>@item.Command</code></p>
+                                }
+                            </li>
+                        }
+                    </ul>
+                }
+            </section>
+        }
+        <h3>Task evidence</h3>
+        <p>Execution timestamps describe individual intervals, which can overlap. Only outer implement executions represent outer attempts.</p>
+        @if (timeline.Events.Count == 0)
+        {
+            <p>No recorded events for this task.</p>
+        }
+        else
+        {
+            <ol class="task-timeline-events">
+                @foreach (var entry in timeline.Events)
+                {
+                    <li id="@EventId(entry)">
+                        <p><strong>@EventLabel(entry.Kind)</strong> · @(entry.Attempt is { } attempt ? $"Attempt {attempt}" : "Attempt unavailable") · @Timestamp(entry.At)</p>
+                        @if (entry.Execution is { } execution)
+                        {
+                            <p>Execution #@execution.Id · @execution.Stage · @execution.State · Finished: @Timestamp(execution.FinishedAt)</p>
+                            @if (!string.IsNullOrEmpty(execution.Error))
+                            {
+                                <p>@execution.Error</p>
+                            }
+                        }
+                        else if (entry.Review is { } review)
+                        {
+                            <p>Review #@review.Id · Execution #@review.ExecutionId · @(review.Verdict ?? "Verdict unavailable") · @review.Summary</p>
+                            @if (review.Findings is not { } findings)
+                            {
+                                <p>Review findings unavailable.</p>
+                            }
+                            else if (findings.Count > 0)
+                            {
+                                <ul>
+                                    @for (var index = 0; index < findings.Count; index++)
+                                    {
+                                        var finding = findings[index];
+                                        <li id="@($"review-{review.Id}-finding-{index}")">
+                                            @finding.Severity · @finding.Problem
+                                            @if (finding.File is not null)
+                                            {
+                                                <span> · @finding.File@(finding.Line is { } line ? $":{line}" : "")</span>
+                                            }
+                                            @if (finding.Criterion is not null || finding.Rule is not null)
+                                            {
+                                                <span> · @finding.Criterion @finding.Rule</span>
+                                            }
+                                            @if (finding.Origin is not null)
+                                            {
+                                                <span> · Recorded origin: @finding.Origin</span>
+                                            }
+                                            @if (finding.Fix is not null)
+                                            {
+                                                <p>@finding.Fix</p>
+                                            }
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                        }
+                        else if (entry.Feedback is { } feedback)
+                        {
+                            <p>Feedback #@entry.Id · @feedback.Step · @feedback.Source / @feedback.Reason · @feedback.Summary</p>
+                            @if (entry.FeedbackReviewExecutionId is { } reviewExecution)
+                            {
+                                <p>Recorded review execution #@reviewExecution</p>
+                            }
+                            @if (!string.IsNullOrEmpty(feedback.Details))
+                            {
+                                <details><summary>Feedback details</summary><pre>@feedback.Details</pre></details>
+                            }
+                        }
+                        else
+                        {
+                            <p>Feedback #@entry.Id is unreadable.</p>
+                        }
+                    </li>
+                }
+            </ol>
+        }
+    </section>
+
+    <section aria-labelledby="task-timeline-run-context">
+        <h2 id="task-timeline-run-context">Run-level context</h2>
+        <p>These records belong to the run, not to this task's outer attempt count.</p>
+        <h3>Replan dispatches (@timeline.ReplanDispatches.Count)</h3>
+        @if (timeline.ReplanDispatches.Count > 0)
+        {
+            <ul>
+                @foreach (var dispatch in timeline.ReplanDispatches)
+                {
+                    <li id="@($"execution-{dispatch.Id}")">Execution #@dispatch.Id · @dispatch.State · @Timestamp(dispatch.StartedAt) to @Timestamp(dispatch.FinishedAt)</li>
+                }
+            </ul>
+        }
+        <h3>Persisted replan decisions (@timeline.ReplanDecisions.Count)</h3>
+        @if (timeline.ReplanDecisions.Count > 0)
+        {
+            <ul>
+                @foreach (var item in timeline.ReplanDecisions)
+                {
+                    var decision = item.Decision;
+                    <li>Plan @decision.Plan · after task #@decision.FailedTask · execution #@item.ExecutionId · @Timestamp(decision.At) · @(decision.Solvable ? "Solvable" : "Not solvable") · @decision.Reason</li>
+                }
+            </ul>
+        }
+        <h3>Operator retries (@timeline.OperatorRetries.Count)</h3>
+        @if (timeline.OperatorRetries.Count > 0)
+        {
+            <ul>
+                @foreach (var retry in timeline.OperatorRetries)
+                {
+                    <li>Retry #@retry.Id · @Timestamp(retry.At) @retry.Note</li>
+                }
+            </ul>
+        }
+        <h3>Recorded panel selections</h3>
+        @if (timeline.PanelRouting.Count == 0)
+        {
+            <p>No committed routing snapshots recorded.</p>
+        }
+        @foreach (var snapshot in timeline.PanelRouting)
+        {
+            if (snapshot.Routing is { } routing)
+            {
+                <h4>Round @routing.Round · routing execution #@snapshot.ExecutionId</h4>
+                @if (routing.Selections.Count == 0)
+                {
+                    <p>No eligible reviewers recorded for this round.</p>
+                }
+                else
+                {
+                    <ul>
+                        @foreach (var selection in routing.Selections)
+                        {
+                            <li>@selection.Name · @(selection.Selected ? "Selected" : "Not selected") · @selection.Reason
+                                @if (selection.Selected && !HasPanelVerdict(timeline, routing.Round, selection.Name))
+                                {
+                                    <span> · No recorded verdict</span>
+                                }
+                            </li>
+                        }
+                    </ul>
+                }
+            }
+            else
+            {
+                <p>Routing snapshot unavailable for execution #@snapshot.ExecutionId.</p>
+            }
+        }
+        <h3>Recorded panel review results</h3>
+        @if (timeline.PanelReviews.Count == 0)
+        {
+            <p>No panel reviews recorded.</p>
+        }
+        else
+        {
+            <ul>
+                @foreach (var review in timeline.PanelReviews)
+                {
+                    <li id="@($"review-{review.Id}")">@(review.Reviewer is null ? "Legacy final acceptance" : $"Round {review.Round} · {review.Reviewer}") · @(review.Verdict ?? "Verdict unavailable") · Execution #@review.ExecutionId · @review.Summary</li>
+                }
+            </ul>
+        }
+    </section>
+}
+
+@code {
+    [Parameter] public long RunId { get; set; }
+    [Parameter] public int TaskNumber { get; set; }
+
+    private (TaskTimelineQuery Target, long Generation, bool Connected)? _lastRequest;
+    private CancellationTokenSource? _inFlight;
+    private TaskTimelineDto? _timeline;
+    private bool _loading;
+    private bool _failed;
+    private bool _disposed;
+
+    protected override void OnInitialized() => Store.Changed += OnStoreChanged;
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private void OnStoreChanged() => _ = InvokeAsync(() => LoadAsync());
+    private Task ReloadAsync() => LoadAsync(force: true);
+
+    private async Task LoadAsync(bool force = false)
+    {
+        if (_disposed) return;
+        var target = new TaskTimelineQuery(RunId, TaskNumber);
+        var generation = Store.ConnectionGeneration;
+        var connected = Store.FactoryConnected;
+        var request = (target, generation, connected);
+        if (!force && _lastRequest is { } last && last == request) return;
+        _lastRequest = request;
+        CancelInFlight();
+        _timeline = null;
+        _failed = false;
+        _loading = connected && RunId > 0 && TaskNumber > 0;
+        StateHasChanged();
+        if (!_loading) return;
+
+        using var cancellation = new CancellationTokenSource();
+        _inFlight = cancellation;
+        try
+        {
+            var timeline = await Source.GetTaskTimelineAsync(target, generation, cancellation.Token);
+            if (_inFlight != cancellation) return;
+            if (timeline is not null && timeline.Target != target) _failed = true;
+            else _timeline = timeline;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or System.IO.IOException or Microsoft.AspNetCore.SignalR.HubException)
+        {
+            if (_inFlight == cancellation) _failed = true;
+        }
+        finally
+        {
+            if (_inFlight == cancellation)
+            {
+                _inFlight = null;
+                _loading = false;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private void CancelInFlight()
+    {
+        var previous = _inFlight;
+        _inFlight = null;
+        previous?.Cancel();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Store.Changed -= OnStoreChanged;
+        CancelInFlight();
+    }
+
+    private static string Timestamp(DateTimeOffset? at) => at?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'") ?? "Unavailable";
+
+    private static bool HasPanelVerdict(TaskTimelineDto timeline, int round, string name) => timeline.PanelReviews.Any(r =>
+        r.Round == round && string.Equals(r.Reviewer, name, StringComparison.OrdinalIgnoreCase) && (r.Verdict is "approved" or "rejected"));
+
+    private static string EventId(TaskTimelineEventDto entry) => entry.Kind switch
+    {
+        TaskTimelineEventKind.Review => $"review-{entry.Id}",
+        TaskTimelineEventKind.Feedback or TaskTimelineEventKind.HandoffFeedback => $"feedback-{entry.Id}",
+        _ => $"execution-{entry.Id}",
+    };
+
+    private static string EventLabel(TaskTimelineEventKind kind) => kind switch
+    {
+        TaskTimelineEventKind.OuterImplement => "Outer implement",
+        TaskTimelineEventKind.VerificationRepair => "Verification repair execution",
+        TaskTimelineEventKind.ReviewDispatch => "Task review dispatch",
+        TaskTimelineEventKind.RepeatReviewDispatch => "Task review rerun (repeat dispatch)",
+        TaskTimelineEventKind.Review => "Recorded task review",
+        TaskTimelineEventKind.HandoffFeedback => "Task review handoff feedback",
+        TaskTimelineEventKind.Feedback => "Attempt feedback",
+        _ => "Other task execution",
+    };
+}

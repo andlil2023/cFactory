@@ -89,27 +89,34 @@ public sealed record RunScorecard(
         return "other";
     }
 
+    internal static bool IsCommittedTask(PlanTask task) => task.State == TaskState.Done;
+
+    // Legacy attempt identity uses the highest non-limited implement-role attempt,
+    // not the distinct outer attempts used by the reliability report.
+    internal static int? CommittedTaskAttempt(RunMetricsData data, PlanTask task)
+    {
+        var highest = data.Executions
+            .Where(e => e.Role == "implement" && e.Task == task.Number && e.State != ExecutionState.Limited)
+            .Select(e => e.Attempt).DefaultIfEmpty(0).Max();
+        return highest > 0 ? highest : null;
+    }
+
     public static RunScorecard Compute(RunMetricsData data)
     {
         var run = data.Run;
-        var committed = data.Tasks.Where(t => t.State == TaskState.Done).ToList();
+        var committed = data.Tasks.Where(IsCommittedTask).ToList();
         var planned = data.Tasks.Count(t => t.State != TaskState.Replaced);
 
         var attempts = new List<int>();
         foreach (var task in committed)
-        {
-            var highest = data.Executions
-                .Where(e => e.Role == "implement" && e.Task == task.Number && e.State != ExecutionState.Limited)
-                .Select(e => e.Attempt).DefaultIfEmpty(0).Max();
-            if (highest > 0) attempts.Add(highest);
-        }
+            if (CommittedTaskAttempt(data, task) is int attempt) attempts.Add(attempt);
 
         var rejections = data.Feedback.GroupBy(f => CauseOf(f.Feedback))
             .ToDictionary(g => g.Key, g => g.Count());
 
-        var panel = data.Reviews.Where(r => r.Round != null && r.Reviewer != null).ToList();
-        var rounds = panel.Count == 0 ? 0 : panel.Max(r => r.Round!.Value);
-        var reviewers = panel.Where(r => r.Round == rounds).GroupBy(r => r.Reviewer!)
+        var panel = data.PanelReviews;
+        var rounds = panel.Count == 0 ? 0 : panel.Max(r => r.Round);
+        var reviewers = panel.Where(r => r.Round == rounds).GroupBy(r => r.Reviewer)
             .Select(g => new ReviewerFinal(g.Key, g.OrderByDescending(r => r.Id).First().Status)).ToList();
 
         var interventions = data.Interventions.GroupBy(i => i.Kind).ToDictionary(g => g.Key, g => g.Count());

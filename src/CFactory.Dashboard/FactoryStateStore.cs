@@ -1,3 +1,4 @@
+using System.Text;
 using CFactory.Contracts;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
@@ -6,7 +7,7 @@ namespace CFactory.Dashboard;
 
 /// <summary>In-memory picture of the factory, fed by <see cref="FactoryHub"/>. Nothing here is durable.</summary>
 public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogger<FactoryStateStore>? logger = null)
-    : IRunDetailSource, IRunActionSource, IMetricsSource
+    : IRunDetailSource, IRunActionSource, IMetricsSource, IReliabilitySource, ITaskTimelineSource, IReliabilityMetricsSource
 {
     private static readonly TimeSpan ActionTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan DetailTimeout = TimeSpan.FromSeconds(15);
@@ -16,6 +17,7 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     private string? _connectionId;
     private string? _machineName;
     private long _generation;
+    private long _connectionEpoch;
 
     /// <summary>The SignalR connection id of the connected factory, null when none is connected.</summary>
     public string? ConnectionId
@@ -32,6 +34,17 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
     public long ConnectionGeneration
     {
         get { lock (_lock) return _generation; }
+    }
+
+    internal (long Generation, bool Connected) ConnectionSnapshot
+    {
+        get { lock (_lock) return (_generation, _connectionId is not null); }
+    }
+
+    // A full-state resend invalidates rendered action callbacks without replacing the connection.
+    internal (long Generation, long Epoch) ConnectionVersion
+    {
+        get { lock (_lock) return (_generation, _connectionEpoch); }
     }
 
     public string? MachineName
@@ -61,6 +74,7 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
         lock (_lock)
         {
             if (_connectionId is not null && _connectionId != connectionId) return false;
+            if (_connectionId is null) _connectionEpoch++;
             _connectionId = connectionId;
             _generation++;
             _machineName = state.MachineName;
@@ -138,6 +152,142 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
 
     public Task<MetricsDto?> GetMetricsAsync(MetricsQuery query) => InvokeQueryAsync<MetricsDto?>(HubContract.GetMetrics, query);
 
+    public Task<ExternalCompletionHistoryDto?> GetExternalCompletionAsync(long runId, long connectionGeneration,
+        CancellationToken cancellationToken) => Task.Run(() => ReadExternalCompletionAsync(runId, connectionGeneration, cancellationToken));
+
+    // Keep note assembly/decoding off the UI dispatcher, and never stitch together responses from different factories.
+    private async Task<ExternalCompletionHistoryDto?> ReadExternalCompletionAsync(long runId, long generation,
+        CancellationToken cancellationToken)
+    {
+        string? connectionId;
+        lock (_lock) connectionId = _generation == generation ? _connectionId : null;
+        if (connectionId is null || hub is null) return null;
+
+        bool IsSameConnection()
+        {
+            lock (_lock) return _connectionId == connectionId && _generation == generation;
+        }
+
+        async Task<T?> QueryAsync<T>(string method, object argument) where T : class
+        {
+            if (cancellationToken.IsCancellationRequested || !IsSameConnection()) return null;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(DetailTimeout);
+            var response = await hub.Clients.Client(connectionId).InvokeAsync<T?>(method, argument, timeout.Token);
+            return !cancellationToken.IsCancellationRequested && IsSameConnection() ? response : null;
+        }
+
+        try
+        {
+            var marker = await QueryAsync<ExternalCompletionMarkerDto>(HubContract.GetExternalCompletion, runId);
+            if (marker is null || marker.RunId != runId) return null;
+            if (marker.LatestRevisionId is not long through)
+                return marker.Reported ? null : new(runId, []);
+
+            var revisions = new List<ExternalCompletionRevisionDto>();
+            var after = 0L;
+            while (after < through)
+            {
+                var page = await QueryAsync<ExternalCompletionPageDto>(HubContract.ListExternalCompletionRevisions,
+                    new ExternalCompletionPageQuery(runId, after, through));
+                if (page is null || page.Revisions is not { Count: > 0 } headers) return null;
+                foreach (var header in headers)
+                {
+                    if (header.Id <= after || header.Id > through) return null;
+                    string? note = null;
+                    if (header.NoteUtf8Length is int length)
+                    {
+                        if (length <= 0) return null;
+                        using var bytes = new MemoryStream();
+                        var offset = 0;
+                        while (offset < length)
+                        {
+                            var chunk = await QueryAsync<byte[]>(HubContract.GetExternalCompletionNoteChunk,
+                                new ExternalCompletionNoteQuery(runId, header.Id, offset));
+                            if (chunk is null || chunk.Length == 0 || chunk.Length > length - offset) return null;
+                            bytes.Write(chunk);
+                            offset += chunk.Length;
+                        }
+                        note = new UTF8Encoding(false, true).GetString(bytes.GetBuffer(), 0, length);
+                    }
+                    revisions.Add(new(header.Id, header.Reported, note, header.CreatedAt));
+                    after = header.Id;
+                }
+                if (after == through)
+                    return page.NextAfterRevisionId is null && revisions[^1].Reported == marker.Reported
+                        ? new(runId, revisions.AsReadOnly()) : null;
+                if (page.NextAfterRevisionId != after) return null;
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or HubException or IOException or DecoderFallbackException)
+        {
+            return null;
+        }
+    }
+
+    public Task<RunActionResultDto> SetExternalCompletionAsync(long runId, long connectionGeneration,
+        ExternalCompletionRequest request) => Task.Run(() =>
+            InvokeActionAsync(HubContract.SetExternalCompletion, runId, request, connectionGeneration));
+
+    public Task<TaskTimelineDto?> GetTaskTimelineAsync(TaskTimelineQuery query, long connectionGeneration,
+        CancellationToken cancellationToken) => Task.Run(async () =>
+    {
+        string? connectionId;
+        lock (_lock) connectionId = _generation == connectionGeneration ? _connectionId : null;
+        if (connectionId is null || hub is null) throw new InvalidOperationException("Factory connection unavailable.");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(DetailTimeout);
+        var response = await hub.Clients.Client(connectionId)
+            .InvokeAsync<TaskTimelineDto?>(HubContract.GetTaskTimeline, query, timeout.Token);
+        timeout.Token.ThrowIfCancellationRequested();
+        lock (_lock)
+        {
+            if (_connectionId != connectionId || _generation != connectionGeneration)
+                throw new InvalidOperationException("Factory connection changed.");
+        }
+        if (response is not null && response.Target != query)
+            throw new InvalidOperationException("Factory returned a different task timeline.");
+        return response;
+    }, cancellationToken);
+
+    public async Task<ReliabilityLinkReportDto> GetReliabilityReportAsync(MetricsQuery query, long generation,
+        CancellationToken cancellationToken)
+    {
+        var response = await InvokeReliabilityAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport, query,
+            generation, cancellationToken).ConfigureAwait(false);
+        return response.Query == query ? response : throw new InvalidOperationException("Factory returned a different report.");
+    }
+
+    public async Task<ReliabilityCasePageDto> GetReliabilityCasesAsync(ReliabilityCaseQuery query, long generation,
+        CancellationToken cancellationToken)
+    {
+        var response = await InvokeReliabilityAsync<ReliabilityCasePageDto>(HubContract.GetReliabilityCases, query,
+            generation, cancellationToken).ConfigureAwait(false);
+        return response.Query == (query with { PageSize = Math.Min(100, query.PageSize) })
+            ? response : throw new InvalidOperationException("Factory returned a different case page.");
+    }
+
+    private Task<T> InvokeReliabilityAsync<T>(string method, object query, long generation,
+        CancellationToken cancellationToken) where T : class => Task.Run(async () =>
+    {
+        string? connectionId;
+        lock (_lock) connectionId = _generation == generation ? _connectionId : null;
+        if (connectionId is null || hub is null) throw new InvalidOperationException("Factory connection unavailable.");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(DetailTimeout);
+        var response = await hub.Clients.Client(connectionId).InvokeAsync<T?>(method, query, timeout.Token);
+        timeout.Token.ThrowIfCancellationRequested();
+        lock (_lock)
+        {
+            if (_connectionId != connectionId || _generation != generation)
+                throw new InvalidOperationException("Factory connection changed.");
+        }
+        return response ?? throw new InvalidOperationException("The factory sent no answer.");
+    }, cancellationToken);
+
     private async Task<T?> InvokeQueryAsync<T>(string method, object argument)
     {
         string? connectionId;
@@ -172,10 +322,11 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
 
     private Task<RunActionResultDto> InvokeActionAsync(string method, long runId) => InvokeActionAsync(method, runId, null);
 
-    private async Task<RunActionResultDto> InvokeActionAsync(string method, long runId, object? argument)
+    private async Task<RunActionResultDto> InvokeActionAsync(string method, long runId, object? argument,
+        long? expectedGeneration = null)
     {
         string? connectionId;
-        lock (_lock) connectionId = _connectionId;
+        lock (_lock) connectionId = expectedGeneration is null || expectedGeneration == _generation ? _connectionId : null;
         if (connectionId is null || hub is null)
             return new RunActionResultDto(false, "Factory not connected.");
 

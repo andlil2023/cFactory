@@ -1,0 +1,13 @@
+<a href="@PathFor(Target)" aria-label="@AccessibleLabel">@(Text ?? TargetLabel)</a>
+
+@code {
+    [Parameter, EditorRequired] public ReliabilityCaseTarget Target { get; set; } = null!;
+    [Parameter] public string? Text { get; set; }
+
+    private string TargetLabel => Target.TaskNumber is { } task ? $"Run #{Target.RunId}, task #{task}" : $"Run #{Target.RunId}";
+    private string AccessibleLabel => Text is null ? TargetLabel : $"{Text} — {TargetLabel}";
+
+    public static string PathFor(ReliabilityCaseTarget target) => target.TaskNumber is { } task
+        ? FormattableString.Invariant($"/runs/{target.RunId}/tasks/{task}")
+        : FormattableString.Invariant($"/runs/{target.RunId}");
+}

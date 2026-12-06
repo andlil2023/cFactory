@@ -34,7 +34,33 @@ public static class MetricsMapper
         f.TopRejectionCauses.Select(c => new CauseCountDto(c.Cause, c.Count)).ToList(),
         f.PrCompleted, f.PrAbandoned, f.PrActive,
         Fig(f.PrYield), Fig(f.MergedAsIsRate), Fig(f.HumanLinesShare),
-        Fig(f.TimeToMergeMedian), Fig(f.TimeToMergeP90), Fig(f.PossibleRevertRate));
+        Fig(f.TimeToMergeMedian), Fig(f.TimeToMergeP90), Fig(f.PossibleRevertRate))
+    {
+        RateTerms = RateTermsFor(f),
+    };
+
+    private static IReadOnlyDictionary<ReliabilityFigure, LegacyRateTermsDto> RateTermsFor(MetricsFigures f)
+    {
+        var terms = new Dictionary<ReliabilityFigure, LegacyRateTermsDto>();
+        Add(ReliabilityFigure.SuccessRate, f.SuccessRate.Terms);
+        Add(ReliabilityFigure.LegacyFirstPassYield, f.FirstPassYield.Terms);
+        Add(ReliabilityFigure.LegacyAttemptsPerCommittedTask, f.AttemptsPerCommittedTask.Terms);
+        Add(ReliabilityFigure.LegacyInterventionsPerRun, f.InterventionsPerRun.Terms);
+        Add(ReliabilityFigure.LegacyRunsWithoutIntervention, f.RunsWithoutIntervention.Terms);
+        Add(ReliabilityFigure.LegacyCostPerSucceededRun, f.CostPerSucceededRun.Terms);
+        Add(ReliabilityFigure.LegacyTokensPerSucceededRun, f.TokensPerSucceededRun.Terms);
+        Add(ReliabilityFigure.LegacyCostPer100ChangedLines, f.CostPer100ChangedLines.Terms);
+        Add(ReliabilityFigure.LegacyPrYield, f.PrYield?.Terms);
+        Add(ReliabilityFigure.LegacyMergedAsIs, f.MergedAsIsRate?.Terms);
+        Add(ReliabilityFigure.LegacyHumanLinesShare, f.HumanLinesShare?.Terms);
+        Add(ReliabilityFigure.LegacyPossibleRevert, f.PossibleRevertRate?.Terms);
+        return terms;
+
+        void Add(ReliabilityFigure figure, RateTerms? rate)
+        {
+            if (rate is not null) terms.Add(figure, new(rate.Numerator, rate.Denominator, rate.Unit, rate.Scale));
+        }
+    }
 
     public static ScorecardDto ToDto(RunScorecard c) => new(
         c.RunId, OutcomeName(c.Outcome), c.CommittedTasks, c.PlannedTasks, c.Replans,

@@ -1,0 +1,160 @@
+@using static CFactory.Contracts.ReliabilityFigure
+
+<section class="metrics-totals" data-section="metrics-totals">
+    <h2 id="legacy-metrics-heading" tabindex="-1">Legacy metrics</h2>
+    <p>First-pass yield and attempts per committed task use the legacy scorecard population, not all started tasks.</p>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Legacy metric totals">
+        <table class="metrics-table totals-table">
+            <caption>Legacy metric totals</caption>
+            <thead><tr><th scope="col">Metric</th><th scope="col" class="num">Value</th><th scope="col">Basis</th></tr></thead>
+            <tbody>
+                <tr><td>Runs</td><td class="num">@Value(Runs, "Runs", $"{Metrics.Total.Runs}")</td><td>@Outcomes(Metrics.Total)</td></tr>
+                @foreach (var (name, selector, text, figure) in Rows(Metrics.Total))
+                {
+                    <tr><td>@name</td><td class="num">@Value(selector, name, text, basis: ValueBasis(selector, figure))</td><td>@RateTerms(Metrics.Total, selector) @Basis(selector, name, figure)</td></tr>
+                }
+                <tr>
+                    <td>Pull requests (completed / abandoned / active)</td>
+                    <td class="num">@Value(LegacyPrCompleted, "Completed pull requests", $"{Metrics.Total.PrCompleted}") / @Value(LegacyPrAbandoned, "Abandoned pull requests", $"{Metrics.Total.PrAbandoned}") / @Value(LegacyPrActive, "Active pull requests", $"{Metrics.Total.PrActive}")</td>
+                    <td>based on @(Metrics.Total.PrCompleted + Metrics.Total.PrAbandoned + Metrics.Total.PrActive) PRs</td>
+                </tr>
+                <tr><td>Top rejection causes</td><td colspan="2">
+                    @if (Metrics.Total.TopRejectionCauses.Count == 0)
+                    {
+                        <span>none</span>
+                    }
+                    else
+                    {
+                        <ul class="legacy-causes">
+                            @foreach (var cause in Metrics.Total.TopRejectionCauses)
+                            {
+                                <li>@cause.Cause @Drill(new(Metrics.Query, LegacyRejectionCause, LegacyCause: cause.Cause), $"Legacy rejection cause: {cause.Cause}", $"{cause.Count}")</li>
+                            }
+                        </ul>
+                    }
+                </td></tr>
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="metrics-weeks" data-section="metrics-weeks">
+    <h3>Legacy metrics per ISO week</h3>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Legacy weekly metrics">
+        <table class="metrics-table weeks-table">
+            <caption>Legacy weekly metrics</caption>
+            <thead><tr>
+                <th scope="col">Week</th><th scope="col" class="num">Runs</th><th scope="col">Outcomes</th><th scope="col" class="num">Success rate</th>
+                <th scope="col" class="num">First-pass yield</th><th scope="col" class="num">Attempts / task</th>
+                <th scope="col" class="num">Notional cost / succeeded run</th><th scope="col" class="num">Active time (median)</th>
+                <th scope="col" class="num">PR yield</th><th scope="col" class="num">Merged as-is</th>
+                <th scope="col" class="num">Time to merge (median)</th><th scope="col" class="num">Possible revert rate</th>
+            </tr></thead>
+            <tbody>
+                @foreach (var week in Metrics.Weeks)
+                {
+                    var f = week.Figures;
+                    <tr>
+                        <th scope="row">@week.Label</th>
+                        <td class="num">@Value(Runs, "Runs", $"{f.Runs}", week)</td>
+                        <td>@Outcomes(f, week)</td>
+                        <td class="num">
+                            @Weekly(SuccessRate, "Success rate", f.SuccessRate, MetricsFormat.Ratio, week)
+                            @if (f.SuccessRate.Value is { } success)
+                            {
+                                <span class="reliability-trend" aria-hidden="true"><span style="@FormattableString.Invariant($"width:{Math.Clamp(success, 0, 1) * 100:0.##}%")"></span></span>
+                            }
+                        </td>
+                        <td class="num">@Weekly(LegacyFirstPassYield, "First-pass yield", f.FirstPassYield, MetricsFormat.Ratio, week)</td>
+                        <td class="num">@Weekly(LegacyAttemptsPerCommittedTask, "Attempts per committed task", f.AttemptsPerCommittedTask, MetricsFormat.Decimal, week)</td>
+                        <td class="num week-cost">@Weekly(LegacyCostPerSucceededRun, "Notional cost per succeeded run", f.CostPerSucceededRun, MetricsFormat.Money, week)</td>
+                        <td class="num">@Weekly(LegacyActiveTime, "Active time median", f.ActiveTimeMedianSeconds, MetricsFormat.Seconds, week)</td>
+                        <td class="num pr-yield">@Weekly(LegacyPrYield, "PR yield", f.PrYield, MetricsFormat.Ratio, week)</td>
+                        <td class="num pr-as-is">@Weekly(LegacyMergedAsIs, "Merged-as-is rate", f.MergedAsIsRate, MetricsFormat.Ratio, week)</td>
+                        <td class="num pr-ttm">@Weekly(LegacyTimeToMerge, "Time to merge median", f.TimeToMergeMedianSeconds, MetricsFormat.Seconds, week)</td>
+                        <td class="num pr-revert">@Weekly(LegacyPossibleRevert, "Possible revert rate", f.PossibleRevertRate, MetricsFormat.Ratio, week)</td>
+                    </tr>
+                }
+                @if (Metrics.Weeks.Count == 0)
+                {
+                    <tr><td colspan="12" class="empty">No finished runs match.</td></tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public MetricsDto Metrics { get; set; } = null!;
+    [Parameter] public EventCallback<(ReliabilityCaseQuery Query, string Label)> Open { get; set; }
+    private static readonly FigureDto None = new(null, 0, 0);
+
+    private RenderFragment Outcomes(MetricsFiguresDto f, WeekMetricsDto? week = null) => @<span>
+        @Value(Succeeded, "Succeeded", $"{f.Succeeded}", week) succeeded,
+        @Value(Failed, "Failed", $"{f.Failed}", week) failed,
+        @Value(Stopped, "Stopped", $"{f.Stopped}", week) stopped,
+        @Value(NeedsClarification, "Needs clarification", $"{f.NeedsClarification}", week) needs clarification
+    </span>;
+
+    private RenderFragment Basis(ReliabilityFigure selector, string label, FigureDto f, WeekMetricsDto? week = null) => @<span class="legacy-coverage">
+        based on @Value(selector, $"{label} — observed coverage", $"{f.BasedOn}", week, ReliabilityBasis.Observed) @CoverageUnit(selector, f.BasedOn)
+        @if (f.LeftOut > 0)
+        {
+            <text> @Value(selector, $"{label} — unknown coverage", week is null ? $"{f.LeftOut} left out (unknown)" : $"({f.LeftOut} unknown)", week, ReliabilityBasis.Unknown)</text>
+        }
+        else if ((week?.Figures ?? Metrics.Total).RateTerms?.ContainsKey(selector) == true)
+        {
+            <text> (0 unknown)</text>
+        }
+    </span>;
+
+    private static string CoverageUnit(ReliabilityFigure selector, int count) => selector switch
+    {
+        LegacyPrYield or LegacyMergedAsIs or LegacyHumanLinesShare or LegacyTimeToMerge or LegacyPossibleRevert => count == 1 ? "PR" : "PRs",
+        _ => count == 1 ? "run" : "runs",
+    };
+
+    private RenderFragment Weekly(ReliabilityFigure selector, string name, FigureDto? figure, Func<double?, string> format, WeekMetricsDto week) => @<span>@Value(selector, name, format(figure?.Value), week, ValueBasis(selector, figure)) @RateTerms(week.Figures, selector) @Basis(selector, name, figure ?? None, week)</span>;
+
+    private static RenderFragment RateTerms(MetricsFiguresDto figures, ReliabilityFigure selector) => @<span class="legacy-rate-terms">
+        @if (figures.RateTerms?.TryGetValue(selector, out var terms) == true)
+        {
+            var text = FormattableString.Invariant($"{terms.Numerator} / {terms.Denominator} {terms.Unit}");
+            @(terms.Scale == 1 ? text : $"{text} × {terms.Scale}")
+        }
+    </span>;
+
+    private static ReliabilityBasis ValueBasis(ReliabilityFigure selector, FigureDto? figure) =>
+        figure?.Value is null && figure is not { BasedOn: > 0 } ? ReliabilityBasis.Unknown
+            : selector is LegacyFirstPassYield or LegacyAttemptsPerCommittedTask ? ReliabilityBasis.All : ReliabilityBasis.Observed;
+
+    private RenderFragment Value(ReliabilityFigure selector, string label, string value, WeekMetricsDto? week = null, ReliabilityBasis basis = ReliabilityBasis.All) =>
+        Drill(new(Metrics.Query, selector, basis, week?.IsoYear, week?.IsoWeek), week is null ? label : $"{label} · {week.Label}", value);
+
+    private RenderFragment Drill(ReliabilityCaseQuery query, string label, string value)
+    {
+        var caseLabel = $"Legacy {label}";
+        var accessibleLabel = $"{caseLabel}: {value}. View cases";
+        return @<button type="button" class="metric-drill" aria-label="@accessibleLabel" @onclick="() => Open.InvokeAsync((query, caseLabel))">@value</button>;
+    }
+
+    private static IEnumerable<(string, ReliabilityFigure, string, FigureDto)> Rows(MetricsFiguresDto f)
+    {
+        yield return ("Success rate", SuccessRate, MetricsFormat.Ratio(f.SuccessRate.Value), f.SuccessRate);
+        yield return ("First-pass yield", LegacyFirstPassYield, MetricsFormat.Ratio(f.FirstPassYield.Value), f.FirstPassYield);
+        yield return ("Attempts per committed task", LegacyAttemptsPerCommittedTask, MetricsFormat.Decimal(f.AttemptsPerCommittedTask.Value), f.AttemptsPerCommittedTask);
+        yield return ("Interventions per run", LegacyInterventionsPerRun, MetricsFormat.Decimal(f.InterventionsPerRun.Value), f.InterventionsPerRun);
+        yield return ("Runs without intervention", LegacyRunsWithoutIntervention, MetricsFormat.Ratio(f.RunsWithoutIntervention.Value), f.RunsWithoutIntervention);
+        yield return ("Notional cost per succeeded run", LegacyCostPerSucceededRun, MetricsFormat.Money(f.CostPerSucceededRun.Value), f.CostPerSucceededRun);
+        yield return ("Tokens per succeeded run", LegacyTokensPerSucceededRun, MetricsFormat.Number(f.TokensPerSucceededRun.Value is { } t ? (long)t : null), f.TokensPerSucceededRun);
+        yield return ("Notional cost per 100 changed lines", LegacyCostPer100ChangedLines, MetricsFormat.Money(f.CostPer100ChangedLines.Value), f.CostPer100ChangedLines);
+        yield return ("Active time median", LegacyActiveTime, MetricsFormat.Seconds(f.ActiveTimeMedianSeconds.Value), f.ActiveTimeMedianSeconds);
+        yield return ("Active time 90th percentile", LegacyActiveTime, MetricsFormat.Seconds(f.ActiveTimeP90Seconds.Value), f.ActiveTimeP90Seconds);
+        yield return ("Pull request yield", LegacyPrYield, MetricsFormat.Ratio(f.PrYield?.Value), f.PrYield ?? None);
+        yield return ("Merged-as-is rate", LegacyMergedAsIs, MetricsFormat.Ratio(f.MergedAsIsRate?.Value), f.MergedAsIsRate ?? None);
+        yield return ("Human lines share", LegacyHumanLinesShare, MetricsFormat.Ratio(f.HumanLinesShare?.Value), f.HumanLinesShare ?? None);
+        yield return ("Time to merge median", LegacyTimeToMerge, MetricsFormat.Seconds(f.TimeToMergeMedianSeconds?.Value), f.TimeToMergeMedianSeconds ?? None);
+        yield return ("Time to merge 90th percentile", LegacyTimeToMerge, MetricsFormat.Seconds(f.TimeToMergeP90Seconds?.Value), f.TimeToMergeP90Seconds ?? None);
+        yield return ("Possible revert rate", LegacyPossibleRevert, MetricsFormat.Ratio(f.PossibleRevertRate?.Value), f.PossibleRevertRate ?? None);
+    }
+}

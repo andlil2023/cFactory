@@ -3,7 +3,7 @@ using CFactory.Core;
 
 namespace CFactory.Host;
 
-public enum RunActionKind { Ok, NotFound, Refused, Failed }
+public enum RunActionKind { Ok, NotFound, Refused, Failed, Invalid }
 
 /// <summary>What an action did. Run is the run to report on (the new run for Proceed); null for Stop.</summary>
 public sealed record RunActionOutcome(RunActionKind Kind, string Message, Run? Run = null, string? PullRequestUrl = null)
@@ -23,6 +23,31 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
     public static string NotFoundMessage(long id) => $"Run #{id} not found.";
 
     private static RunActionOutcome NotFound(long id) => new(RunActionKind.NotFound, NotFoundMessage(id));
+
+    internal const string ExternalCompletionUnavailable = "This store does not support external-completion reports.";
+
+    public async Task<RunActionOutcome> SetExternalCompletionAsync(long id, ExternalCompletionRequest? request)
+    {
+        if (request is not { Reported: bool reported })
+            return new(RunActionKind.Invalid, "Specify reported as true or false.");
+        if (store is not IExternalCompletionStore reports)
+            return new(RunActionKind.Failed, ExternalCompletionUnavailable);
+
+        // The store checks current eligibility and equivalence in the same transaction as the append.
+        // Unlike execution actions this does not record an intervention or send a notification.
+        var result = await reports.SetExternalCompletionAsync(id, new(reported, request.Note));
+        return result switch
+        {
+            ExternalCompletionWriteResult.Changed or ExternalCompletionWriteResult.Unchanged => new(RunActionKind.Ok,
+                reported ? "Reported completed outside factory" : "Not reported"),
+            ExternalCompletionWriteResult.InvalidIntent => new(RunActionKind.Invalid,
+                "A note must be valid plain text and may only be supplied when reporting completion."),
+            ExternalCompletionWriteResult.RunNotFound => NotFound(id),
+            ExternalCompletionWriteResult.Ineligible => new(RunActionKind.Refused,
+                $"Run #{id} is not a finished repository run in Failed or Stopped state."),
+            _ => throw new InvalidOperationException("Unknown external-completion write result."),
+        };
+    }
 
     public async Task<RunActionOutcome> StopAsync(long id)
     {

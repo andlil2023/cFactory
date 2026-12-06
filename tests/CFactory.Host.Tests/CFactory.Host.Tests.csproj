@@ -18,6 +18,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Compile Include="..\CFactory.Dashboard.Tests\RunDetailPageTests.cs" Link="Dashboard\RunDetailPageTests.cs" />
+    <Compile Include="..\CFactory.Dashboard.Tests\MetricsDashboardTests.cs" Link="Dashboard\MetricsDashboardTests.cs" />
     <Compile Include="..\CFactory.Dashboard.Tests\RunProgressTests.cs" Link="Dashboard\RunProgressTests.cs" />
     <Compile Include="..\CFactory.Dashboard.Tests\ReviewPanelBlockTests.cs" Link="Dashboard\ReviewPanelBlockTests.cs" />
     <Compile Include="..\CFactory.Dashboard.Tests\TasksBlockTests.cs" Link="Dashboard\TasksBlockTests.cs" />

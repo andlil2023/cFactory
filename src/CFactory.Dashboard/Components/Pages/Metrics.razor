@@ -1,5 +1,12 @@
 @page "/metrics"
-@inject IMetricsSource Source
+@using System.Globalization
+@using Microsoft.AspNetCore.SignalR
+@using Microsoft.AspNetCore.WebUtilities
+@implements IDisposable
+@inject NavigationManager Navigation
+@inject FactoryStateStore Store
+@inject IReliabilityMetricsSource Source
+@inject TimeProvider Clock
 
 <PageTitle>Metrics - cFactory</PageTitle>
 
@@ -8,143 +15,340 @@
     <form class="metrics-filters" @onsubmit="ApplyAsync" @onsubmit:preventDefault>
         <label>Repository <input class="filter-repo" @bind="_repo" /></label>
         <label>Implement model <input class="filter-model" @bind="_model" /></label>
-        <label>Since <input class="filter-since" type="date" @bind="_since" /></label>
-        <label>Until <input class="filter-until" type="date" @bind="_until" /></label>
+        <label>Since (UTC) <input class="filter-since" placeholder="YYYY-MM-DD" @bind="_since" aria-describedby="metrics-date-help" /></label>
+        <label>Until (UTC) <input class="filter-until" placeholder="YYYY-MM-DD" @bind="_until" aria-describedby="metrics-date-help" /></label>
         <button type="submit" class="filter-apply">Apply</button>
     </form>
-
-    @if (_loading)
+    <p id="metrics-date-help">Use YYYY-MM-DD. Both dates are inclusive; leave either date blank for an open bound.</p>
+    @if (_validation is not null)
     {
-        <p class="note">Loading...</p>
+        <p role="alert" class="metrics-validation">@_validation</p>
     }
-    else if (_metrics is null)
+
+    <p class="note metrics-applied">Applied: repository @(_applied.Repo ?? "all"), implement model @(_applied.Model ?? "all"), @DateText(_applied.Since) to @DateText(_applied.Until) (UTC). Benchmarks excluded.</p>
+    @if (!_connection.Connected)
     {
-        <p class="note">Metrics unavailable while the factory is not connected.</p>
+        <p role="status">Metrics unavailable while the factory is disconnected.</p>
+    }
+    else if (_reportLoading)
+    {
+        <p role="status">Loading metrics…</p>
+    }
+    else if (_report is not { } report || _weeks is not { } weeks)
+    {
+        <p role="alert">Could not load metrics from the connected factory.</p>
+        <button type="button" class="metrics-retry" @onclick="LoadReportAsync">Retry metrics</button>
     }
     else
     {
-        <section class="metrics-totals" data-section="metrics-totals">
-            <h2>Totals</h2>
-            <div class="table-scroll">
-                <table class="metrics-table totals-table">
-                    <thead><tr><th>Metric</th><th class="num">Value</th><th>Basis</th></tr></thead>
-                    <tbody>
-                        <tr><td>Runs</td><td class="num">@_metrics.Total.Runs</td><td>@Outcomes(_metrics.Total)</td></tr>
-                        @foreach (var (name, f) in Rows(_metrics.Total))
-                        {
-                            <tr><td>@name</td><td class="num">@f.Text</td><td>@MetricsFormat.Basis(f.Figure)</td></tr>
-                        }
-                        <tr><td>Top rejection causes</td><td colspan="2">@Causes(_metrics.Total)</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
-
-        <section class="metrics-weeks" data-section="metrics-weeks">
-            <h2>Per ISO week</h2>
-            <div class="table-scroll">
-                <table class="metrics-table weeks-table">
-                    <thead>
-                        <tr>
-                            <th>Week</th><th class="num">Runs</th><th>Outcomes</th><th class="num">Success rate</th>
-                            <th class="num">First-pass yield</th><th class="num">Attempts / task</th>
-                            <th class="num">Notional cost / succeeded run</th><th class="num">Active time (median)</th>
-                            <th class="num">PR yield</th><th class="num">Merged as-is</th>
-                            <th class="num">Time to merge (median)</th><th class="num">Possible revert rate</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var week in _metrics.Weeks)
-                        {
-                            var f = week.Figures;
-                            <tr>
-                                <td>@week.Label</td>
-                                <td class="num">@f.Runs</td>
-                                <td>@Outcomes(f)</td>
-                                <td class="num">@MetricsFormat.Ratio(f.SuccessRate.Value)@Left(f.SuccessRate)@Bar(f.SuccessRate.Value)</td>
-                                <td class="num">@MetricsFormat.Ratio(f.FirstPassYield.Value)@Left(f.FirstPassYield)</td>
-                                <td class="num">@MetricsFormat.Decimal(f.AttemptsPerCommittedTask.Value)@Left(f.AttemptsPerCommittedTask)</td>
-                                <td class="num">@MetricsFormat.Money(f.CostPerSucceededRun.Value)@Left(f.CostPerSucceededRun)</td>
-                                <td class="num">@MetricsFormat.Seconds(f.ActiveTimeMedianSeconds.Value)@Left(f.ActiveTimeMedianSeconds)</td>
-                                <td class="num pr-yield">@MetricsFormat.Ratio(Pr(f.PrYield).Value)@Left(Pr(f.PrYield))</td>
-                                <td class="num pr-as-is">@MetricsFormat.Ratio(Pr(f.MergedAsIsRate).Value)@Left(Pr(f.MergedAsIsRate))</td>
-                                <td class="num pr-ttm">@MetricsFormat.Seconds(Pr(f.TimeToMergeMedianSeconds).Value)@Left(Pr(f.TimeToMergeMedianSeconds))</td>
-                                <td class="num pr-revert">@MetricsFormat.Ratio(Pr(f.PossibleRevertRate).Value)@Left(Pr(f.PossibleRevertRate))</td>
-                            </tr>
-                        }
-                        @if (_metrics.Weeks.Count == 0)
-                        {
-                            <tr><td colspan="12" class="empty">No finished runs match.</td></tr>
-                        }
-                    </tbody>
-                </table>
-            </div>
-        </section>
+        @if (_caseQuery is { } query)
+        {
+            <section aria-labelledby="metrics-cases-heading">
+                <h2 id="metrics-cases-heading" tabindex="-1" @ref="_viewHeading">Cases: @_caseLabel</h2>
+                <div class="metrics-paging">
+                    <button type="button" class="cases-back" @onclick="BackToFigures">Back to figures</button>
+                    <label>Sort cases
+                        <select class="case-sort" value="@query.Sort" @onchange="SortAsync">
+                            <option value="@ReliabilityCaseSort.Default">Most attempts, then most replan decisions</option>
+                            <option value="@ReliabilityCaseSort.AttemptsAscending">Fewest known attempts first</option>
+                            <option value="@ReliabilityCaseSort.ReplanDecisionsDescending">Most replan decisions first</option>
+                            <option value="@ReliabilityCaseSort.ReplanDecisionsAscending">Fewest replan decisions first</option>
+                            <option value="@ReliabilityCaseSort.RunTaskAscending">Run and task number</option>
+                        </select>
+                    </label>
+                </div>
+                @if (_caseLoading)
+                {
+                    <p role="status">Loading cases…</p>
+                }
+                else if (_casePage is null)
+                {
+                    <p role="alert">Could not load cases from the connected factory.</p>
+                    <button type="button" class="cases-retry" @onclick="() => LoadCasesAsync(query)">Retry cases</button>
+                }
+                else if (_casePage.Cases.Count == 0)
+                {
+                    <p role="status">No cases on this page.</p>
+                }
+                else
+                {
+                    <ReliabilityCaseTable Cases="_casePage.Cases" />
+                }
+                <div class="metrics-paging" aria-label="Case pages" role="group">
+                    <button type="button" class="cases-prev" aria-disabled="@(_casePage?.PreviousPage is null ? "true" : "false")" @onclick="PreviousCasesAsync">Previous page</button>
+                    @if (_casePage is { } casePage)
+                    {
+                        <span role="status">Page @(casePage.Query.Page) of @LastPage(casePage) · @(casePage.TotalCases) cases</span>
+                    }
+                    <button type="button" class="cases-next" aria-disabled="@(_casePage?.NextPage is null ? "true" : "false")" @onclick="NextCasesAsync">Next page</button>
+                </div>
+            </section>
+        }
+        <div hidden="@(_caseQuery is not null)" @key="report">
+            <h2 class="metrics-return-heading" tabindex="-1" @ref="_figuresHeading">Figures</h2>
+            <nav class="metrics-paging" aria-label="Metrics sections">
+                <a href="@SectionLink("reliability-heading")">Reliability totals</a>
+                <a href="@SectionLink("reliability-trends")">Weekly trends</a>
+                <a href="@SectionLink("reliability-rejections")">Rejection causes</a>
+                <a href="@SectionLink("reliability-repairs")">Repair progress</a>
+                <a href="@SectionLink("legacy-metrics-heading")">Legacy metrics</a>
+            </nav>
+            <ReliabilityOverview Report="report" Weeks="weeks" Open="OpenCasesAsync" />
+            <LegacyMetrics Metrics="report.Legacy" Open="OpenCasesAsync" />
+        </div>
     }
 </div>
 
 @code {
     private string? _repo;
     private string? _model;
-    private DateTime? _since;
-    private DateTime? _until;
-    private MetricsDto? _metrics;
-    private bool _loading = true;
+    private string? _since;
+    private string? _until;
+    private string? _validation;
+    private MetricsQuery _applied = new();
+    private ReliabilityLinkReportDto? _report;
+    private ReliabilityWeekView? _weeks;
+    private ReliabilityCaseQuery? _caseQuery;
+    private string? _caseLabel;
+    private ReliabilityCasePageDto? _casePage;
+    private (long Generation, bool Connected) _connection;
+    private CancellationTokenSource? _inFlight;
+    private bool _reportLoading;
+    private bool _caseLoading;
+    private bool _disposed;
+    private bool _focusHeading;
+    private ElementReference _viewHeading;
+    private ElementReference _figuresHeading;
 
-    protected override Task OnInitializedAsync() => ApplyAsync();
+    private string? _urlQuery;
 
-    private async Task ApplyAsync()
+    protected override Task OnInitializedAsync()
     {
-        _loading = true;
-        var query = new MetricsQuery(
-            string.IsNullOrWhiteSpace(_repo) ? null : _repo.Trim(),
-            string.IsNullOrWhiteSpace(_model) ? null : _model.Trim(),
-            _since is { } s ? DateOnly.FromDateTime(s) : null,
-            _until is { } u ? DateOnly.FromDateTime(u) : null);
-        _metrics = await Source.GetMetricsAsync(query);
-        _loading = false;
+        Store.Changed += OnStoreChanged;
+        Navigation.LocationChanged += OnLocationChanged;
+        ReadUrlFilters(Navigation.ToAbsoluteUri(Navigation.Uri).Query);
+        return LoadReportAsync();
     }
 
-    private static string Outcomes(MetricsFiguresDto f) =>
-        $"{f.Succeeded} succeeded, {f.Failed} failed, {f.Stopped} stopped, {f.NeedsClarification} needs clarification";
-
-    private static string Causes(MetricsFiguresDto f) =>
-        f.TopRejectionCauses.Count == 0 ? "none" : string.Join(", ", f.TopRejectionCauses.Select(c => $"{c.Cause} {c.Count}"));
-
-    private static FigureDto Pr(FigureDto? f) => f ?? new FigureDto(null, 0, 0);
-
-    private static string Left(FigureDto f) => f.LeftOut > 0 ? $" ({f.LeftOut} unknown)" : "";
-
-    private static MarkupString Bar(double? value) =>
-        value is { } v
-            ? new MarkupString($"<span class=\"bar\" style=\"display:inline-block;height:0.6em;width:{(int)Math.Round(Math.Clamp(v, 0, 1) * 60)}px;background:#4a8;margin-left:4px\"></span>")
-            : new MarkupString("");
-
-    private static IEnumerable<(string Name, (string Text, FigureDto Figure))> Rows(MetricsFiguresDto f)
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs args)
     {
-        yield return ("Success rate", (MetricsFormat.Ratio(f.SuccessRate.Value), f.SuccessRate));
-        yield return ("First-pass yield", (MetricsFormat.Ratio(f.FirstPassYield.Value), f.FirstPassYield));
-        yield return ("Attempts per committed task", (MetricsFormat.Decimal(f.AttemptsPerCommittedTask.Value), f.AttemptsPerCommittedTask));
-        yield return ("Interventions per run", (MetricsFormat.Decimal(f.InterventionsPerRun.Value), f.InterventionsPerRun));
-        yield return ("Runs without intervention", (MetricsFormat.Ratio(f.RunsWithoutIntervention.Value), f.RunsWithoutIntervention));
-        yield return ("Notional cost per succeeded run", (MetricsFormat.Money(f.CostPerSucceededRun.Value), f.CostPerSucceededRun));
-        yield return ("Tokens per succeeded run", (MetricsFormat.Number(f.TokensPerSucceededRun.Value is { } t ? (long)t : null), f.TokensPerSucceededRun));
-        yield return ("Notional cost per 100 changed lines", (MetricsFormat.Money(f.CostPer100ChangedLines.Value), f.CostPer100ChangedLines));
-        yield return ("Active time median", (MetricsFormat.Seconds(f.ActiveTimeMedianSeconds.Value), f.ActiveTimeMedianSeconds));
-        yield return ("Active time 90th percentile", (MetricsFormat.Seconds(f.ActiveTimeP90Seconds.Value), f.ActiveTimeP90Seconds));
-        var none = new FigureDto(null, 0, 0);
-        var yield = f.PrYield ?? none;
-        yield return ("Pull request yield", (MetricsFormat.Ratio(yield.Value), yield));
-        yield return ("Pull requests (completed / abandoned / active)", ($"{f.PrCompleted} / {f.PrAbandoned} / {f.PrActive}", none));
-        var asIs = f.MergedAsIsRate ?? none;
-        yield return ("Merged-as-is rate", (MetricsFormat.Ratio(asIs.Value), asIs));
-        var share = f.HumanLinesShare ?? none;
-        yield return ("Human lines share", (MetricsFormat.Ratio(share.Value), share));
-        var med = f.TimeToMergeMedianSeconds ?? none;
-        yield return ("Time to merge median", (MetricsFormat.Seconds(med.Value), med));
-        var p90 = f.TimeToMergeP90Seconds ?? none;
-        yield return ("Time to merge 90th percentile", (MetricsFormat.Seconds(p90.Value), p90));
-        var rev = f.PossibleRevertRate ?? none;
-        yield return ("Possible revert rate", (MetricsFormat.Ratio(rev.Value), rev));
+        var uri = Navigation.ToAbsoluteUri(args.Location);
+        if (!string.Equals(uri.AbsolutePath.TrimEnd('/'), "/metrics", StringComparison.OrdinalIgnoreCase)) return;
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed || _urlQuery == uri.Query) return Task.CompletedTask;
+            ReadUrlFilters(uri.Query);
+            return LoadReportAsync();
+        });
+    }
+
+    private void ReadUrlFilters(string query)
+    {
+        _urlQuery = query;
+        _validation = null;
+        var today = DateOnly.FromDateTime(Clock.GetUtcNow().UtcDateTime);
+        var defaults = new MetricsQuery(Since: today.AddDays(-29), Until: today);
+        _applied = defaults;
+        var fields = QueryHelpers.ParseQuery(query);
+        if (fields.ContainsKey("repo") || fields.ContainsKey("model") || fields.ContainsKey("since") || fields.ContainsKey("until"))
+        {
+            _repo = fields.GetValueOrDefault("repo").ToString();
+            _model = fields.GetValueOrDefault("model").ToString();
+            _since = fields.GetValueOrDefault("since").ToString();
+            _until = fields.GetValueOrDefault("until").ToString();
+            if (TryReadFilters(out var saved)) _applied = saved;
+        }
+        else
+        {
+            _since = DateText(defaults.Since);
+            _until = DateText(defaults.Until);
+            _repo = _model = null;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusHeading || _report is null) return;
+        _focusHeading = false;
+        try { await (_caseQuery is null ? _figuresHeading : _viewHeading).FocusAsync(); }
+        catch (JSDisconnectedException) { }
+        catch (JSException) when (_disposed || _report is null) { }
+    }
+
+    private void OnStoreChanged() => _ = InvokeAsync(() =>
+        !_disposed && _connection != ReadConnection() ? LoadReportAsync() : Task.CompletedTask);
+
+    private (long Generation, bool Connected) ReadConnection() => Store.ConnectionSnapshot;
+
+    private Task ApplyAsync()
+    {
+        if (!TryReadFilters(out var query)) return Task.CompletedTask;
+        _applied = query;
+        PersistFilters(query);
+        return LoadReportAsync();
+    }
+
+    private void PersistFilters(MetricsQuery query)
+    {
+        // Keep the investigation's filter in this history entry; draft edits never affect it.
+        // Empty dates are explicit open bounds, distinct from visiting /metrics with no query.
+        var uri = QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("/metrics").AbsoluteUri,
+            new Dictionary<string, string?>
+            {
+                ["repo"] = query.Repo, ["model"] = query.Model,
+                ["since"] = query.Since is { } since ? DateText(since) : "",
+                ["until"] = query.Until is { } until ? DateText(until) : "",
+            });
+        _urlQuery = Navigation.ToAbsoluteUri(uri).Query;
+        if (Navigation.Uri != uri) Navigation.NavigateTo(uri, replace: true);
+    }
+
+    private string SectionLink(string anchor) => $"{Navigation.Uri.Split('#')[0]}#{anchor}";
+
+    private bool TryReadFilters(out MetricsQuery query)
+    {
+        query = new();
+        if (!TryDate(_since, out var since) || !TryDate(_until, out var until))
+        {
+            _validation = "Enter valid UTC dates in YYYY-MM-DD format, or leave a bound blank.";
+            return false;
+        }
+        if (since > until)
+        {
+            _validation = "Since must not be after Until.";
+            return false;
+        }
+        _validation = null;
+        query = new(FilterText(_repo), FilterText(_model), since, until);
+        return true;
+    }
+
+    private async Task LoadReportAsync()
+    {
+        if (_disposed) return;
+        CancelInFlight();
+        _report = null;
+        _weeks = null;
+        _caseQuery = null;
+        _caseLabel = null;
+        _casePage = null;
+        _caseLoading = false;
+        _focusHeading = false;
+        var connection = _connection = ReadConnection();
+        _reportLoading = connection.Connected;
+        StateHasChanged();
+        if (!_reportLoading) return;
+
+        var query = _applied;
+        using var request = new CancellationTokenSource();
+        _inFlight = request;
+        try
+        {
+            var report = await Source.GetReliabilityReportAsync(query, connection.Generation, request.Token);
+            if (report.Query != query || report.Legacy.Query != query) return;
+            var weeks = await Task.Run(() => new ReliabilityWeekView(report), request.Token);
+            if (IsCurrent(request, connection))
+            {
+                _report = report;
+                _weeks = weeks;
+            }
+        }
+        catch (Exception ex) when (IsQueryFailure(ex)) { }
+        finally
+        {
+            if (_inFlight == request)
+            {
+                _inFlight = null;
+                _reportLoading = false;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private Task OpenCasesAsync((ReliabilityCaseQuery Query, string Label) selection)
+    {
+        if (_report is null || selection.Query.Filter != _report.Query || _caseQuery is not null) return Task.CompletedTask;
+        PersistFilters(selection.Query.Filter);
+        _caseLabel = selection.Label;
+        _focusHeading = true;
+        return LoadCasesAsync(selection.Query);
+    }
+
+    private async Task LoadCasesAsync(ReliabilityCaseQuery query)
+    {
+        var connection = _connection;
+        if (_disposed || !connection.Connected || _report is null || _report.Query != query.Filter) return;
+        CancelInFlight();
+        _caseQuery = query;
+        _casePage = null;
+        _caseLoading = true;
+        using var request = new CancellationTokenSource();
+        _inFlight = request;
+        StateHasChanged();
+        try
+        {
+            var page = await Source.GetReliabilityCasesAsync(query, connection.Generation, request.Token);
+            if (IsCurrent(request, connection) && page.Query == query) _casePage = page;
+        }
+        catch (Exception ex) when (IsQueryFailure(ex)) { }
+        finally
+        {
+            if (_inFlight == request)
+            {
+                _inFlight = null;
+                _caseLoading = false;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private Task SortAsync(ChangeEventArgs args) => _caseQuery is { } query &&
+        Enum.TryParse<ReliabilityCaseSort>(args.Value?.ToString(), out var sort) && Enum.IsDefined(sort)
+        ? LoadCasesAsync(query with { Sort = sort, Page = 1 }) : Task.CompletedTask;
+
+    private Task PreviousCasesAsync() => GoToCasePageAsync(_casePage?.PreviousPage);
+    private Task NextCasesAsync() => GoToCasePageAsync(_casePage?.NextPage);
+    private Task GoToCasePageAsync(int? page) => page is { } number && _casePage is { } current
+        ? LoadCasesAsync(current.Query with { Page = number }) : Task.CompletedTask;
+
+    private void BackToFigures()
+    {
+        CancelInFlight();
+        _caseQuery = null;
+        _casePage = null;
+        _caseLabel = null;
+        _caseLoading = false;
+        _focusHeading = true;
+    }
+
+    private bool IsCurrent(CancellationTokenSource request, (long Generation, bool Connected) connection) =>
+        _inFlight == request && connection == ReadConnection();
+    private static bool IsQueryFailure(Exception ex) => ex is OperationCanceledException or InvalidOperationException or HubException or System.IO.IOException;
+    private static long LastPage(ReliabilityCasePageDto page) => Math.Max(1L, (page.TotalCases + (long)page.Query.PageSize - 1) / page.Query.PageSize);
+    private static string? FilterText(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+    private static string DateText(DateOnly? date) => date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "open";
+
+    private static bool TryDate(string? text, out DateOnly? date)
+    {
+        date = null;
+        if (string.IsNullOrEmpty(text)) return true;
+        if (!DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) return false;
+        date = parsed;
+        return true;
+    }
+
+    private void CancelInFlight()
+    {
+        var previous = _inFlight;
+        _inFlight = null;
+        previous?.Cancel();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Store.Changed -= OnStoreChanged;
+        Navigation.LocationChanged -= OnLocationChanged;
+        CancelInFlight();
     }
 }

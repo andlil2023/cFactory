@@ -729,6 +729,38 @@ table.findings tr.finding-should td:first-child { color: var(--muted); font-weig
 .run-progress .badge-skipped, .review-panel .badge-skipped { color: var(--muted); border-style: dashed; }
 .review-panel .panel-routing-reason, .review-panel .panel-routing-only { overflow-wrap: anywhere; }
 
+/* Metrics: native controls and scrollable table equivalents for every trend. */
+.metrics-view { min-width: 0; overflow-wrap: anywhere; }
+.metrics-view [hidden] { display: none; }
+.metrics-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 0.6rem; align-items: end; margin-top: 0.75rem; }
+.metrics-filters label, .metrics-paging label { display: grid; gap: 0.2rem; min-width: 0; }
+.metrics-filters input, .metrics-paging select { width: 100%; min-width: 0; }
+.metrics-view button, .metrics-view input, .metrics-view select { font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--border); border-radius: 0.3rem; padding: 0.35rem 0.55rem; }
+.metrics-view button:not(:disabled):not([aria-disabled="true"]) { cursor: pointer; }
+.metrics-view button:disabled, .metrics-view button[aria-disabled="true"] { color: var(--muted); }
+.metrics-view .metric-drill { background: transparent; color: var(--accent); border: 0; padding: 0; border-radius: 0; text-align: inherit; text-decoration: underline; text-underline-offset: 0.12em; }
+.metrics-view :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.metrics-view .table-scroll { max-width: 100%; margin: 0.65rem 0; }
+.legacy-rate-terms:not(:empty), .legacy-coverage { display: block; }
+.feedback-selection { color: var(--accent); font-weight: 600; }
+.feedback-selection:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.metrics-table { border-collapse: collapse; width: 100%; }
+.metrics-table caption { padding: 0.45rem 0.65rem; font-weight: 600; text-align: start; }
+.metrics-table th, .metrics-table td { border-top: 1px solid var(--border); padding: 0.45rem 0.65rem; text-align: start; vertical-align: top; }
+.metrics-table thead th { background: var(--raised); }
+.metrics-table .num { text-align: end; font-variant-numeric: tabular-nums; }
+.reliability-weeks, .reliability-task-weeks, .weeks-table, .reliability-cases { min-width: 46rem; }
+.reliability-cases th:first-child { min-width: 8rem; }
+.reliability-cases td:nth-child(5) { min-width: 13rem; }
+.reliability-trend { display: block; width: 4.5rem; height: 0.5rem; margin-top: 0.3rem; background: var(--border); }
+.reliability-trend > span { display: block; height: 100%; background: var(--accent); }
+.reliability-rate .rate-basis { margin-top: 0.3rem; color: var(--muted); }
+.metrics-view .metrics-paging { display: flex; flex-wrap: wrap; align-items: end; gap: 0.65rem; margin: 0.65rem 0; }
+.metrics-paging span { align-self: center; }
+.metrics-return-heading { margin-top: 1rem; }
+.metrics-validation { color: var(--bad); }
+.legacy-causes { padding-inline-start: 1.2rem; margin: 0; }
+
 /* ---------- Narrow windows: one column, the page scrolls ---------- */
 
 @media (max-width: 800px) {

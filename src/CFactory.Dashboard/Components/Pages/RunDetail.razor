@@ -1,4 +1,5 @@
 @page "/runs/{Id:long}"
+@using Microsoft.AspNetCore.WebUtilities
 @implements IDisposable
 @inject FactoryStateStore Store
 @inject IRunDetailSource Source
@@ -29,6 +30,11 @@
             }
         </header>
         <RunActions Run="_run" Connected="Store.FactoryConnected" Recovery="_detail?.Recovery" />
+        @if (_reliability is not null)
+        {
+            <ExternalCompletionBlock @key="_run.Id" Run="_run" Source="_reliability"
+                                     Connected="Store.FactoryConnected" Generation="_runVersion.Generation" ConnectionEpoch="_runVersion.Epoch" />
+        }
         @if (!string.IsNullOrEmpty(_run.FailureReason))
         {
             <p class="failure"><strong>@(_run.State == "NeedsClarification" ? "Reason:" : "Failure reason:")</strong> @_run.FailureReason</p>
@@ -81,8 +87,14 @@
                     <h2>Attempts</h2>
                     @foreach (var item in feedback)
                     {
-                        <article class="attempt">
-                            <p class="attempt-head">@Prefix(item.Task)Attempt @item.Attempt · @item.Step · @item.Reason</p>
+                        var anchor = item.Id is { } feedbackId ? $"feedback-{feedbackId}" : null;
+                        var selected = item.Id is not null && item.Id == _selectedFeedback;
+                        <article id="@anchor" class="attempt" aria-current="@(selected ? "true" : null)">
+                            @if (selected)
+                            {
+                                <span @ref="_feedbackFocus" tabindex="-1" class="feedback-selection">Selected feedback #@item.Id</span>
+                            }
+                            <p class="attempt-head">@Prefix(item.Task)Attempt @item.Attempt · @item.Step · @item.Reason @if (!selected && item.Id is not null) { <text>· Feedback #@item.Id</text> }</p>
                             <p class="attempt-summary">@item.Summary</p>
                             @if (item.Reason == "review-rejected" && _feedbackTargets.GetValueOrDefault(item) is { } target)
                             {
@@ -105,7 +117,8 @@
             {
                 @* Retain disclosure state through incomplete same-run snapshots. *@
                 <div class="run-tasks-slot" hidden="@(!ShowTasks || _detail.Tasks is null)">
-                    <TasksBlock Tasks="@(_detail.Tasks ?? [])" Replans="_detail.Replans" InitiallyCollapsed="true" />
+                    <TasksBlock Tasks="@(_detail.Tasks ?? [])" Replans="_detail.Replans" InitiallyCollapsed="true"
+                                TimelineRunId="@(_hasTimelineSource && Store.FactoryConnected && _loadedVersion == Store.ConnectionVersion ? Id : (long?)null)" />
                 </div>
             }
 
@@ -127,7 +140,7 @@
             @if (_detail.Executions is { Count: > 0 } executions)
             {
                 <RunDetailSection SectionId="executions" Title="Executions" Count="executions.Count" @bind-Expanded='Sections["executions"]'>
-                    <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" />
+                    <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" SelectedExecution="_selectedExecution" />
                 </RunDetailSection>
             }
 
@@ -173,11 +186,11 @@
                         <article id="@article.Anchor" class="review @(IsFinal(review) ? "final-review" : "")">
                             @if (IsFinal(review))
                             {
-                                <p class="review-head"><strong>Final review</strong> <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
+                                <p class="review-head"><strong>Final review</strong> <span class="review-outcome outcome-@review.Outcome">@VerdictLabel(review)</span></p>
                             }
                             else
                             {
-                                <p class="review-head">@Prefix(review.Task)Attempt @review.Attempt <span class="review-outcome outcome-@review.Outcome">@review.Outcome</span></p>
+                                <p class="review-head">@Prefix(review.Task)Attempt @review.Attempt <span class="review-outcome outcome-@review.Outcome">@VerdictLabel(review)</span></p>
                             }
                             <p class="review-summary">@review.Summary</p>
                             @if (review.Criteria.Count > 0)
@@ -198,7 +211,11 @@
                                     </table>
                                 </div>
                             }
-                            @if (review.Findings.Count > 0)
+                            @if (review.FindingsUnavailable)
+                            {
+                                <p>Findings unavailable: the recorded findings could not be read.</p>
+                            }
+                            else if (review.Findings.Count > 0)
                             {
                                 var withCriterion = review.Findings.Any(f => f.Criterion is not null);
                                 var blockingNumber = 0;
@@ -212,16 +229,19 @@
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            @foreach (var finding in review.Findings)
+                                            @for (var index = 0; index < review.Findings.Count; index++)
                                             {
+                                                var finding = review.Findings[index];
+                                                var anchor = review.Id is { } reviewId ? $"review-{reviewId}-finding-{index}" : null;
+                                                var selected = review.Id is { } id && _selectedFinding == (id, index);
                                                 var findingId = review.Task is not null && finding.Severity == "must"
                                                     ? FormattableString.Invariant($"R{review.ExecutionId}-B{++blockingNumber}") : null;
-                                                <tr class="finding-@finding.Severity">
+                                                <tr id="@anchor" class="finding-@finding.Severity" aria-current="@(selected ? "true" : null)">
                                                     <td>@finding.Severity</td><td>@if (!string.IsNullOrWhiteSpace(finding.History)) { <span class="finding-history">@finding.History</span> }</td>
                                                     <td>@finding.Rule</td>
                                                     <td>@Location(finding)</td>
                                                     @if (withCriterion) { <td>@finding.Criterion</td> }
-                                                    <td>@if (findingId is not null) { <span>@findingId</span> } @finding.Problem @if (finding.Origin is not null) { <small>(repair: @finding.Origin)</small> }</td>
+                                                    <td>@if (selected) { <span @ref="_findingFocus" tabindex="-1">Selected finding in review #@review.Id · </span> } @if (findingId is not null) { <span>@findingId</span> } @finding.Problem @if (finding.Origin is not null) { <small>(repair: @finding.Origin)</small> }</td>
                                                     <td>@finding.Fix</td>
                                                 </tr>
                                             }
@@ -287,7 +307,48 @@
 </div>
 
 @code {
+    private static string VerdictLabel(ReviewDto review) => review.Outcome == "unavailable" ? "Verdict unavailable" : review.Outcome;
+
     [Parameter] public long Id { get; set; }
+
+    private long? _selectedFeedback;
+    private bool _focusFeedback;
+    private ElementReference _feedbackFocus;
+
+    private long? _selectedExecution;
+    private (long Review, int Index)? _selectedFinding;
+    private bool _focusFinding;
+    private ElementReference _findingFocus;
+
+    private void SelectEvidence()
+    {
+        var query = QueryHelpers.ParseQuery(Navigation.ToAbsoluteUri(Navigation.Uri).Query);
+        long? PositiveId(string key) => query.TryGetValue(key, out var value) && value.Count == 1 &&
+            long.TryParse(value[0], out var id) && id > 0 ? id : null;
+        var feedback = PositiveId("feedback");
+        if (feedback != _selectedFeedback)
+        {
+            _selectedFeedback = feedback;
+            _feedbackFocus = default;
+            _focusFeedback = feedback.HasValue;
+            if (_focusFeedback) Sections["attempts"] = true;
+        }
+        var execution = PositiveId("execution");
+        if (execution != _selectedExecution)
+        {
+            _selectedExecution = execution;
+            if (execution.HasValue) Sections["executions"] = true;
+        }
+        (long, int)? finding = PositiveId("review") is { } review && query.TryGetValue("finding", out var index) &&
+            index.Count == 1 && int.TryParse(index[0], out var position) && position >= 0 ? (review, position) : null;
+        if (finding != _selectedFinding)
+        {
+            _selectedFinding = finding;
+            _findingFocus = default;
+            _focusFinding = finding.HasValue;
+            if (_focusFinding) Sections["reviews"] = true;
+        }
+    }
 
     private RunDto? _run;
     private RunDetailDto? _detail;
@@ -399,7 +460,8 @@
     private int _followedVersion = -1;
     private bool _renderPending;
     private bool _reload;
-    private long _loadedGeneration = -1; // the connection generation the current detail was loaded under
+    private (long Generation, long Epoch) _loadedVersion = (-1, -1); // connection version of the loaded detail
+    private (long Generation, long Epoch) _runVersion = (-1, -1);
     private ElementReference _log;
     private long _currentId = -1;
     private bool _loading;
@@ -408,17 +470,46 @@
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
     private VerificationProgress _verification = new();
 
+    private IReliabilitySource? _reliability;
+    private bool _hasTimelineSource;
+
     protected override void OnInitialized()
     {
+        _reliability = Services.GetService(typeof(IReliabilitySource)) as IReliabilitySource;
         Store.Changed += OnStoreChanged;
+        _hasTimelineSource = Services.GetService(typeof(ITaskTimelineSource)) is not null;
         Store.OutputAppended += OnOutputAppended;
+        Navigation.LocationChanged += OnLocationChanged;
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs args)
+    {
+        if (!string.Equals(Navigation.ToAbsoluteUri(args.Location).AbsolutePath.TrimEnd('/'), $"/runs/{Id}", StringComparison.OrdinalIgnoreCase)) return;
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            SelectEvidence();
+            StateHasChanged();
+        });
     }
 
     protected override async Task OnParametersSetAsync()
     {
-        if (_currentId == Id) return;
+        if (_currentId == Id)
+        {
+            SelectEvidence();
+            return;
+        }
         _currentId = Id;
         Sections = NewSections();
+        _selectedFeedback = null;
+        _feedbackFocus = default;
+        _focusFeedback = false;
+        _selectedExecution = null;
+        _selectedFinding = null;
+        _findingFocus = default;
+        _focusFinding = false;
+        SelectEvidence();
         _reviewArticles = [];
         _reviewTargets = [];
         _feedbackTargets = new(ReferenceEqualityComparer.Instance);
@@ -436,7 +527,7 @@
         _hidden = 0;
         _outputOpen = false;
         _version++;
-        _run = FindRun();
+        RefreshRunSnapshot();
         await TryLoadAsync();
     }
 
@@ -444,6 +535,20 @@
     {
         if (firstRender)
             _ticker = new Timer(_ => Refresh(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+
+        if (_focusFeedback && _feedbackFocus.Id is not null)
+        {
+            _focusFeedback = false;
+            try { await _feedbackFocus.FocusAsync(); }
+            catch (Exception ex) when (ex is JSDisconnectedException or ObjectDisposedException or InvalidOperationException) { }
+        }
+
+        if (_focusFinding && _findingFocus.Id is not null)
+        {
+            _focusFinding = false;
+            try { await _findingFocus.FocusAsync(); }
+            catch (Exception ex) when (ex is JSDisconnectedException or ObjectDisposedException or InvalidOperationException) { }
+        }
 
         if (_pendingReview is { } target)
         {
@@ -474,6 +579,27 @@
     private RunDto? FindRun() =>
         Store.Active.Concat(Store.Queue).Concat(Store.Finished).FirstOrDefault(r => r.Id == Id);
 
+    private void RefreshRunSnapshot(bool retainPrevious = false)
+    {
+        // Read the generation before selecting the run. If a replacement wins the race, the old
+        // generation fails closed in the reporting source until the next store update.
+        var version = Store.ConnectionVersion;
+        if (FindRun() is { } current)
+        {
+            _run = current;
+            _runVersion = version;
+        }
+        else if (_detail?.Run is { } loaded)
+        {
+            _run = loaded;
+            _runVersion = _loadedVersion;
+        }
+        else if (!retainPrevious)
+        {
+            _run = null;
+        }
+    }
+
     // One load at a time. A request made while one is in flight (a new run id, or a reconnect) makes it load again.
     private async Task TryLoadAsync()
     {
@@ -489,7 +615,7 @@
             {
                 _reload = false;
                 var id = Id;
-                var generation = Store.ConnectionGeneration; // recorded before awaiting
+                var version = Store.ConnectionVersion; // recorded before awaiting
                 var detail = await Source.GetRunDetailAsync(id);
                 if (_disposed) return;
                 if (id != Id)
@@ -526,13 +652,13 @@
                         ? x.ExecutionId.CompareTo(y.ExecutionId)
                         : x.Seq.CompareTo(y.Seq));
                     Trim();
-                    _loadedGeneration = generation;
+                    _loadedVersion = version;
                     _scorecard = await LoadScorecardAsync(id);
                     if (_disposed) return;
                 }
                 // The factory connected again while this load was in flight: its answer may predate that.
-                if (Store.FactoryConnected && Store.ConnectionGeneration != generation) _reload = true;
-                _run = FindRun() ?? _detail?.Run ?? _run;
+                if (Store.FactoryConnected && Store.ConnectionGeneration != version.Generation) _reload = true;
+                RefreshRunSnapshot(retainPrevious: true);
             } while (_reload);
         }
         finally
@@ -589,7 +715,7 @@
     private void OnStoreChanged() => _ = InvokeAsync(async () =>
     {
         if (_disposed) return;
-        _run = FindRun() ?? _detail?.Run;
+        RefreshRunSnapshot();
         _now = DateTimeOffset.UtcNow;
         // State is authoritative even while a detail refresh is awaiting the factory.
         StateHasChanged();
@@ -597,7 +723,7 @@
         // replacement connection) to back-fill what was produced during the gap. Also load when the run gained
         // a branch or commit or changed state (the changed files and attempt feedback belong to those), or when one
         // of its executions started or ended (the execution rows, the specification and the reviews belong to those).
-        if (Store.FactoryConnected && (_detail is null || Store.ConnectionGeneration != _loadedGeneration || RunMovedOn()))
+        if (Store.FactoryConnected && (_detail is null || Store.ConnectionGeneration != _loadedVersion.Generation || RunMovedOn()))
             await TryLoadAsync();
         StateHasChanged();
     });
@@ -654,6 +780,7 @@
         _disposed = true;
         Store.Changed -= OnStoreChanged;
         Store.OutputAppended -= OnOutputAppended;
+        Navigation.LocationChanged -= OnLocationChanged;
         _ticker?.Dispose();
     }
 }

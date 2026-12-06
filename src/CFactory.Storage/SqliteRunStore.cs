@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAlreadySatisfiedStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IAsyncDisposable
+public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAlreadySatisfiedStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IExternalCompletionStore, IRunDetailReviewReader, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
@@ -92,10 +92,12 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             if (current < 22) await ExecAsync(conn, Schema.UpgradeToV22 + "\nPRAGMA user_version = 22;");
             if (current < 23) await ExecAsync(conn, Schema.UpgradeToV23 + "\nPRAGMA user_version = 23;");
             if (current < 24) await ExecAsync(conn, Schema.UpgradeToV24 + "\nPRAGMA user_version = 24;");
-            if (current < 25) await ExecAsync(conn, Schema.UpgradeToV25 + "\nPRAGMA user_version = 25;");
+            // The pre-integration #47 branch also used v25, but for external reports instead of enrollment.
+            // V25 is an idempotent CREATE; ensure both v25 layouts can advance without losing rows.
+            if (current <= 25) await ExecAsync(conn, Schema.UpgradeToV25 + "\nPRAGMA user_version = 25;");
             if (current < 26) await ExecAsync(conn, Schema.UpgradeToV26 + "\nPRAGMA user_version = 26;");
             if (current < 27) await ExecAsync(conn, Schema.UpgradeToV27 + "\nPRAGMA user_version = 27;");
-
+            if (current < 28) await ExecAsync(conn, Schema.UpgradeToV28 + "\nPRAGMA user_version = 28;");
 
             await ExecAsync(conn, "COMMIT");
         }
@@ -469,7 +471,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         await using var conn = await OpenAsync();
         await using var cmd = Cmd(conn,
             """
-            SELECT step, task, json FROM attempt_feedback
+            SELECT step, task, json, id FROM attempt_feedback
             WHERE run_id = $run AND ($step IS NULL OR step = $step) AND ($task IS NULL OR task = $task)
             ORDER BY id
             """);
@@ -479,7 +481,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         var list = new List<StoredFeedback>();
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync())
-            list.Add(new StoredFeedback(r.GetString(0), r.IsDBNull(1) ? null : r.GetInt32(1), AttemptFeedback.FromJson(r.GetString(2))));
+            list.Add(new StoredFeedback(r.GetString(0), r.IsDBNull(1) ? null : r.GetInt32(1), AttemptFeedback.FromJson(r.GetString(2)))
+            { Id = r.GetInt64(3) });
         return list;
     }
 
@@ -521,27 +524,43 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         });
     }
 
-    public async Task<IReadOnlyList<Review>> ListReviewsAsync(long runId)
+    public async Task<IReadOnlyList<Review>> ListReviewsAsync(long runId) =>
+        [.. (await ReadReviewRowsAsync(runId, forDisplay: false)).Select(row => row.Review)];
+
+    public Task<IReadOnlyList<RunDetailReview>> ListRunDetailReviewsAsync(long runId) =>
+        ReadReviewRowsAsync(runId, forDisplay: true);
+
+    private async Task<IReadOnlyList<RunDetailReview>> ReadReviewRowsAsync(long runId, bool forDisplay)
     {
         await using var conn = await OpenAsync();
-        return await ListReviewsAsync(conn, runId);
+        return await ReadReviewRowsAsync(conn, runId, forDisplay);
     }
 
-    private static async Task<IReadOnlyList<Review>> ListReviewsAsync(SqliteConnection conn, long runId)
+    private static async Task<IReadOnlyList<Review>> ListReviewsAsync(SqliteConnection conn, long runId) =>
+        [.. (await ReadReviewRowsAsync(conn, runId, forDisplay: false)).Select(row => row.Review)];
+
+    private static async Task<IReadOnlyList<RunDetailReview>> ReadReviewRowsAsync(SqliteConnection conn, long runId, bool forDisplay)
     {
         await using var cmd = Cmd(conn,
             "SELECT attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria, id, reviewer, round, model, status FROM reviews WHERE run_id = $run ORDER BY id");
         cmd.Parameters.AddWithValue("$run", runId);
-        var list = new List<Review>();
+        var list = new List<RunDetailReview>();
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync())
         {
-            var findings = JsonSerializer.Deserialize<StoredFinding[]>(r.GetString(5), FindingJson)!
+            var findings = forDisplay ? ReadDisplayFindings(Text(r, 5)) : JsonSerializer.Deserialize<StoredFinding[]>(r.GetString(5), FindingJson)!
                 .Select(f => new ReviewFinding(Enum.Parse<RuleSeverity>(f.Severity, ignoreCase: true),
                     f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.Origin) { History = f.History })
                 .ToList();
-            list.Add(new Review(r.GetInt32(0), r.GetInt64(1), r.GetInt64(2) != 0, r.GetString(3),
-                JsonSerializer.Deserialize<string[]>(r.GetString(4))!, findings, ParseTime(r.GetString(6)),
+            DateTimeOffset? recordedAt = forDisplay
+                ? (DateTimeOffset.TryParse(Text(r, 6), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) ? at : null)
+                : ParseTime(r.GetString(6));
+            // Only an absent legacy status allows display to fall back to the stored approval bit.
+            var rawStatus = Text(r, 13);
+            var status = forDisplay ? ReadDisplayStatus(rawStatus)
+                : rawStatus is null ? (ReviewStatus?)null : Enum.Parse<ReviewStatus>(rawStatus);
+            var review = new Review(r.GetInt32(0), r.GetInt64(1), r.GetInt64(2) != 0, r.GetString(3),
+                JsonSerializer.Deserialize<string[]>(r.GetString(4))!, findings ?? [], recordedAt.GetValueOrDefault(),
                 r.IsDBNull(7) ? null : r.GetInt32(7),
                 JsonSerializer.Deserialize<StoredCriterionResult[]>(r.GetString(8), FindingJson)!
                     .Select(c => new CriterionResult(c.Id, c.Met, c.Reason,
@@ -551,8 +570,9 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 Reviewer = Text(r, 10),
                 Round = r.IsDBNull(11) ? null : r.GetInt32(11),
                 Model = Text(r, 12),
-                Status = Text(r, 13) is { } status ? Enum.Parse<ReviewStatus>(status) : null,
-            });
+                Status = status,
+            };
+            list.Add(new(review, recordedAt, FindingsUnavailable: findings is null, StatusUnavailable: rawStatus is not null && status is null));
         }
         return list;
     }

@@ -1,5 +1,6 @@
 using CFactory.Contracts;
 using CFactory.Core;
+using CFactory.Core.Metrics;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -172,6 +173,36 @@ public static class FactoryApp
             return detail is null ? Results.NotFound() : Results.Ok(detail);
         });
 
+        api.MapGet("/runs/{id:long}/external-completion", async (long id, IRunStore store) =>
+        {
+            if (store is not IExternalCompletionStore reports)
+                return Results.Json(new { error = RunActions.ExternalCompletionUnavailable }, statusCode: StatusCodes.Status501NotImplemented);
+            var history = await DtoMapper.GetExternalCompletionAsync(reports, id);
+            return history is null ? Results.NotFound() : Results.Ok(history);
+        });
+
+        api.MapPost("/runs/{id:long}/external-completion", async (long id, ExternalCompletionRequest? request, RunActions actions) =>
+        {
+            var outcome = await actions.SetExternalCompletionAsync(id, request);
+            return outcome.Kind switch
+            {
+                RunActionKind.Ok => Results.Ok(outcome.ToDto()),
+                RunActionKind.Invalid => Results.BadRequest(new { error = outcome.Message }),
+                RunActionKind.NotFound => Results.NotFound(),
+                RunActionKind.Refused => Results.Conflict(new { error = outcome.Message }),
+                _ => Results.Json(new { error = outcome.Message }, statusCode: StatusCodes.Status501NotImplemented),
+            };
+        });
+
+        api.MapGet("/runs/{id:long}/tasks/{taskNumber:int}/timeline", async (long id, int taskNumber, IRunStore store, DtoMapper mapper) =>
+        {
+            if (id <= 0 || taskNumber <= 0) return Results.BadRequest(new { error = "A positive run ID and task number are required." });
+            if (store is not ITaskTimelineReader reader)
+                return Results.Json(new { error = ReliabilityMapper.Unavailable }, statusCode: StatusCodes.Status501NotImplemented);
+            var timeline = await TaskTimelineMapper.LoadAsync(reader, mapper, new(id, taskNumber));
+            return timeline is null ? Results.NotFound() : Results.Ok(timeline);
+        });
+
         api.MapGet("/runs/{id:long}/scorecard", async (long id, IRunStore store) =>
         {
             var scorecard = await MetricsMapper.GetScorecardAsync(store, id);
@@ -180,12 +211,37 @@ public static class FactoryApp
 
         api.MapGet("/metrics", async (string? repo, string? model, string? since, string? until, bool? includeBench, IRunStore store) =>
         {
-            if (!TryParseDate(since, out var sinceDate) || !TryParseDate(until, out var untilDate))
-                return Results.BadRequest(new { error = "since and until must be dates: yyyy-mm-dd." });
-            var query = new MetricsQuery(string.IsNullOrWhiteSpace(repo) ? null : repo,
-                string.IsNullOrWhiteSpace(model) ? null : model, sinceDate, untilDate,
-                includeBench == true);
-            return Results.Ok(await MetricsMapper.GetMetricsAsync(store, query));
+            // Legacy callers may supply blank bounds to request unfiltered metrics.
+            var (query, error) = ParseMetricsQuery(repo, model,
+                string.IsNullOrWhiteSpace(since) ? null : since,
+                string.IsNullOrWhiteSpace(until) ? null : until, includeBench);
+            return query is null ? Results.BadRequest(new { error }) : Results.Ok(await MetricsMapper.GetMetricsAsync(store, query));
+        });
+
+        api.MapGet("/metrics/reliability", async (string? repo, string? model, string? since, string? until, bool? includeBench, IRunStore store) =>
+        {
+            var (query, error) = ParseMetricsQuery(repo, model, since, until, includeBench);
+            if (query is null) return Results.BadRequest(new { error });
+            if (store is not IReliabilityReader reader)
+                return Results.Json(new { error = ReliabilityMapper.Unavailable }, statusCode: StatusCodes.Status501NotImplemented);
+            return Results.Ok(await ReliabilityMapper.GetReportAsync(reader, query));
+        });
+
+        api.MapGet("/metrics/reliability/cases", async (string? repo, string? model, string? since, string? until,
+            bool? includeBench, ReliabilityFigure? figure, ReliabilityBasis? basis, int? isoYear, int? isoWeek,
+            bool? finalReviewFixOnly, string? source, string? reason, string? state, string? legacyCause,
+            ReliabilityCaseSort? sort, int? page, int? pageSize, IRunStore store) =>
+        {
+            var (filter, error) = ParseMetricsQuery(repo, model, since, until, includeBench);
+            if (filter is null) return Results.BadRequest(new { error });
+            if (figure is null) return Results.BadRequest(new { error = "A figure is required." });
+            var query = new ReliabilityCaseQuery(filter, figure.Value, basis ?? ReliabilityBasis.All, isoYear, isoWeek,
+                finalReviewFixOnly ?? false, source, reason, state, legacyCause, sort ?? ReliabilityCaseSort.Default,
+                page ?? 1, pageSize ?? 50);
+            if (ReliabilityCases.Validate(query) is { } validation) return Results.BadRequest(new { error = validation });
+            if (store is not IReliabilityReader reader)
+                return Results.Json(new { error = ReliabilityMapper.Unavailable }, statusCode: StatusCodes.Status501NotImplemented);
+            return Results.Ok(await ReliabilityCases.LoadAsync(reader, query));
         });
 
         api.MapPost("/runs/{id:long}/stop", async (long id, RunActions actions) =>
@@ -326,10 +382,20 @@ public static class FactoryApp
     private static IResult NoBenchStore() =>
         Results.Json(new { error = "This store does not support benchmarks." }, statusCode: 500);
 
+    private static (MetricsQuery? Query, string? Error) ParseMetricsQuery(
+        string? repo, string? model, string? since, string? until, bool? includeBench)
+    {
+        if (!TryParseDate(since, out var sinceDate) || !TryParseDate(until, out var untilDate))
+            return (null, "since and until must be dates: yyyy-mm-dd.");
+        if (sinceDate > untilDate) return (null, ReliabilityMapper.ReversedDates);
+        return (new MetricsQuery(string.IsNullOrWhiteSpace(repo) ? null : repo,
+            string.IsNullOrWhiteSpace(model) ? null : model, sinceDate, untilDate, includeBench == true), null);
+    }
+
     private static bool TryParseDate(string? text, out DateOnly? date)
     {
         date = null;
-        if (string.IsNullOrWhiteSpace(text)) return true;
+        if (text is null) return true;
         if (!DateOnly.TryParseExact(text, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None, out var parsed)) return false;
         date = parsed;

@@ -9,7 +9,7 @@ public static class ReviewFindingHistory
         return [.. findings.Select(f => f with { History = blockers.Any(b => Matches(f, b)) ? "repeat" : "new" })];
     }
 
-    private static bool Matches(ReviewFinding current, ReviewFinding earlier)
+    internal static bool Matches(ReviewFinding current, ReviewFinding earlier)
     {
         if (string.IsNullOrWhiteSpace(current.File) || string.IsNullOrWhiteSpace(earlier.File) ||
             !string.Equals(current.File, earlier.File, StringComparison.Ordinal)) return false;

@@ -42,6 +42,29 @@ public sealed class DtoMapper
 
     public OutputEventDto ToDto(OutputEvent o) => new(o.ExecutionId, o.Seq, o.At, o.Kind, o.Text);
 
+    public static async Task<ExternalCompletionHistoryDto?> GetExternalCompletionAsync(IExternalCompletionStore store, long id)
+    {
+        var history = await store.GetExternalCompletionAsync(id);
+        return history is null ? null : new(history.RunId,
+            [.. history.Revisions.Select(r => new ExternalCompletionRevisionDto(r.Id, r.Reported, r.Note, r.CreatedAt))]);
+    }
+
+    public static async Task<ExternalCompletionMarkerDto?> GetExternalCompletionMarkerAsync(IExternalCompletionStore store, long id)
+    {
+        var marker = await store.GetExternalCompletionMarkerAsync(id);
+        return marker is null ? null : new(marker.RunId, marker.LatestRevisionId, marker.Reported);
+    }
+
+    public static async Task<ExternalCompletionPageDto> ListExternalCompletionRevisionsAsync(
+        IExternalCompletionStore store, ExternalCompletionPageQuery query)
+    {
+        const int pageSize = 32;
+        var rows = await store.ListExternalCompletionRevisionsAsync(query.RunId, query.AfterRevisionId,
+            query.ThroughRevisionId, pageSize + 1);
+        return new([.. rows.Take(pageSize).Select(r => new ExternalCompletionRevisionHeaderDto(
+            r.Id, r.Reported, r.CreatedAt, r.NoteUtf8Length))], rows.Count > pageSize ? rows[pageSize - 1].Id : null);
+    }
+
     /// <summary>Run, snapshot text, executions and their published output; null when the run does not exist.</summary>
     public async Task<RunDetailDto?> BuildDetailAsync(IRunStore store, long runId)
     {
@@ -50,7 +73,9 @@ public sealed class DtoMapper
 
         // Read verdicts once, before their prerequisites. A verdict committed during this request must not
         // appear without the execution, routing snapshot or preceding human decision that was already saved.
-        var allReviews = await store.ListReviewsAsync(runId);
+        var allReviews = store is IRunDetailReviewReader displayReviews
+            ? await displayReviews.ListRunDetailReviewsAsync(runId)
+            : (await store.ListReviewsAsync(runId)).Select(r => new RunDetailReview(r, r.At)).ToList();
         // Read send-backs before executions so their destination's committed routing can override a pending policy.
         var decisions = (await store.ListReviewDecisionsAsync(runId)).OrderBy(d => d.At).ToList();
         var executions = await store.ListExecutionsAsync(runId);
@@ -73,14 +98,19 @@ public sealed class DtoMapper
 
         var feedback = (await store.ListStoredFeedbackAsync(runId))
             .Select(f => new AttemptFeedbackDto(f.Step, f.Feedback.Attempt, f.Feedback.Source, f.Feedback.Reason,
-                f.Feedback.Summary, f.Feedback.Details, f.Feedback.ChangedFiles, f.Task))
+                f.Feedback.Summary, f.Feedback.Details, f.Feedback.ChangedFiles, f.Task) { Id = f.Id })
             .ToList();
 
         var reviews = allReviews
-            .Select(r => new ReviewDto(r.Attempt, r.ExecutionId, r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
-                [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
-                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.History, f.Origin))],
-                r.At, r.Task, [.. r.Criteria.Select(c => new ReviewCriterionDto(c.Id, c.Met, c.Reason))]))
+            .Select(row =>
+            {
+                var r = row.Review;
+                return new ReviewDto(r.Attempt, r.ExecutionId, row.StatusUnavailable ? "unavailable" : r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
+                    [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
+                        f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.History, f.Origin))],
+                    row.RecordedAt, r.Task, [.. r.Criteria.Select(c => new ReviewCriterionDto(c.Id, c.Met, c.Reason))])
+                    { Id = r.Id > 0 ? r.Id : null, FindingsUnavailable = row.FindingsUnavailable };
+            })
             .ToList();
 
         var specification = await store.GetSpecificationAsync(runId);
@@ -108,37 +138,40 @@ public sealed class DtoMapper
 
     private const string AcceptanceName = "acceptance";
 
-    private sealed record Entry(Review Review, string Name, int Round, string Status);
+    private sealed record Entry(Review Review, string Name, int Round, string Status, bool FindingsUnavailable);
 
     private async Task<EvidenceDto?> BuildEvidenceAsync(IRunStore store, long runId, Specification? specification,
-        IReadOnlyList<Review> allReviews, IReadOnlyList<AgentExecution> executions, IReadOnlyList<ReviewRoutingRoundDto> routingRounds,
+        IReadOnlyList<RunDetailReview> reviewRows, IReadOnlyList<AgentExecution> executions, IReadOnlyList<ReviewRoutingRoundDto> routingRounds,
         IReadOnlyList<ReviewDecision> decisions)
     {
+        var allReviews = reviewRows.Select(row => row.Review).ToList();
         // Without a specification (investigate off), panel evidence can still exist, even if nobody ran.
         if (specification is null
             && routingRounds.Count == 0
             && decisions.Count == 0
-            && !allReviews.Any(r => r.Reviewer is not null || (r.Task is null && r.Reviewer is null && r.Criteria.Count > 0)))
+            && !allReviews.Any(r => r.Reviewer is not null ||
+                Review.IsLegacyFinalAcceptance(r.Task.HasValue, r.Reviewer is not null, r.Criteria.Count > 0)))
             return null;
         var order = ReviewerOrder();
 
-        var finalReview = allReviews
-            .Where(r => r.Task is null && r.Criteria.Count > 0)
-            .OrderBy(r => r.At).ThenBy(r => r.ExecutionId)
-            .LastOrDefault();
+        var finalReviews = reviewRows.Where(row => row.Review.Task is null && row.Review.Criteria.Count > 0).ToList();
+        var finalOrderUnavailable = finalReviews.Count > 1 && finalReviews.Any(row => row.RecordedAt is null);
+        var finalReview = finalOrderUnavailable ? null : finalReviews
+            .OrderBy(row => row.RecordedAt).ThenBy(row => row.Review.ExecutionId).LastOrDefault()?.Review;
         var entries = new List<Entry>();
-        foreach (var r in allReviews)
+        foreach (var row in reviewRows)
         {
+            var r = row.Review;
             if (r.Reviewer is not null && r.Round is { } round)
-                entries.Add(new Entry(r, r.Reviewer, round, r.Status switch
+                entries.Add(new Entry(r, r.Reviewer, round, row.StatusUnavailable ? "unavailable" : r.Status switch
                 {
                     ReviewStatus.Pass => "pass",
                     ReviewStatus.Error => "error",
                     ReviewStatus.Fail => "fail",
                     _ => r.Approved ? "pass" : "fail",
-                }));
-            else if (r.Task is null && r.Reviewer is null && r.Criteria.Count > 0)
-                entries.Add(new Entry(r, AcceptanceName, 1, r.Approved ? "pass" : "fail"));
+                }, row.FindingsUnavailable));
+            else if (Review.IsLegacyFinalAcceptance(r.Task.HasValue, r.Reviewer is not null, r.Criteria.Count > 0))
+                entries.Add(new Entry(r, AcceptanceName, 1, row.StatusUnavailable ? "unavailable" : r.Approved ? "pass" : "fail", row.FindingsUnavailable));
         }
 
         // A retry runs an errored reviewer again in the same round: its later review replaces the error.
@@ -176,6 +209,7 @@ public sealed class DtoMapper
             foreach (var e in entries.Where(x => x.Round == d.Round && x.Status is "fail" or "error")
                          .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.MaxBy(x => x.Review.Id)!))
             {
+                if (e.FindingsUnavailable) continue; // Cannot establish that all blockers were dismissed.
                 var blocking = BlockingRefs(e, DismissedCriteria(decisions, e.Round));
                 if (blocking.Count == 0 || !blocking.All(dismissed.Contains)) continue;
                 if (entries.Any(x => x.Round == next && string.Equals(x.Name, e.Name, StringComparison.OrdinalIgnoreCase))) continue;
@@ -189,9 +223,11 @@ public sealed class DtoMapper
             var result = finalReview?.Criteria.FirstOrDefault(x => x.Id == c.Id);
             IReadOnlyList<CriterionEvidence> evidence = result?.Evidence ?? [];
             var status = c.Check == CriterionCheck.Manual ? "manual"
+                : finalOrderUnavailable ? "unavailable"
                 : result is null ? "not judged"
                 : result.Met ? "met" : "not met";
-            return new EvidenceCriterionDto(c.Id, c.Text, Word(c.Check), status, result?.Reason ?? "",
+            var reason = status == "unavailable" ? "Latest criterion results cannot be ordered by recorded review time." : result?.Reason ?? "";
+            return new EvidenceCriterionDto(c.Id, c.Text, Word(c.Check), status, reason,
                 [.. evidence.Select(e => new EvidenceEntryDto(e.File, e.Line, e.Note))]);
         }).ToList();
         var verify = (await store.ListVerifyResultsAsync(runId))
@@ -201,6 +237,7 @@ public sealed class DtoMapper
             x.Selected, x.Dismissed, x.Note, x.At)).ToList();
         return new EvidenceDto(rows, verify, reviewers, decisionDtos, Config?.EffectiveMaxReviewRounds ?? 3)
         {
+            ReviewHistoryUnreadable = reviewRows.Any(row => row.HasUnreadableEvidence),
             RoutingRounds = [.. routingRounds.OrderBy(r => r.Round)],
             // Migration-only evidence preserves carry-forward but does not prove that a panel ran.
             LatestEmptyLegacyReviewRound = latestRoutingRound is { } latest
@@ -267,6 +304,7 @@ public sealed class DtoMapper
         return new ReviewerResultDto(e.Name, review.Model, e.Round, e.Status, review.Summary, review.ExecutionId, findings,
             [.. unmet.Select(c => $"{c.Id}: {c.Reason}")])
         {
+            FindingsUnavailable = e.FindingsUnavailable,
             UnmetRefs = [.. unmet.Select(c => new ReviewItemRef(review.Id, ReviewItemKind.Criterion, null, c.Id).ToString())],
             ErrorRef = e.Status == "error" ? new ReviewItemRef(review.Id, ReviewItemKind.Error, null, null).ToString() : null,
         };

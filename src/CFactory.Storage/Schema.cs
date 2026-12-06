@@ -121,6 +121,19 @@ internal static class Schema
     /// <summary>Legacy tasks have no factory-assigned recovery blockers.</summary>
     public const string UpgradeToV27 = "ALTER TABLE tasks ADD COLUMN assigned_blockers TEXT NULL;";
 
+    /// <summary>User_version 27 to 28: append-only operator reports, with no legacy backfill.</summary>
+    public const string UpgradeToV28 = """
+        CREATE TABLE IF NOT EXISTS external_completion_revisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            reported INTEGER NOT NULL CHECK (reported IN (0, 1)),
+            note_utf8 BLOB NULL CHECK (note_utf8 IS NULL OR reported = 1),
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_external_completion_revisions_run
+            ON external_completion_revisions(run_id, id);
+        """;
+
     public const string PassHistory = """
         CREATE TABLE IF NOT EXISTS pass_history (
             run_id INTEGER NOT NULL REFERENCES runs(id),

@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using Bunit;
 using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Core.Tests;
 using CFactory.Dashboard;
+using CFactory.Dashboard.Components.Pages;
 using CFactory.Host;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -45,7 +47,7 @@ public sealed class HubHost : IAsyncDisposable
         _app.Services.GetRequiredService<IHubContext<FactoryHub>>().Clients.Client(Store.ConnectionId!)
             .InvokeAsync<T>(method, argument, CancellationToken.None);
 
-    public static async Task<HubHost> StartAsync(int? port = null)
+    public static async Task<HubHost> StartAsync(int? port = null, long? maxReceiveMessageSize = null)
     {
         var actualPort = port ?? TestPorts.Free();
         var builder = WebApplication.CreateBuilder();
@@ -55,6 +57,8 @@ public sealed class HubHost : IAsyncDisposable
         builder.WebHost.UseUrls($"http://127.0.0.1:{actualPort}");
         builder.Logging.ClearProviders();
         builder.Services.AddFactoryHub();
+        if (maxReceiveMessageSize is long max)
+            builder.Services.Configure<HubOptions<FactoryHub>>(o => o.MaximumReceiveMessageSize = max);
         var app = builder.Build();
         app.UseFactoryHubGuard();
         app.MapFactoryHub();
@@ -317,9 +321,10 @@ public class DashboardLinkTests
         public HubHost Hub { get; }
         public TestFactory Factory { get; }
 
-        public static async Task<ActionRig> StartAsync(ICommandRunner? commands = null, bool startScheduler = true)
+        public static async Task<ActionRig> StartAsync(ICommandRunner? commands = null, bool startScheduler = true,
+            long? maxReceiveMessageSize = null)
         {
-            var hub = await HubHost.StartAsync();
+            var hub = await HubHost.StartAsync(maxReceiveMessageSize: maxReceiveMessageSize);
             var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: ActionRepos, commands: commands,
                 notifiers: store => [new DashboardLink(hub.Url, store, FastRetry)], startScheduler: startScheduler);
             await WaitForAsync(() => hub.Store.FactoryConnected, "factory connected");
@@ -448,6 +453,210 @@ public class DashboardLinkTests
             Assert.Contains("hub note", (await rig.Factory.Store.ListTasksAsync(run.Id)).Last().Description);
             Assert.Contains("reset", rig.Factory.Workspaces.Calls);
         }
+    }
+
+    [Fact]
+    public async Task Reliability_report_uses_the_same_filtered_weeks_over_the_link_and_api()
+    {
+        await using var rig = await ActionRig.StartAsync(startScheduler: false);
+        var run = await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
+        await ReliabilityReportTests.SetFinishAsync(rig.Factory, run.Id, new DateTimeOffset(2020, 12, 31, 12, 0, 0, TimeSpan.Zero));
+        await rig.Factory.Store.AddTasksAsync(run.Id, 1, [new("Started task", "Not committed", [], [])]);
+        var limited = await rig.Factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt: 1, task: 1);
+        await rig.Factory.Store.FinishExecutionAsync(limited.Id, ExecutionState.Limited, 0, 0, "Usage limit");
+        // Resuming after the limit reuses the same run, task, stage and attempt number.
+        var resumed = await rig.Factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt: 1, task: 1);
+        await rig.Factory.Store.AddFeedbackAsync(run.Id, "implement",
+            AttemptFeedback.Create(1, "implement", "no-changes", "No changes", "", []), task: 1);
+        await rig.Factory.Store.FinishExecutionAsync(resumed.Id, ExecutionState.Failed, 0, 0, "No changes");
+        var review = await rig.Factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", attempt: 1, task: 1);
+        await rig.Factory.Store.FinishExecutionAsync(review.Id, ExecutionState.Succeeded, 0, 0, null);
+        await rig.Factory.Store.AddReviewAsync(run.Id, new Review(1, review.Id, false, "Rejected", [],
+            [new(RuleSeverity.Must, "R1", "src/File.cs", 1, "Still blocked", null, Origin: "unresolved")], Task: 1));
+        var query = new MetricsQuery(run.Repo, Since: new DateOnly(2020, 12, 31), Until: new DateOnly(2021, 1, 4));
+        var linked = await rig.Hub.InvokeQueryAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport, query);
+        var http = await ReliabilityReportTests.ReadAsync(rig.Factory, $"?repo={Uri.EscapeDataString(run.Repo!)}&since=2020-12-31&until=2021-01-04");
+        Assert.Equal(query, linked.Query);
+        Assert.Equal(new ReliabilityRateDto(0, 0, 1, "runs", 0), linked.Total.SuccessRate);
+        Assert.Equal(1, linked.Total.Failed);
+        Assert.Single(linked.PopulatedWeeks);
+        var weeks = linked.EnumerateWeeks().ToList();
+        Assert.Equal(new[] { 1, 0 }, weeks.Select(w => w.Outcomes.Runs));
+        Assert.Equal(new ReliabilityRateDto(1, 1, 1, "started tasks", 0), linked.TaskMetrics.AllStartedTasks.AttemptsPerStartedTask);
+        Assert.Equal(new ReliabilityRejectionCauseDto("implement", "no-changes", 1), Assert.Single(linked.Rejections.BySourceAndReason));
+        Assert.Equal(new ReliabilityIncidentCountDto("Limited", 1), Assert.Single(linked.Rejections.ExecutionOnlyByState));
+        Assert.Equal(new ReliabilityIncidentCountDto("Failed", 1), Assert.Single(linked.Rejections.AmbiguousFeedbackByState));
+        Assert.Equal(new ReliabilitySatisfactionMetricsDto(0, 1), linked.AlreadySatisfied);
+        Assert.Equal(new ReliabilityRepairMetricsDto(1, 1, 0, 0, 0, 1, 0, 0), linked.RepairProgress);
+        var expanded = new ReliabilityReportDto(linked.Query, linked.Total, weeks, linked.Legacy, linked.TaskMetrics, linked.Rejections,
+            linked.AlreadySatisfied, linked.RepairProgress);
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(http), System.Text.Json.JsonSerializer.Serialize(expanded));
+
+        // The entire supported date range would not fit as one dense SignalR result.
+        var wide = await rig.Hub.InvokeQueryAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport,
+            query with { Since = DateOnly.MinValue, Until = DateOnly.MaxValue });
+        Assert.Equal(DateOnly.MinValue, wide.FirstMonday);
+        Assert.Equal(new DateOnly(9999, 12, 27), wide.LastMonday);
+        Assert.Equal(Assert.Single(linked.PopulatedWeeks), Assert.Single(wide.PopulatedWeeks));
+
+        var caseQuery = new ReliabilityCaseQuery(query, ReliabilityFigure.ExecutionOnlyIncidents, IsoYear: 2020, IsoWeek: 53,
+            State: "Limited");
+        var linkedCases = await rig.Hub.InvokeQueryAsync<ReliabilityCasePageDto>(HubContract.GetReliabilityCases, caseQuery);
+        var httpCases = await ReliabilityReportTests.ReadCasesAsync(rig.Factory,
+            $"?repo={Uri.EscapeDataString(run.Repo!)}&since=2020-12-31&until=2021-01-04&figure=ExecutionOnlyIncidents&isoYear=2020&isoWeek=53&state=Limited");
+        Assert.Equal(caseQuery, linkedCases.Query);
+        var row = Assert.Single(linkedCases.Cases);
+        Assert.Equal(new ReliabilityCaseTarget(run.Id, 1), row.Target);
+        Assert.Equal(new ReliabilityEvidenceRef(ReliabilityEvidenceKind.Execution, limited.Id), row.Evidence);
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(httpCases), System.Text.Json.JsonSerializer.Serialize(linkedCases));
+    }
+
+    [Fact]
+    public async Task Open_run_detail_reads_an_http_report_when_the_same_run_succeeds()
+    {
+        await using var hub = await HubHost.StartAsync();
+        DashboardLink link = null!;
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false,
+            notifiers: store => [link = new DashboardLink(hub.Url, store, FastRetry)]);
+        await WaitForAsync(() => hub.Store.FactoryConnected, "factory connected");
+        var run = await ApiTests.SeedFailedRepoRunAsync(factory);
+        await link.RunChangedAsync(run);
+        using var ui = new BunitContext();
+        ui.JSInterop.Mode = JSRuntimeMode.Loose;
+        ui.Services.AddFactoryHub();
+        ui.Services.AddSingleton(hub.Store);
+        var page = ui.Render<RunDetail>(p => p.Add(c => c.Id, run.Id));
+        var wait = TimeSpan.FromSeconds(10);
+        page.WaitForAssertion(() => Assert.Equal("Not reported", page.Find(".external-completion-marker").TextContent), wait);
+
+        const string note = "saved through HTTP while this page was open";
+        using var saved = await factory.Http.PostAsJsonAsync($"/api/runs/{run.Id}/external-completion", new ExternalCompletionRequest(true, note));
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Queued);
+        await factory.Store.SetRunStateAsync(run.Id, RunState.Running);
+        var succeeded = await factory.Store.SetRunStateAsync(run.Id, RunState.Succeeded);
+        await link.RunChangedAsync(succeeded);
+
+        // The same mounted page gets only the final snapshot; no refresh, reconnect or local submit.
+        page.WaitForAssertion(() =>
+        {
+            Assert.Contains("Succeeded", page.Find(".run-header").TextContent);
+            Assert.Equal("Reported completed outside factory", page.Find(".external-completion-marker").TextContent);
+            Assert.Equal(note, Assert.Single(page.FindAll(".external-completion-history .external-completion-evidence")).TextContent);
+            Assert.Empty(page.FindAll(".external-completion-note, .external-completion-save, .external-completion-correct, .external-completion-withdraw"));
+        }, wait);
+    }
+
+    [Fact]
+    public async Task External_completion_action_and_history_roundtrip_through_the_dashboard_link_and_api()
+    {
+        await using var rig = await ActionRig.StartAsync(startScheduler: false);
+        var run = await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
+        var path = $"/api/runs/{run.Id}/external-completion";
+        Task<ExternalCompletionHistoryDto> ReadAsync() => ReadExternalCompletionOverLinkAsync(rig.Hub, run.Id);
+        Task<RunActionResultDto> WriteAsync(ExternalCompletionRequest request, long? id = null) =>
+            rig.Hub.Store.SetExternalCompletionAsync(id ?? run.Id, rig.Hub.Store.ConnectionGeneration, request);
+
+        var empty = await ReadAsync();
+        Assert.Equal(run.Id, empty.RunId);
+        Assert.False(empty.Reported);
+        Assert.Empty(empty.Revisions);
+        Assert.Null(await rig.Hub.InvokeQueryAsync<ExternalCompletionMarkerDto?>(HubContract.GetExternalCompletion, 999L));
+        var missing = await WriteAsync(new(true), 999);
+        Assert.False(missing.Success);
+        Assert.Equal("Run #999 not found.", missing.Message);
+        Assert.False(missing.ExternalCompletionIneligible);
+        var textRun = await rig.Factory.SeedRunAsync(RunState.Stopped);
+        var refused = await WriteAsync(new(true), textRun.Id);
+        Assert.False(refused.Success);
+        Assert.True(refused.ExternalCompletionIneligible);
+
+        const string note = " <ref>\r\n\0é ";
+        var result = await WriteAsync(new(true, note));
+        Assert.True(result.Success);
+        Assert.Equal("Reported completed outside factory", result.Message);
+        Assert.False((await WriteAsync(new(null))).Success);
+        Assert.False((await WriteAsync(new(false, " "))).Success);
+        Assert.True((await WriteAsync(new(true, note))).Success);
+        var linked = await ReadAsync();
+        Assert.True(linked.Reported);
+        var report = Assert.Single(linked.Revisions);
+        Assert.Equal(note, report.Note);
+        var viaApi = await rig.Factory.Http.GetFromJsonAsync<ExternalCompletionHistoryDto>(path);
+        Assert.NotNull(viaApi);
+        Assert.True(viaApi.Reported);
+        Assert.Equal(report, Assert.Single(viaApi.Revisions));
+
+        using var withdrawal = await rig.Factory.Http.PostAsJsonAsync(path, new ExternalCompletionRequest(false));
+        Assert.Equal(HttpStatusCode.OK, withdrawal.StatusCode);
+        var equivalent = await WriteAsync(new(false, ""));
+        Assert.True(equivalent.Success);
+        Assert.Equal("Not reported", equivalent.Message);
+        var history = await ReadAsync();
+        Assert.False(history.Reported);
+        Assert.Collection(history.Revisions, r => Assert.Equal(report, r), r =>
+        {
+            Assert.False(r.Reported);
+            Assert.Null(r.Note);
+            Assert.True(r.Id > report.Id);
+        });
+        Assert.Empty(await rig.Factory.Store.ListInterventionsAsync(run.Id));
+        Assert.Empty(await rig.Factory.Store.ListExecutionsAsync(run.Id));
+        Assert.Empty(rig.Factory.Workspaces.Calls);
+    }
+
+    [Fact]
+    public async Task External_completion_link_reads_large_notes_and_all_history_pages_after_withdrawal()
+    {
+        const int hubLimit = 128 * 1024;
+        await using var rig = await ActionRig.StartAsync(startScheduler: false, maxReceiveMessageSize: hubLimit);
+        var run = await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
+        var path = $"/api/runs/{run.Id}/external-completion";
+        // The emoji crosses a chunk boundary, and this one note alone exceeds the hub message limit.
+        var largeNote = new string('a', 32 * 1024 - 1) + "😀\0\r\n" + new string('b', 100 * 1024);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(largeNote) > hubLimit);
+        await PostAsync(new(true, largeNote));
+        var largeMarker = await rig.Hub.InvokeQueryAsync<ExternalCompletionMarkerDto>(HubContract.GetExternalCompletion, run.Id);
+        Assert.True(largeMarker.Reported);
+        Assert.NotNull(largeMarker.LatestRevisionId);
+        for (var i = 0; i < 32; i++) await PostAsync(new(true, $"Correction {i}"));
+        var reported = await rig.Hub.InvokeQueryAsync<ExternalCompletionMarkerDto>(HubContract.GetExternalCompletion, run.Id);
+        Assert.True(reported.Reported);
+        Assert.NotNull(reported.LatestRevisionId);
+        var firstPage = await rig.Hub.InvokeQueryAsync<ExternalCompletionPageDto>(HubContract.ListExternalCompletionRevisions,
+            new ExternalCompletionPageQuery(run.Id, 0, reported.LatestRevisionId.Value));
+        Assert.Equal(32, firstPage.Revisions.Count);
+        Assert.Equal(largeMarker.LatestRevisionId, (long?)firstPage.Revisions[0].Id);
+        Assert.Equal((long?)firstPage.Revisions[^1].Id, firstPage.NextAfterRevisionId);
+
+        await PostAsync(new(false));
+        var tailOfOriginalSnapshot = await rig.Hub.InvokeQueryAsync<ExternalCompletionPageDto>(
+            HubContract.ListExternalCompletionRevisions,
+            new ExternalCompletionPageQuery(run.Id, firstPage.Revisions[^1].Id, reported.LatestRevisionId.Value));
+        Assert.Equal(reported.LatestRevisionId, (long?)Assert.Single(tailOfOriginalSnapshot.Revisions).Id);
+        Assert.Null(tailOfOriginalSnapshot.NextAfterRevisionId);
+
+        var viaLink = await ReadExternalCompletionOverLinkAsync(rig.Hub, run.Id);
+        var viaApi = await rig.Factory.Http.GetFromJsonAsync<ExternalCompletionHistoryDto>(path);
+        Assert.NotNull(viaApi);
+        Assert.False(viaLink.Reported);
+        Assert.Equal(34, viaLink.Revisions.Count);
+        Assert.Equal(largeNote, viaLink.Revisions[0].Note);
+        Assert.Equal(viaApi.Revisions.ToArray(), viaLink.Revisions.ToArray());
+        Assert.Null(await rig.Hub.InvokeQueryAsync<byte[]?>(HubContract.GetExternalCompletionNoteChunk,
+            new ExternalCompletionNoteQuery(run.Id + 1, viaLink.Revisions[0].Id, 0)));
+
+        async Task PostAsync(ExternalCompletionRequest request)
+        {
+            using var response = await rig.Factory.Http.PostAsJsonAsync(path, request);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+    }
+
+    private static async Task<ExternalCompletionHistoryDto> ReadExternalCompletionOverLinkAsync(HubHost hub, long runId)
+    {
+        var history = await hub.Store.GetExternalCompletionAsync(runId, hub.Store.ConnectionGeneration, CancellationToken.None);
+        return Assert.IsType<ExternalCompletionHistoryDto>(history);
     }
 
     [Fact]
