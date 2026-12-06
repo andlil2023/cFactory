@@ -1,3 +1,7 @@
+using System.Text.Json;
+using CFactory.Core;
+using CFactory.Core.Tests;
+
 namespace CFactory.Host.Tests;
 
 public sealed class ConfigLoaderTests : IDisposable
@@ -137,6 +141,73 @@ public sealed class ConfigLoaderTests : IDisposable
     public void An_empty_repository_name_is_refused(string name) =>
         Assert.Equal("repos must not contain an empty repository name.",
             Reason($$"""{ "repos": { "{{name}}": { "path": "C:\\repos\\cfactory", "baseBranch": "main" } } }"""));
+
+    [Theory]
+    [InlineData("default", 10)]
+    [InlineData("limited", 2)]
+    public async Task Selected_repository_caps_launches_and_every_attempt_gets_a_fresh_budget(string repoName, int cap)
+    {
+        var path = ConfigLoader.ConfigPath(_directory);
+        var repoPath = JsonSerializer.Serialize(_directory);
+        const string checks = """
+            { "unit": { "operation": "test", "project": "tests/Unit.csproj", "filter": "FullyQualifiedName~Case" },
+              "build": { "project": "src/App.csproj" } }
+            """;
+        File.WriteAllText(path, $$"""
+            { "agentBackend": "pi", "pi": { "defaultModel": "gpt-5" }, "repos": {
+              "default": { "path": {{repoPath}}, "piQuickChecks": {{checks}} },
+              "limited": { "path": {{repoPath}}, "piQuickChecks": {{checks}}, "piQuickCheckMaxCalls": 2 }
+            } }
+            """);
+        var config = ConfigLoader.Load(_directory);
+        var repo = config.Repos[repoName];
+        Assert.Equal(cap, repo.PiQuickCheckMaxCalls);
+        config.Save(path);
+        Assert.Equal(cap, ConfigLoader.Load(_directory).Repos[repoName].PiQuickCheckMaxCalls);
+
+        var commands = new FakeCommandRunner().On(
+            "dotnet test ./tests/Unit.csproj --nologo --disable-build-servers --filter FullyQualifiedName~Case",
+            FakeCommand.Fail(1, "regression failure"));
+        var pipeline = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(), config,
+            "trees", commands, new("no-rules", false));
+        var run = new Run(1, "pbi:42", "title", PbiSnapshot.Create("task"), RunState.Running, null,
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null, repoName, repo.Path, AgentBackend: AgentBackends.Pi);
+        var checksForRepo = Assert.Single(pipeline.For(run).OfType<TaskLoopStep>()).Implement.QuickChecks;
+        Assert.NotNull(checksForRepo);
+        var workspace = new Workspace(repo.Path, "work", "branch", "git", "gitfile");
+
+        var launches = 0;
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var check = checksForRepo.Bind(workspace);
+            for (var slot = 0; slot < cap; slot++)
+            {
+                Assert.StartsWith("Denied", await check("missing", null, default));
+                Assert.StartsWith("Denied", await check("unit", "", default));
+                Assert.StartsWith("Denied", await check("build", "FullyQualifiedName~Case", default));
+                Assert.Equal(launches, commands.Requests.Count);
+
+                if (slot == 0)
+                    Assert.StartsWith("unit: failed (exit 1)", await check("unit", null, default));
+                else
+                    Assert.StartsWith("build: passed", await check("build", null, default));
+                launches++;
+                Assert.Equal(launches, commands.Requests.Count);
+            }
+
+            var denial = await check("build", null, default);
+            Assert.StartsWith("Denied: no more quick checks", denial);
+            Assert.Contains("Continue any needed implementation and test edits with the available file tools.", denial);
+            Assert.Equal((attempt + 1) * cap, commands.Requests.Count);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Nonpositive_Pi_quick_check_caps_are_refused(int cap) =>
+        Assert.Equal("repos.r.piQuickCheckMaxCalls must be at least 1.",
+            Reason($$"""{ "repos": { "r": { "path": {{JsonSerializer.Serialize(_directory)}}, "piQuickCheckMaxCalls": {{cap}} } } }"""));
 
     private string VerifyReason(string verify) =>
         Reason($$"""{ "repos": { "cfactory": { "path": "C:\\repos\\cfactory", "baseBranch": "main", "verify": {{verify}} } } }""");

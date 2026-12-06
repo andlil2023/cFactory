@@ -52,7 +52,7 @@ namespace CFactory.Workspaces;
 /// the repository-level <c>worktree add</c>, sets <c>core.hooksPath</c> to an empty folder in a git dir.</item>
 /// </list>
 /// </remarks>
-public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspaceProvider, IWorkspaceCheckpointProvider
+public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspaceProvider, IWorkspaceCheckpointProvider, IWorkspaceCandidateValidator, IWorkspaceCommittedSnapshot
 {
     /// <summary>An empty folder used as <c>core.hooksPath</c>, so no hook from anywhere runs.</summary>
     private const string NoHooksFolder = "cfactory-no-hooks";
@@ -134,6 +134,92 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             ["rev-parse", "--verify", "--quiet", "--end-of-options", commit + "^{commit}"], ct);
         return result.ExitCode == 0;
     }
+
+    public async Task ValidateCandidateAsync(Workspace workspace, string commit, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(commit) || commit.StartsWith('-'))
+            throw new WorkspaceException("candidate unavailable: invalid commit.");
+        using (await LockRepoAsync(workspace.RepoPath, ct))
+        {
+            Verify(workspace, ct);
+            var (_, commonDir) = await ProbeRepositoryAsync(workspace.RepoPath, ct);
+            var registrations = Path.Combine(commonDir, "worktrees");
+            if (!Directory.Exists(registrations)) throw new WorkspaceException("candidate unavailable: registration missing.");
+            var matches = Directory.EnumerateDirectories(registrations)
+                .Where(path => SameDirectory(path, workspace.GitDir)).ToArray();
+            if (matches.Length != 1) throw new WorkspaceException("candidate unavailable: registration missing or ambiguous.");
+            var registration = matches[0];
+            try
+            {
+                var registeredFile = Path.GetFullPath(File.ReadAllText(Path.Combine(registration, "gitdir")).Trim(), registration);
+                var pointer = File.ReadAllText(GitFilePath(workspace.Path)).Trim();
+                var linkedCommon = Path.GetFullPath(File.ReadAllText(Path.Combine(registration, "commondir")).Trim(), registration);
+                if (!SameDirectory(linkedCommon, commonDir))
+                    throw new WorkspaceException("candidate unavailable: repository common directory changed.");
+                if (!pointer.StartsWith("gitdir:", StringComparison.Ordinal) ||
+                    !string.Equals(Path.GetFileName(registeredFile), ".git", StringComparison.Ordinal) ||
+                    !SameDirectory(Path.GetDirectoryName(registeredFile)!, workspace.Path) ||
+                    !SameDirectory(Path.GetFullPath(pointer[7..].Trim(), workspace.Path), registration))
+                    throw new WorkspaceException("candidate unavailable: registration identity changed.");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                throw new WorkspaceException("candidate unavailable: cannot read registration: " + ex.Message);
+            }
+            string[] candidateOptions = [.. WorktreeOptions(workspace), "--no-replace-objects"];
+            var branch = await git.RunAsync(workspace.Path, candidateOptions, ["symbolic-ref", "--quiet", "HEAD"], ct);
+            var head = (await git.RunCheckedAsync(workspace.Path, candidateOptions, ["rev-parse", "--verify", "HEAD^{commit}"], ct)).Trim();
+            if (branch.ExitCode != 0 || branch.Stdout.Trim() != "refs/heads/" + workspace.Branch || head != commit)
+                throw new WorkspaceException("candidate unavailable: branch or commit changed.");
+            var staged = await git.RunAsync(workspace.Path, candidateOptions,
+                ["diff", "--cached", "--quiet", "--no-ext-diff", "--ignore-submodules=none", commit, "--"], ct);
+            if (staged.ExitCode != 0) throw new WorkspaceException("candidate unavailable: index differs from commit.");
+            var changes = await ChangedFilesFromBaseLockedAsync(workspace with { BaseCommit = commit }, ct, noReplaceObjects: true);
+            if (changes is null || changes.Count != 0)
+                throw new WorkspaceException("candidate unavailable: worktree is dirty or cannot be inspected.");
+        }
+    }
+
+    private static bool SameDirectory(string left, string right)
+    {
+        try
+        {
+            if (OperatingSystem.IsLinux())
+            {
+                using var a = new SafeFileHandle((IntPtr)OpenUnix(left, 0x10000 | 0x80000), true);
+                using var b = new SafeFileHandle((IntPtr)OpenUnix(right, 0x10000 | 0x80000), true);
+                if (a.IsInvalid || b.IsInvalid) return false;
+                var x = new byte[256]; var y = new byte[256];
+                if (Statx((int)a.DangerousGetHandle(), "", 0x1000, 0x100, x) != 0 ||
+                    Statx((int)b.DangerousGetHandle(), "", 0x1000, 0x100, y) != 0) return false;
+                return (BitConverter.ToUInt32(x, 0) & 0x100) != 0 && (BitConverter.ToUInt32(y, 0) & 0x100) != 0 &&
+                    BitConverter.ToUInt64(x, 32) == BitConverter.ToUInt64(y, 32) &&
+                    BitConverter.ToUInt32(x, 136) == BitConverter.ToUInt32(y, 136) &&
+                    BitConverter.ToUInt32(x, 140) == BitConverter.ToUInt32(y, 140);
+            }
+            if (OperatingSystem.IsWindows())
+            {
+                using var a = OpenDirectory(left, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+                using var b = OpenDirectory(right, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+                return !a.IsInvalid && !b.IsInvalid && GetFileInformationByHandle(a, out var x) &&
+                    GetFileInformationByHandle(b, out var y) && x.Volume == y.Volume && x.IndexHigh == y.IndexHigh && x.IndexLow == y.IndexLow;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or DllNotFoundException or EntryPointNotFoundException) { }
+        return false;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DirectoryInformation
+    {
+        public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateFileW")]
+    private static extern SafeFileHandle OpenDirectory(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out DirectoryInformation info);
 
     public async Task VerifyAsync(Workspace workspace, CancellationToken ct)
     {
@@ -224,16 +310,44 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         return (await DiffAgainstAsync(workspace, workspace.BaseCommit, false, null, ct)).Full;
     }
 
+    public async Task<string> DiffAtCommitAsync(Workspace workspace, string commit, CancellationToken ct)
+    {
+        using var guard = await LockRepoAsync(workspace.RepoPath, ct);
+        Verify(workspace, ct);
+        if (workspace.BaseCommit.Length == 0 || commit.Length == 0 || commit.StartsWith('-'))
+            throw new WorkspaceException("Committed review endpoints are unavailable.");
+        return await git.RunCheckedAsync(workspace.Path, [.. WorktreeOptions(workspace), "--no-replace-objects", "--attr-source=" + commit],
+            ["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--submodule=short", "--no-color", workspace.BaseCommit, commit, "--"],
+            ct, strictUtf8Stdout: true);
+    }
+
+    public async Task<IReadOnlyList<string>> ChangedFilesAtCommitAsync(Workspace workspace, string commit, CancellationToken ct)
+    {
+        using var guard = await LockRepoAsync(workspace.RepoPath, ct);
+        Verify(workspace, ct);
+        if (workspace.BaseCommit.Length == 0 || commit.Length == 0 || commit.StartsWith('-'))
+            throw new WorkspaceException("Committed review endpoints are unavailable.");
+        var names = await git.RunCheckedAsync(workspace.Path, [.. WorktreeOptions(workspace), "--no-replace-objects"],
+            ["diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", workspace.BaseCommit, commit, "--"], ct,
+            strictUtf8Stdout: true);
+        return names.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+    }
+
     public async Task<IReadOnlyList<string>?> ChangedFilesFromBaseAsync(Workspace workspace, CancellationToken ct)
     {
         using var _ = await LockRepoAsync(workspace.RepoPath, ct);
+        return await ChangedFilesFromBaseLockedAsync(workspace, ct);
+    }
+
+    private async Task<IReadOnlyList<string>?> ChangedFilesFromBaseLockedAsync(Workspace workspace, CancellationToken ct, bool noReplaceObjects = false)
+    {
         Verify(workspace, ct); // Unsafe worktrees are not ordinary uncertainty.
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(workspace.BaseCommit) || workspace.BaseCommit.StartsWith('-')) return null;
 
         var indexFile = Path.Combine(workspace.GitDir, "cfactory-routing-index-" + Guid.NewGuid().ToString("N"));
         var env = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = indexFile };
-        string[] options = [.. WorktreeOptions(workspace), "-c", "core.splitIndex=false", "-c", "core.ignoreStat=false",
+        string[] options = [.. WorktreeOptions(workspace), .. (noReplaceObjects ? new[] { "--no-replace-objects" } : Array.Empty<string>()), "-c", "core.splitIndex=false", "-c", "core.ignoreStat=false",
             "-c", "core.untrackedCache=false"];
         string? newGitlink = null;
         var ownsIndex = false;
@@ -344,8 +458,8 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         {
             if (ownsIndex)
             {
-                try { await DeleteRoutingIndexFileAsync(indexFile + ".lock"); }
-                finally { await DeleteRoutingIndexFileAsync(indexFile); }
+                try { await DeleteTemporaryIndexFileAsync(indexFile + ".lock"); }
+                finally { await DeleteTemporaryIndexFileAsync(indexFile); }
             }
         }
 
@@ -356,7 +470,7 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             git.RunCheckedAsync(workspace.Path, options, command, ct, env, input, strictUtf8Stdout: true);
     }
 
-    private static async Task DeleteRoutingIndexFileAsync(string path)
+    internal static async Task DeleteTemporaryIndexFileAsync(string path)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -395,18 +509,46 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
                 throw NestedRepository(gitlink);
 
             // core.quotepath is a git option, not part of the command: a failure then reads "git diff failed: ...".
-            Task<string> Diff(string tree) => git.RunCheckedAsync(workspace.Path, [.. WorktreeOptions(workspace), "-c", "core.quotepath=false"],
-                ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M", tree, "--"], ct, env);
+            Task<string> Diff(string tree, bool forRepair = false) => git.RunCheckedAsync(workspace.Path,
+                [.. WorktreeOptions(workspace), "-c", "core.quotepath=false",
+                 .. (forRepair ? new[] { "-c", "diff.suppressBlankEmpty=false" } : Array.Empty<string>())],
+                ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M",
+                 .. (forRepair ? new[] { "--src-prefix=a/", "--dst-prefix=b/" } : Array.Empty<string>()), tree, "--"], ct, env);
             var full = await Diff(against);
             if (!snapshot) return new(full);
             var current = (await RunInWorktreeAsync(workspace, ["write-tree"], ct, env)).Trim();
-            var repair = previousTree is null ? null : previousTree == current ? "" : await Diff(previousTree);
-            return new(full, current, repair);
+            // The repair line map needs standard paths and a context prefix even on empty lines.
+            var repair = previousTree is null ? null : previousTree == current ? "" : await Diff(previousTree, forRepair: true);
+            return new(full, current, repair)
+            {
+                CountPostImageLinesAsync = repair is null ? null : (path, token) => CountTextLinesAsync(workspace, current, path, token),
+            };
         }
         finally
         {
             File.Delete(indexFile);
         }
+    }
+
+    private async Task<int?> CountTextLinesAsync(Workspace workspace, string tree, string path, CancellationToken ct)
+    {
+        // Read only from the captured tree, not the live filesystem or its links. A literal pathspec
+        // cannot supply options or patterns. A directory can match descendants, so require the exact result.
+        GitResult result;
+        try
+        {
+            result = await git.RunAsync(workspace.Path, [.. WorktreeOptions(workspace), "-c", "core.quotepath=false"],
+                ["grep", "--count", "-I", "--basic-regexp", "--no-color", "--no-textconv", "--no-recurse-submodules", "--full-name",
+                 "--max-depth=0", "-e", "^", tree, "--", ":(top,literal)" + path], ct);
+        }
+        catch (WorkspaceException)
+        {
+            return null; // Optional location evidence; independent grounds remain valid.
+        }
+        var prefix = $"{tree}:{path}:";
+        return result.ExitCode == 0 && result.Stdout.StartsWith(prefix, StringComparison.Ordinal) &&
+            int.TryParse(result.Stdout.AsSpan(prefix.Length).TrimEnd(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var count) ? count : null;
     }
 
     public async Task<WorkspaceCheckpoint> ProbeCheckpointAsync(Workspace workspace, CancellationToken ct)
@@ -463,8 +605,10 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         }
         finally
         {
-            try { File.Delete(indexFile); }
-            finally { File.Delete(indexFile + ".lock"); }
+            // Git for Windows descendants can retain inherited handles briefly after the launcher exits.
+            // Cleanup must finish even when the probe's cancellation token has already been cancelled.
+            try { await DeleteTemporaryIndexFileAsync(indexFile + ".lock"); }
+            finally { await DeleteTemporaryIndexFileAsync(indexFile); }
         }
     }
 

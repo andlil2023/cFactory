@@ -29,6 +29,17 @@ public class DtoMapperTests
     private static PlanTask Task(int number, TaskState state) => new(number, 1, $"t{number}", "d", ["c"], [], state);
 
     [Fact]
+    public void Already_satisfied_task_exposes_structured_evidence_not_raw_storage_marker()
+    {
+        var evidence = new SatisfactionEvidence("AC1", "src/a.cs", 3, "behavior", "test", "tests/a.cs", 7, "suite");
+        var task = Task(1, TaskState.Done) with { Explanation = SatisfactionRecord.Encode(new SatisfactionRecord(12, "abc", [evidence], [evidence])) };
+        var dto = new DtoMapper().ToDto(task, []);
+        Assert.Null(dto.Explanation);
+        Assert.Equal("abc", dto.AlreadySatisfied!.Candidate);
+        Assert.Equal("tests/a.cs", Assert.Single(dto.AlreadySatisfied.IndependentEvidence).VerificationFile);
+    }
+
+    [Fact]
     public void The_run_carries_the_size_of_its_current_plan_and_the_done_count()
     {
         var tasks = new[]

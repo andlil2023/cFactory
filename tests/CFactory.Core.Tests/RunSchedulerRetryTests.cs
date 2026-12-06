@@ -249,6 +249,40 @@ public partial class RunSchedulerTests
         Assert.Single(await h.Store.ListRunsAsync());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retry_preserves_verification_obligations_and_final_review_can_still_reject(bool legacy)
+    {
+        await using var h = new Harness(startLoop: false, review: true, verify: BuildAndTest);
+        var run = await h.Store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("An explicit unit test is required"), "r", h.RepoPath);
+        await h.Store.SetRunStateAsync(run.Id, RunState.Running);
+        await h.Store.SetRunWorkspaceAsync(run.Id, $"cfactory/run-{run.Id}", RetryWorktree);
+        var plan = legacy ? null : new VerificationPlan("boundary", "unknown", "PBI requires unit test", "unit", "Task 1");
+        await h.Store.AddSpecificationAsync(run.Id, new Specification(1, SpecificationOutcome.Clear, "S",
+            [new Criterion("AC1", "Required unit test", null, CriterionCheck.Test, "unit test", plan)], [], []));
+        await h.Store.AddTasksAsync(run.Id, 1, [new TaskDraft("Task 1", "Do it", ["AC1"], [])]);
+        await h.Store.SetTaskDoneAsync(run.Id, 1, FirstSha, ["a.cs"]);
+        await h.Store.SetRunStateAsync(run.Id, RunState.Failed, "interrupted before final review");
+        Answer(h, Investigation("unused"), (call, _, _) => Task.FromResult(IsFinalReview(call.Request) ? FinalUnmet : Approve));
+
+        await h.Scheduler.RetryAsync(run.Id, null);
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.ReviewFailed);
+
+        var criterion = Assert.Single((await h.Store.GetSpecificationAsync(run.Id))!.Criteria);
+        Assert.Equal(CriterionCheck.Test, criterion.Check);
+        Assert.Equal(plan, criterion.Verification);
+        var prompt = Assert.Single(h.Runner.Requests, IsFinalReview).Prompt;
+        Assert.Contains("Required unit test", prompt);
+        Assert.Contains(legacy ? "unknown" : "PBI requires unit test", prompt);
+        Assert.DoesNotContain(h.Runner.Requests, r => r.Role is "implement" or "investigate");
+        var final = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Task is null);
+        Assert.False(final.Approved);
+        Assert.False(Assert.Single(final.Criteria).Met);
+        Assert.Equal(TaskState.Done, Assert.Single(await h.Store.ListTasksAsync(run.Id)).State);
+    }
+
     [Fact]
     public async Task Retry_of_a_run_with_every_task_done_runs_no_implement_step_but_the_review_panel()
     {
@@ -451,19 +485,22 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task A_retried_run_gets_its_replan_budget_back()
+    public async Task A_retried_run_counts_legacy_replans_without_an_execution()
     {
         await using var h = new Harness(maxReplans: 1, verify: BuildAndTest);
         AnswerReplan(h, Investigation("Only task"), Replanned(
             """{"solvable":false,"reason":"No."}"""));
         h.Commands.On(Build, FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Fail(1));
         var run = await SeedEndedRunAsync(h, RunState.Failed, "task failed", TaskState.Failed);
+        await h.Store.AddTasksAsync(run.Id, 1, [new TaskDraft("Overlap", "", ["AC1"], [])]);
         await h.Store.AddReplanAsync(run.Id, new Replan(1, 1, 0, true, "earlier", []));
 
         await h.Scheduler.RetryAsync(run.Id, null);
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Single(await ReplanExecutions(h.Store, run.Id));
+        Assert.Empty(await ReplanExecutions(h.Store, run.Id));
+        Assert.Contains("Lifetime replan budget exhausted (1/1)", await ReasonOf(h, run.Id));
+        Assert.Single(await h.Store.ListReplansAsync(run.Id));
     }
 
     [Fact]

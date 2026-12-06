@@ -8,7 +8,7 @@ public sealed record AgentRequest(string Role, string Model, string Prompt, stri
 {
     public IReadOnlyList<string> QuickCheckNames { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore]
-    public Func<string, CancellationToken, Task<string>>? RunQuickCheck { get; init; }
+    public Func<string, string?, CancellationToken, Task<string>>? RunQuickCheck { get; init; }
     public IReadOnlyList<string> AllowedCommands { get; init; } = AllowedCommands ?? [];
 }
 public sealed record AgentOutput(string Kind, string Text);
@@ -114,6 +114,12 @@ public interface IRunStore
     Task UpsertPrOutcomeAsync(PrOutcome outcome);
     /// <summary>Ordered by run id.</summary>
     Task<IReadOnlyList<PrOutcome>> ListPrOutcomesAsync();
+}
+
+/// <summary>Atomically records evidence and completes a task without creating a commit.</summary>
+public interface IAlreadySatisfiedStore
+{
+    Task<PlanTask> CompleteAlreadySatisfiedAsync(long runId, int task, SatisfactionRecord evidence);
 }
 
 public interface IRunNotifier

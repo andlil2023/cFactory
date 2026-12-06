@@ -76,7 +76,15 @@ public static class ConfigLoader
                 return $"repos.{name}.githubRepository must be a GitHub owner/repository.";
             if (repo.PiQuickChecks is null || repo.PiQuickChecks.Count > 32 || repo.PiQuickChecks.Any(p => p.Value is null || !PiQuickChecks.Valid(p.Key, p.Value)))
                 return $"repos.{name}.piQuickChecks must contain at most 32 named build or filtered test checks with relative .csproj paths.";
+            if (repo.PiQuickCheckMaxCalls < 1) return $"repos.{name}.piQuickCheckMaxCalls must be at least 1.";
             if (ValidateVerify(name, repo.Verify) is { } problem) return problem;
+            if (repo.TestImpact is { } pilot)
+            {
+                try { pilot.Validate(repo.Verify); }
+                catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException)
+                { return $"repos.{name}.testImpact: {ex.Message}"; }
+                if (!repo.Review) return $"repos.{name}.testImpact requires normal task review.";
+            }
             if (ValidateDependencies(name, repo.ExternalDependencies) is { } depProblem) return depProblem;
         }
         return ValidateReviewers(config);
@@ -92,7 +100,7 @@ public static class ConfigLoader
         if (pi.Models is null) return "pi.models must not be null.";
         foreach (var (role, model) in pi.Models)
         {
-            if (!FactoryConfig.AgentRoles.Contains(role)) return $"pi.models contains an unknown role: '{role}'.";
+            if (!FactoryConfig.AgentRoles.Contains(role) && role != "test-impact") return $"pi.models contains an unknown role: '{role}'.";
             if (!PiModelId.IsMatch(model ?? "")) return $"pi.models.{role} must be an OpenAI model ID.";
         }
         return null;

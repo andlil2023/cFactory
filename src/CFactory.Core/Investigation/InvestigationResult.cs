@@ -20,7 +20,7 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
 
     /// <summary>
     /// Null when the text is unreadable. Ids that are missing or repeated (ignoring case) are renumbered AC1, AC2, ...;
-    /// a test criterion becomes review when the repository has no verify commands; no criteria gives a blocking gap.
+    /// a test criterion without verify commands gets a blocking gap rather than being downgraded; no criteria gives a blocking gap.
     /// Tasks: no tasks, or an empty list, gives the one task with the run's title. Tasks that are not valid make a
     /// clear result unreadable, and give the one task when the result needs clarification. A clear plan of more than
     /// one task that uses all maxTasks tasks gets a note from the factory.
@@ -68,7 +68,7 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
         }
 
         var map = Renumber(criteria, gaps);
-        if (!hasVerifyCommands) TestToReview(criteria, gaps);
+        if (!hasVerifyCommands) RequireVerifyCommands(criteria, gaps);
         if (criteria.Count == 0) gaps.Add(new Gap(GapSeverity.Blocking, null, NoCriteriaProblem, null));
 
         var clear = !gaps.Any(g => g.Severity == GapSeverity.Blocking);
@@ -94,6 +94,29 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
             gaps.Add(new Gap(GapSeverity.Note, null, $"{LargePbiProblemStart} {maxTasks} tasks allowed by maxTasks.",
                 "The tasks may be larger than one commit."));
 
+        if (clear)
+        {
+            foreach (var criterion in criteria)
+            {
+                var owner = criterion.Verification?.Ownership;
+                if (owner is null || owner.Equals("unknown", StringComparison.OrdinalIgnoreCase)) continue;
+                if (owner.Equals("none", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!criterion.Verification!.Gaps.Equals("none", StringComparison.OrdinalIgnoreCase))
+                    {
+                        planRejection = $"Verification for {criterion.Id} has gaps or unknown evidence but no owner.";
+                        return null;
+                    }
+                    continue;
+                }
+                if (!tasks.Any(t => t.Title.Equals(owner, StringComparison.OrdinalIgnoreCase) &&
+                    t.Criteria.Contains(criterion.Id, StringComparer.OrdinalIgnoreCase)))
+                {
+                    planRejection = $"Verification owner '{owner}' for {criterion.Id} is not a task covering that criterion.";
+                    return null;
+                }
+            }
+        }
         return new InvestigationResult(Text(root, "summary") ?? "", criteria, gaps, areas, tasks);
     }
 
@@ -134,16 +157,11 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
         };
     }
 
-    private static void TestToReview(List<Criterion> criteria, List<Gap> gaps)
+    private static void RequireVerifyCommands(List<Criterion> criteria, List<Gap> gaps)
     {
-        for (var i = 0; i < criteria.Count; i++)
-        {
-            if (criteria[i].Check != CriterionCheck.Test) continue;
-            criteria[i] = criteria[i] with { Check = CriterionCheck.Review };
-            gaps.Add(new Gap(GapSeverity.Note, criteria[i].Id,
-                $"Criterion {criteria[i].Id} was marked test, but the repository has no verify commands.",
-                "It is judged by review instead."));
-        }
+        foreach (var criterion in criteria.Where(c => c.Check == CriterionCheck.Test))
+            gaps.Add(new Gap(GapSeverity.Blocking, criterion.Id,
+                $"Criterion {criterion.Id} requires automated verification, but the repository has no verify commands. Configure the required verification or obtain an operator decision; it has not passed.", null));
     }
 
     private static Criterion? ReadCriterion(JsonElement item)
@@ -159,7 +177,22 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
             case "manual": check = CriterionCheck.Manual; break;
             default: return null;
         }
-        return new Criterion(Text(item, "id") ?? "", text, Text(item, "source"), check, Text(item, "how"));
+        VerificationPlan? verification = null;
+        if (item.TryGetProperty("verification", out var plan) && plan.ValueKind != JsonValueKind.Null)
+        {
+            if (plan.ValueKind != JsonValueKind.Object) return null;
+            var risk = Text(plan, "risk");
+            var existing = Text(plan, "existingEvidence");
+            var gaps = Text(plan, "gaps");
+            var level = Text(plan, "level");
+            var ownership = Text(plan, "ownership");
+            if (string.IsNullOrWhiteSpace(risk) || string.IsNullOrWhiteSpace(existing) ||
+                string.IsNullOrWhiteSpace(gaps) || string.IsNullOrWhiteSpace(level) ||
+                string.IsNullOrWhiteSpace(ownership)) return null;
+            verification = new VerificationPlan(risk.Trim(), existing.Trim(), gaps.Trim(), level.Trim(), ownership.Trim());
+        }
+        verification ??= VerificationPlan.Unknown;
+        return new Criterion(Text(item, "id") ?? "", text, Text(item, "source"), check, Text(item, "how"), verification);
     }
 
     private static Gap? ReadGap(JsonElement item)

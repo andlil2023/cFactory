@@ -15,17 +15,22 @@ public partial class RunSchedulerTests
         await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest,
             maxAttempts: 4, pi: pi ? new PiConfig { DefaultModel = "model" } : null);
         h.Workspaces.Snapshots = unchanged ? ["A", "A"] : ["A", "B"];
+        h.Workspaces.ChangedFiles = [["one.cs", "two.cs"]];
+        string? blockedAnswer = null;
         h.Runner.Handler = async (call, index, _) =>
         {
             if (index == 0) return Ok;
             if (index == 1) return Ok with { FinalText = JsonSerializer.Serialize(new { summary = "three findings",
-                findings = Enumerable.Range(1, 3).Select(i => new { severity = "must", problem = $"problem {i}" }) }) };
+                findings = Enumerable.Range(1, 3).Select(i => new { severity = "must", problem = $"problem {i}", origin = "regression", regression = TestRegression(i) }) }) };
             Assert.InRange(index, 2, 3);
             var prefix = $"R{(await Reviews(h.Store, 1))[0].Id}-B";
             Assert.Contains("'not implemented', 'tests missing'", call.Request.Prompt);
             Assert.Contains("Continue implementing that work", call.Request.Prompt);
             if (index == 3)
             {
+                using var pass = History(call.Request.Prompt);
+                Assert.Equal(blockedAnswer, pass.RootElement.GetProperty("finalText").GetString());
+                Assert.Equal(new[] { "one.cs", "two.cs" }, pass.RootElement.GetProperty("paths").EnumerateArray().Select(p => p.GetProperty("path").GetString()));
                 var history = call.Request.Prompt.Split("<previous_attempts>")[1].Split("</previous_attempts>")[0];
                 using var json = JsonDocument.Parse(history);
                 var rejection = json.RootElement.EnumerateArray().Last();
@@ -33,11 +38,13 @@ public partial class RunSchedulerTests
                 Assert.Equal([prefix + "1", prefix + "3"], rejection.GetProperty("blockedIds").EnumerateArray().Select(e => e.GetString()));
             }
             int[] order = index == 2 ? [1, 2, 3] : [3, 2, 1];
-            return Ok with { FinalText = JsonSerializer.Serialize(new { dispositions = order.Select(i => new
+            var answer = JsonSerializer.Serialize(new { dispositions = order.Select(i => new
             {
                 id = prefix + i, status = i == 2 ? "disputed" : "blocked", justification = "Already handled",
                 impediment = $"Decision unavailable (report {index})"
-            }) }) };
+            }) });
+            if (index == 2) blockedAnswer = answer;
+            return Ok with { FinalText = answer };
         };
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
@@ -60,7 +67,7 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task Repeated_blockage_reaches_configured_replanner_without_reopening_completed_tasks()
+    public async Task Repeated_blockage_stops_for_operator_without_reopening_completed_tasks()
     {
         await using var h = new Harness(startLoop: false, review: true, investigate: false, verify: BuildAndTest,
             maxAttempts: 4, maxReplans: 2);
@@ -85,7 +92,8 @@ public partial class RunSchedulerTests
         Assert.Equal(savedReview, Assert.Single(await h.Store.ListReviewsAsync(run.Id)));
         Assert.Equal(2, h.Runner.Requests.Count(r => r.Role == "implement"));
         Assert.Empty(h.Commands.Requests);
-        Assert.False(Assert.Single(await h.Store.ListReplansAsync(run.Id)).Solvable);
+        Assert.Empty(await h.Store.ListReplansAsync(run.Id));
+        Assert.Contains("R9001-B1: Unresolved", await ReasonOf(h, run.Id));
         Assert.DoesNotContain("reset", h.Workspaces.Calls);
         Assert.DoesNotContain("commit", h.Workspaces.Calls);
         Assert.Equal([1, 2, 2], (await h.Store.ListStoredFeedbackAsync(run.Id))
@@ -123,16 +131,17 @@ public partial class RunSchedulerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Changed_blocked_set_or_intervening_malformed_rejection_allows_retry(bool malformed)
+    public async Task Changed_blocked_set_or_corrected_reviewable_handoff_allows_progress(bool malformed)
     {
         await using var h = new Harness(review: true, investigate: false, maxAttempts: 6);
         h.Runner.Handler = async (call, index, _) =>
         {
             if (index == 0) return Ok;
-            if (index == 1) return Ok with { FinalText = """{"summary":"two findings","findings":[{"severity":"must","problem":"A"},{"severity":"must","problem":"B"}]}""" };
+            if (index == 1) return Ok with { FinalText = """{"summary":"two findings","findings":[{"severity":"must","problem":"A","origin":"regression","regression":{"trigger":"Save an order with one item","failure":"Reload shows a zero total"}},{"severity":"must","problem":"B","origin":"regression","regression":{"trigger":"Delete an existing order","failure":"Reload still lists the deleted order"}}]}""" };
             if (index == 3 && malformed) return Ok with { FinalText = "{}" };
-            if (index == 5) return CompleteRepairClaims(call.Request, Ok);
-            if (index == 6) return Approve;
+            if (malformed && index == 4) return CompleteRepairClaims(call.Request, Ok);
+            if (!malformed && index == 5) return CompleteRepairClaims(call.Request, Ok);
+            if (index == (malformed ? 5 : 6)) return Approve;
             var prefix = $"R{(await Reviews(h.Store, 1))[0].Id}-B";
             return Ok with { FinalText = JsonSerializer.Serialize(new { dispositions = new object[]
             {
@@ -142,15 +151,15 @@ public partial class RunSchedulerTests
         };
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
-        Assert.Equal([1, 5], (await Reviews(h.Store, run.Id)).Select(r => r.Attempt));
-        Assert.Equal(malformed ? 2 : 3, (await h.Store.ListFeedbackAsync(run.Id)).Count(f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason));
+        Assert.Equal([1, malformed ? 3 : 5], (await Reviews(h.Store, run.Id)).Select(r => r.Attempt));
+        Assert.Equal(malformed ? 1 : 3, (await h.Store.ListFeedbackAsync(run.Id)).Count(f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason));
     }
 
     [Theory]
     [InlineData("malformed")]
     [InlineData("stale")]
     [InlineData("commentary")]
-    public async Task Untrusted_blocked_prose_or_incomplete_contract_does_not_skip_normal_checks(string kind)
+    public async Task Only_valid_authoritative_dispositions_can_declare_blockage(string kind)
     {
         await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest, maxAttempts: 2);
         h.Runner.Handler = async (call, index, _) =>
@@ -172,10 +181,10 @@ public partial class RunSchedulerTests
         };
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, kind == "commentary" ? RunState.Succeeded : RunState.Failed);
-        Assert.Equal(4, h.Commands.Requests.Count); // Both attempts still get full verification.
+        Assert.Equal(kind == "commentary" ? 4 : 2, h.Commands.Requests.Count);
         var feedback = await h.Store.ListFeedbackAsync(run.Id);
         Assert.DoesNotContain(feedback, f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason);
-        if (kind != "commentary") Assert.Single(feedback, f => f.Feedback.Reason == ReviewCheck.HandoffReason);
+        if (kind != "commentary") Assert.Single(feedback, f => f.Feedback.Reason == ReviewCheck.CorrectionExhausted);
         Assert.Equal(kind == "commentary" ? 2 : 1, (await Reviews(h.Store, run.Id)).Count);
     }
 

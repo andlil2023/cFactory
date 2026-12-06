@@ -6,7 +6,14 @@ public enum GapSeverity { Blocking, Note }
 
 public enum SpecificationOutcome { Clear, NeedsClarification, Proceeded }
 
-public sealed record Criterion(string Id, string Text, string? Source, CriterionCheck Check, string? How);
+/// <summary>Investigator claims about verification; existing evidence is not a test result.</summary>
+public sealed record VerificationPlan(string Risk, string ExistingEvidence, string Gaps, string Level, string Ownership)
+{
+    public static VerificationPlan Unknown { get; } = new("unknown", "unknown", "unknown", "unknown", "unknown");
+}
+
+public sealed record Criterion(string Id, string Text, string? Source, CriterionCheck Check, string? How,
+    VerificationPlan? Verification = null);
 
 /// <summary>Criterion: a criterion id or null. Accepted: a blocking gap the developer accepted with cfactory proceed.</summary>
 public sealed record Gap(GapSeverity Severity, string? Criterion, string Problem, string? Assumption, bool Accepted = false);

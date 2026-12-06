@@ -28,11 +28,11 @@
                                     @task.Number
                                 }
                             </td>
-                            <td>@task.Title@if (!string.IsNullOrWhiteSpace(task.Explanation)) { <div class="task-explanation">Implementer: @task.Explanation</div> }@if (task.State == "Blocked") { <div class="task-blocked-on">Waits for <span class="task-dependency">@task.BlockedOn</span>@if (!string.IsNullOrWhiteSpace(task.BlockedReason)) { <span class="task-blocked-reason">: @task.BlockedReason</span> }</div> }</td>
+                            <td>@task.Title@if (!string.IsNullOrWhiteSpace(task.Explanation)) { <div class="task-explanation">Implementer: @task.Explanation</div> }@if (task.AlreadySatisfied is { } satisfied) { <details><summary>Already-satisfied evidence</summary><p>Candidate @satisfied.Candidate; independent review #@satisfied.ReviewExecutionId</p><ul>@foreach (var evidence in satisfied.IndependentEvidence) { <li>@evidence.Criterion: @evidence.File:@evidence.Line — @evidence.Observation; @evidence.Verification</li> }</ul></details> }@if (task.State == "Blocked") { <div class="task-blocked-on">Waits for <span class="task-dependency">@task.BlockedOn</span>@if (!string.IsNullOrWhiteSpace(task.BlockedReason)) { <span class="task-blocked-reason">: @task.BlockedReason</span> }</div> }</td>
                             <td>@(task.Criteria.Count > 0 ? string.Join(' ', task.Criteria) : RunFormat.None)</td>
-                            <td>@if (task.State == "Blocked") { <span class="task-blocked">Blocked</span> } else { @task.State }</td>
+                            <td>@if (task.State == "Blocked") { <span class="task-blocked">Blocked</span> } else if (task.AlreadySatisfied is not null) { <span>Already satisfied (verified)</span> } else { @task.State }</td>
                             <td class="num">@task.Attempts</td>
-                            <td>@(string.IsNullOrEmpty(task.CommitSha) ? RunFormat.None : Short(task.CommitSha))</td>
+                            <td>@(task.AlreadySatisfied is not null ? "No commit" : string.IsNullOrEmpty(task.CommitSha) ? RunFormat.None : Short(task.CommitSha))</td>
                         </tr>
                     }
                 </tbody>

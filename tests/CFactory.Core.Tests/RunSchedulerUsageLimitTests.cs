@@ -51,6 +51,9 @@ public partial class RunSchedulerTests
             implement.Select(e => e.State));
         Assert.Equal([1, 2, 2, 3], implement.Select(e => e.Task));
         Assert.All(implement, e => Assert.Equal(1, e.Attempt));
+        var requests = RequestsOf(h, "implement");
+        Assert.DoesNotContain(HistoryStart, requests[1].Prompt);
+        Assert.DoesNotContain(HistoryStart, requests[2].Prompt);
         Assert.Single(executions, e => e.Stage == "investigate");
         Assert.Single(executions, e => e.Stage == "prepare-workspace");
         Assert.Equal(1, h.Workspaces.Calls.Count(c => c == "create"));
@@ -140,7 +143,9 @@ public partial class RunSchedulerTests
         var time = new FakeTimeProvider(LimitNow);
         await using var h = new Harness(verify: BuildAndTest, maxReplans: 1, time: time);
         var replans = -1;
-        AnswerReplan(h, ThreeTasks, (_, _) => Task.FromResult(Interlocked.Increment(ref replans) == 0 ? Limited() : SplitInTwo));
+        h.Workspaces.ChangedFiles = [["pass.cs"]];
+        AnswerReplan(h, ThreeTasks, (_, _) => Task.FromResult(Interlocked.Increment(ref replans) == 0 ? Limited() : SplitInTwo),
+            (_, _) => Task.FromResult(new AgentResult(true, null, 0, 0, "last pass")));
         // Task 2 fails its three attempts; after the pause its last attempt is checked again, and fails again.
         h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Fail(1),
             FakeCommand.Pass());
@@ -154,14 +159,31 @@ public partial class RunSchedulerTests
         var limited = Assert.Single(await ReplanExecutions(h.Store, run.Id));
         Assert.Equal(ExecutionState.Limited, limited.State);
 
-        time.Advance(TimeSpan.FromMinutes(30));
-        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        await h.StopLoopAsync();
+        var rules = new RulesLocation(Path.Combine(h.WorkRoot, "rules"), false);
+        var restarted = new RunScheduler(h.Store, h.Runner, new PipelineSelector(h.Store, h.Workspaces, h.Config, h.WorktreeRoot, h.Commands, rules),
+            h.Workspaces, h.Config, h.Notifier, h.WorkRoot, null, null, time, null);
+        using var cts = new CancellationTokenSource();
+        var loop = restarted.RunLoopAsync(cts.Token);
+        try
+        {
+            await SettleAsync();
+            time.Advance(TimeSpan.FromMinutes(30));
+            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        }
+        finally { cts.Cancel(); await loop; }
 
         var executions = await ReplanExecutions(h.Store, run.Id);
         Assert.Equal([ExecutionState.Limited, ExecutionState.Succeeded], executions.Select(e => e.State));
         Assert.All(executions, e => Assert.Equal(1, e.Attempt));
         Assert.Single(await h.Store.ListReplansAsync(run.Id));
         Assert.Equal(1, h.Workspaces.Calls.Count(c => c == "create"));
+        var requests = RequestsOf(h, "implement");
+        using var history = History(requests[4].Prompt);
+        Assert.Equal("last pass", history.RootElement.GetProperty("finalText").GetString());
+        Assert.Equal(new[] { "pass.cs" }, history.RootElement.GetProperty("paths").EnumerateArray().Select(p => p.GetProperty("path").GetString()));
+        Assert.DoesNotContain(HistoryStart, requests[5].Prompt);
+        Assert.All(h.Runner.Requests.Where(IsReplan), r => Assert.DoesNotContain(HistoryStart, r.Prompt));
     }
 
     [Fact]

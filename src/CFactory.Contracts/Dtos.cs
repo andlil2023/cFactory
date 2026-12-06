@@ -45,7 +45,13 @@ public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role
 /// <summary>State is the task state's name. Attempts is the highest implement attempt, 0 when none.</summary>
 public sealed record TaskDto(int Number, int Plan, string Title, string Description, IReadOnlyList<string> Criteria,
     IReadOnlyList<string> Areas, string State, int Attempts, string? CommitSha, IReadOnlyList<string> ChangedFiles,
-    int? FixRound = null, string? Explanation = null, string? BlockedOn = null, string? BlockedReason = null);
+    int? FixRound = null, string? Explanation = null, string? BlockedOn = null, string? BlockedReason = null,
+    SatisfactionDto? AlreadySatisfied = null);
+
+public sealed record SatisfactionEvidenceDto(string Criterion, string File, int Line, string Observation, string Verification,
+    string? VerificationFile = null, int? VerificationLine = null, string? Command = null);
+public sealed record SatisfactionDto(long ReviewExecutionId, string Candidate, IReadOnlyList<SatisfactionEvidenceDto> Proposal,
+    IReadOnlyList<SatisfactionEvidenceDto> IndependentEvidence);
 
 public sealed record ReplanDto(int Plan, int FailedTask, bool Solvable, string Reason, IReadOnlyList<string> Met, DateTimeOffset At);
 

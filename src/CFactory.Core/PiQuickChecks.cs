@@ -6,7 +6,8 @@ namespace CFactory.Core;
 /// <summary>Trusted repository configuration, not model-supplied command arguments.</summary>
 public sealed record PiQuickCheck(string Project, string Operation = "build", string? Filter = null);
 
-public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> checks, IWorkspaceProvider workspaces, ICommandRunner commands)
+public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> checks, IWorkspaceProvider workspaces,
+    ICommandRunner commands, int maxCalls = RepoConfig.DefaultPiQuickCheckMaxCalls)
 {
     public IReadOnlyList<string> Names { get; } = checks.Keys.ToArray();
 
@@ -15,16 +16,30 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
         (c.Operation == "build" && c.Filter is null || c.Operation == "test" && !string.IsNullOrWhiteSpace(c.Filter) && c.Filter.Length <= 256);
 
     // A new budget per implementation attempt. These calls never create or replace authoritative VerifyResults.
-    public Func<string, CancellationToken, Task<string>> Bind(Workspace workspace)
+    public Func<string, string?, CancellationToken, Task<string>> Bind(Workspace workspace)
     {
+        const string exhausted = "Denied: no more quick checks are available this attempt. Continue any needed implementation and test edits with the available file tools. Configured authoritative factory verification and review still follow under the normal attempt rules.";
         int calls = 0;
-        return async (name, ct) =>
+        return async (name, filterOverride, ct) =>
         {
             if (!checks.TryGetValue(name, out var check) || !Valid(name, check)) return "Denied: unknown quick check.";
-            if (Interlocked.Increment(ref calls) > 2) return "Denied: no more quick checks are available this attempt. Continue any needed implementation and test edits with the available file tools. Configured authoritative factory verification and review still follow under the normal attempt rules.";
+            if (filterOverride is not null && (check.Operation != "test" || filterOverride.Length > 256 ||
+                !Regex.IsMatch(filterOverride, @"\AFullyQualifiedName[~=][A-Za-z0-9._]+\z")))
+                return "Denied: filters are only allowed on test checks and must select one FullyQualifiedName.";
+
+            if (Volatile.Read(ref calls) >= maxCalls) return exhausted;
             await workspaces.VerifyAsync(workspace, ct);
+            ct.ThrowIfCancellationRequested();
+            // Competing valid calls may have used the last slot during workspace validation.
+            int used;
+            do
+            {
+                used = Volatile.Read(ref calls);
+                if (used >= maxCalls) return exhausted;
+            } while (Interlocked.CompareExchange(ref calls, used + 1, used) != used);
+
             var args = new List<string> { check.Operation, "./" + check.Project, "--nologo", "--disable-build-servers" };
-            if (check.Filter is { } filter) args.AddRange(["--filter", filter]);
+            if ((filterOverride ?? check.Filter) is { } filter) args.AddRange(["--filter", filter]);
             var tail = new Queue<string>();
             var clock = Stopwatch.StartNew();
             try
@@ -42,7 +57,12 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
                 var digest = VerifyOutputDigest.Build(lines, workspace.Path, 3000) ?? string.Join('\n', lines.TakeLast(6));
                 return summary + "\n" + digest;
             }
-            catch (CommandStartException) { return $"{name}: could not start dotnet."; }
+            catch (CommandStartException)
+            {
+                // No process started, so return the reserved slot to this attempt.
+                Interlocked.Decrement(ref calls);
+                return $"{name}: could not start dotnet.";
+            }
         };
     }
 }

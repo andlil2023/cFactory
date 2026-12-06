@@ -44,11 +44,25 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             : source.StartsWith("pbi:", StringComparison.Ordinal) ? GitHosting.AzureDevOps : config.HostingProvider;
         var github = hosting == GitHosting.GitHub
             ? GitHubRepository.Parse(target?.GitHubRepository)?.Slug ?? issue?.Repo.Slug : null;
-        var run = await store.AddRunAsync(source, title, PbiSnapshot.Create(snapshotText), repo, repoPath,
+        var run = await AddRunWithEnrollmentAsync(source, title, PbiSnapshot.Create(snapshotText), repo, repoPath,
             agentBackend: config.AgentBackend, hostingProvider: hosting, githubRepository: github);
         await NotifyAsync(n => n.RunChangedAsync(run));
         _wake.Writer.TryWrite(true);
         return run;
+    }
+
+    private Task<Run> AddRunWithEnrollmentAsync(string source, string title, PbiSnapshot snapshot, string? repo,
+        string? repoPath, long? proceedsFrom = null, string agentBackend = AgentBackends.ClaudeCode,
+        string hostingProvider = GitHosting.AzureDevOps, string? githubRepository = null)
+    {
+        if (repo is not null && config.TryGetRepo(repo, out _, out var configured) && (configured.FinalVerification || configured.TestImpact is not null) && configured.Verify.Count > 0)
+        {
+            if (store is not IFinalVerificationEnrollmentStore enrollment)
+                throw new InvalidOperationException("Final verification requires durable enrollment storage.");
+            return enrollment.AddEnrolledRunAsync(source, title, snapshot, repo, repoPath ?? configured.Path,
+                configured.Verify, proceedsFrom, agentBackend, hostingProvider, githubRepository);
+        }
+        return store.AddRunAsync(source, title, snapshot, repo, repoPath, proceedsFrom, agentBackend, hostingProvider, githubRepository);
     }
 
     /// <summary>Tells the loop that there may be queued runs to start.</summary>
@@ -75,7 +89,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     && GitHubRepository.Parse(repo.GitHubRepository)?.Slug != original.GitHubRepository))
                 throw new ProceedRefusedException($"The hosting destination for '{original.Repo}' changed. Submit a new run.");
 
-            proceeded = await store.AddRunAsync(original.Source, original.Title, original.Snapshot, original.Repo, repo.Path, runId,
+            proceeded = await AddRunWithEnrollmentAsync(original.Source, original.Title, original.Snapshot, original.Repo, repo.Path, runId,
                 config.AgentBackend, original.HostingProvider, original.GitHubRepository);
             try
             {
@@ -90,7 +104,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 if (tasks.Count > 0)
                     await store.AddTasksAsync(proceeded.Id, 1,
                         [.. tasks.OrderBy(t => t.Number).Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas,
-                            BlockedOn: t.BlockedOn, BlockedReason: t.BlockedReason, Evidence: t.Evidence))]);
+                            BlockedOn: t.BlockedOn, BlockedReason: t.BlockedReason, Evidence: t.Evidence, AssignedBlockers: t.AssignedBlockers))]);
             }
             catch (Exception)
             {
@@ -297,21 +311,38 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             var latestPlan = tasks.Count == 0 ? 0 : tasks.Max(t => t.Plan);
             var latest = tasks.Where(t => t.Plan == latestPlan).OrderBy(t => t.Number).ToList();
             var open = latest.Count(t => t.State is not (TaskState.Done or TaskState.Replaced));
-            var line = tasks.Count == 0 ? "retry: from the start"
+            var finalFailure = repo.TestImpact is not null && open == 0
+                ? (await store.ListExecutionsAsync(runId)).LastOrDefault(e => e.Stage == "final-verification" && e.State == ExecutionState.Failed)
+                : null;
+            var line = finalFailure is not null ? "retry: repair pilot final-suite failure"
+                : tasks.Count == 0 ? "retry: from the start"
                 : open == 0 ? "retry: final verification only"
                 : $"retry: {open} task(s) to run again";
             if (!string.IsNullOrWhiteSpace(note)) line += $". Note: {note}";
 
-            // The retry execution is written first: TaskLoop counts re-plans only after the latest one. If replacing the tasks
+            // The retry execution is audit history, not a budget reset. If replacing the tasks
             // or queueing fails, the execution is marked Failed, so the log never shows a retry that did not happen, and a
             // second retry starts from the tasks as they are then.
             execution = await store.AddExecutionAsync(runId, "retry", "factory", "");
             output = await store.AppendOutputAsync(execution.Id, "system", line);
             try
             {
-                if (latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
+                if (finalFailure is not null)
                 {
-                    var (replaceNumbers, drafts) = TaskRecoveryPlan.Replacements(latest, run, note);
+                    var details = await store.ListOutputAsync(finalFailure.Id);
+                    var specification = await store.GetSpecificationAsync(runId);
+                    var text = string.Join("\n", details.Select(o => o.Text));
+                    if (text.Length > 30000) text = text[^30000..];
+                    await store.AddTasksAsync(runId, latestPlan,
+                        [new TaskDraft(TestImpactMisses.RepairTitle,
+                            "Repair the final-suite failure. Preserve verification; do not weaken tests. " +
+                            "A read-only analyst will trace confirmed unselected regressions to original task changes. " +
+                            "Unrelated or unexplained failures are not selection misses.\n" + text,
+                            [.. specification?.Criteria.Select(c => c.Id) ?? []], [])]);
+                }
+                else if (latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
+                {
+                    var (replaceNumbers, drafts) = TaskRecoveryPlan.Replacements(latest, run, note, await store.ListReviewsAsync(runId));
                     await store.ReplaceTasksAsync(runId, latestPlan, replaceNumbers, drafts);
                 }
                 execution = await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
@@ -406,6 +437,17 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             if (run.State != RunState.ReviewFailed)
                 throw new ProceedRefusedException($"Run #{runId} is {run.State}. Only a run whose review failed can be accepted.");
 
+            if (await FinalVerificationGate.CommandsAsync(store, runId) is not null)
+            {
+                try
+                {
+                    if (run.Repo is null || run.WorktreePath is null || run.Branch is null || !config.TryGetRepo(run.Repo, out _, out var configured))
+                        throw new WorkspaceException("Candidate workspace unavailable.");
+                    var workspace = await workspaces.OpenAsync(run.RepoPath!, configured.BaseBranch, run.WorktreePath, run.Branch, CancellationToken.None);
+                    await FinalVerificationGate.RequirePassAsync(store, workspaces, run, workspace, CancellationToken.None);
+                }
+                catch (WorkspaceException ex) { throw new ProceedRefusedException(ex.Message); }
+            }
             var decisions = await store.ListReviewDecisionsAsync(runId);
             var round = ReviewPanelStep.CurrentRound(decisions);
             var items = BlockingItems(await store.ListReviewsAsync(runId), decisions, round);
@@ -475,6 +517,12 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                         _contexts.Remove(runId);
                     }
                     await TryStopRunningTasksAsync(runId);
+                    if (store is IPassHistoryStore histories)
+                    {
+                        foreach (var task in await store.ListTasksAsync(runId))
+                            try { await histories.SetPassHistoryAsync(runId, task.Number, null); }
+                            catch (Exception ex) { Report($"could not clear pass history for run {runId}", ex); }
+                    }
                     var pausedStopped = await store.SetRunStateAsync(runId, RunState.Stopped);
                     await NotifyAsync(n => n.RunChangedAsync(pausedStopped));
                     return true;
@@ -635,7 +683,21 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             resumeAt = limit.ResetsAt is { } reset
                 ? reset + ResetMargin
                 : _time.GetUtcNow().AddMinutes(config.EffectiveUsageLimitWaitMinutes);
-            paused = await store.PauseRunAsync(run.Id, resumeAt);
+            // Capture the task-scoped handoff before publishing the pause.
+            var history = context.RejectedPassHistory;
+            if (history is { } saved && store is IPassHistoryStore histories)
+            {
+                try { await histories.SetPassHistoryAsync(run.Id, saved.Task, saved.History); }
+                catch (Exception ex) { Report($"could not save pass history for run {run.Id}", ex); }
+            }
+            try { paused = await store.PauseRunAsync(run.Id, resumeAt); }
+            catch
+            {
+                if (history is { } savedOnFailure && store is IPassHistoryStore failureStore)
+                    try { await failureStore.SetPassHistoryAsync(run.Id, savedOnFailure.Task, null); }
+                    catch (Exception ex) { Report($"could not clear pass history for run {run.Id}", ex); }
+                throw;
+            }
             lock (_sync) _paused[run.Id] = context;
             StartWait(run.Id, resumeAt);
         }
@@ -900,6 +962,15 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         }
 
         ct.ThrowIfCancellationRequested();
+        try
+        {
+            await FinalVerificationGate.RequirePassAsync(store, workspaces, context.Run, context.Workspace, ct);
+        }
+        catch (WorkspaceException ex)
+        {
+            await SetStateAsync(run.Id, RunState.Failed, ex.Message);
+            return;
+        }
         await SetStateAsync(run.Id, RunState.Succeeded, null);
         await GradeAsync(run, ct);
     }

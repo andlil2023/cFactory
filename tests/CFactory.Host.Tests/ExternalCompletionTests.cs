@@ -187,9 +187,11 @@ public sealed class ExternalCompletionTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Fresh_and_v24_stores_start_without_reports_and_preserve_existing_evidence(bool upgrade)
+    [InlineData(0)] // fresh
+    [InlineData(24)]
+    [InlineData(25)] // published PR preview with reports but no enrollment table
+    [InlineData(27)] // main before attestation
+    public async Task Fresh_and_upgraded_stores_preserve_operational_evidence_and_existing_reports(int fromVersion)
     {
         await using var store = Store();
         await store.InitializeAsync();
@@ -204,18 +206,27 @@ public sealed class ExternalCompletionTests : IDisposable
         await store.SetRunStateAsync(run.Id, RunState.Failed, "failed after task completed");
         var existing = await EvidenceAsync(store, run.Id);
 
-        if (upgrade)
-            await ExecuteAsync("DROP TABLE external_completion_revisions; PRAGMA user_version = 24;");
+        ExternalCompletionRevision? preview = null;
+        if (fromVersion == 25)
+        {
+            await store.SetExternalCompletionAsync(run.Id, new(true, "preview report"));
+            preview = Assert.Single((await HistoryAsync(store, run.Id)).Revisions);
+        }
+        if (fromVersion is 24 or 27) await ExecuteAsync("DROP TABLE external_completion_revisions;");
+        if (fromVersion is 24 or 25)
+            await ExecuteAsync("ALTER TABLE tasks DROP COLUMN assigned_blockers; DROP TABLE final_verification_outcomes; DROP TABLE final_verification_invocations; DROP TABLE final_verification_enrollments; DROP TABLE pass_history;");
+        if (fromVersion != 0) await ExecuteAsync($"PRAGMA user_version = {fromVersion};");
 
         await using var reopened = Store();
         for (var i = 0; i < 2; i++)
         {
             await reopened.InitializeAsync();
-            Assert.Equal(25L, await UserVersionAsync());
+            Assert.Equal(28L, await UserVersionAsync());
             var history = await HistoryAsync(reopened, run.Id);
-            Assert.False(history.Reported);
-            Assert.Null(history.Latest);
-            Assert.Empty(history.Revisions);
+            Assert.Equal(preview is not null, history.Reported);
+            Assert.Equal(preview, history.Latest);
+            if (preview is null) Assert.Empty(history.Revisions);
+            else Assert.Equal(preview, Assert.Single(history.Revisions));
             Assert.Equal(existing, await EvidenceAsync(reopened, run.Id));
         }
     }

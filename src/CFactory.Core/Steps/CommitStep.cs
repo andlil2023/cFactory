@@ -37,6 +37,24 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
         try
         {
             files = await workspaces.ChangedFilesAsync(workspace, ct);
+            if (context.VerifiedSatisfaction is { } satisfaction && context.FixRound is null && context.TaskNumber is { } satisfiedTask)
+            {
+                if (files.Count != 0 || store is not IAlreadySatisfiedStore satisfiedStore ||
+                    workspaces is not IWorkspaceCandidateValidator validator ||
+                    (context.Run.CommitSha ?? workspace.BaseCommit) != satisfaction.Candidate ||
+                    context.VerifyResults.Count == 0 || context.VerifyResults.Any(v => !v.Passed))
+                    return StepResult.Fail("Cannot safely finalize the already-satisfied task: candidate or verification is unavailable.");
+                await validator.ValidateCandidateAsync(workspace, satisfaction.Candidate, ct);
+                if (!AlreadySatisfiedClaim.SourcesExist(workspace.Path, satisfaction.Proposal) ||
+                    !AlreadySatisfiedClaim.SourcesExist(workspace.Path, satisfaction.IndependentEvidence) ||
+                    !AlreadySatisfiedClaim.VerificationExists(workspace.Path, satisfaction.Proposal, context.Specification!, context.VerifyResults) ||
+                    !AlreadySatisfiedClaim.VerificationExists(workspace.Path, satisfaction.IndependentEvidence, context.Specification!, context.VerifyResults))
+                    return StepResult.Fail("Cannot safely finalize the already-satisfied task: evidence is unavailable.");
+                ct.ThrowIfCancellationRequested();
+                await satisfiedStore.CompleteAlreadySatisfiedAsync(run.Id, satisfiedTask, satisfaction);
+                await write("system", "Task independently verified as already satisfied; no commit created.");
+                return StepResult.Ok;
+            }
             if (context.FixRound is not null && context.TaskNumber is { } fixTask && files.Count == 0)
             {
                 // The fix task changed nothing: no commit; the task is Done and the panel judges the branch again.

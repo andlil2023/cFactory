@@ -132,7 +132,8 @@ public sealed class SqliteRunStoreTests : IDisposable
         var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
         var spec = new Specification(42, outcome, "what it is",
         [
-            new Criterion("AC1", "does a thing", "line 3", CriterionCheck.Test, "run the suite"),
+            new Criterion("AC1", "does a thing", "line 3", CriterionCheck.Test, "run the suite",
+                new VerificationPlan("boundary", "tests/Existing.cs", "unknown", "integration", "task one")),
             new Criterion("AC2", "looks fine", null, CriterionCheck.Manual, null),
             new Criterion("AC3", "reads well", "line 5", CriterionCheck.Review, "check naming"),
         ],
@@ -148,7 +149,8 @@ public sealed class SqliteRunStoreTests : IDisposable
 
         await store.AddSpecificationAsync(run.Id, spec);
 
-        var got = (await store.GetSpecificationAsync(run.Id))!;
+        var reopened = await OpenAsync();
+        var got = (await reopened.GetSpecificationAsync(run.Id))!;
         Assert.Equal(42, got.ExecutionId);
         Assert.Equal(outcome, got.Outcome);
         Assert.Equal("what it is", got.Summary);
@@ -156,6 +158,55 @@ public sealed class SqliteRunStoreTests : IDisposable
         Assert.Equal(spec.Gaps, got.Gaps);
         Assert.Equal(spec.Areas, got.Areas);
         Assert.Equal(_time.GetUtcNow(), got.At);
+    }
+
+    [Fact]
+    public async Task Legacy_specification_json_without_verification_survives_reopen()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        await store.AddSpecificationAsync(run.Id, new Specification(1, SpecificationOutcome.Clear, "legacy",
+            [new Criterion("AC1", "must be tested", null, CriterionCheck.Test, "unit test")], [], []));
+        await using (var conn = new SqliteConnection($"Data Source={DbPath}"))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE specifications SET criteria = $criteria WHERE run_id = $run";
+            cmd.Parameters.AddWithValue("$criteria", """[{"id":"AC1","text":"must be tested","source":null,"check":"test","how":"unit test"}]""");
+            cmd.Parameters.AddWithValue("$run", run.Id);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        var reopened = await OpenAsync();
+        var criterion = Assert.Single((await reopened.GetSpecificationAsync(run.Id))!.Criteria);
+        Assert.Null(criterion.Verification);
+        Assert.Equal(CriterionCheck.Test, criterion.Check);
+        var block = SpecificationPrompt.Block((await reopened.GetSpecificationAsync(run.Id))!);
+        Assert.Contains("\"existingEvidence\": \"unknown\"", block);
+        Assert.Contains("unit test", block);
+    }
+
+    [Fact]
+    public async Task Already_satisfied_completion_is_atomic_and_survives_reopen()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        var task = Assert.Single(await store.AddTasksAsync(run.Id, 1, [new TaskDraft("T", "D", ["AC1"], [])]));
+        await store.SetRunStateAsync(run.Id, RunState.Running);
+        var item = new SatisfactionEvidence("AC1", "src/a.cs", 1, "behavior", "suite passed");
+        var evidence = new SatisfactionRecord(12, "abc123", [item], [item]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.CompleteAlreadySatisfiedAsync(run.Id, task.Number, evidence));
+        Assert.Null(Assert.Single(await store.ListTasksAsync(run.Id)).AlreadySatisfied);
+        await store.SetTaskStateAsync(run.Id, task.Number, TaskState.Running);
+        await store.SetRunCommitAsync(run.Id, "different", []);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.CompleteAlreadySatisfiedAsync(run.Id, task.Number, evidence));
+        await store.SetRunCommitAsync(run.Id, "abc123", []);
+        await store.CompleteAlreadySatisfiedAsync(run.Id, task.Number, evidence);
+        var reopened = await OpenAsync();
+        var read = Assert.Single(await reopened.ListTasksAsync(run.Id));
+        Assert.Equal(TaskState.Done, read.State);
+        Assert.Null(read.CommitSha);
+        Assert.Equal("abc123", read.AlreadySatisfied!.Candidate);
+        Assert.Equal(item, Assert.Single(read.AlreadySatisfied.IndependentEvidence));
     }
 
     [Fact]

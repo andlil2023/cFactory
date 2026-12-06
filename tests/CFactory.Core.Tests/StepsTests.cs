@@ -103,7 +103,7 @@ public class StepsTests
         Assert.True(block < prompt.IndexOf("<previous_attempts>", StringComparison.Ordinal));
         Assert.Contains(SpecificationPrompt.Block(context.Specification), prompt);
         Assert.Contains("The specification restates the PBI in checkable form. Work to its criteria. Where the two conflict, the PBI wins.", prompt);
-        Assert.Contains("Every criterion marked \"test\" needs a unit test that proves it.", prompt);
+        Assert.Contains("Use suitable existing verification where it proves the behavior", prompt);
         Assert.Contains("The expected areas are a starting point, not a limit.", prompt);
         Assert.DoesNotContain("known to the developer", prompt);
     }
@@ -123,8 +123,7 @@ public class StepsTests
     private const string TaskSentence =
         "This PBI is implemented as a series of tasks. Implement only the task in the task block. " +
         "Earlier tasks are already committed in this directory; do not redo them. " +
-        "Do not do unrelated work of later tasks; fix any blocking regression or review blocker in the current change even if a later task overlaps it. The build and the tests must pass after your task. " +
-        "When the task needs no change because the work is already there, change nothing and say so.";
+        "Do not do unrelated work of later tasks; fix any blocking regression or review blocker in the current change even if a later task overlaps it. The build and the tests must pass after your task.";
 
     private const string ReplanSentence =
         "The plan was changed after a task failed. The replan block says why. " +
@@ -510,7 +509,7 @@ public class StepsTests
             new FakeCommandRunner(), NoRules);
 
         var implement = Assert.Single(selector.For(NewRun(repo: "R")).OfType<TaskLoopStep>()).Implement;
-        Assert.Equal([typeof(NoChangesCheck), typeof(VerifyCommandCheck), typeof(VerifyCommandCheck), typeof(ReviewCheck)],
+        Assert.Equal([typeof(NoChangesCheck), typeof(VerifyCommandCheck), typeof(VerifyCommandCheck), typeof(SatisfactionCheck), typeof(ReviewCheck)],
             implement.Checks.Select(c => c.GetType()));
         Assert.Equal(["build", "test"], implement.Verify.Select(v => v.Name));
 

@@ -42,7 +42,7 @@ public sealed class TaskRecoveryTests
         private string _title = "";
         private readonly bool _providerFailure;
 
-        public Harness(bool providerFailure = false, bool immediate = false)
+        public Harness(bool providerFailure = false, bool immediate = false, int maxReplans = 0, bool verify = true, bool twoBlockers = false, string? routing = null)
         {
             _providerFailure = providerFailure;
             Directory.CreateDirectory(Repo);
@@ -50,12 +50,13 @@ public sealed class TaskRecoveryTests
             Git(Repo, "config", "user.name", "test");
             Git(Repo, "config", "user.email", "test@example.invalid");
             Git(Repo, "config", "commit.gpgsign", "false");
+            Git(Repo, "config", "core.autocrlf", "false");
             File.WriteAllText(Path.Combine(Repo, "seed.txt"), "base\n");
             File.WriteAllText(Path.Combine(Repo, ".gitignore"), "ignored.txt\n");
             Git(Repo, "add", "-A");
             Git(Repo, "commit", "--quiet", "-m", "base");
-            Config = new FactoryConfig { MaxAttempts = 2, MaxReplans = 0, MaxVerifyRepairs = 0,
-                Repos = new() { ["r"] = new RepoConfig { Path = Repo, BaseBranch = "main", Verify = [new() { Name = "verify", Command = "check" }] } },
+            Config = new FactoryConfig { ReviewRouting = routing, MaxAttempts = 2, MaxReplans = maxReplans, MaxVerifyRepairs = 0,
+                Repos = new() { ["r"] = new RepoConfig { Path = Repo, BaseBranch = "main", Verify = verify ? [new() { Name = "verify", Command = "check" }] : [] } },
                 Reviewers = [new() { Name = "acceptance" }] };
             Store = new(Database, TimeProvider.System);
             Runner.Handler = async (call, _, _) =>
@@ -100,9 +101,12 @@ public sealed class TaskRecoveryTests
                     else if (_title == "Partial" && (!Recovering || GateFailure == "review"))
                     {
                         _partialReviews++;
-                        response = JsonSerializer.Serialize(new { summary = "rejected case", findings = new[] {
-                            new { severity = "must", file = "seed.txt", line = 1, problem = _partialReviews == 1 ? "old blocker" : "remaining blocker", fix = "Prove the missing case" },
-                            new { severity = "should", file = "seed.txt", line = 2, problem = "advice only", fix = "optional" } } });
+                        var findings = new List<object> {
+                            new { severity = "must", criterion = "AC1", file = "seed.txt", line = 1, problem = _partialReviews == 1 ? "old blocker" : "remaining blocker", fix = "Prove the missing case" },
+                            new { severity = "should", file = "seed.txt", line = 2, problem = "advice only", fix = "optional" } };
+                        if (twoBlockers) findings.Add(new { severity = "must", criterion = "AC1", file = "seed.txt", line = 1,
+                            problem = $"Missing edge case {_partialReviews}", fix = "Cover edge case" });
+                        response = JsonSerializer.Serialize(new { summary = "rejected case", findings });
                     }
                     else response = Pass;
                 }
@@ -117,11 +121,11 @@ public sealed class TaskRecoveryTests
             Scheduler = new(Store, Runner, pipelines, Workspaces, Config, Notifier, Root, passRetryDelay: TimeSpan.Zero);
         }
 
-        public async Task<Run> FailAsync(RunState expected = RunState.Failed)
+        public async Task<Run> FailAsync(RunState expected = RunState.Failed, string pbi = "PBI")
         {
             await Store.InitializeAsync();
             CreateScheduler();
-            var run = await Scheduler.SubmitAsync("text", "recovery", "PBI", "r");
+            var run = await Scheduler.SubmitAsync("text", "recovery", pbi, "r");
             _loop = Scheduler.RunLoopAsync(_stop.Token);
             await Notifier.WaitForRunStateAsync(run.Id, expected);
             return (await Store.GetRunAsync(run.Id))!;
@@ -177,6 +181,458 @@ public sealed class TaskRecoveryTests
             foreach (var file in Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
             Directory.Delete(Root, true);
         }
+    }
+
+    [Fact]
+    public async Task Already_satisfied_first_task_uses_the_base_candidate_and_runs_the_final_gate()
+    {
+        await using var h = new Harness();
+        h.Config.Repos["r"] = h.Config.Repos["r"] with { FinalVerification = true };
+        File.WriteAllText(Path.Combine(h.Repo, "evidence.txt"), "already present\n");
+        File.WriteAllText(Path.Combine(h.Repo, "existing.test"), "test behavior\n");
+        Harness.Git(h.Repo, "add", "evidence.txt", "existing.test");
+        Harness.Git(h.Repo, "commit", "--quiet", "-m", "existing behavior");
+        var baseline = Harness.Git(h.Repo, "rev-parse", "HEAD");
+        h.Runner.Handler = (call, _, _) =>
+        {
+            var request = call.Request;
+            var answer = request.Role == "investigate" ? """
+                {"summary":"already done","criteria":[{"id":"AC1","text":"Behavior","check":"test"}],"gaps":[],
+                "tasks":[{"title":"Only","criteria":["AC1"]}]}
+                """ : request.Role == "implement" ? """
+                {"alreadySatisfied":true,"evidence":[{"criterion":"AC1","file":"evidence.txt","line":1,"observation":"exists","verification":"configured check","verificationFile":"existing.test","verificationLine":1,"command":"verify"}]}
+                """ : request.Prompt.StartsWith("Independently assess whether", StringComparison.Ordinal) ? """
+                {"independentlyVerified":true,"evidence":[{"criterion":"AC1","file":"evidence.txt","line":1,"observation":"inspected","verification":"configured check passed","verificationFile":"existing.test","verificationLine":1,"command":"verify"}]}
+                """ : request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal) ?
+                """{"summary":"ok","criteria":[{"id":"AC1","met":true,"reason":"inspected"}],"findings":[]}""" : Pass;
+            return Task.FromResult(new AgentResult(true, null, 1, 1, answer));
+        };
+        var run = await h.FailAsync(RunState.Succeeded);
+        var task = Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        Assert.Null(task.CommitSha);
+        Assert.Equal(baseline, task.AlreadySatisfied!.Candidate);
+        Assert.Equal(baseline, (await h.Store.GetRunAsync(run.Id))!.CommitSha);
+        Assert.True(Assert.Single(await h.Store.ListFinalVerificationsAsync(run.Id)).Completed);
+        Assert.Equal("0", Harness.Git(h.Repo, "rev-list", "--count", $"main..cfactory/run-{run.Id}"));
+    }
+
+    [Theory]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    public async Task Already_satisfied_task_is_independently_reviewed_without_empty_commit(bool proactive, bool validReview, bool inconclusiveProbe)
+    {
+        await using var h = new Harness();
+        h.Config.Repos["r"] = h.Config.Repos["r"] with { FinalVerification = true };
+        var owner = proactive ? "First" : "unknown";
+        var claim = """{"alreadySatisfied":true,"evidence":[{"criterion":"AC1","file":"evidence.txt","line":1,"observation":"the behavior exists","verification":"configured check","verificationFile":"existing.test","verificationLine":1,"command":"verify"}]}""";
+        var approved = """{"independentlyVerified":true,"evidence":[{"criterion":"AC1","file":"evidence.txt","line":1,"observation":"independent inspection","verification":"configured check passed","verificationFile":"existing.test","verificationLine":1,"command":"verify"}]}""";
+        h.Runner.Handler = (call, _, _) =>
+        {
+            var request = call.Request;
+            string? answer = null;
+            if (request.Role == "investigate") answer = JsonSerializer.Serialize(new
+            {
+                summary = "overlap",
+                criteria = new[] { new { id = "AC1", text = "Behavior works", check = "test",
+                    verification = new { risk = "boundary", existingEvidence = "unknown", gaps = "missing", level = "integration", ownership = owner } } },
+                gaps = Array.Empty<object>(),
+                tasks = new[] { new { title = "First", description = "Implement behavior", criteria = new[] { "AC1" } },
+                    new { title = "Second", description = "Ensure behavior", criteria = new[] { "AC1" } } },
+            });
+            else if (request.Role == "implement")
+            {
+                var taskBlock = request.Prompt.Split("<task>")[1].Split("</task>")[0];
+                if (taskBlock.Contains("\"title\": \"First\""))
+                {
+                    File.WriteAllText(Path.Combine(request.WorkingDirectory, "evidence.txt"), "behavior exists\n");
+                    File.WriteAllText(Path.Combine(request.WorkingDirectory, "existing.test"), "test behavior\n");
+                }
+                else answer = claim;
+            }
+            else if (request.Role == "review")
+            {
+                if (request.Prompt.StartsWith("Inspect the current committed repository", StringComparison.Ordinal)) answer = inconclusiveProbe ? "Not enough evidence." : claim;
+                else if (request.Prompt.StartsWith("Independently assess whether", StringComparison.Ordinal))
+                {
+                    var source = Path.Combine(request.WorkingDirectory, "evidence.txt");
+                    var test = Path.Combine(request.WorkingDirectory, "existing.test");
+                    var observed = File.Exists(source) && File.ReadAllText(source) == "behavior exists\n" &&
+                        File.Exists(test) && File.ReadAllText(test) == "test behavior\n";
+                    answer = validReview && observed ? approved : "{\"independentlyVerified\":false}";
+                }
+                else if (request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal))
+                    answer = """{"summary":"ok","criteria":[{"id":"AC1","met":true,"reason":"reviewed"}],"findings":[]}""";
+                else answer = Pass;
+            }
+            return Task.FromResult(new AgentResult(true, null, 1, 1, answer));
+        };
+        var run = await h.FailAsync(validReview ? RunState.Succeeded : RunState.Failed, "Implement and verify behavior.");
+        var tasks = await h.Store.ListTasksAsync(run.Id);
+        Assert.Equal(TaskState.Done, tasks[0].State);
+        var second = tasks[1];
+        if (validReview)
+        {
+            Assert.Equal(TaskState.Done, second.State);
+            Assert.Null(second.CommitSha);
+            Assert.NotNull(second.AlreadySatisfied);
+            Assert.Equal("evidence.txt", Assert.Single(second.AlreadySatisfied!.IndependentEvidence).File);
+            Assert.Single(await h.Store.ListFinalVerificationsAsync(run.Id));
+            Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task is null && r.Approved);
+            var commits = Harness.Git(h.Repo, "rev-list", "--count", $"main..cfactory/run-{run.Id}");
+            Assert.Equal("1", commits);
+            var impls = (await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Stage == "implement" && e.Task == second.Number).ToArray();
+            Assert.Equal(proactive && !inconclusiveProbe ? 0 : 1, impls.Length);
+        }
+        else
+        {
+            Assert.Equal(TaskState.Failed, second.State);
+            Assert.Null(second.AlreadySatisfied);
+            Assert.Empty(await h.Store.ListFinalVerificationsAsync(run.Id));
+        }
+        await h.ReopenAsync(start: false);
+        var reread = (await h.Store.ListTasksAsync(run.Id))[1];
+        Assert.Equal(second.AlreadySatisfied?.Candidate, reread.AlreadySatisfied?.Candidate);
+        Assert.Equal(second.State, reread.State);
+        if (!validReview)
+        {
+            Assert.NotNull(await h.Scheduler.RetryAsync(run.Id, null));
+            h.Start();
+            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+            Assert.Null((await h.Store.ListTasksAsync(run.Id))[1].AlreadySatisfied);
+            Assert.Equal(2, (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Stage == "already-satisfied-review"));
+            Assert.Equal("1", Harness.Git(h.Repo, "rev-list", "--count", $"main..cfactory/run-{run.Id}"));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_clean_claim_with_tool_or_provider_failure_never_completes_the_task(bool providerFailure)
+    {
+        await using var h = new Harness();
+        h.Runner.Handler = async (call, _, _) =>
+        {
+            var request = call.Request;
+            if (request.Role == "investigate") return new AgentResult(true, null, 1, 1, """
+                {"summary":"overlap","criteria":[{"id":"AC1","text":"Behavior","check":"test"}],"gaps":[],
+                "tasks":[{"title":"First","criteria":["AC1"]},{"title":"Second","criteria":["AC1"]}]}
+                """);
+            if (request.Role == "implement")
+            {
+                var task = request.Prompt.Split("<task>")[1].Split("</task>")[0];
+                if (task.Contains("\"title\": \"First\""))
+                {
+                    File.WriteAllText(Path.Combine(request.WorkingDirectory, "evidence.txt"), "behavior\n");
+                    return new AgentResult(true, null, 1, 1, "done");
+                }
+                if (!providerFailure) await call.OnOutput(new AgentOutput("error", "Tool error: read failed"));
+                return new AgentResult(!providerFailure, providerFailure ? "provider interrupted" : null, 1, 1,
+                    """{"alreadySatisfied":true,"evidence":[{"criterion":"AC1","file":"evidence.txt","line":1,"observation":"exists","verification":"check"}]}""");
+            }
+            return new AgentResult(true, null, 1, 1, Pass);
+        };
+        var run = await h.FailAsync(RunState.Failed);
+        var second = (await h.Store.ListTasksAsync(run.Id))[1];
+        Assert.Equal(TaskState.Failed, second.State);
+        Assert.Null(second.AlreadySatisfied);
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "already-satisfied-review");
+        Assert.Equal("1", Harness.Git(h.Repo, "rev-list", "--count", $"main..cfactory/run-{run.Id}"));
+    }
+
+    [Fact]
+    public async Task A_no_change_claim_cannot_dismiss_an_open_task_review_blocker()
+    {
+        await using var h = new Harness();
+        var secondImplementations = 0;
+        h.Runner.Handler = (call, _, _) =>
+        {
+            var request = call.Request;
+            string? answer = null;
+            if (request.Role == "investigate") answer = """
+                {"summary":"overlap","criteria":[{"id":"AC1","text":"Behavior","check":"test"}],"gaps":[],
+                "tasks":[{"title":"First","criteria":["AC1"]},{"title":"Second","criteria":["AC1"]}]}
+                """;
+            else if (request.Role == "implement")
+            {
+                var task = request.Prompt.Split("<task>")[1].Split("</task>")[0];
+                if (task.Contains("\"title\": \"First\"")) File.WriteAllText(Path.Combine(request.WorkingDirectory, "evidence.txt"), "behavior\n");
+                else if (++secondImplementations == 1) File.WriteAllText(Path.Combine(request.WorkingDirectory, "unfinished.txt"), "unfinished\n");
+                else answer = """{"alreadySatisfied":true,"evidence":[{"criterion":"AC1","file":"evidence.txt","line":1,"observation":"exists","verification":"check"}]}""";
+            }
+            else if (request.Role == "review")
+                answer = secondImplementations == 0 ? Pass : """{"summary":"unresolved","findings":[{"severity":"must","criterion":"AC1","file":"unfinished.txt","line":1,"problem":"Required behavior is incomplete"}]}""";
+            return Task.FromResult(new AgentResult(true, null, 1, 1, answer));
+        };
+        var run = await h.FailAsync(RunState.Failed);
+        var task = (await h.Store.ListTasksAsync(run.Id))[1];
+        Assert.Equal(TaskState.Failed, task.State);
+        Assert.Null(task.AlreadySatisfied);
+        Assert.Equal(2, secondImplementations);
+        Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task == task.Number && !r.Approved);
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "already-satisfied-review");
+        Assert.Equal("1", Harness.Git(h.Repo, "rev-list", "--count", $"main..cfactory/run-{run.Id}"));
+        await h.ReopenAsync(start: false);
+        h.Runner.Handler = (_, _, _) => Task.FromResult(new AgentResult(true, null, 1, 1,
+            """{"alreadySatisfied":true,"evidence":[{"criterion":"AC1","file":"evidence.txt","line":1,"observation":"exists","verification":"check"}]}"""));
+        await h.Scheduler.RetryAsync(run.Id, null);
+        h.Start();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "already-satisfied-review");
+        Assert.DoesNotContain(await h.Store.ListTasksAsync(run.Id), t => t.AlreadySatisfied is not null);
+        Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task == task.Number && !r.Approved);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Verification_plan_follows_real_workspace_through_review_and_restart(bool writeRequiredTests)
+    {
+        await using var h = new Harness();
+        h.Config.Repos["r"] = h.Config.Repos["r"] with { FinalVerification = true };
+        File.WriteAllText(Path.Combine(h.Repo, "integration.test"), "existing integration verification\n");
+        Harness.Git(h.Repo, "add", "integration.test");
+        Harness.Git(h.Repo, "commit", "--quiet", "-m", "existing integration test");
+        h.Runner.Handler = (call, _, _) =>
+        {
+            var request = call.Request;
+            string? answer = null;
+            if (request.Role == "investigate") answer = """
+                {"summary":"verification","criteria":[
+                  {"id":"AC1","text":"Existing integration remains","check":"test","verification":{"risk":"existing path","existingEvidence":"integration.test","gaps":"none","level":"integration","ownership":"none"}},
+                  {"id":"AC2","text":"Failure is covered","check":"test","verification":{"risk":"failure path","existingEvidence":"unknown","gaps":"missing failure case","level":"integration","ownership":"Deliver"}},
+                  {"id":"AC3","text":"Required unit test exists","check":"test","verification":{"risk":"boundary","existingEvidence":"unknown","gaps":"PBI requires unit test","level":"unit","ownership":"Deliver"}}
+                ],"gaps":[],"tasks":[{"title":"Deliver","description":"Deliver behavior and required tests","criteria":["AC1","AC2","AC3"]}]}
+                """;
+            else if (request.Role == "implement")
+            {
+                File.WriteAllText(Path.Combine(request.WorkingDirectory, "behavior.txt"), "implemented\n");
+                if (writeRequiredTests)
+                {
+                    File.WriteAllText(Path.Combine(request.WorkingDirectory, "failure.test"), "failure case\n");
+                    File.WriteAllText(Path.Combine(request.WorkingDirectory, "required-unit.test"), "boundary case\n");
+                }
+            }
+            else if (request.Role == "review")
+            {
+                var integration = File.Exists(Path.Combine(request.WorkingDirectory, "integration.test"));
+                var failure = File.Exists(Path.Combine(request.WorkingDirectory, "failure.test"));
+                var required = File.Exists(Path.Combine(request.WorkingDirectory, "required-unit.test"));
+                if (request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal))
+                    answer = JsonSerializer.Serialize(new { summary = "final", criteria = new[] {
+                        new { id = "AC1", met = integration, reason = "integration.test" },
+                        new { id = "AC2", met = failure, reason = "failure.test" },
+                        new { id = "AC3", met = required, reason = "required-unit.test" } }, findings = Array.Empty<object>() });
+                else
+                    answer = JsonSerializer.Serialize(new { summary = "workspace inspection", findings =
+                        new[] { (integration, "AC1"), (failure, "AC2"), (required, "AC3") }
+                            .Where(x => !x.Item1).Select(x => new { severity = "must", criterion = x.Item2, problem = "Required verification file is missing" }).ToArray() });
+            }
+            return Task.FromResult(new AgentResult(true, null, 1, 1, answer));
+        };
+        var run = await h.FailAsync(writeRequiredTests ? RunState.Succeeded : RunState.Failed,
+            "Keep the existing integration behavior, cover failure, and add an explicit unit test.");
+        var reviews = await h.Store.ListReviewsAsync(run.Id);
+        var criterion = (await h.Store.GetSpecificationAsync(run.Id))!.Criteria;
+        Assert.Equal("integration.test", criterion[0].Verification!.ExistingEvidence);
+        Assert.Equal("missing failure case", criterion[1].Verification!.Gaps);
+        Assert.Equal("unit", criterion[2].Verification!.Level);
+        if (writeRequiredTests)
+        {
+            Assert.All(reviews, r => Assert.True(r.Approved));
+            Assert.Contains(reviews, r => r.Task is null);
+            Assert.True(Assert.Single(await h.Store.ListFinalVerificationsAsync(run.Id)).Completed);
+            Assert.Single(await h.Store.ListTasksAsync(run.Id));
+            var changed = Harness.Git(h.Repo, "show", "--format=", "--name-only", $"cfactory/run-{run.Id}");
+            Assert.Contains("required-unit.test", changed);
+            Assert.DoesNotContain("integration.test", changed);
+        }
+        else
+        {
+            Assert.Contains(reviews, r => !r.Approved && r.Findings.Any(f => f.Criterion == "AC2" && f.Severity == RuleSeverity.Must));
+            Assert.DoesNotContain(reviews, r => r.Task is null);
+            Assert.Empty(await h.Store.ListFinalVerificationsAsync(run.Id));
+        }
+        await h.ReopenAsync(start: false);
+        var persisted = (await h.Store.GetSpecificationAsync(run.Id))!.Criteria;
+        Assert.Equal(criterion[0].Verification, persisted[0].Verification);
+        Assert.Equal(criterion[2].Verification, persisted[2].Verification);
+    }
+
+    [Theory]
+    [InlineData("green", "replace", true)]
+    [InlineData("final-failure", "replace", true)]
+    [InlineData("last-check-failure", "replace", true)]
+    [InlineData("no-checks", "replace", true)]
+    [InlineData("green", "unsolvable", true)]
+    [InlineData("green", "empty", true)]
+    [InlineData("green", "empty", false)]
+    [InlineData("green", "tampered", true)]
+    [InlineData("green", "unchanged", true)]
+    public async Task Automatic_replan_retains_only_verified_work_and_cleans_up_without_replacements(
+        string verification, string outcome, bool acceptedTask)
+    {
+        await using var h = new Harness(maxReplans: 1, verify: verification != "no-checks", twoBlockers: true);
+        if (verification != "no-checks")
+            h.Config.Repos["r"].Verify.Add(new() { Name = "second-check", Command = "check-more" });
+        if (verification is "final-failure" or "last-check-failure")
+            h.Commands.On(verification == "final-failure" ? "check" : "check-more",
+                FakeCommand.Pass(), FakeCommand.Pass(), FakeCommand.Fail(1), FakeCommand.Pass());
+        var original = h.Runner.Handler!;
+        string? replanPrompt = null;
+        string? head = null;
+        var replacementPrompts = new List<string>();
+        var replacing = false;
+        var checksAtDispatch = 0;
+        var decisions = 0;
+        h.Runner.Handler = async (call, index, ct) =>
+        {
+            var request = call.Request;
+            if (request.Role == "investigate" && request.Prompt.Contains("\"solvable\"", StringComparison.Ordinal))
+            {
+                replanPrompt = request.Prompt;
+                head = Harness.Git(request.WorkingDirectory, "rev-parse", "HEAD");
+                Assert.Equal("partial 2\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "seed.txt")));
+                Assert.Equal("untracked 2\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "partial.txt")));
+                Assert.Equal(acceptedTask, File.Exists(Path.Combine(request.WorkingDirectory, "accepted.txt")));
+                replacing = true;
+                if (outcome == "tampered") File.WriteAllText(Path.Combine(request.WorkingDirectory, "seed.txt"), "not what was verified");
+                var review = (await h.Store.ListReviewsAsync(1)).Last(r => !r.Approved);
+                var ids = new[] { $"R{review.ExecutionId}-B1", $"R{review.ExecutionId}-B2" };
+                var split = verification is "green" or "no-checks";
+                // The first proposal silently drops the second current blocker. Correction must name it.
+                decisions++;
+                if (verification == "green" && outcome == "replace" && decisions == 1)
+                    return new AgentResult(true, null, 1, 1, JsonSerializer.Serialize(new { solvable = true, planChange = "ownership",
+                        reason = "Assign one fix", tasks = new[] { new { title = "Only one", criteria = new[] { "AC1" }, blockerIds = ids[..1] } } }));
+                var json = outcome switch
+                {
+                    "unchanged" => JsonSerializer.Serialize(new { solvable = true, planChange = "scope", reason = "Retry.",
+                        tasks = new[] { new { title = "Renamed", criteria = new[] { "AC1" }, blockerIds = ids },
+                            new { title = "Renamed again", criteria = new[] { "AC1" }, blockerIds = Array.Empty<string>() } } }),
+                    "unsolvable" => """{"solvable":false,"reason":"Which deployment is authoritative?"}""",
+                    "empty" => """{"solvable":true,"reason":"committed code meets AC1","tasks":[],"met":["AC1"]}""",
+                    _ => JsonSerializer.Serialize(new { solvable = true, planChange = "ownership", reason = "Separate implementation and edge-case evidence.",
+                        tasks = new[] { new { title = "Replacement", criteria = new[] { "AC1" }, blockerIds = split ? ids[..1] : ids },
+                            new { title = "Later", criteria = split ? new[] { "AC1" } : Array.Empty<string>(), blockerIds = split ? ids[1..] : Array.Empty<string>() } } })
+                };
+                return new AgentResult(true, null, 1, 1, json);
+            }
+            if (replacing && request.Role == "implement")
+            {
+                replacementPrompts.Add(request.Prompt);
+                if (replacementPrompts.Count == 1)
+                {
+                    var retained = verification == "green";
+                    Assert.Equal(retained ? "partial 2\n" : "base\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "seed.txt")));
+                    Assert.Equal(retained, File.Exists(Path.Combine(request.WorkingDirectory, "partial.txt")));
+                    if (retained) Assert.Equal("untracked 2\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "partial.txt")));
+                    Assert.Equal(head, Harness.Git(request.WorkingDirectory, "rev-parse", "HEAD"));
+                    checksAtDispatch = h.Commands.Requests.Count;
+                }
+                File.WriteAllText(Path.Combine(request.WorkingDirectory, $"replacement-{replacementPrompts.Count}.txt"), "done\n");
+                return new AgentResult(true, null, 1, 1, "done");
+            }
+            if (replacing && request.Role == "review")
+                return new AgentResult(true, null, 1, 1, request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal)
+                    ? """{"summary":"accepted","criteria":[{"id":"AC1","met":true,"reason":"proof"}],"findings":[]}""" : Pass);
+            if (!acceptedTask && request.Role == "investigate")
+                return new AgentResult(true, null, 1, 1,
+                    """{"summary":"S","criteria":[{"id":"AC1","text":"works","check":"review"}],"gaps":[],"tasks":[{"title":"Partial","criteria":["AC1"]}]}""");
+            return await original(call, index, ct);
+        };
+
+        var expected = outcome == "replace" ? RunState.Succeeded : RunState.Failed;
+        var run = await h.FailAsync(expected);
+        Assert.NotNull(replanPrompt);
+        if (acceptedTask)
+            Assert.Equal((await h.Store.ListTasksAsync(run.Id)).First(t => t.Number == 1).CommitSha, head);
+        if (outcome == "tampered")
+        {
+            Assert.Contains("checkpoint is stale", run.FailureReason);
+            Assert.Contains("Open blockers:", run.FailureReason);
+            Assert.Empty(replacementPrompts);
+            Assert.Empty(await h.Store.ListReplansAsync(run.Id));
+            return;
+        }
+        if (outcome is "empty" or "unchanged")
+        {
+            if (outcome == "unchanged") Assert.Contains("unchanged obligations and owners", replanPrompt);
+            Assert.Contains("Open blockers:", run.FailureReason);
+            Assert.Equal(2, (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Stage == "replan"));
+            Assert.Empty(await h.Store.ListReplansAsync(run.Id));
+            Assert.Empty(replacementPrompts);
+            Assert.True(File.Exists(Path.Combine(run.WorktreePath!, "partial.txt")));
+            return;
+        }
+        if (outcome == "unsolvable")
+        {
+            Assert.Contains("Which deployment is authoritative?", run.FailureReason);
+            Assert.Contains("Open blockers:", run.FailureReason);
+            Assert.Empty(Harness.Git(run.WorktreePath!, "status", "--porcelain", "--untracked-files=all"));
+            Assert.Equal(head, Harness.Git(run.WorktreePath!, "rev-parse", "HEAD"));
+            Assert.Equal("base\n", File.ReadAllText(Path.Combine(run.WorktreePath!, "seed.txt")));
+            Assert.False(File.Exists(Path.Combine(run.WorktreePath!, "partial.txt")));
+            return;
+        }
+        Assert.Equal(2, replacementPrompts.Count);
+        Assert.DoesNotContain("<replan_handoff>", replacementPrompts[1]);
+        if (verification != "no-checks") Assert.True(h.Commands.Requests.Count >= checksAtDispatch + 4);
+        var reviews = (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Task == 2 && r.Reviewer is null).OrderBy(r => r.ExecutionId).ToList();
+        foreach (var task in new[] { 4, 5 })
+            Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task == task && r.Reviewer is null);
+        if (verification == "green")
+        {
+            Assert.Equal(2, reviews.Count);
+            foreach (var prompt in new[] { replanPrompt!, replacementPrompts[0] })
+            {
+                Assert.Contains("uncommitted work", prompt);
+                Assert.Contains("seed.txt", prompt);
+                Assert.Contains("partial.txt", prompt);
+                Assert.Contains($"R{reviews[^1].ExecutionId}-B1", prompt);
+                Assert.DoesNotContain("changes were discarded", prompt);
+                Assert.DoesNotContain("will not survive that reset", prompt);
+            }
+            var evidence = replanPrompt!.Split("<recovery_evidence>")[1].Split("</recovery_evidence>")[0];
+            Assert.DoesNotContain($"R{reviews[0].ExecutionId}-B1", evidence);
+            Assert.DoesNotContain("advice only", evidence);
+            for (var i = 0; i < 2; i++)
+            {
+                var own = $"R{reviews[^1].ExecutionId}-B{i + 1}";
+                Assert.Contains(own, replacementPrompts[i]);
+                Assert.DoesNotContain($"R{reviews[^1].ExecutionId}-B{2 - i}", replacementPrompts[i]);
+                Assert.Equal(own, Assert.Single((await h.Store.ListTasksAsync(run.Id))[3 + i].AssignedBlockers!).Id);
+            }
+            Assert.Equal(2, decisions);
+            Assert.Contains($"unassigned blockers: R{reviews[^1].ExecutionId}-B2", replanPrompt);
+            Assert.Contains("If you return replacement tasks", replanPrompt);
+            Assert.Contains("Plan only the remaining work", replanPrompt);
+        }
+        else Assert.DoesNotContain("<replan_handoff>", replacementPrompts[0]);
+    }
+
+    [Theory]
+    [InlineData("all")]
+    [InlineData("changed-files")]
+    public async Task Unreadable_decision_consumes_one_lifetime_slot_across_reopen_and_operator_retry(string routing)
+    {
+        await using var h = new Harness(maxReplans: 1, routing: routing);
+        // The script returns investigation JSON (no solvable decision) on both replan dispatches.
+        var failed = await h.FailAsync();
+        var attempts = (await h.Store.ListExecutionsAsync(failed.Id)).Where(e => e.Stage == "replan").ToArray();
+        Assert.Equal(new[] { 1, 2 }, attempts.Select(e => e.Attempt));
+        Assert.Empty(await h.Store.ListReplansAsync(failed.Id));
+        await h.ReopenAsync(start: false);
+        h.Recovering = false;
+        await h.Scheduler.RetryAsync(failed.Id, null);
+        h.Start();
+        await h.Notifier.WaitForRunStateAsync(failed.Id, RunState.Failed);
+        var reason = (await h.Store.GetRunAsync(failed.Id))!.FailureReason;
+        Assert.Contains("Lifetime replan budget exhausted (1/1)", reason);
+        Assert.Contains("Open blockers:", reason);
+        Assert.Equal(attempts.Select(e => e.Id),
+            (await h.Store.ListExecutionsAsync(failed.Id)).Where(e => e.Stage == "replan").Select(e => e.Id));
     }
 
     [Theory]

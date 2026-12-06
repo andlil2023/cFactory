@@ -55,8 +55,76 @@ public partial class RunSchedulerTests
             Assert.Contains("Unit test proving delivery and integration test from persisted feedback lookup through dispatch", prompt);
             Assert.DoesNotContain("When verification commands are configured, the test must run in those commands", prompt);
         }
-        Assert.Contains("needs a unit test that proves it", implement);
-        Assert.Contains("no unit test proves is a \"must\" finding", review);
+        Assert.Contains("Use suitable existing verification where it proves the behavior", implement);
+        AssertRequiredTestEvidenceGuidance(review);
+    }
+
+    [Fact]
+    public async Task Verification_plan_is_persisted_and_reaches_implementation_and_both_reviews()
+    {
+        await using var h = new Harness(review: true, verify: BuildAndTest);
+        Answer(h, new AgentResult(true, null, 5, 3, """
+            {"summary":"verification","criteria":[
+              {"id":"AC1","text":"Existing integration behavior","check":"test","verification":{"risk":"boundary","existingEvidence":"tests/Integration.cs: Existing","gaps":"none","level":"integration","ownership":"none"}},
+              {"id":"AC2","text":"Missing behavior","check":"test","verification":{"risk":"failure path","existingEvidence":"unknown","gaps":"missing failure case","level":"integration","ownership":"Deliver"}},
+              {"id":"AC3","text":"Explicit unit test","check":"test","verification":{"risk":"edge","existingEvidence":"unknown","gaps":"PBI requires unit test","level":"unit","ownership":"Deliver"}}
+            ],"gaps":[],"tasks":[{"title":"Deliver","description":"Deliver behavior and verification","criteria":["AC1","AC2","AC3"]}]}
+            """), (call, _, _) => Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request)
+                ? new AgentResult(true, null, 5, 3, """{"approved":true,"summary":"ok","criteria":[{"id":"AC1","met":true,"reason":"ok"},{"id":"AC2","met":true,"reason":"ok"},{"id":"AC3","met":true,"reason":"ok"}],"findings":[]} """)
+                : Approve));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        var spec = (await h.Store.GetSpecificationAsync(run.Id))!;
+        Assert.Equal("tests/Integration.cs: Existing", spec.Criteria[0].Verification!.ExistingEvidence);
+        Assert.Equal("missing failure case", spec.Criteria[1].Verification!.Gaps);
+        Assert.Equal("unit", spec.Criteria[2].Verification!.Level);
+        foreach (var request in h.Runner.Requests.Where(r => r.Role is "implement" or "review"))
+        {
+            Assert.Contains("tests/Integration.cs: Existing", request.Prompt);
+            Assert.Contains("missing failure case", request.Prompt);
+            Assert.Contains("PBI requires unit test", request.Prompt);
+        }
+        Assert.Contains(h.Runner.Requests, r => r.Role == "review" && IsFinalReview(r));
+    }
+
+    [Theory]
+    [InlineData("missing failure case")]
+    [InlineData("PBI requires unit test")]
+    public async Task Required_verification_reported_missing_blocks_commit_and_final_review(string gap)
+    {
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxAttempts: 1, maxReplans: 0);
+        var investigation = new AgentResult(true, null, 5, 3, JsonSerializer.Serialize(new
+        {
+            summary = "verification",
+            criteria = new[] { new { id = "AC1", text = "Required behavior", check = "test",
+                verification = new { risk = "boundary", existingEvidence = "unknown", gaps = gap, level = "unit", ownership = "Deliver" } } },
+            gaps = Array.Empty<object>(),
+            tasks = new[] { new { title = "Deliver", description = "Implement and verify", criteria = new[] { "AC1" } } },
+        }));
+        var rejection = new AgentResult(true, null, 5, 3, JsonSerializer.Serialize(new
+        {
+            summary = "required verification missing",
+            findings = new[] { new { severity = "must", criterion = "AC1", problem = gap } },
+        }));
+        Answer(h, investigation, (call, _, _) => Task.FromResult(call.Request.Role == "review" ? rejection : Ok));
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id));
+        Assert.False(review.Approved);
+        Assert.Equal("AC1", Assert.Single(review.Findings).Criterion);
+        Assert.Equal(RuleSeverity.Must, Assert.Single(review.Findings).Severity);
+        Assert.Equal(gap, Assert.Single((await h.Store.GetSpecificationAsync(run.Id))!.Criteria).Verification!.Gaps);
+        Assert.Empty(h.Workspaces.CommitMessages);
+        Assert.DoesNotContain(h.Runner.Requests, IsFinalReview);
+    }
+
+    private static void AssertRequiredTestEvidenceGuidance(string review)
+    {
+        Assert.Contains("If required verification for an in-scope criterion is missing", review);
+        Assert.Contains("cite the criterion and explain what behavior is not proved", review);
+        Assert.Contains("Suitable existing tests at the appropriate level can suffice", review);
     }
 
     [Fact]
@@ -204,7 +272,7 @@ public partial class RunSchedulerTests
             await reopened.InitializeAsync();
             await using var h = new Harness(verify: BuildAndTest, review: true, maxReplans: 1, startLoop: false, wrapStore: _ => reopened);
             var initial = new AgentResult(true, null, 5, 3, """
-                {"summary":"docs","criteria":[{"id":"AC1","text":"Candidate dates","check":"review"}],"gaps":[],"tasks":[{"title":"Dates","description":"Compare implementation","criteria":["AC1"],"evidence":{"criterion":"AC1","condition":"candidate merged before original","expected":"excluded"}}]}
+                {"summary":"docs","criteria":[{"id":"AC1","text":"Candidate dates","check":"review"}],"gaps":[],"tasks":[{"title":"Dates","description":"Compare implementation","criteria":["AC1"],"evidence":{"criterion":"AC1","condition":"candidate merged before original","expected":"excluded"}},{"title":"Overlapping verification","criteria":["AC1"]}]}
                 """);
             var replacement = Replanned("""
                 {"solvable":true,"reason":"replace","met":[],"tasks":[{"title":"Replacement","description":"Compare implementation","criteria":["AC1"],"evidence":{"criterion":"AC1","condition":"otherwise qualifying candidate merged exactly 30 days later","expected":"included"}}]}
@@ -445,7 +513,7 @@ public partial class RunSchedulerTests
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal("Task 2 of 3 'Second' did not succeed after 3 attempts: build failed with exit code 1.",
+        Assert.Equal("Task 2 of 3 'Second' did not succeed after 3 attempts: build failed with exit code 1. Lifetime replan budget exhausted (0/0).",
             (await h.Store.GetRunAsync(run.Id))!.FailureReason);
         Assert.Equal([TaskState.Done, TaskState.Failed, TaskState.Pending], (await h.Store.ListTasksAsync(run.Id)).Select(t => t.State));
         Assert.Single(h.Workspaces.CommitMessages);
@@ -584,8 +652,8 @@ public partial class RunSchedulerTests
             Assert.DoesNotContain("When verification commands are configured, the test must run in those commands", prompt);
             Assert.DoesNotContain("run by the configured verification commands proves", prompt);
         }
-        Assert.Contains("needs a unit test that proves it", implement);
-        Assert.Contains("no unit test proves is a \"must\" finding", review);
+        Assert.Contains("Use suitable existing verification where it proves the behavior", implement);
+        AssertRequiredTestEvidenceGuidance(review);
     }
 
     [Fact]

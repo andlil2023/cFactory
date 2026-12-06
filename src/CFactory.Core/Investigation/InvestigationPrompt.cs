@@ -10,7 +10,7 @@ public static class InvestigationPrompt
 {
     private const string EndSentence = "End your answer with that JSON object and write nothing after it.";
 
-    private const string NoVerifySentence = "This repository has no verify commands, so no criterion can be \"test\".";
+    private const string NoVerifySentence = "This repository has no verify commands. Do not claim automated tests passed; preserve explicitly required tests and identify how they must be run or escalated.";
 
     internal const string EvidenceExample = "Describe each behavior, its tests and any applicable fallback cases and their tests in the same owning task, rather than deferring them as separate work. Split independent behaviors into separate tasks. For a boundary, exception or existing behavior at risk, optionally give that task an evidence object: its criterion id, a distinguishing condition and expected observation grounded in the PBI or repository. Contrast a plausible wrong interpretation; do not invent requirements. For documentation, comparison with a named implementation is valid. Simple tasks need no case. The case illustrates, but does not replace or extend, the criterion.";
 
@@ -21,9 +21,10 @@ public static class InvestigationPrompt
         "",
         "- List every acceptance criterion of the PBI. When the PBI states none, derive them from its description.",
         "- Restate each criterion so that it can be checked, and say how with \"check\": " +
-            "\"test\" when a suitable automated unit test run by the verify commands can prove it (whether the test exists or has to be written), " +
+            "\"test\" when suitable automated verification run by the verify commands can prove it, at the appropriate level (whether it exists or has to be written), " +
             "\"review\" when a reviewer can judge it by reading the change, " +
             "\"manual\" when a person must look, for example because it needs a running application or hardware.",
+        "- Before splitting tasks, record a verification object for each criterion: a meaningful risk or boundary, existing verification with repository evidence that it exists (or unknown), gaps (or unknown), appropriate level, and the exact title of the task responsible for necessary new or changed verification. Use 'none' for gaps and ownership only when no new or changed verification is needed; use 'unknown' if unresolved. Evidence that a test exists is not evidence that it passed. Unknown is not proof. Preserve explicit PBI test requirements and safety or regulatory obligations.",
         "- Keep implementable code obligations and deployment-only operational observations explicit as separate criteria with separate proof strategies. " +
             "Use a manual criterion to say what to measure later when appropriate; passing repository checks does not prove that the later outcome occurred. Do not claim a measurement result before it exists. " +
             "A deployment-only follow-up that is not a prerequisite for implementation does not by itself require a blocking gap; keep blocking clarification for unresolved decisions or prerequisites that prevent implementation, except a known wait for a declared external dependency.",
@@ -48,7 +49,7 @@ public static class InvestigationPrompt
             "the tests on its own. Give each task one coherent owned behavior, scoped acceptance criteria and an observable proof strategy. " +
             "Separate independently deliverable concerns with different failure modes or test harness needs, such as a new primary path and ambiguous legacy compatibility. " +
             "When helper tests cannot prove the path, test the production boundaries the behavior crosses: dispatch for dispatch behavior, durable storage for persistence behavior, and persisted lookup through dispatch when the obligation spans both. " +
-            "A test criterion still needs a unit test that proves it; plan that proof as well as any necessary production-path integration test, not a helper-only substitute. When an explicitly required integration test can be reviewed as written, retain it and its production-path assertions in the owning task; use a review criterion if appropriate, including when there are no verify commands. Do not ask for a policy change merely because integration proof is needed. If the required proof cannot be represented faithfully under the existing contract and a material decision remains open, raise a blocking clarification with alternatives and trade-offs; do not silently substitute weaker proof or change that contract. " +
+            "Existing suitable verification can satisfy a criterion without a new test, including integration evidence without a redundant unit test. Plan new or changed verification where evidence is missing or insufficient, and keep it with the behavior it protects, not a test-only task merely for coverage. Do not duplicate verification across levels without distinct value. Never downgrade explicit PBI test levels or safety and regulatory obligations for speed. When evidence or a required execution is unavailable, label it unknown and retain the obligation; do not claim it passed. " +
             "Keep necessary wiring and tests together when splitting would leave an unbuildable or unsafe intermediate state. " +
             "Use at most <maxTasks>; treat this as a ceiling, not a target; " +
             "for a large PBI make the tasks larger. Put the tasks in the order they must be done. Every test and review " +
@@ -68,7 +69,8 @@ public static class InvestigationPrompt
         "      \"text\": \"Orders older than 90 days are not returned by ListOrders.\",",
         "      \"source\": \"Old orders should not show up.\",",
         "      \"check\": \"test\",",
-        "      \"how\": \"Unit test on OrderQuery with orders on both sides of the limit.\"",
+        "      \"how\": \"Unit test on OrderQuery with orders on both sides of the limit.\",",
+        "      \"verification\": { \"risk\": \"Boundary at 90 days\", \"existingEvidence\": \"Unknown; inspect repository\", \"gaps\": \"Unknown\", \"level\": \"unit\", \"ownership\": \"Filter old orders out of ListOrders\" }",
         "    }",
         "  ],",
         "  \"gaps\": [",

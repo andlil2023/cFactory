@@ -11,6 +11,10 @@ public sealed record RepoConfig
     [JsonPropertyName("githubRepository")] public string? GitHubRepository { get; init; }
     /// <summary>Commands run in the worktree after every attempt that changed something; all must succeed.</summary>
     public List<VerifyCommand> Verify { get; init; } = [];
+    /// <summary>Enroll the original full suite for an independent committed-candidate gate.</summary>
+    public bool FinalVerification { get; init; }
+    /// <summary>Opt-in cFactory-only diff-based task test selection; implies final verification enrollment.</summary>
+    public TestImpactPilot? TestImpact { get; init; }
     /// <summary>Whether a review agent judges an attempt after verify accepted it.</summary>
     public bool Review { get; init; } = true;
     /// <summary>Whether a read-only investigator restates the PBI as a specification before the implement step.</summary>
@@ -18,6 +22,9 @@ public sealed record RepoConfig
     /// <summary>Whether the implement agent may run the verify commands itself.</summary>
     public bool SelfVerify { get; init; } = true;
     public Dictionary<string, PiQuickCheck> PiQuickChecks { get; init; } = [];
+    public const int DefaultPiQuickCheckMaxCalls = 10;
+    /// <summary>Maximum Pi quick-check calls that may launch per implementation attempt.</summary>
+    public int PiQuickCheckMaxCalls { get; init; } = DefaultPiQuickCheckMaxCalls;
     /// <summary>Names of the reviewers this repo runs; null runs every enabled reviewer.</summary>
     public List<string>? Reviewers { get; init; }
     public string? ReviewRouting { get; init; }
@@ -79,7 +86,7 @@ public sealed record FactoryConfig
     public int MaxVerifyRepairs { get; init; } = 3;
     /// <summary>The most tasks a plan may hold.</summary>
     public int MaxTasks { get; init; } = 8;
-    /// <summary>How many times one run may be re-planned; 0 turns re-planning off.</summary>
+    /// <summary>Lifetime recovery decisions per run ID, including failed/unreadable decisions; retry does not reset this limit.</summary>
     public int MaxReplans { get; init; } = 1;
     /// <summary>MaxTasks, at least 1.</summary>
     [JsonIgnore] public int EffectiveMaxTasks => Math.Max(1, MaxTasks);
@@ -138,6 +145,13 @@ public sealed record FactoryConfig
 
     public string ModelFor(string role)
     {
+        // Dedicated selection execution, with review's model as the backwards-compatible default.
+        if (role == "test-impact")
+        {
+            if (AgentBackend == AgentBackends.Pi && Pi?.Models.TryGetValue(role, out var selected) == true) return selected;
+            if (AgentBackend != AgentBackends.Pi && Models.TryGetValue(role, out var selectedModel)) return selectedModel;
+            return ModelFor("review");
+        }
         if (AgentBackend == AgentBackends.Pi)
         {
             var pi = Pi ?? throw new InvalidOperationException("Pi is not configured.");

@@ -36,6 +36,7 @@ public static class TaskPrompt
         criteria = scope.Task.Criteria,
         areas = scope.Task.Areas,
         evidence = scope.Task.Evidence,
+        assignedBlockers = scope.Task.AssignedBlockers,
     }, Indented));
 
     /// <summary>
@@ -79,9 +80,11 @@ public static class TaskPrompt
 
     private static PlanEntry Entry(PlanTask task, TaskScope scope, bool includeCommit) =>
         new(task.Number, task.Title, task.Description, task.Criteria, task.Areas, StateOf(task, scope),
-            includeCommit ? CommitOf(task, scope) : null);
+            includeCommit ? CommitOf(task, scope) : null,
+            task.AlreadySatisfied is null ? null : "already-satisfied (independently reviewed; no commit)");
 
     private sealed record PlanEntry(int Number, string Title, string Description, IReadOnlyList<string> Criteria,
         IReadOnlyList<string> Areas, string State,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Commit);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Commit,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Outcome);
 }

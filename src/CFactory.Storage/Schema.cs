@@ -89,9 +89,40 @@ internal static class Schema
         ALTER TABLE review_decisions ADD COLUMN carry_pending_dismissals INTEGER NULL;
         """;
 
-    /// <summary>User_version 24 to 25: append-only operator reports, with no legacy backfill.</summary>
+    /// <summary>Private immutable enrollment snapshot; absence means no obligation.</summary>
     public const string UpgradeToV25 = """
-        -- Older migration fixtures can reset user_version while leaving this independent table in place.
+        CREATE TABLE IF NOT EXISTS final_verification_enrollments (
+            run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+            commands_json TEXT NOT NULL
+        );
+        """;
+
+    /// <summary>Independent candidate verification history, separate from task results.</summary>
+    public const string UpgradeToV26 = """
+        CREATE TABLE IF NOT EXISTS final_verification_invocations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL REFERENCES final_verification_enrollments(run_id),
+            candidate_sha TEXT NOT NULL,
+            execution_id INTEGER NOT NULL UNIQUE REFERENCES executions(id),
+            completed INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS ix_final_verification_run ON final_verification_invocations(run_id);
+        CREATE TABLE IF NOT EXISTS final_verification_outcomes (
+            invocation_id INTEGER NOT NULL REFERENCES final_verification_invocations(id),
+            position INTEGER NOT NULL CHECK(position >= 0),
+            name TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            exit_code INTEGER NULL,
+            duration_ticks INTEGER NOT NULL,
+            PRIMARY KEY(invocation_id, position)
+        );
+        """;
+
+    /// <summary>Legacy tasks have no factory-assigned recovery blockers.</summary>
+    public const string UpgradeToV27 = "ALTER TABLE tasks ADD COLUMN assigned_blockers TEXT NULL;";
+
+    /// <summary>User_version 27 to 28: append-only operator reports, with no legacy backfill.</summary>
+    public const string UpgradeToV28 = """
         CREATE TABLE IF NOT EXISTS external_completion_revisions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             run_id INTEGER NOT NULL REFERENCES runs(id),
@@ -101,6 +132,15 @@ internal static class Schema
         );
         CREATE INDEX IF NOT EXISTS ix_external_completion_revisions_run
             ON external_completion_revisions(run_id, id);
+        """;
+
+    public const string PassHistory = """
+        CREATE TABLE IF NOT EXISTS pass_history (
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            task_number INTEGER NOT NULL,
+            history TEXT NOT NULL,
+            PRIMARY KEY (run_id, task_number)
+        );
         """;
 
     public const string Create = """

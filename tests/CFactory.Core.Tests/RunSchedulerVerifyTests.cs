@@ -152,7 +152,9 @@ public partial class RunSchedulerTests
         Assert.Equal("build did not finish within 15 minutes.", feedback.Summary);
         Assert.Contains("still compiling", feedback.Details);
         var implement = Assert.Single(await Implements(h.Store, run.Id));
-        Assert.Equal(("system", "verify build: timed out after 15 min"), (await OutputOf(h.Store, implement))[^1]);
+        var log = await OutputOf(h.Store, implement);
+        Assert.Contains(("system", "verify build: timed out after 15 min"), log);
+        Assert.Contains("recovery: verification failure; decision trigger: None", log[^1].Text);
         Assert.Equal([Build], h.Commands.CommandLines);
     }
 

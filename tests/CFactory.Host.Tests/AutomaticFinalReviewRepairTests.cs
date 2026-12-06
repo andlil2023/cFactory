@@ -953,11 +953,14 @@ public sealed class AutomaticFinalReviewRepairTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Opt_in_preserves_task_rejection_feedback_and_attempt_budget_without_panel_repair(bool retryPasses)
+    [InlineData("all", false)]
+    [InlineData("changed-files", false)]
+    [InlineData("all", true)]
+    [InlineData("changed-files", true)]
+    public async Task Routing_preserves_task_rejection_feedback_and_attempt_budget_without_panel_repair(string routing, bool retryPasses)
     {
-        await using var h = new Harness(maxAttempts: 2, maxReplans: 0);
+        await using var h = new Harness(maxAttempts: 2, maxReplans: 0, routing: routing);
+        h.Workspaces.BaseChangedFiles = [["README.md"]];
         var answer = h.Runner.Handler!;
         var taskReviews = 0;
         h.PanelResponse = (owner, _) => owner == "acceptance" ? Acceptance(true) : Pass;
@@ -965,7 +968,13 @@ public sealed class AutomaticFinalReviewRepairTests
         {
             if (call.Request.Role == "review" && !IsPanel(call.Request))
                 return new AgentResult(true, null, 1, 1,
-                    Interlocked.Increment(ref taskReviews) == 1 || !retryPasses ? QualityFail : Pass);
+                    Interlocked.Increment(ref taskReviews) == 1 || !retryPasses
+                         ? """
+                           {"summary":"Task feedback","findings":[
+                           {"severity":"must","criterion":"AC2","problem":"First problem","fix":"Exercise the repaired path for an empty order"},
+                           {"severity":"must","criterion":"AC2","problem":"Second problem","fix":"Exercise the repaired path for a populated order"}]}
+                           """
+                         : Pass);
             var result = await answer(call, index, ct);
             if (call.Request.Role == "implement" && call.Request.Prompt.Contains("<task_review_checklist>"))
             {
@@ -979,14 +988,26 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.Null(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
         Assert.Empty(await h.Store.ListReviewDecisionsAsync(run.Id));
         Assert.Equal(retryPasses ? 1 : 0, h.Workspaces.CommitMessages.Count);
-        Assert.Equal(2, (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Stage == "implement"));
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Single(executions, e => e.Stage == "investigate");
+        Assert.Equal(new[] { 1, 2 }, executions.Where(e => e.Stage == "implement").Select(e => e.Attempt));
+        Assert.Equal(retryPasses && routing == "changed-files" ? 1 : 0, executions.Count(ReviewerRoutingRound.IsRoutingExecution));
+        string[] expectedPanel = (retryPasses, routing) switch
+        {
+            (false, _) => [],
+            (true, "changed-files") => ["review:acceptance#1"],
+            _ => ["review:acceptance#1", "review:code-quality#1", "review:ui#1"],
+        };
+        Assert.Equal(expectedPanel, executions.Where(e => e.Stage.StartsWith("review:")).Select(e => e.Stage).Order());
         Assert.Equal(2, taskReviews);
         var implementations = h.Runner.Requests.Where(r => r.Role == "implement").ToList();
         Assert.Contains("First problem", implementations[1].Prompt);
         if (!retryPasses) Assert.DoesNotContain(h.Runner.Requests, IsPanel);
         Assert.DoesNotContain(await h.Store.ListTasksAsync(run.Id), t => t.FixRound != null);
         Assert.Empty(await h.Store.ListReplansAsync(run.Id));
-        Assert.NotEmpty(await h.Store.ListStoredFeedbackAsync(run.Id));
+        var rejection = (await h.Store.ListStoredFeedbackAsync(run.Id)).First();
+        Assert.Equal("review-rejected", rejection.Feedback.Reason);
+        Assert.Contains(executions, e => e.Id == rejection.Feedback.ReviewExecutionId && e.Stage == "review" && e.Attempt == 1);
         AssertNoHosting(h, run);
     }
 

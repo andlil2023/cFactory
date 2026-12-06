@@ -11,11 +11,22 @@ public sealed class RunContext(Run run, string workingDirectory)
 
     public Workspace? Workspace { get; set; }
 
+    // Automatic replan continuation, scoped to this run and only the first replacement task.
+    internal (int Task, string Prompt)? ReplanHandoff { get; set; }
+    internal WorkspaceCheckpoint? RetainedCheckpoint { get; set; }
+    internal int? RetainedReplan { get; set; }
+
     // Only compare to the exact review whose findings we are repairing. No stale baseline after restart/replan.
     internal (long Execution, string Tree)? LastReviewedTree { get; set; }
 
     // The worktree as the last checked implement attempt left it. In memory only: no stale baseline after a restart.
     internal (int? Task, int Attempt, string Tree)? LastAttemptTree { get; set; }
+
+    // The status observed by NoChangesCheck before verification changes the worktree.
+    internal IReadOnlyList<string>? PassChangedFiles { get; set; }
+    internal IReadOnlyList<SatisfactionEvidence>? SatisfactionProposal { get; set; }
+    internal SatisfactionRecord? VerifiedSatisfaction { get; set; }
+    internal (int? Task, string History)? RejectedPassHistory { get; set; }
 
     /// <summary>Set by LoadRulesStep; empty for a run without a repository.</summary>
     public RuleSet Rules { get; set; } = RuleSet.Empty;
@@ -25,6 +36,9 @@ public sealed class RunContext(Run run, string workingDirectory)
 
     /// <summary>The verify results of the attempt being checked; cleared before each attempt's checks.</summary>
     public List<VerifyResult> VerifyResults { get; } = [];
+
+    public TestImpactReport? TestImpact { get; set; }
+    internal System.Diagnostics.Stopwatch? TestImpactGapRetry { get; set; }
 
     /// <summary>The task being worked on; null outside the task loop.</summary>
     public int? TaskNumber { get; set; }
@@ -37,11 +51,12 @@ public sealed class RunContext(Run run, string workingDirectory)
 }
 
 /// <summary>A step other than the one running failed the run: StepRunner returns Message as the run's failure reason.</summary>
-public sealed class StepFailedException(string step, string error, long? executionId = null, bool providerFailure = false)
+public sealed class StepFailedException(string step, string error, long? executionId = null, bool providerFailure = false, string failureKind = "tool or unknown failure")
     : Exception($"Step '{step}' failed: {error}")
 {
     public long? ExecutionId { get; } = executionId;
     public bool ProviderFailure { get; } = providerFailure;
+    public string FailureKind { get; } = failureKind;
 }
 
 /// <summary>

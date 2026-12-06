@@ -1,0 +1,26 @@
+namespace CFactory.Core;
+
+/// <summary>Private, original command specifications enrolled at run creation, before environment expansion.</summary>
+public interface IFinalVerificationEnrollmentStore
+{
+    Task<Run> AddEnrolledRunAsync(string source, string title, PbiSnapshot snapshot, string repo, string repoPath,
+        IReadOnlyList<VerifyCommand> commands, long? proceedsFrom = null,
+        string agentBackend = AgentBackends.ClaudeCode, string hostingProvider = GitHosting.AzureDevOps,
+        string? githubRepository = null);
+
+    Task<IReadOnlyList<VerifyCommand>?> GetFinalVerificationEnrollmentAsync(long runId);
+}
+
+/// <summary>Independent candidate verification; command positions are zero-based and belong to one invocation only.</summary>
+public enum FinalVerificationOutcome { Passed, Failed, TimedOut, Cancelled }
+public sealed record FinalVerificationCommandOutcome(int Position, string Name, FinalVerificationOutcome Outcome, int? ExitCode, TimeSpan Duration);
+public sealed record FinalVerificationInvocation(long Id, long RunId, string CandidateSha, long ExecutionId, bool Completed, IReadOnlyList<FinalVerificationCommandOutcome> Outcomes);
+
+public interface IFinalVerificationStore
+{
+    Task<long> StartFinalVerificationAsync(long runId, string candidateSha, long executionId);
+    Task AddFinalVerificationOutcomeAsync(long invocationId, FinalVerificationCommandOutcome outcome);
+    Task CompleteFinalVerificationAsync(long invocationId);
+    Task<IReadOnlyList<FinalVerificationInvocation>> ListFinalVerificationsAsync(long runId);
+    Task<FinalVerificationInvocation?> FindFinalVerificationPassAsync(long runId, string candidateSha);
+}

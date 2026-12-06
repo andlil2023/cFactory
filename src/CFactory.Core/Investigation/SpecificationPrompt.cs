@@ -33,6 +33,7 @@ public static class SpecificationPrompt
                 text = c.Text,
                 check = RulePrompt.Lower(c.Check),
                 how = c.How,
+                verification = c.Verification ?? VerificationPlan.Unknown,
             }),
             gaps = specification.Gaps.Select(g => new
             {

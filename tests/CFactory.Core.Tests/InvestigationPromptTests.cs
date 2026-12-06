@@ -29,12 +29,12 @@ public class InvestigationPromptTests
     }
 
     [Fact]
-    public void Without_verify_commands_the_prompt_says_no_criterion_can_be_test()
+    public void Without_verify_commands_the_prompt_preserves_required_tests()
     {
         var prompt = InvestigationPrompt.Build(NewRun(), [], maxTasks: 8);
 
         Assert.DoesNotContain("<verify>", prompt);
-        Assert.Contains("This repository has no verify commands, so no criterion can be \"test\".", prompt);
+        Assert.Contains("Do not claim automated tests passed; preserve explicitly required tests", prompt);
         Assert.EndsWith(EndSentence, prompt.TrimEnd());
     }
 

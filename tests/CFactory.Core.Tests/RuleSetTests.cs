@@ -49,6 +49,10 @@ internal static class Junctions
         }
         finally
         {
+            // Delete the reparse point itself before recursively deleting its parent. Some Windows environments
+            // deny recursive deletion of a directory containing a junction even though deleting the link is allowed.
+            var link = Path.Combine(root, "link");
+            try { if (Directory.Exists(link)) Directory.Delete(link); } catch (IOException) { }
             try { Directory.Delete(root, true); } catch (IOException) { }
         }
     }
@@ -163,6 +167,8 @@ public sealed class RuleSetTests : IDisposable
         }
         finally
         {
+            var link = Path.Combine(_dir, "linked");
+            if (Directory.Exists(link)) Directory.Delete(link);
             if (Directory.Exists(outside)) Directory.Delete(outside, true);
         }
     }

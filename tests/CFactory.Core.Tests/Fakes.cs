@@ -64,9 +64,25 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public class InMemoryRunStore : IRunStore
+public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore
 {
     private readonly object _lock = new();
+    private readonly Dictionary<(long, int?), string> _passHistory = [];
+    public Task<string?> GetPassHistoryAsync(long runId, int? task)
+    {
+        lock (_lock) return Task.FromResult(_passHistory.GetValueOrDefault((runId, task)));
+    }
+    public bool FailPassHistoryWrites { get; set; }
+    public Task SetPassHistoryAsync(long runId, int? task, string? history)
+    {
+        if (FailPassHistoryWrites) throw new InvalidOperationException("history write failed");
+        lock (_lock)
+        {
+            if (history is null) _passHistory.Remove((runId, task));
+            else _passHistory[(runId, task)] = history;
+        }
+        return Task.CompletedTask;
+    }
     private readonly List<Run> _runs = [];
     private readonly List<AgentExecution> _executions = [];
     private readonly List<OutputEvent> _outputs = [];
@@ -204,8 +220,10 @@ public class InMemoryRunStore : IRunStore
         }
     }
 
+    public bool FailPause { get; set; }
     public Task<Run> PauseRunAsync(long id, DateTimeOffset resumeAt)
     {
+        if (FailPause) throw new InvalidOperationException("pause failed");
         lock (_lock)
         {
             var index = _runs.FindIndex(r => r.Id == id);
@@ -414,7 +432,7 @@ public class InMemoryRunStore : IRunStore
         var next = _tasks.Where(t => t.RunId == runId).Select(t => t.Task.Number).DefaultIfEmpty(0).Max() + 1;
         var added = drafts.Select((d, i) => new PlanTask(next + i, plan, d.Title, d.Description, [.. d.Criteria], [.. d.Areas],
                 d.BlockedOn is null ? TaskState.Pending : TaskState.Blocked, FixRound: d.FixRound,
-                BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason, Evidence: d.Evidence))
+                BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason, Evidence: d.Evidence, AssignedBlockers: d.AssignedBlockers))
             .ToList();
         _tasks.AddRange(added.Select(t => (runId, t)));
         return added;
@@ -470,6 +488,25 @@ public class InMemoryRunStore : IRunStore
             return Task.FromResult(UpdateTask(runId, number,
                 t => t with { State = TaskState.Done, CommitSha = commitSha, ChangedFiles = [.. changedFiles],
                     LinesAdded = linesAdded, LinesRemoved = linesRemoved }));
+    }
+
+    public Task<PlanTask> CompleteAlreadySatisfiedAsync(long runId, int task, SatisfactionRecord evidence)
+    {
+        lock (_lock)
+        {
+            var run = _runs.First(r => r.Id == runId);
+            if (run.State != RunState.Running || (run.CommitSha is not null && run.CommitSha != evidence.Candidate))
+                throw new InvalidOperationException("Candidate is no longer eligible.");
+            var result = UpdateTask(runId, task, t =>
+            {
+                if (t.State != TaskState.Running || t.FixRound is not null)
+                    throw new InvalidOperationException("Task is not eligible.");
+                return t with { State = TaskState.Done, CommitSha = null, ChangedFiles = [], LinesAdded = 0,
+                    LinesRemoved = 0, Explanation = SatisfactionRecord.Encode(evidence) };
+            });
+            if (run.CommitSha is null) UpdateRun(runId, r => r with { CommitSha = evidence.Candidate, ChangedFiles = [] });
+            return Task.FromResult(result);
+        }
     }
 
     private PlanTask UpdateTask(long runId, int number, Func<PlanTask, PlanTask> change)
@@ -857,6 +894,7 @@ public sealed class FakeCommandRunner : ICommandRunner
 {
     private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(5);
     private readonly object _lock = new();
+    public Action<CommandRequest>? OnRun { get; set; }
     private readonly Dictionary<string, IReadOnlyList<FakeCommand>> _scripts = [];
     private readonly Dictionary<string, int> _callsPerLine = [];
     private readonly List<CommandRequest> _requests = [];
@@ -902,6 +940,7 @@ public sealed class FakeCommandRunner : ICommandRunner
         }
 
         ct.ThrowIfCancellationRequested();
+        OnRun?.Invoke(request);
         foreach (var line in behaviour.Lines ?? []) await onLine(line);
         try
         {

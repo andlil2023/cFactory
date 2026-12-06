@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="CFactory.Agents.Tests" />
+    <InternalsVisibleTo Include="CFactory.Host.Tests" />
   </ItemGroup>
 
   <PropertyGroup>

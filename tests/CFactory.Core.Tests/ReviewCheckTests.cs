@@ -2,7 +2,7 @@ using CFactory.Core;
 
 namespace CFactory.Core.Tests;
 
-public class ReviewCheckTests
+public partial class ReviewCheckTests
 {
     private sealed class RecordingServices : IAttemptServices
     {
@@ -60,9 +60,18 @@ public class ReviewCheckTests
     private sealed class VerdictServices(params string[] responses) : IAttemptServices
     {
         private int index;
+        public string Prompt { get; private set; } = "";
         public Task WriteAsync(string kind, string text) => Task.CompletedTask;
         public Task<CheckAgentRun> RunAgentAsync(string stepName, string role, ToolProfile tools, string prompt,
-            IReadOnlyList<string> notes, CancellationToken ct) => Task.FromResult(new CheckAgentRun(1, responses[index++], []));
+            IReadOnlyList<string> notes, CancellationToken ct)
+        {
+            Assert.Equal(ReviewCheck.StepName, stepName);
+            Assert.Equal(ReviewCheck.Role, role);
+            Assert.Equal(ToolProfile.WorktreeRead, tools);
+            Prompt = prompt;
+            var response = responses[index++];
+            return Task.FromResult(new CheckAgentRun(index, response, []));
+        }
     }
 
     [Fact]
@@ -102,20 +111,25 @@ public class ReviewCheckTests
         var other = await store.AddRunAsync("pbi:43", "other", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
         var blocker = new ReviewFinding(RuleSeverity.Must, "R1", "a", 1, "old", null);
         await store.AddReviewAsync(other.Id, new Review(1, 1, false, "other run", [], [blocker], Task: 2));
-        await store.AddReviewAsync(run.Id, new Review(1, 1, false, "other task", [], match ? [blocker] : [], Task: 1));
+        await store.AddReviewAsync(run.Id, new Review(1, 8, false, "other task", [], match ? [blocker] : [], Task: 1));
         if (later) await store.AddReviewAsync(run.Id, StoredReview(1, 2, "prior task review"));
         var context = new RunContext(run, @"C:\wt\run-7")
         {
             Workspace = new Workspace(@"C:\repos\r", @"C:\wt\run-7", "b", @"C:\repos\r\.git", "gitdir: fake"),
             TaskNumber = 2,
         };
-        var json = $$"""{"summary":"s","findings":[{"severity":"{{severity}}","rule":"r1","file":"a","problem":"problem"}]}""";
+        var json = $$$"""
+            {"summary":"s","findings":[{"severity":"{{{severity}}}","rule":"r1","file":"a","problem":"old",
+                "origin":"unresolved","priorBlockerId":"R8-B1",
+                "unresolved":{"trigger":"Save an order","failure":"Reload shows an old total"}}]}
+            """;
         var feedback = await new ReviewCheck(store, new FakeWorkspaceProvider(), []).CheckAsync(context, new AttemptInfo(2, []),
             new VerdictServices("unreadable", json), CancellationToken.None);
         var saved = (await store.ListReviewsAsync(run.Id)).Last();
         Assert.Equal(label, Assert.Single(saved.Findings).History);
-        Assert.Equal(severity == "should", saved.Approved);
-        Assert.Equal(severity == "must", feedback is not null);
+        Assert.Equal(RuleSeverity.Should, Assert.Single(saved.Findings).Severity);
+        Assert.True(saved.Approved);
+        Assert.Null(feedback);
     }
 
     [Fact]
@@ -148,6 +162,41 @@ public class ReviewCheckTests
         Assert.NotNull(secondFeedback);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Malformed_optional_regression_evidence_does_not_override_rule_grounding(bool supplied)
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
+        var context = new RunContext(run, @"C:\wt\run-7")
+        {
+            Workspace = new Workspace(@"C:\repos\r", @"C:\wt\run-7", "b", @"C:\repos\r\.git", "gitdir: fake"),
+            TaskNumber = 1,
+            Rules = new RuleSet(supplied ? [new Rule("R1", RuleKind.Review, RuleSeverity.Must, [], [], "rule")] : [], []),
+        };
+        const string verdict = """
+            {"summary":"rule check","findings":[{"severity":"must","rule":"r1","problem":"The rule is violated",
+            "origin":"regression","regression":{"trigger":"\uD800","failure":"Reload shows the old total"}}]}
+            """;
+
+        var feedback = await new ReviewCheck(store, new FakeWorkspaceProvider(), [])
+            .CheckAsync(context, new AttemptInfo(1, []), new VerdictServices(verdict), CancellationToken.None);
+
+        var saved = Assert.Single(await store.ListReviewsAsync(run.Id));
+        Assert.Equal(!supplied, saved.Approved);
+        var finding = Assert.Single(saved.Findings);
+        Assert.Equal(supplied ? RuleSeverity.Must : RuleSeverity.Should, finding.Severity);
+        Assert.Equal(supplied ? "R1" : "r1", finding.Rule);
+        Assert.Equal("The rule is violated", finding.Problem);
+        if (supplied)
+        {
+            Assert.NotNull(feedback);
+            Assert.Equal(saved.ExecutionId, feedback.ReviewExecutionId);
+        }
+        else Assert.Null(feedback);
+    }
+
     private static Review StoredReview(int attempt, int? task, string summary) =>
         new(attempt, 1, false, summary, [], [], Task: task);
 
@@ -155,6 +204,66 @@ public class ReviewCheckTests
         new(new PlanTask(2, 1, "Second", "Do second.", ["AC1"], []), 2, 2,
             [new PlanTask(1, 1, "First", "Do first.", ["AC1"], [], TaskState.Done, "0123456789"),
              new PlanTask(2, 1, "Second", "Do second.", ["AC1"], [])], null);
+
+    [Theory]
+    [InlineData("split", "AC1", true)]
+    [InlineData("split", "AC2", false)]
+    [InlineData("split", "AC99", false)]
+    [InlineData("whole", "AC2", true)]
+    [InlineData("whole", "AC3", false)]
+    [InlineData("split", "AC3", false)]
+    [InlineData("singleton", "AC2", true)]
+    [InlineData("singleton", "AC3", false)]
+    [InlineData("no-spec", "AC1", false)]
+    [InlineData("final-fix", "AC99", true)]
+    public async Task Only_applicable_specification_criteria_ground_first_task_review_blockers(string scopeKind, string cited, bool blocks)
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
+        var task = new PlanTask(2, 1, "Save orders", "Save orders", ["AC1", "AC3", "AC99"], []);
+        var sibling = new PlanTask(1, 1, "Reload orders", "Reload orders", ["AC2"], []);
+        var context = new RunContext(run, @"C:\wt\run-7")
+        {
+            Workspace = new Workspace(@"C:\repos\r", @"C:\wt\run-7", "b", @"C:\repos\r\.git", "gitdir: fake"),
+            TaskNumber = task.Number,
+            FixRound = scopeKind == "final-fix" ? 1 : null,
+            Scope = scopeKind switch
+            {
+                "whole" => null,
+                "singleton" => new TaskScope(task, 1, 1, [task], null, EvidenceOnly: true),
+                _ => new TaskScope(task, 2, 2, [sibling, task], null),
+            },
+            Specification = scopeKind == "no-spec" ? null : new Specification(5, SpecificationOutcome.Clear, "s",
+                [new Criterion("AC1", "Save orders", null, CriterionCheck.Test, null),
+                 new Criterion("AC2", "Reload orders", null, CriterionCheck.Test, null),
+                 new Criterion("AC3", "Operator confirms the rollout", null, CriterionCheck.Manual, null)], [], []),
+        };
+        var problem = cited == "AC3" ? "Human sign-off is missing" : "No required test";
+        var json = $$"""{"summary":"criterion check","findings":[{"severity":"must","criterion":"{{cited}}","problem":"{{problem}}"}]}""";
+        var services = new VerdictServices("unreadable", json);
+        var feedback = await new ReviewCheck(store, new FakeWorkspaceProvider(), []).CheckAsync(context, new AttemptInfo(1, []),
+            services, CancellationToken.None);
+
+        if (scopeKind == "final-fix")
+        {
+            Assert.Contains(ReviewPrompt.MustCases, services.Prompt);
+            Assert.DoesNotContain("regression.trigger", services.Prompt);
+        }
+        else
+        {
+            var instructions = services.Prompt.Split("<pbi>")[0];
+            ReviewPromptTests.AssertOrdinaryGrounding(instructions);
+            Assert.Contains("Criteria marked manual cannot ground a blocker", instructions);
+        }
+        var stored = Assert.Single(await store.ListReviewsAsync(run.Id));
+        Assert.Equal(task.Number, stored.Task);
+        Assert.Equal("criterion check", stored.Summary);
+        Assert.Equal(!blocks, stored.Approved);
+        var finding = Assert.Single(stored.Findings);
+        Assert.Equal(cited, finding.Criterion);
+        Assert.Equal(blocks ? RuleSeverity.Must : RuleSeverity.Should, finding.Severity);
+        Assert.Equal(blocks, feedback is not null);
+    }
 
     [Fact]
     public async Task Only_the_reviews_of_the_same_task_reach_the_prompt()
@@ -224,7 +333,13 @@ public class ReviewCheckTests
         Assert.Null(feedback);
         Assert.NotNull(services.Prompt);
         Assert.DoesNotContain("private-sentinel-not-for-review", services.Prompt);
-        if (fixRound) Assert.DoesNotContain("<task_repair_claims>", services.Prompt);
+        if (fixRound)
+        {
+            Assert.DoesNotContain("<task_repair_claims>", services.Prompt);
+            Assert.Contains(ReviewPrompt.MustCases, services.Prompt);
+            Assert.Contains(ReviewPrompt.RepairInstructions, services.Prompt);
+            Assert.DoesNotContain("unresolved.trigger", services.Prompt);
+        }
         else
         {
             using var claims = System.Text.Json.JsonDocument.Parse(services.Prompt.Split("<task_repair_claims>")[1].Split("</task_repair_claims>")[0]);

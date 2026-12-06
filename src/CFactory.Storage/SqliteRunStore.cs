@@ -6,18 +6,18 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IExternalCompletionStore, IRunDetailReviewReader, IAsyncDisposable
+public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAlreadySatisfiedStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IExternalCompletionStore, IRunDetailReviewReader, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
-        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded, base_commit, bench_id, agent_backend, hosting_provider, github_repository, is_held";
+        + "repo, repo_path, branch, worktree_path, commit_sha, changed_files, proceeds_from, pr_id, pr_url, resume_at, metrics_recorded, base_commit, bench_id, agent_backend, hosting_provider, github_repository, is_held, EXISTS(SELECT 1 FROM final_verification_enrollments f WHERE f.run_id = runs.id)";
 
     private const string ExecutionColumns =
         "id, run_id, stage, role, model, state, started_at, finished_at, input_tokens, output_tokens, error, attempt, task, "
         + "cache_creation_tokens, cache_read_tokens, cost_usd, turns, api_duration_ms, agent_backend, provider";
 
     private const string TaskColumns =
-        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation, lines_added, lines_removed, blocked_on, blocked_reason, evidence";
+        "number, plan, title, description, criteria, areas, state, commit_sha, changed_files, fix_round, explanation, lines_added, lines_removed, blocked_on, blocked_reason, evidence, assigned_blockers";
 
     private static readonly JsonSerializerOptions FindingJson = new(JsonSerializerDefaults.Web);
 
@@ -30,7 +30,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         string? Criterion = null, string? Origin = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? History = null);
 
-    private sealed record StoredCriterion(string Id, string Text, string? Source, string Check, string? How);
+    private sealed record StoredCriterion(string Id, string Text, string? Source, string Check, string? How,
+        VerificationPlan? Verification = null);
 
     private sealed record StoredGap(string Severity, string? Criterion, string Problem, string? Assumption, bool Accepted);
 
@@ -49,6 +50,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             await ExecAsync(conn, "PRAGMA journal_mode=WAL");
             await ExecAsync(conn, Schema.Create);
             await UpgradeAsync(conn);
+            await ExecAsync(conn, Schema.PassHistory);
         }
         finally { _writeLock.Release(); }
     }
@@ -90,7 +92,12 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             if (current < 22) await ExecAsync(conn, Schema.UpgradeToV22 + "\nPRAGMA user_version = 22;");
             if (current < 23) await ExecAsync(conn, Schema.UpgradeToV23 + "\nPRAGMA user_version = 23;");
             if (current < 24) await ExecAsync(conn, Schema.UpgradeToV24 + "\nPRAGMA user_version = 24;");
-            if (current < 25) await ExecAsync(conn, Schema.UpgradeToV25 + "\nPRAGMA user_version = 25;");
+            // The pre-integration #47 branch also used v25, but for external reports instead of enrollment.
+            // V25 is an idempotent CREATE; ensure both v25 layouts can advance without losing rows.
+            if (current <= 25) await ExecAsync(conn, Schema.UpgradeToV25 + "\nPRAGMA user_version = 25;");
+            if (current < 26) await ExecAsync(conn, Schema.UpgradeToV26 + "\nPRAGMA user_version = 26;");
+            if (current < 27) await ExecAsync(conn, Schema.UpgradeToV27 + "\nPRAGMA user_version = 27;");
+            if (current < 28) await ExecAsync(conn, Schema.UpgradeToV28 + "\nPRAGMA user_version = 28;");
 
             await ExecAsync(conn, "COMMIT");
         }
@@ -188,9 +195,20 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         string? repo = null, string? repoPath = null, long? proceedsFrom = null,
         string agentBackend = AgentBackends.ClaudeCode, string hostingProvider = GitHosting.AzureDevOps,
         string? githubRepository = null)
+        => await AddRunCoreAsync(source, title, snapshot, repo, repoPath, proceedsFrom, agentBackend, hostingProvider, githubRepository, null);
+
+    public Task<Run> AddEnrolledRunAsync(string source, string title, PbiSnapshot snapshot, string repo, string repoPath,
+        IReadOnlyList<VerifyCommand> commands, long? proceedsFrom = null, string agentBackend = AgentBackends.ClaudeCode,
+        string hostingProvider = GitHosting.AzureDevOps, string? githubRepository = null)
+        => AddRunCoreAsync(source, title, snapshot, repo, repoPath, proceedsFrom, agentBackend, hostingProvider, githubRepository,
+            EnrollmentJson(commands, repo, repoPath));
+
+    private async Task<Run> AddRunCoreAsync(string source, string title, PbiSnapshot snapshot, string? repo, string? repoPath,
+        long? proceedsFrom, string agentBackend, string hostingProvider, string? githubRepository, string? enrollment)
     {
         return await WriteAsync(async conn =>
         {
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
             await using var cmd = Cmd(conn,
                 """
                 INSERT INTO runs (source, title, snapshot_text, snapshot_sha256, state, created_at, repo, repo_path, proceeds_from, metrics_recorded, agent_backend, hosting_provider, github_repository)
@@ -209,7 +227,10 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             cmd.Parameters.AddWithValue("$backend", agentBackend);
             cmd.Parameters.AddWithValue("$hosting", hostingProvider);
             cmd.Parameters.AddWithValue("$github", (object?)githubRepository ?? DBNull.Value);
+            cmd.Transaction = tx;
             var id = (long)(await cmd.ExecuteScalarAsync())!;
+            if (enrollment is not null) await InsertEnrollmentAsync(conn, tx, id, enrollment);
+            await tx.CommitAsync();
             return (await GetRunAsync(conn, id))!;
         });
     }
@@ -512,6 +533,14 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
     private async Task<IReadOnlyList<RunDetailReview>> ReadReviewRowsAsync(long runId, bool forDisplay)
     {
         await using var conn = await OpenAsync();
+        return await ReadReviewRowsAsync(conn, runId, forDisplay);
+    }
+
+    private static async Task<IReadOnlyList<Review>> ListReviewsAsync(SqliteConnection conn, long runId) =>
+        [.. (await ReadReviewRowsAsync(conn, runId, forDisplay: false)).Select(row => row.Review)];
+
+    private static async Task<IReadOnlyList<RunDetailReview>> ReadReviewRowsAsync(SqliteConnection conn, long runId, bool forDisplay)
+    {
         await using var cmd = Cmd(conn,
             "SELECT attempt, execution_id, approved, summary, rules, findings, created_at, task, criteria, id, reviewer, round, model, status FROM reviews WHERE run_id = $run ORDER BY id");
         cmd.Parameters.AddWithValue("$run", runId);
@@ -616,7 +645,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             cmd.Parameters.AddWithValue("$summary", specification.Summary);
             cmd.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(
                 specification.Criteria.Select(c => new StoredCriterion(c.Id, c.Text, c.Source,
-                    c.Check.ToString().ToLowerInvariant(), c.How)), FindingJson));
+                    c.Check.ToString().ToLowerInvariant(), c.How, c.Verification)), FindingJson));
             cmd.Parameters.AddWithValue("$gaps", JsonSerializer.Serialize(
                 specification.Gaps.Select(g => new StoredGap(g.Severity.ToString().ToLowerInvariant(),
                     g.Criterion, g.Problem, g.Assumption, g.Accepted)), FindingJson));
@@ -645,7 +674,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         if (!await r.ReadAsync()) return null;
 
         var criteria = JsonSerializer.Deserialize<StoredCriterion[]>(r.GetString(3), FindingJson)!
-            .Select(c => new Criterion(c.Id, c.Text, c.Source, Enum.Parse<CriterionCheck>(c.Check, ignoreCase: true), c.How))
+            .Select(c => new Criterion(c.Id, c.Text, c.Source, Enum.Parse<CriterionCheck>(c.Check, ignoreCase: true), c.How, c.Verification))
             .ToList();
         var gaps = JsonSerializer.Deserialize<StoredGap[]>(r.GetString(4), FindingJson)!
             .Select(g => new Gap(Enum.Parse<GapSeverity>(g.Severity, ignoreCase: true),
@@ -731,10 +760,10 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 await using var cmd = Cmd(conn,
                     """
                     INSERT INTO tasks (run_id, number, plan, title, description, criteria, areas, state, created_at, fix_round,
-                                       blocked_on, blocked_reason, evidence)
+                                       blocked_on, blocked_reason, evidence, assigned_blockers)
                     VALUES ($run, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE run_id = $run),
                             $plan, $title, $description, $criteria, $areas, $state, $now, $fixRound,
-                            $blockedOn, $blockedReason, $evidence)
+                            $blockedOn, $blockedReason, $evidence, $blockers)
                     RETURNING number
                     """);
                 cmd.Transaction = tx;
@@ -750,6 +779,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 cmd.Parameters.AddWithValue("$blockedOn", (object?)draft.BlockedOn ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$blockedReason", draft.BlockedOn is null ? DBNull.Value : (object?)draft.BlockedReason ?? DBNull.Value);
 
+                cmd.Parameters.AddWithValue("$blockers", draft.AssignedBlockers is null ? DBNull.Value : JsonSerializer.Serialize(draft.AssignedBlockers, FindingJson));
                 cmd.Parameters.AddWithValue("$evidence", draft.Evidence is null ? DBNull.Value : JsonSerializer.Serialize(draft.Evidence, FindingJson));
 
                 try { numbers.Add(Convert.ToInt32(await cmd.ExecuteScalarAsync())); }
@@ -924,6 +954,40 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             if (await cmd.ExecuteNonQueryAsync() == 0)
                 throw new KeyNotFoundException($"Task {number} of run {runId} not found.");
             return (await GetTaskAsync(conn, runId, number))!;
+        });
+    }
+
+    public async Task<PlanTask> CompleteAlreadySatisfiedAsync(long runId, int task, SatisfactionRecord evidence)
+    {
+        return await WriteAsync(async conn =>
+        {
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+            await using var candidate = Cmd(conn, """
+                UPDATE runs SET commit_sha = COALESCE(commit_sha, $candidate),
+                    changed_files = COALESCE(changed_files, '[]')
+                WHERE id = $run AND state = 'Running' AND (commit_sha IS NULL OR commit_sha = $candidate)
+                """);
+            candidate.Transaction = tx;
+            candidate.Parameters.AddWithValue("$run", runId);
+            candidate.Parameters.AddWithValue("$candidate", evidence.Candidate);
+            if (await candidate.ExecuteNonQueryAsync() != 1)
+                throw new InvalidOperationException("The candidate changed before no-change completion.");
+            await using var cmd = Cmd(conn, """
+                UPDATE tasks SET state = 'Done', explanation = $evidence, commit_sha = NULL,
+                    changed_files = '[]', lines_added = 0, lines_removed = 0, finished_at = $now
+                WHERE run_id = $run AND number = $task AND state = 'Running' AND fix_round IS NULL
+                  AND EXISTS (SELECT 1 FROM runs WHERE id = $run AND commit_sha = $candidate)
+                """);
+            cmd.Transaction = tx;
+            cmd.Parameters.AddWithValue("$candidate", evidence.Candidate);
+            cmd.Parameters.AddWithValue("$evidence", SatisfactionRecord.Encode(evidence));
+            cmd.Parameters.AddWithValue("$now", Now());
+            cmd.Parameters.AddWithValue("$run", runId);
+            cmd.Parameters.AddWithValue("$task", task);
+            if (await cmd.ExecuteNonQueryAsync() != 1)
+                throw new InvalidOperationException($"Task {task} of run {runId} is not a running ordinary task.");
+            await tx.CommitAsync();
+            return (await GetTaskAsync(conn, runId, task))!;
         });
     }
 
@@ -1157,7 +1221,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                     input_tokens = $in, output_tokens = $out, error = $error,
                     cache_creation_tokens = $cc, cache_read_tokens = $cr, cost_usd = $cost, turns = $turns,
                     api_duration_ms = $api
-                WHERE id = $id
+                WHERE id = $id AND (NOT EXISTS (SELECT 1 FROM final_verification_invocations i WHERE i.execution_id = executions.id)
+                    OR (state = 'Running' AND finished_at IS NULL))
                 """);
             cmd.Parameters.AddWithValue("$cc", (object?)usage?.CacheCreationTokens ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$cr", (object?)usage?.CacheReadTokens ?? DBNull.Value);
@@ -1310,6 +1375,9 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                     cmd.Parameters.AddWithValue("$github", (object?)spec.GitHubRepository ?? DBNull.Value);
                     runId = (long)(await cmd.ExecuteScalarAsync())!;
                 }
+
+                if (spec.FinalVerification is not null)
+                    await InsertEnrollmentAsync(conn, tx, runId, EnrollmentJson(spec.FinalVerification, spec.Repo, spec.RepoPath));
 
                 await using var item = Cmd(conn,
                     "INSERT INTO bench_items (bench_id, case_name, iteration, run_id) VALUES ($bench, $case, $iter, $run)");
@@ -1498,7 +1566,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         r.IsDBNull(11) ? null : r.GetInt32(11),
         r.IsDBNull(12) ? null : r.GetInt32(12),
         Text(r, 13), Text(r, 14),
-        r.IsDBNull(15) ? null : JsonSerializer.Deserialize<TaskEvidence>(r.GetString(15), FindingJson));
+        r.IsDBNull(15) ? null : JsonSerializer.Deserialize<TaskEvidence>(r.GetString(15), FindingJson),
+        r.IsDBNull(16) ? null : JsonSerializer.Deserialize<AssignedBlocker[]>(r.GetString(16), FindingJson));
 
     private static Run ReadRun(SqliteDataReader r) => new(
         r.GetInt64(0), r.GetString(1), r.GetString(2),
@@ -1515,7 +1584,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         r.IsDBNull(19) ? null : ParseTime(r.GetString(19)),
         r.GetInt64(20) != 0,
         Text(r, 21),
-        r.IsDBNull(22) ? null : r.GetInt64(22), r.GetString(23), r.GetString(24), Text(r, 25), r.GetBoolean(26));
+        r.IsDBNull(22) ? null : r.GetInt64(22), r.GetString(23), r.GetString(24), Text(r, 25), r.GetBoolean(26), r.GetBoolean(27));
 
     private static string? Text(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 
