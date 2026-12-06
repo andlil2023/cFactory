@@ -39,6 +39,7 @@ public sealed class TaskTimelineTests
         await store.AddFeedbackAsync(run.Id, "implement", AttemptFeedback.Create(3, "verify", "failed", "Replacement-only evidence", null, []), replacement.Number);
 
         var firstDispatch = await store.AddExecutionAsync(run.Id, "replan", "investigate", "model", task: original.Number);
+        await store.FinishExecutionAsync(firstDispatch.Id, ExecutionState.Failed, 0, 0, null);
         var secondDispatch = await store.AddExecutionAsync(run.Id, "replan", "investigate", "model", task: original.Number);
         await store.AddReplanAsync(run.Id, new Replan(2, original.Number, secondDispatch.Id, true, "Persisted decision", []));
         await store.AddInterventionAsync(run.Id, "retry", "Operator retried the run");
@@ -46,17 +47,25 @@ public sealed class TaskTimelineTests
 
         var routed = await AddRoutingAsync(1, ExecutionState.Succeeded,
             [new("security", true, "Selected by routing"), new("code-quality", true, "General coverage")]);
-        await AddRoutingAsync(2, ExecutionState.Failed, [new("draft-only", true, "Not committed")]);
+        var failedRouting = await AddRoutingAsync(2, ExecutionState.Failed,
+            [new("draft-only", true, "Not committed")], original.Number);
         var panelExecution = await store.AddExecutionAsync(run.Id, "review:code-quality#1", "review", "model");
         var panelVerdict = await store.AddReviewAsync(run.Id, new Review(1, panelExecution.Id, true, "Panel approval", [], [])
         {
             Reviewer = "code-quality", Round = 1, Status = ReviewStatus.Pass,
         });
 
+        var legacyExecution = await store.AddExecutionAsync(run.Id, "final-review", "review", "model");
+        var legacyVerdict = await store.AddReviewAsync(run.Id, new Review(1, legacyExecution.Id, false,
+            "Legacy acceptance result", [], [], Criteria: [new("AC1", false, "Guard missing", [])]));
+        var notAcceptance = await store.AddReviewAsync(run.Id, new Review(1, legacyExecution.Id, true,
+            "Taskless review without criteria", [], []));
+
         await SetIntervalAsync(factory, outer.Id, 0, 10);
         await SetIntervalAsync(factory, repair.Id, 1, 5);
         await SetIntervalAsync(factory, firstReview.Id, 6, 7);
         await SetIntervalAsync(factory, rerun.Id, 7, 9);
+        await SetIntervalAsync(factory, failedRouting.Id, 10, 11, ExecutionState.Failed);
         // A full-detail or transcript reader would trip over this unrelated output, even on a selected execution.
         await store.AppendOutputAsync(routed.Id, "text", "unrelated transcript");
         await store.AppendOutputAsync(replacementOuter.Id, "text", "other task transcript");
@@ -81,8 +90,9 @@ public sealed class TaskTimelineTests
         Assert.True(outerExecution.StartedAt < innerExecution.StartedAt && innerExecution.FinishedAt < outerExecution.FinishedAt);
         Assert.Equal(firstReview.Id, Assert.Single(timeline.Events, e => e.Kind == TaskTimelineEventKind.ReviewDispatch).Id);
         Assert.Equal(rerun.Id, Assert.Single(timeline.Events, e => e.Kind == TaskTimelineEventKind.RepeatReviewDispatch).Id);
-        Assert.Equal(new[] { outer.Id, repair.Id, firstReview.Id, rerun.Id },
+        Assert.Equal(new[] { outer.Id, repair.Id, firstReview.Id, rerun.Id, failedRouting.Id },
             timeline.Events.Where(e => e.Execution is not null).Select(e => e.Id));
+        Assert.Equal(TaskTimelineEventKind.OtherExecution, Assert.Single(timeline.Events, e => e.Execution?.Id == failedRouting.Id).Kind);
         Assert.Equal(verdict, Assert.Single(timeline.Events, e => e.Kind == TaskTimelineEventKind.Review).Id);
         Assert.Equal("verify", Assert.Single(timeline.Events, e => e.Kind == TaskTimelineEventKind.Feedback).Feedback?.Source);
         Assert.Equal(ReviewCheck.HandoffReason, Assert.Single(timeline.Events, e => e.Kind == TaskTimelineEventKind.HandoffFeedback).Feedback?.Reason);
@@ -90,7 +100,24 @@ public sealed class TaskTimelineTests
         Assert.Equal(secondDispatch.Id, Assert.Single(timeline.ReplanDecisions).ExecutionId);
         Assert.Equal("Operator retried the run", Assert.Single(timeline.OperatorRetries).Note);
         Assert.Equal(routed.Id, Assert.Single(timeline.PanelRouting).ExecutionId);
-        Assert.Equal(panelVerdict, Assert.Single(timeline.PanelReviews).Id);
+        Assert.Collection(timeline.PanelReviews,
+            review =>
+            {
+                Assert.Equal(legacyVerdict, review.Id);
+                Assert.Equal("rejected", review.Verdict);
+                Assert.Null(review.Reviewer);
+                Assert.Null(review.Round);
+            },
+            review => Assert.Equal(panelVerdict, review.Id));
+        Assert.DoesNotContain(timeline.Events, e => e.Kind == TaskTimelineEventKind.Review && e.Id == legacyVerdict);
+
+        var incidents = Assert.IsType<ReliabilityCasePageDto>(await factory.Http.GetFromJsonAsync<ReliabilityCasePageDto>(
+            "/api/metrics/reliability/cases?repo=repo&figure=ExecutionOnlyIncidents&state=Failed"));
+        var dispatchCase = Assert.Single(incidents.Cases, row => row.Evidence?.Id == firstDispatch.Id);
+        Assert.Equal(oldTarget, dispatchCase.Target);
+        var routingCase = Assert.Single(incidents.Cases, row => row.Evidence?.Id == failedRouting.Id);
+        Assert.Equal(oldTarget, routingCase.Target);
+        Assert.DoesNotContain(timeline.PanelReviews, r => r.ExecutionId == failedRouting.Id);
         Assert.DoesNotContain("Replacement-only evidence", JsonSerializer.Serialize(timeline));
 
         await using var hub = await HubHost.StartAsync();
@@ -110,7 +137,10 @@ public sealed class TaskTimelineTests
             var runLink = context.Render<ReliabilityCaseLink>(p => p.Add(c => c.Target, new ReliabilityCaseTarget(run.Id, null))).Find("a");
             Assert.Equal($"/runs/{run.Id}", runLink.GetAttribute("href"));
 
-            nav.NavigateTo(oldLink.GetAttribute("href")!);
+            var dispatchLink = context.Render<ReliabilityCaseTable>(p => p.Add(c => c.Cases, new[] { dispatchCase }))
+                .Find("td:last-child a").GetAttribute("href");
+            Assert.Equal($"{oldLink.GetAttribute("href")}#execution-{firstDispatch.Id}", dispatchLink);
+            nav.NavigateTo(dispatchLink!);
             RenderFragment<RouteData> found = route => builder =>
             {
                 builder.OpenComponent<RouteView>(0);
@@ -130,6 +160,10 @@ public sealed class TaskTimelineTests
                 Assert.Contains("Original needs a guard", page.Find($"#review-{verdict}-finding-0").TextContent);
                 Assert.Contains("Handoff needs correction", page.Markup);
                 Assert.Contains("Replan dispatches (2)", page.Markup);
+                Assert.Contains("Failed", page.Find($"section[aria-labelledby=task-timeline-run-context] #execution-{firstDispatch.Id}").TextContent);
+                Assert.Single(page.FindAll($"#execution-{firstDispatch.Id}"));
+                Assert.Contains("Legacy final acceptance · rejected", page.Find($"#review-{legacyVerdict}").TextContent);
+                Assert.Empty(page.FindAll($"#review-{notAcceptance}"));
                 Assert.Contains("Persisted replan decisions (1)", page.Markup);
                 Assert.Contains("Operator retries (1)", page.Markup);
                 var security = Assert.Single(page.FindAll("li"), li => li.TextContent.StartsWith("security · Selected", StringComparison.Ordinal));
@@ -137,6 +171,17 @@ public sealed class TaskTimelineTests
                 Assert.Contains("code-quality · approved", page.Find($"#review-{panelVerdict}").TextContent);
                 Assert.DoesNotContain("draft-only", page.Markup);
                 Assert.DoesNotContain("Replacement-only evidence", page.Markup);
+            });
+
+            var routingLink = context.Render<ReliabilityCaseTable>(p => p.Add(c => c.Cases, new[] { routingCase }))
+                .Find("td:last-child a").GetAttribute("href");
+            Assert.Equal($"{oldLink.GetAttribute("href")}#execution-{failedRouting.Id}", routingLink);
+            nav.NavigateTo(routingLink!);
+            page.WaitForAssertion(() =>
+            {
+                var target = Assert.Single(page.FindAll($"#execution-{failedRouting.Id}"));
+                Assert.Contains("review-routing · Failed", target.TextContent);
+                Assert.DoesNotContain("draft-only", page.Markup);
             });
 
             nav.NavigateTo(newLink.GetAttribute("href")!);
@@ -157,9 +202,9 @@ public sealed class TaskTimelineTests
             await link.StopAsync(CancellationToken.None);
         }
 
-        async Task<AgentExecution> AddRoutingAsync(int round, ExecutionState state, IReadOnlyList<ReviewerRoutingDecision> selections)
+        async Task<AgentExecution> AddRoutingAsync(int round, ExecutionState state, IReadOnlyList<ReviewerRoutingDecision> selections, int? task = null)
         {
-            var execution = await store.AddExecutionAsync(run.Id, ReviewerRoutingRound.Stage, "factory", "");
+            var execution = await store.AddExecutionAsync(run.Id, ReviewerRoutingRound.Stage, "factory", "", task: task);
             await store.AppendOutputAsync(execution.Id, ReviewerRoutingRound.OutputKind,
                 JsonSerializer.Serialize(new ReviewerRoutingRound(round, selections)));
             return await store.FinishExecutionAsync(execution.Id, state, 0, 0, null);
@@ -222,8 +267,9 @@ public sealed class TaskTimelineTests
         }
     }
 
-    private static Task SetIntervalAsync(TestFactory factory, long id, int start, int end) => ExecuteAsync(factory,
-        $"UPDATE executions SET started_at = '2026-01-02T00:{start:00}:00Z', finished_at = '2026-01-02T00:{end:00}:00Z', state = 'Succeeded' WHERE id = $id", id);
+    private static Task SetIntervalAsync(TestFactory factory, long id, int start, int end,
+        ExecutionState state = ExecutionState.Succeeded) => ExecuteAsync(factory,
+        $"UPDATE executions SET started_at = '2026-01-02T00:{start:00}:00Z', finished_at = '2026-01-02T00:{end:00}:00Z', state = '{state}' WHERE id = $id", id);
 
     private static async Task ExecuteAsync(TestFactory factory, string sql, long? id = null)
     {

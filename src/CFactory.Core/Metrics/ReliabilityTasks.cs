@@ -13,6 +13,7 @@ public sealed record ReliabilityRunEvidence(RunMetricsData Legacy, IReadOnlyList
     IReadOnlyList<PlanTask> ExactlyNumberedTasks, IReadOnlyList<ReliabilitySatisfactionReview> SatisfactionReviews)
 {
     public IReadOnlyList<ReliabilityOrdinaryReview> OrdinaryReviews { get; init; } = [];
+    public IReadOnlyList<ReliabilityRunReview> RunReviews { get; init; } = [];
     public IReadOnlySet<long> ExecutionsWithInvalidTaskNumbers { get; init; } = new HashSet<long>();
 }
 

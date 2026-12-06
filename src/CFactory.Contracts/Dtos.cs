@@ -61,8 +61,11 @@ public sealed record ReviewFindingDto(string Severity, string? Rule, string? Fil
     string? Criterion = null, string? History = null, string? Origin = null); // origin is reviewer-reported for repair blockers
 
 public sealed record ReviewDto(int Attempt, long ExecutionId, string Outcome, string Summary,
-    IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset At, int? Task = null, IReadOnlyList<ReviewCriterionDto>? CriteriaResults = null) // "approved" | "rejected"
+    IReadOnlyList<string> Rules, IReadOnlyList<ReviewFindingDto> Findings, DateTimeOffset? At, int? Task = null, IReadOnlyList<ReviewCriterionDto>? CriteriaResults = null) // "approved" | "rejected"
 {
+    /// <summary>Persisted review identity, when supplied by the store.</summary>
+    public long? Id { get; init; }
+
     /// <summary>Per-criterion results of a final review; empty for a task review.</summary>
     public IReadOnlyList<ReviewCriterionDto> Criteria { get; init; } = CriteriaResults ?? [];
 }
@@ -83,7 +86,7 @@ public sealed record ProposalDto(int PbiId, string SnapshotText, IReadOnlyList<s
 
 public sealed record EvidenceEntryDto(string File, int? Line, string Note);
 
-/// <summary>Status: "met" | "not met" | "manual" | "not judged". Check: "test" | "review" | "manual".</summary>
+/// <summary>Status: "met" | "not met" | "manual" | "not judged" | "unavailable". Check: "test" | "review" | "manual".</summary>
 public sealed record EvidenceCriterionDto(string Id, string Text, string Check, string Status, string Reason,
     IReadOnlyList<EvidenceEntryDto> Evidence);
 

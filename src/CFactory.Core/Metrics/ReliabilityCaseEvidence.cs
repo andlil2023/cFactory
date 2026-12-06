@@ -21,8 +21,9 @@ public sealed class ReliabilityCaseEvidence(ReliabilityRunEvidence evidence)
     private IReadOnlySet<int>? _established;
     private IReadOnlyDictionary<int, ReliabilityTaskRepair>? _repairs;
     private MetricsFigures? _legacy;
-    private (int Task, ReliabilityRepairFinding Finding)? _runFinding;
-    private bool _runFindingComputed;
+    private ILookup<int, ReliabilityOrdinaryReview>? _reviewsByTask;
+    private readonly Dictionary<int, (int? Task, ReliabilityRepairFinding? Finding, bool Unavailable)> _taskFindings = [];
+    private (int? Task, ReliabilityRepairFinding? Finding, bool Unavailable)? _runFinding;
 
     public IEnumerable<(int? TaskNumber, int Attempts)> LegacyCommittedTaskValues()
     {
@@ -44,19 +45,42 @@ public sealed class ReliabilityCaseEvidence(ReliabilityRunEvidence evidence)
         return ISOWeek.GetYear(date) == year && ISOWeek.GetWeekOfYear(date) == week;
     }
 
-    public (int Task, ReliabilityRepairFinding Finding)? LatestBlockingFinding(int? number)
+    public (int? Task, ReliabilityRepairFinding? Finding, bool Unavailable) LatestBlockingFinding(int? number)
     {
         if (number is int task)
-            return Repairs.GetValueOrDefault(task)?.LatestRecordedBlockingFinding is { } finding ? (task, finding) : null;
-        if (_runFindingComputed) return _runFinding;
-        _runFindingComputed = true;
-        var reviews = Evidence.OrdinaryReviews.Where(r => Repairs.ContainsKey(r.TaskNumber)).ToList();
-        if (reviews.Any(r => r.At is null && (r.Findings is null || r.Findings.Any(f => f.Severity == RuleSeverity.Must))))
-            return null;
-        var latest = reviews.Where(r => r.Findings?.Any(f => f.Severity == RuleSeverity.Must) == true)
-            .OrderByDescending(r => r.At).ThenByDescending(r => r.Id).FirstOrDefault();
-        if (latest is not null && Repairs[latest.TaskNumber].LatestRecordedBlockingFinding is { } blocker)
-            _runFinding = (latest.TaskNumber, blocker);
-        return _runFinding;
+        {
+            if (!_taskFindings.TryGetValue(task, out var finding))
+                _taskFindings[task] = finding = FindLatestBlockingFinding(task);
+            return finding;
+        }
+        if (_runFinding is { } cached) return cached;
+        var latest = FindLatestBlockingFinding(null);
+        _runFinding = latest;
+        return latest;
+    }
+
+    private (int? Task, ReliabilityRepairFinding? Finding, bool Unavailable) FindLatestBlockingFinding(int? number)
+    {
+        var ordinary = number is int taskNumber
+            ? (_reviewsByTask ??= Evidence.OrdinaryReviews.ToLookup(r => r.TaskNumber))[taskNumber]
+            : Evidence.OrdinaryReviews;
+        var reviews = ordinary.Where(r => Repairs.ContainsKey(r.TaskNumber))
+            .Select(r => (Task: (int?)r.TaskNumber, r.Id, r.At, r.Findings));
+        if (number is null)
+            reviews = reviews.Concat(Evidence.RunReviews.Select(r => (Task: (int?)null, r.Id, r.At, r.Findings)));
+
+        // Unreadable findings may hide a blocker. An older unreadable review cannot displace a
+        // newer known blocker, but otherwise we cannot distinguish the latest from missing evidence.
+        var candidates = reviews.Where(r => r.Findings is null || r.Findings.Any(f => f.Severity == RuleSeverity.Must))
+            .OrderByDescending(r => r.At is null).ThenByDescending(r => r.At).ThenByDescending(r => r.Id).ToList();
+        if (candidates.Count == 0) return (number, null, false);
+        var latest = candidates[0];
+        if (latest.At is null || latest.Findings is null) return (number, null, true);
+        if (latest.Task is int task)
+            return (task, Repairs[task].LatestRecordedBlockingFinding, false);
+
+        var findings = latest.Findings!;
+        var index = Enumerable.Range(0, findings.Count).First(i => findings[i].Severity == RuleSeverity.Must);
+        return (null, new(latest.Id, index, findings[index], HistoricalRepeat: null), false);
     }
 }

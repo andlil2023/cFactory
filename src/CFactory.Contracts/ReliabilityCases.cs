@@ -39,7 +39,7 @@ public enum ReliabilityEvidenceKind { Feedback, Execution, Review, ReviewFinding
 /// <summary>For a finding, FindingIndex is its zero-based position in the persisted review.</summary>
 public sealed record ReliabilityEvidenceRef(ReliabilityEvidenceKind Kind, long Id, int? FindingIndex = null);
 
-public sealed record ReliabilityBlockingFindingDto(int TaskNumber, long ReviewId, int FindingIndex,
+public sealed record ReliabilityBlockingFindingDto(int? TaskNumber, long ReviewId, int FindingIndex,
     string Problem, string? File, int? Line, string? Rule, string? Criterion);
 
 /// <summary>Attempts is the distinct outer attempt count when known; ObservedAttempts is the count
@@ -47,7 +47,7 @@ public sealed record ReliabilityBlockingFindingDto(int TaskNumber, long ReviewId
 /// is the scorecard's highest non-limited implement attempt, present only for legacy committed-task value cases.</summary>
 public sealed record ReliabilityCaseDto(ReliabilityCaseTarget Target, int? Attempts, int? ObservedAttempts, int? FixRound,
     int ReplanDecisions, string Outcome, bool Reported, ReliabilityBlockingFindingDto? LatestBlockingFinding,
-    ReliabilityEvidenceRef? Evidence, int? LegacyAttemptContribution = null);
+    ReliabilityEvidenceRef? Evidence, int? LegacyAttemptContribution = null, bool LatestBlockingFindingUnavailable = false);
 
 /// <summary>One-based pages, with the effective page size in Query. Keep the query when following NextPage.</summary>
 public sealed record ReliabilityCasePageDto(ReliabilityCaseQuery Query, IReadOnlyList<ReliabilityCaseDto> Cases,

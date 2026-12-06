@@ -20,7 +20,7 @@
         @if (CanEdit)
         {
             // Capture the context of this render, not the context at event delivery.
-            var rendered = CurrentContext;
+            var rendered = (Context: CurrentContext, Editor: _editor);
             <ExternalCompletionEditor @key="rendered" Reported="_history.Reported" Correcting="_correcting" Saving="_saving"
                                       Note="@_note" NoteChanged="value => SetNote(rendered, value)"
                                       OnCorrect="() => BeginCorrection(rendered)"
@@ -75,6 +75,7 @@
     private object? _write;
     private bool _saving => _write is not null;
     private bool _correcting;
+    private long _editor;
     private string? _error;
     private string _note = "";
 
@@ -82,7 +83,8 @@
     private EligibilitySnapshot CurrentSnapshot => new(Run.Id, ConnectionEpoch, Run.State, Run.FinishedAt, Eligible);
     private RenderContext CurrentContext => new(CurrentSnapshot, Generation, Connected);
     private bool CanEdit => !_disposed && Connected && Eligible && _refusedSnapshot != CurrentSnapshot && _history is not null;
-    private bool AcceptEditorEvent(RenderContext rendered) => CanEdit && !_saving && rendered == CurrentContext;
+    private bool AcceptEditorEvent((RenderContext Context, long Editor) rendered) =>
+        CanEdit && !_saving && rendered == (CurrentContext, _editor);
     private static string Label(bool reported) => reported ? "Reported completed outside factory" : "Not reported";
 
     protected override Task OnParametersSetAsync()
@@ -137,27 +139,31 @@
         }
     }
 
-    private void SetNote(RenderContext rendered, string note)
+    private void SetNote((RenderContext Context, long Editor) rendered, string note)
     {
         if (AcceptEditorEvent(rendered)) _note = note;
     }
 
-    private void BeginCorrection(RenderContext rendered)
+    private void BeginCorrection((RenderContext Context, long Editor) rendered)
     {
         if (!AcceptEditorEvent(rendered)) return;
+        _editor++;
         _note = "";
         _correcting = true;
     }
 
-    private async Task SaveAsync(RenderContext rendered, bool reported)
+    private async Task SaveAsync((RenderContext Context, long Editor) rendered, bool reported)
     {
         if (!AcceptEditorEvent(rendered)) return;
+        // All callbacks from this editor become stale as soon as its intent is submitted.
+        _editor++;
+        var context = rendered.Context;
         var write = new object();
         _write = write;
         _error = null;
         try
         {
-            var result = await Source.SetExternalCompletionAsync(rendered.Snapshot.RunId, rendered.Generation,
+            var result = await Source.SetExternalCompletionAsync(context.Snapshot.RunId, context.Generation,
                 new(reported, reported && _note.Length != 0 ? _note : null));
             if (_disposed || _write != write) return;
 
@@ -172,7 +178,7 @@
                 // Refusal applies to the submitted eligibility snapshot, not the render generation
                 // or a newer finish. Neither a full-state resend nor history readback can clear it.
                 if (result.ExternalCompletionIneligible)
-                    _refusedSnapshot = rendered.Snapshot;
+                    _refusedSnapshot = context.Snapshot;
             }
             // Even a timeout can leave a committed revision. Never infer the marker from the action response.
             await LoadAsync();

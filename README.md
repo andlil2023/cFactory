@@ -996,7 +996,7 @@ Computed over finished repository runs that match the filter, in total and per I
 
 - **Runs**: count per outcome.
 - **Success rate**: Succeeded / (Succeeded + Failed). Stopped and NeedsClarification are shown separately.
-- **First-pass yield** and **attempts per committed task**: both use committed tasks only from runs in the range with known attempt values for every committed task. One unknown attempt value excludes the whole run, even its tasks with known values. Coverage counts included runs and runs with committed tasks left out for unknown values; the denominator is the number of committed tasks in the included runs.
+- **First-pass yield** and **attempts per committed task**: both use committed tasks only from runs in the range with known attempt values for every committed task. Here “committed” means the task is `Done`; no commit SHA is required. A `Done` task with no SHA can contribute regardless of whether already-satisfied evidence is established. One unknown attempt value excludes the whole run, even its tasks with known values. Coverage counts included runs and runs with committed tasks left out for unknown values; the denominator is the number of committed tasks in the included runs.
 - **Interventions per run**: total interventions / runs.
 - **Runs without intervention**: Succeeded runs with zero interventions / Succeeded runs.
 - **Cost per succeeded run**: notional cost of all finished runs in the range (failed and stopped included) / Succeeded runs.

@@ -68,7 +68,9 @@ public sealed class DtoMapper
 
         // Read verdicts once, before their prerequisites. A verdict committed during this request must not
         // appear without the execution, routing snapshot or preceding human decision that was already saved.
-        var allReviews = await store.ListReviewsAsync(runId);
+        var allReviews = store is IRunDetailReviewReader displayReviews
+            ? await displayReviews.ListRunDetailReviewsAsync(runId)
+            : (await store.ListReviewsAsync(runId)).Select(r => new RunDetailReview(r, r.At)).ToList();
         // Read send-backs before executions so their destination's committed routing can override a pending policy.
         var decisions = (await store.ListReviewDecisionsAsync(runId)).OrderBy(d => d.At).ToList();
         var executions = await store.ListExecutionsAsync(runId);
@@ -95,10 +97,15 @@ public sealed class DtoMapper
             .ToList();
 
         var reviews = allReviews
-            .Select(r => new ReviewDto(r.Attempt, r.ExecutionId, r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
-                [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
-                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.History, f.Origin))],
-                r.At, r.Task, [.. r.Criteria.Select(c => new ReviewCriterionDto(c.Id, c.Met, c.Reason))]))
+            .Select(row =>
+            {
+                var r = row.Review;
+                return new ReviewDto(r.Attempt, r.ExecutionId, r.Approved ? "approved" : "rejected", r.Summary, r.Rules,
+                    [.. r.Findings.Select(f => new ReviewFindingDto(f.Severity.ToString().ToLowerInvariant(),
+                        f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.History, f.Origin))],
+                    row.RecordedAt, r.Task, [.. r.Criteria.Select(c => new ReviewCriterionDto(c.Id, c.Met, c.Reason))])
+                    { Id = r.Id > 0 ? r.Id : null };
+            })
             .ToList();
 
         var specification = await store.GetSpecificationAsync(runId);
@@ -129,21 +136,23 @@ public sealed class DtoMapper
     private sealed record Entry(Review Review, string Name, int Round, string Status);
 
     private async Task<EvidenceDto?> BuildEvidenceAsync(IRunStore store, long runId, Specification? specification,
-        IReadOnlyList<Review> allReviews, IReadOnlyList<AgentExecution> executions, IReadOnlyList<ReviewRoutingRoundDto> routingRounds,
+        IReadOnlyList<RunDetailReview> reviewRows, IReadOnlyList<AgentExecution> executions, IReadOnlyList<ReviewRoutingRoundDto> routingRounds,
         IReadOnlyList<ReviewDecision> decisions)
     {
+        var allReviews = reviewRows.Select(row => row.Review).ToList();
         // Without a specification (investigate off), panel evidence can still exist, even if nobody ran.
         if (specification is null
             && routingRounds.Count == 0
             && decisions.Count == 0
-            && !allReviews.Any(r => r.Reviewer is not null || (r.Task is null && r.Reviewer is null && r.Criteria.Count > 0)))
+            && !allReviews.Any(r => r.Reviewer is not null ||
+                Review.IsLegacyFinalAcceptance(r.Task.HasValue, r.Reviewer is not null, r.Criteria.Count > 0)))
             return null;
         var order = ReviewerOrder();
 
-        var finalReview = allReviews
-            .Where(r => r.Task is null && r.Criteria.Count > 0)
-            .OrderBy(r => r.At).ThenBy(r => r.ExecutionId)
-            .LastOrDefault();
+        var finalReviews = reviewRows.Where(row => row.Review.Task is null && row.Review.Criteria.Count > 0).ToList();
+        var finalOrderUnavailable = finalReviews.Count > 1 && finalReviews.Any(row => row.RecordedAt is null);
+        var finalReview = finalOrderUnavailable ? null : finalReviews
+            .OrderBy(row => row.RecordedAt).ThenBy(row => row.Review.ExecutionId).LastOrDefault()?.Review;
         var entries = new List<Entry>();
         foreach (var r in allReviews)
         {
@@ -155,7 +164,7 @@ public sealed class DtoMapper
                     ReviewStatus.Fail => "fail",
                     _ => r.Approved ? "pass" : "fail",
                 }));
-            else if (r.Task is null && r.Reviewer is null && r.Criteria.Count > 0)
+            else if (Review.IsLegacyFinalAcceptance(r.Task.HasValue, r.Reviewer is not null, r.Criteria.Count > 0))
                 entries.Add(new Entry(r, AcceptanceName, 1, r.Approved ? "pass" : "fail"));
         }
 
@@ -207,9 +216,11 @@ public sealed class DtoMapper
             var result = finalReview?.Criteria.FirstOrDefault(x => x.Id == c.Id);
             IReadOnlyList<CriterionEvidence> evidence = result?.Evidence ?? [];
             var status = c.Check == CriterionCheck.Manual ? "manual"
+                : finalOrderUnavailable ? "unavailable"
                 : result is null ? "not judged"
                 : result.Met ? "met" : "not met";
-            return new EvidenceCriterionDto(c.Id, c.Text, Word(c.Check), status, result?.Reason ?? "",
+            var reason = status == "unavailable" ? "Latest criterion results cannot be ordered by recorded review time." : result?.Reason ?? "";
+            return new EvidenceCriterionDto(c.Id, c.Text, Word(c.Check), status, reason,
                 [.. evidence.Select(e => new EvidenceEntryDto(e.File, e.Line, e.Note))]);
         }).ToList();
         var verify = (await store.ListVerifyResultsAsync(runId))

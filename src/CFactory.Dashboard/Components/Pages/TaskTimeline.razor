@@ -156,7 +156,7 @@ else
             <ul>
                 @foreach (var dispatch in timeline.ReplanDispatches)
                 {
-                    <li>Execution #@dispatch.Id · @dispatch.State · @Timestamp(dispatch.StartedAt) to @Timestamp(dispatch.FinishedAt)</li>
+                    <li id="@($"execution-{dispatch.Id}")">Execution #@dispatch.Id · @dispatch.State · @Timestamp(dispatch.StartedAt) to @Timestamp(dispatch.FinishedAt)</li>
                 }
             </ul>
         }
@@ -225,7 +225,7 @@ else
             <ul>
                 @foreach (var review in timeline.PanelReviews)
                 {
-                    <li id="@($"review-{review.Id}")">Round @review.Round · @review.Reviewer · @(review.Verdict ?? "Verdict unavailable") · Execution #@review.ExecutionId · @review.Summary</li>
+                    <li id="@($"review-{review.Id}")">@(review.Reviewer is null ? "Legacy final acceptance" : $"Round {review.Round} · {review.Reviewer}") · @(review.Verdict ?? "Verdict unavailable") · Execution #@review.ExecutionId · @review.Summary</li>
                 }
             </ul>
         }

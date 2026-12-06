@@ -290,6 +290,33 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public async Task Replayed_save_cannot_remove_the_note_but_a_new_blank_correction_can()
+    {
+        var run = Run(7, "Stopped") with { Repo = "repo", FinishedAt = T0 };
+        var reports = new FakeReliabilitySource();
+        reports.Histories[7] = new(7, []);
+        Services.AddSingleton<IReliabilitySource>(reports);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        var cut = RenderDetail(7);
+        cut.WaitForElement(".external-completion-note").Input("original note");
+        var oldSave = cut.FindComponent<ExternalCompletionEditor>().Instance.OnSave;
+        cut.Find(".external-completion-save").Click();
+        cut.WaitForAssertion(() => Assert.Equal("original note", cut.Find(".external-completion-evidence").TextContent));
+
+        await cut.InvokeAsync(() => oldSave.InvokeAsync());
+        Assert.Equal("original note", Assert.Single(reports.Histories[7].Revisions).Note);
+        Assert.Single(reports.Writes);
+
+        cut.Find(".external-completion-correct").Click();
+        await cut.InvokeAsync(() => oldSave.InvokeAsync());
+        Assert.Single(reports.Writes);
+        cut.Find(".external-completion-save").Click();
+        Assert.Equal((7L, new ExternalCompletionRequest(true)), reports.Writes.Last());
+        Assert.Collection(reports.Histories[7].Revisions,
+            original => Assert.Equal("original note", original.Note), correction => Assert.Null(correction.Note));
+    }
+
+    [Fact]
     public async Task Delayed_withdrawal_from_previous_factory_cannot_modify_same_run_id_on_replacement()
     {
         var run = Run(7, "Stopped") with { Repo = "repo", FinishedAt = T0 };

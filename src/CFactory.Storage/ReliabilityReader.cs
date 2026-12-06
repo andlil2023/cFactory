@@ -59,10 +59,12 @@ public sealed partial class SqliteRunStore : IReliabilityReader
             await ListReplansAsync(id), feedback.Select(row => row.Stored).ToList(), await ListReviewsAsync(id, panelOnly: true),
             await ListVerifyResultsAsync(id), await GetSpecificationAsync(id), await ListPausesAsync(id),
             await ListInterventionsAsync(id), await GetPrOutcomeAsync(id));
+        var (ordinaryReviews, runReviews) = await ReadReliabilityReviewsAsync(conn, id);
         return new(legacy, await ReadFirstAttemptVerdictsAsync(conn, id), await ReadOuterExecutionsAsync(conn, id), feedback,
             exactlyNumbered, await ReadSatisfactionReviewsAsync(conn, id))
         {
-            OrdinaryReviews = await ReadOrdinaryRepairReviewsAsync(conn, id),
+            OrdinaryReviews = ordinaryReviews,
+            RunReviews = runReviews,
             ExecutionsWithInvalidTaskNumbers = invalidTaskNumbers,
         };
     }
@@ -148,13 +150,18 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         return rows;
     }
 
+    private const string ConsistentReviewApproval = """
+        CASE WHEN typeof(approved) = 'integer' THEN CASE
+            WHEN approved = 1 AND (status IS NULL OR status = 'Pass') THEN 1
+            WHEN approved = 0 AND (status IS NULL OR status = 'Fail') THEN 0 END END
+        """;
+
     private static async Task<IReadOnlyList<ReliabilityTaskReviewVerdict>> ReadFirstAttemptVerdictsAsync(
         SqliteConnection conn, long runId)
     {
         // Keep unreadable rows so that a readable duplicate cannot hide incomplete evidence for that task.
-        await using var cmd = Cmd(conn, """
-            SELECT task, CASE WHEN typeof(approved) = 'integer' AND approved IN (0, 1)
-                                    AND (status IS NULL OR status IN ('Pass', 'Fail')) THEN approved END
+        await using var cmd = Cmd(conn, $"""
+            SELECT task, {ConsistentReviewApproval}
             FROM reviews
             WHERE run_id = $run AND typeof(attempt) = 'integer' AND attempt = 1
                 AND typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity
@@ -169,31 +176,31 @@ public sealed partial class SqliteRunStore : IReliabilityReader
         return verdicts;
     }
 
-    private static async Task<IReadOnlyList<ReliabilityOrdinaryReview>> ReadOrdinaryRepairReviewsAsync(
+    private static async Task<(List<ReliabilityOrdinaryReview> Ordinary, List<ReliabilityRunReview> Run)> ReadReliabilityReviewsAsync(
         SqliteConnection conn, long runId)
     {
-        await using var cmd = Cmd(conn, """
-            SELECT id, execution_id, task, created_at,
-                   CASE WHEN typeof(approved) = 'integer' THEN CASE
-                       WHEN approved = 1 AND (status IS NULL OR status = 'Pass') THEN 1
-                       WHEN approved = 0 AND (status IS NULL OR status = 'Fail') THEN 0 END END,
-                   CASE WHEN typeof(findings) = 'text' THEN findings END
+        await using var cmd = Cmd(conn, $"""
+            SELECT id, execution_id, CASE WHEN reviewer IS NULL AND round IS NULL THEN task END,
+                   created_at, {ConsistentReviewApproval}, CASE WHEN typeof(findings) = 'text' THEN findings END
             FROM reviews
-            WHERE run_id = $run AND reviewer IS NULL AND round IS NULL
-                AND typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity
+            WHERE run_id = $run AND (task IS NULL OR (reviewer IS NOT NULL AND round IS NOT NULL) OR
+                (reviewer IS NULL AND round IS NULL AND typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity))
             """);
         cmd.Parameters.AddWithValue("$run", runId);
         cmd.Parameters.AddWithValue("$maxIdentity", int.MaxValue);
         await using var reader = await cmd.ExecuteReaderAsync();
-        var rows = new List<ReliabilityOrdinaryReview>();
+        var ordinary = new List<ReliabilityOrdinaryReview>();
+        var run = new List<ReliabilityRunReview>();
         while (await reader.ReadAsync())
         {
             var at = DateTimeOffset.TryParse(Text(reader, 3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time)
                 ? (DateTimeOffset?)time : null;
-            rows.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2), at,
-                reader.IsDBNull(4) ? null : reader.GetBoolean(4), ReadRepairFindings(Text(reader, 5))));
+            var findings = ReadRepairFindings(Text(reader, 5));
+            if (reader.IsDBNull(2)) run.Add(new(reader.GetInt64(0), at, findings));
+            else ordinary.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2), at,
+                reader.IsDBNull(4) ? null : reader.GetBoolean(4), findings));
         }
-        return rows;
+        return (ordinary, run);
     }
 
     private static IReadOnlyList<ReviewFinding>? ReadRepairFindings(string? json)

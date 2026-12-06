@@ -29,13 +29,17 @@
                     <td>
                         @if (row.LatestBlockingFinding is { } finding)
                         {
-                            <a href="@FindingPath(row.Target.RunId, finding)">Task #@finding.TaskNumber, review #@finding.ReviewId</a>
+                            <a href="@FindingPath(row.Target.RunId, finding)">@(finding.TaskNumber is { } task ? $"Task #{task}, review #{finding.ReviewId}" : $"Run review #{finding.ReviewId}")</a>
                             <div>@finding.Problem</div>
                             @if (finding.File is { } file)
                             {
                                 <div>@file@(finding.Line is { } line ? $":{line}" : "")</div>
                             }
                             <div>@finding.Rule @finding.Criterion</div>
+                        }
+                        else if (row.LatestBlockingFindingUnavailable)
+                        {
+                            <span>Latest blocking finding unavailable (findings are unreadable or cannot be ordered)</span>
                         }
                         else
                         {
@@ -54,6 +58,10 @@
                             else if (evidence.Kind == ReliabilityEvidenceKind.Feedback)
                             {
                                 <a href="@($"{ReliabilityCaseLink.PathFor(row.Target)}?feedback={evidence.Id}")">@label</a>
+                            }
+                            else if (evidence.Kind == ReliabilityEvidenceKind.Execution)
+                            {
+                                <a href="@($"{ReliabilityCaseLink.PathFor(row.Target)}?execution={evidence.Id}")">@label</a>
                             }
                             else
                             {
@@ -74,8 +82,9 @@
 @code {
     [Parameter, EditorRequired] public IReadOnlyList<ReliabilityCaseDto> Cases { get; set; } = [];
 
-    private static string FindingPath(long run, ReliabilityBlockingFindingDto finding) =>
-        $"{ReliabilityCaseLink.PathFor(new(run, finding.TaskNumber))}#review-{finding.ReviewId}-finding-{finding.FindingIndex}";
+    private static string FindingPath(long run, ReliabilityBlockingFindingDto finding) => finding.TaskNumber is { } task
+        ? $"{ReliabilityCaseLink.PathFor(new(run, task))}#review-{finding.ReviewId}-finding-{finding.FindingIndex}"
+        : $"{ReliabilityCaseLink.PathFor(new(run, null))}?review={finding.ReviewId}&finding={finding.FindingIndex}";
 
     private static (string Label, string Anchor) Evidence(ReliabilityEvidenceRef evidence) => evidence.Kind switch
     {

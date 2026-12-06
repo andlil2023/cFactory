@@ -123,12 +123,14 @@ public class MetricsDashboardTests : BunitContext
         Assert.Contains("99", cut.Find("td.sc-pr-revert").TextContent);
     }
 
-    [Fact]
-    public void Metrics_page_shows_the_pull_request_figures()
+    [Theory]
+    [InlineData(3, 1, 2, 6)]
+    [InlineData(0, 0, 0, 0)]
+    public void Metrics_page_shows_the_pull_request_figures(int completed, int abandoned, int active, int expectedBasis)
     {
         var figures = Figures() with
         {
-            PrCompleted = 3, PrAbandoned = 1, PrActive = 2, PrYield = new FigureDto(0.75, 4, 0),
+            PrCompleted = completed, PrAbandoned = abandoned, PrActive = active, PrYield = new FigureDto(0.75, 4, 0),
             MergedAsIsRate = new FigureDto(0.5, 2, 0), PossibleRevertRate = new FigureDto(0.25, 4, 0),
         };
         var dto = new MetricsDto(new MetricsQuery(), figures, []);
@@ -138,7 +140,10 @@ public class MetricsDashboardTests : BunitContext
         var text = cut.WaitForElement("table.totals-table").TextContent;
         Assert.Contains("Pull request yield", text);
         Assert.Contains("75", text);
-        Assert.Contains("3 / 1 / 2", text);
+        var prRow = Assert.Single(cut.FindAll("table.totals-table tbody tr"),
+            row => row.FirstElementChild?.TextContent == "Pull requests (completed / abandoned / active)");
+        Assert.Equal($"{completed} / {abandoned} / {active}", prRow.Children[1].TextContent.Trim());
+        Assert.Equal($"based on {expectedBasis} PRs", prRow.Children[2].TextContent.Trim());
         Assert.Contains("Possible revert rate", text);
         Assert.Contains("Time to merge median", text);
     }

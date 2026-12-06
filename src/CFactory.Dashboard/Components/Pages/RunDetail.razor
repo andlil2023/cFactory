@@ -140,7 +140,7 @@
             @if (_detail.Executions is { Count: > 0 } executions)
             {
                 <RunDetailSection SectionId="executions" Title="Executions" Count="executions.Count" @bind-Expanded='Sections["executions"]'>
-                    <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" />
+                    <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" SelectedExecution="_selectedExecution" />
                 </RunDetailSection>
             }
 
@@ -225,16 +225,19 @@
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            @foreach (var finding in review.Findings)
+                                            @for (var index = 0; index < review.Findings.Count; index++)
                                             {
+                                                var finding = review.Findings[index];
+                                                var anchor = review.Id is { } reviewId ? $"review-{reviewId}-finding-{index}" : null;
+                                                var selected = review.Id is { } id && _selectedFinding == (id, index);
                                                 var findingId = review.Task is not null && finding.Severity == "must"
                                                     ? FormattableString.Invariant($"R{review.ExecutionId}-B{++blockingNumber}") : null;
-                                                <tr class="finding-@finding.Severity">
+                                                <tr id="@anchor" class="finding-@finding.Severity" aria-current="@(selected ? "true" : null)">
                                                     <td>@finding.Severity</td><td>@if (!string.IsNullOrWhiteSpace(finding.History)) { <span class="finding-history">@finding.History</span> }</td>
                                                     <td>@finding.Rule</td>
                                                     <td>@Location(finding)</td>
                                                     @if (withCriterion) { <td>@finding.Criterion</td> }
-                                                    <td>@if (findingId is not null) { <span>@findingId</span> } @finding.Problem @if (finding.Origin is not null) { <small>(repair: @finding.Origin)</small> }</td>
+                                                    <td>@if (selected) { <span @ref="_findingFocus" tabindex="-1">Selected finding in review #@review.Id · </span> } @if (findingId is not null) { <span>@findingId</span> } @finding.Problem @if (finding.Origin is not null) { <small>(repair: @finding.Origin)</small> }</td>
                                                     <td>@finding.Fix</td>
                                                 </tr>
                                             }
@@ -306,16 +309,39 @@
     private bool _focusFeedback;
     private ElementReference _feedbackFocus;
 
-    private void SelectFeedback()
+    private long? _selectedExecution;
+    private (long Review, int Index)? _selectedFinding;
+    private bool _focusFinding;
+    private ElementReference _findingFocus;
+
+    private void SelectEvidence()
     {
         var query = QueryHelpers.ParseQuery(Navigation.ToAbsoluteUri(Navigation.Uri).Query);
-        var selected = query.TryGetValue("feedback", out var feedback) && feedback.Count == 1 &&
-            long.TryParse(feedback[0], out var id) && id > 0 ? id : (long?)null;
-        if (selected == _selectedFeedback) return;
-        _selectedFeedback = selected;
-        _feedbackFocus = default;
-        _focusFeedback = selected.HasValue;
-        if (_focusFeedback) Sections["attempts"] = true;
+        long? PositiveId(string key) => query.TryGetValue(key, out var value) && value.Count == 1 &&
+            long.TryParse(value[0], out var id) && id > 0 ? id : null;
+        var feedback = PositiveId("feedback");
+        if (feedback != _selectedFeedback)
+        {
+            _selectedFeedback = feedback;
+            _feedbackFocus = default;
+            _focusFeedback = feedback.HasValue;
+            if (_focusFeedback) Sections["attempts"] = true;
+        }
+        var execution = PositiveId("execution");
+        if (execution != _selectedExecution)
+        {
+            _selectedExecution = execution;
+            if (execution.HasValue) Sections["executions"] = true;
+        }
+        (long, int)? finding = PositiveId("review") is { } review && query.TryGetValue("finding", out var index) &&
+            index.Count == 1 && int.TryParse(index[0], out var position) && position >= 0 ? (review, position) : null;
+        if (finding != _selectedFinding)
+        {
+            _selectedFinding = finding;
+            _findingFocus = default;
+            _focusFinding = finding.HasValue;
+            if (_focusFinding) Sections["reviews"] = true;
+        }
     }
 
     private RunDto? _run;
@@ -456,7 +482,7 @@
         _ = InvokeAsync(() =>
         {
             if (_disposed) return;
-            SelectFeedback();
+            SelectEvidence();
             StateHasChanged();
         });
     }
@@ -465,7 +491,7 @@
     {
         if (_currentId == Id)
         {
-            SelectFeedback();
+            SelectEvidence();
             return;
         }
         _currentId = Id;
@@ -473,7 +499,11 @@
         _selectedFeedback = null;
         _feedbackFocus = default;
         _focusFeedback = false;
-        SelectFeedback();
+        _selectedExecution = null;
+        _selectedFinding = null;
+        _findingFocus = default;
+        _focusFinding = false;
+        SelectEvidence();
         _reviewArticles = [];
         _reviewTargets = [];
         _feedbackTargets = new(ReferenceEqualityComparer.Instance);
@@ -504,6 +534,13 @@
         {
             _focusFeedback = false;
             try { await _feedbackFocus.FocusAsync(); }
+            catch (Exception ex) when (ex is JSDisconnectedException or ObjectDisposedException or InvalidOperationException) { }
+        }
+
+        if (_focusFinding && _findingFocus.Id is not null)
+        {
+            _focusFinding = false;
+            try { await _findingFocus.FocusAsync(); }
             catch (Exception ex) when (ex is JSDisconnectedException or ObjectDisposedException or InvalidOperationException) { }
         }
 

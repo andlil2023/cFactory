@@ -23,7 +23,18 @@ public sealed record Review(int Attempt, long ExecutionId, bool Approved, string
     public int? Round { get; init; }
     public string? Model { get; init; }
     public ReviewStatus? Status { get; init; }
+
+    public static bool IsLegacyFinalAcceptance(bool hasTask, bool hasReviewer, bool hasCriteria) =>
+        !hasTask && !hasReviewer && hasCriteria;
 }
+
+/// <summary>Optional presentation read that can retain verdicts whose recorded timestamp is unreadable.</summary>
+public interface IRunDetailReviewReader
+{
+    Task<IReadOnlyList<RunDetailReview>> ListRunDetailReviewsAsync(long runId);
+}
+
+public sealed record RunDetailReview(Review Review, DateTimeOffset? RecordedAt);
 
 public enum ReviewStatus { Pass, Fail, Error }
 

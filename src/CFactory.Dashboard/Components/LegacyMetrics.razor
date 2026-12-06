@@ -16,7 +16,7 @@
                 <tr>
                     <td>Pull requests (completed / abandoned / active)</td>
                     <td class="num">@Value(LegacyPrCompleted, "Completed pull requests", $"{Metrics.Total.PrCompleted}") / @Value(LegacyPrAbandoned, "Abandoned pull requests", $"{Metrics.Total.PrAbandoned}") / @Value(LegacyPrActive, "Active pull requests", $"{Metrics.Total.PrActive}")</td>
-                    <td>based on 0</td>
+                    <td>based on @(Metrics.Total.PrCompleted + Metrics.Total.PrAbandoned + Metrics.Total.PrActive) PRs</td>
                 </tr>
                 <tr><td>Top rejection causes</td><td colspan="2">
                     @if (Metrics.Total.TopRejectionCauses.Count == 0)

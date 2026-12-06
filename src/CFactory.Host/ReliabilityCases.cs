@@ -70,9 +70,9 @@ internal static class ReliabilityCases
                 int? knownAttempts = task is { IncompleteAttemptIdentity: false } ? task.ObservedAttempts : null;
                 rows.Add(new(new(run.Run.Id, number), knownAttempts, task?.ObservedAttempts,
                     fixRound, data.Evidence.Legacy.Replans.Count, run.Run.State.ToString(), run.Reported,
-                    finding is { } f ? new(f.Task, f.Finding.ReviewId, f.Finding.FindingIndex, f.Finding.Finding.Problem,
-                        f.Finding.Finding.File, f.Finding.Finding.Line, f.Finding.Finding.Rule, f.Finding.Finding.Criterion) : null,
-                    reference, LegacyAttemptContribution: legacyAttempts));
+                    finding.Finding is { } f ? new(finding.Task, f.ReviewId, f.FindingIndex, f.Finding.Problem,
+                        f.Finding.File, f.Finding.Line, f.Finding.Rule, f.Finding.Criterion) : null,
+                    reference, LegacyAttemptContribution: legacyAttempts, LatestBlockingFindingUnavailable: finding.Unavailable));
             }
         }
 

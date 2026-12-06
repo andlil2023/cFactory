@@ -4,6 +4,9 @@ namespace CFactory.Core.Metrics;
 public sealed record ReliabilityOrdinaryReview(long Id, long ExecutionId, int TaskNumber, DateTimeOffset? At,
     bool? Approved, IReadOnlyList<ReviewFinding>? Findings);
 
+/// <summary>Review findings displayed in run context, not part of task repair history.</summary>
+public sealed record ReliabilityRunReview(long Id, DateTimeOffset? At, IReadOnlyList<ReviewFinding>? Findings);
+
 public enum ReliabilityBlockerResolution { Unavailable }
 
 public sealed record ReliabilityRepairFinding(long ReviewId, int FindingIndex, ReviewFinding Finding, bool? HistoricalRepeat)

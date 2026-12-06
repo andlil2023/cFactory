@@ -16,7 +16,7 @@ public sealed partial class SqliteRunStore : ITaskTimelineReader
         if (task is null) return null;
 
         // Read persisted decisions/verdicts before their execution records. They can arrive while a run is active.
-        var reviews = await ReadTimelineReviewsAsync(conn, runId, taskNumber);
+        var (taskReviews, panelReviews) = await ReadTimelineReviewsAsync(conn, runId, taskNumber);
         var feedback = await ReadTimelineFeedbackAsync(conn, runId, taskNumber);
         var replans = await ListReplansAsync(runId);
         var retries = await ReadTimelineRetriesAsync(conn, runId);
@@ -25,9 +25,8 @@ public sealed partial class SqliteRunStore : ITaskTimelineReader
         foreach (var execution in routingExecutions)
             routing.Add(new(execution.Id, await ReadTimelineRoutingAsync(conn, execution)));
 
-        return new(task, taskExecutions, feedback,
-            reviews.Where(r => r.Reviewer is null && r.Round is null).ToList(), dispatches, replans, retries, routing,
-            reviews.Where(r => r.Reviewer is not null && r.Round is not null).ToList(), satisfactionReviews);
+        return new(task, taskExecutions, feedback, taskReviews, dispatches, replans, retries, routing,
+            panelReviews, satisfactionReviews);
     }
 
     private static async Task<PlanTask?> ReadTimelineTaskAsync(SqliteConnection conn, long runId, int taskNumber)
@@ -63,12 +62,11 @@ public sealed partial class SqliteRunStore : ITaskTimelineReader
         while (await reader.ReadAsync())
         {
             var execution = ReadExecution(reader);
+            var isRouting = ReviewerRoutingRound.IsRoutingExecution(execution);
             if (execution.Stage == "replan") replans.Add(execution);
-            else if (ReviewerRoutingRound.IsRoutingExecution(execution))
-            {
-                if (execution.State == ExecutionState.Succeeded) routing.Add(execution);
-            }
-            else if (!reader.IsDBNull(reader.FieldCount - 3) && reader.GetBoolean(reader.FieldCount - 3))
+            else if (isRouting && execution.State == ExecutionState.Succeeded) routing.Add(execution);
+            else if ((!isRouting || execution.State is ExecutionState.Failed or ExecutionState.Stopped) &&
+                !reader.IsDBNull(reader.FieldCount - 3) && reader.GetBoolean(reader.FieldCount - 3))
             {
                 task.Add(reader.GetBoolean(reader.FieldCount - 2) ? execution : execution with { Attempt = 0 });
                 if (reader.GetBoolean(reader.FieldCount - 1)) satisfactionReviews.Add(new(execution.Id, taskNumber));
@@ -97,36 +95,50 @@ public sealed partial class SqliteRunStore : ITaskTimelineReader
         return feedback;
     }
 
-    private static async Task<IReadOnlyList<TaskTimelineReview>> ReadTimelineReviewsAsync(
+    private static async Task<(List<TaskTimelineReview> Task, List<TaskTimelineReview> Panel)> ReadTimelineReviewsAsync(
         SqliteConnection conn, long runId, int taskNumber)
     {
         await using var cmd = Cmd(conn, $"""
             SELECT id, execution_id, created_at,
                 CASE WHEN typeof(attempt) = 'integer' AND attempt BETWEEN 1 AND {int.MaxValue} THEN attempt END,
                 reviewer, round,
-                CASE
-                    WHEN status = 'Error' THEN 'error (no verdict)'
-                    WHEN typeof(approved) = 'integer' AND approved = 1 AND (status IS NULL OR status = 'Pass') THEN 'approved'
-                    WHEN typeof(approved) = 'integer' AND approved = 0 AND (status IS NULL OR status = 'Fail') THEN 'rejected'
+                CASE WHEN status = 'Error' THEN 'error (no verdict)' ELSE
+                    CASE ({ConsistentReviewApproval}) WHEN 1 THEN 'approved' WHEN 0 THEN 'rejected' END
                 END,
-                summary, CASE WHEN typeof(findings) = 'text' THEN findings END
+                summary, CASE WHEN typeof(findings) = 'text' THEN findings END,
+                task IS NOT NULL, CASE WHEN task IS NULL AND reviewer IS NULL THEN criteria END
             FROM reviews WHERE run_id = $run AND (
                 (typeof(task) = 'integer' AND task = $task AND reviewer IS NULL AND round IS NULL) OR
-                (reviewer IS NOT NULL AND round IS NOT NULL))
+                (reviewer IS NOT NULL AND round IS NOT NULL) OR (task IS NULL AND reviewer IS NULL))
             ORDER BY id
             """);
         BindTimelineTarget(cmd, runId, taskNumber);
-        var reviews = new List<TaskTimelineReview>();
+        var taskReviews = new List<TaskTimelineReview>();
+        var panelReviews = new List<TaskTimelineReview>();
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
+            var reviewer = Text(reader, 4);
+            var hasTask = reader.GetBoolean(9);
+            var ordinary = reviewer is null && hasTask;
+            if (reviewer is null && !ordinary &&
+                !Review.IsLegacyFinalAcceptance(hasTask, false, HasTimelineCriteria(Text(reader, 10)))) continue;
+
             var at = DateTimeOffset.TryParse(Text(reader, 2), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time)
                 ? (DateTimeOffset?)time : null;
-            reviews.Add(new(reader.GetInt64(0), reader.GetInt64(1), at, reader.IsDBNull(3) ? null : reader.GetInt32(3),
-                Text(reader, 4), reader.IsDBNull(5) ? null : reader.GetInt32(5), Text(reader, 6), reader.GetString(7),
-                ReadRepairFindings(Text(reader, 8))));
+            (ordinary ? taskReviews : panelReviews).Add(new(reader.GetInt64(0), reader.GetInt64(1), at,
+                reader.IsDBNull(3) ? null : reader.GetInt32(3), reviewer, reader.IsDBNull(5) ? null : reader.GetInt32(5),
+                Text(reader, 6), reader.GetString(7), ReadRepairFindings(Text(reader, 8))));
         }
-        return reviews;
+        return (taskReviews, panelReviews);
+    }
+
+    private static bool HasTimelineCriteria(string? json)
+    {
+        if (json is null) return false;
+        try { return JsonSerializer.Deserialize<StoredCriterionResult[]>(json, FindingJson) is { Length: > 0 } criteria
+            && criteria.All(c => c is not null); }
+        catch (JsonException) { return false; }
     }
 
     private static async Task<IReadOnlyList<Intervention>> ReadTimelineRetriesAsync(SqliteConnection conn, long runId)
