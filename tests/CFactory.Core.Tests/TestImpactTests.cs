@@ -82,6 +82,57 @@ public sealed class TestImpactTests
         finally { root.Delete(true); }
     }
 
+    [Theory]
+    [InlineData("class Product { private int[] values = new int[1]; }", false)]
+    [InlineData("class Product { [Fact] public void Test() { int[] values = new int[1]; } }", true)]
+    [InlineData("[Fixture] class Product { private int[] values = new int[1]; }", true)]
+    [InlineData("class Product { private string[] values = new string[16]; [Fact] public void Test() { } }", true)]
+    [InlineData("class Product : Base { }", true)]
+    public void Array_syntax_does_not_hide_possible_fixture_declarations(string source, bool hasAttributes)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "Product.cs"), source);
+            Assert.Equal(hasAttributes, FixtureFileIdentification.Identify(root.FullName, "Product.cs").HasAttributes);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("ProductTests", "int", "1")]
+    [InlineData("ProductTests", "int", "16")]
+    [InlineData("ProductTests", "string", "1")]
+    [InlineData("ConsumerTests", "int", "1")]
+    [InlineData("ConsumerTests", "int", "16")]
+    [InlineData("ConsumerTests", "string", "1")]
+    public async Task Array_bearing_source_preserves_selected_dispatch_and_evidence(string fixture, string elementType, string size)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var src = root.CreateSubdirectory("src");
+            var tests = root.CreateSubdirectory("tests/App.Tests");
+            File.WriteAllText(Path.Combine(src.FullName, "Product.cs"), $"class Product {{ private {elementType}[] values = new {elementType}[{size}]; }}");
+            File.WriteAllText(Path.Combine(tests.FullName, fixture + ".cs"), $"class {fixture} {{ Product product; }}");
+            var context = new RunContext(new Run(1, "pbi:1", "title", PbiSnapshot.Create("AC1"), RunState.Running, null,
+                DateTimeOffset.UtcNow, null, null, Repo: "r", RepoPath: root.FullName, FinalVerificationEnrolled: true), root.FullName)
+                { Workspace = new(root.FullName, root.FullName, "branch", root.FullName, "gitdir: fake"), TaskNumber = 1 };
+            var method = $"App.Tests.{fixture}.Works";
+            var commands = new Commands(_ => (0, Trx(method)));
+            var workspace = new FakeWorkspaceProvider { ChangedFiles = [["src/Product.cs"]] };
+            Assert.Null(await new TestImpactCheck(Command, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            var args = Assert.Single(commands.Calls).Args;
+            Assert.Equal(Command.Args.Concat(new[] { "--filter", $"FullyQualifiedName~.{fixture}.", "--results-directory" }), args.Take(Command.Args.Count + 3));
+            Assert.Equal(new[] { "--logger", "trx;LogFilePrefix=task" }, args.TakeLast(2));
+            var evidence = Assert.Single(context.TaskTestEvidence);
+            Assert.Equal("selected classes", evidence.Scope);
+            Assert.Equal(new[] { fixture }, evidence.Classes);
+            Assert.Equal(new SelectedTestActual(method, method, SelectedTestOutcome.Passed), Assert.Single(evidence.Results));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public async Task Uses_configured_command_once_without_an_agent_or_discovery_process()
     {

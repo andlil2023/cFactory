@@ -164,6 +164,21 @@ internal static class FixtureFileIdentification
             if (depth != 0) return unknown;
             var names = new List<string>();
             var isPartial = false;
+            var declarationSyntax = false;
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (tokens[i] != "[") continue;
+                // Only recognize simple array type suffixes and simple new T[number]
+                // allocations. Everything else may be an attribute or unsupported syntax.
+                var arrayType = i > 0 && i + 1 < tokens.Count && tokens[i + 1] == "]" &&
+                    (IsIdentifier(tokens[i - 1]) || tokens[i - 1] is "]" or "bool" or "byte" or "sbyte" or "short" or "ushort" or "int" or "uint" or "long" or "ulong" or "char" or "float" or "double" or "decimal" or "string" or "object");
+                // Digits are individual tokens; consume the entire decimal dimension.
+                var end = i + 1;
+                while (end < tokens.Count && tokens[end].Length == 1 && char.IsAsciiDigit(tokens[end][0])) end++;
+                var allocation = i >= 2 && tokens[i - 2] == "new" && end > i + 1 &&
+                    end < tokens.Count && tokens[end] == "]";
+                if (!arrayType && !allocation) declarationSyntax = true;
+            }
             for (var i = 0; i < tokens.Count; i++)
             {
                 if (tokens[i] is "record" or "struct" or "interface") return unknown;
@@ -175,6 +190,7 @@ internal static class FixtureFileIdentification
                 if (i + 2 >= tokens.Count || tokens[i + 2] is not ("{" or ":")) return unknown;
                 if (tokens[i + 2] == ":")
                 {
+                    declarationSyntax = true;
                     // Only simple qualified base-type names are recognized here.
                     var j = i + 3;
                     var expectName = true;
@@ -201,7 +217,7 @@ internal static class FixtureFileIdentification
             }
             if (names.Count == 0) return unknown;
             var inferred = Path.GetFileNameWithoutExtension(full).Split('.')[0];
-            return new(names.Count == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different, names, tokens.Contains("[") || tokens.Contains(":"), isPartial);
+            return new(names.Count == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different, names, declarationSyntax, isPartial);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
