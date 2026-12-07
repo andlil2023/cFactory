@@ -33,42 +33,15 @@ public sealed record TaskTestVerificationEvidence(string Command, string Scope, 
 
     // Keep full rows in durable output. Review receives selected/changed fixtures and non-passes,
     // with an explicit omission count, instead of thousands of unrelated full-suite results.
-    public TaskTestVerificationEvidence ForReview(IReadOnlyList<string> changed, int budget = 48000)
-    {
-        if (FallbackReason is not null)
-        {
-            // Known declarations allow unrelated passing rows to be omitted before applying the budget.
-            budget = Math.Max(0, budget);
-            var candidates = ReviewFixtures is null ? Results : Results.Where(r => r.Outcome != SelectedTestOutcome.Passed ||
-                ReviewFixtures.Any(f => r.Method.StartsWith(f + ".", StringComparison.Ordinal) || r.Method.Contains("." + f + ".", StringComparison.Ordinal) || r.Method.Contains("+" + f + ".", StringComparison.Ordinal) || r.Method.StartsWith(f + "+", StringComparison.Ordinal) || r.Method.Contains("." + f + "+", StringComparison.Ordinal) || r.Method.Contains("+" + f + "+", StringComparison.Ordinal)) ||
-                !r.Method.Contains('.')).ToArray();
-            var kept = new List<SelectedTestActual>();
-            var size = 0;
-            foreach (var row in candidates)
-            {
-                var length = System.Text.Json.JsonSerializer.Serialize(row, Json).Length + 1;
-                if (size + length > budget) break;
-                kept.Add(row);
-                size += length;
-            }
-            var omitted = candidates.Count - kept.Count;
-            return this with { Results = kept, OmittedResults = OmittedResults + Results.Count - candidates.Count,
-                OmittedPotentiallyRelevantResults = omitted, EvidenceLimited = omitted > 0 };
-        }
-        var fixtures = changed.Where(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-            .Select(p => Path.GetFileNameWithoutExtension(p.Replace('\\', '/')).Split('.')[0])
-            .Where(n => n.EndsWith("Tests", StringComparison.Ordinal)).Concat(Classes).Distinct().ToArray();
-        var relevant = Results.Where(r => r.Outcome != SelectedTestOutcome.Passed ||
-            fixtures.Any(f => r.Method.Contains("." + f + ".", StringComparison.Ordinal))).ToArray();
-        return this with { Results = relevant, OmittedResults = OmittedResults + Results.Count - relevant.Length };
-    }
+    public TaskTestVerificationEvidence ForReview(IReadOnlyList<string> changed, int budget = TaskTestEvidenceFormatter.MaxCharacters) =>
+        TaskTestEvidenceFormatter.Project(this, changed, budget);
 }
 
 /// <summary>A deterministic, task-local smoke selection; not a claim about transitive coverage.
 /// The final candidate still has to pass the entire enrolled suite.</summary>
 // Positive identification is deliberately lexical, not a C# semantic analysis.
 internal enum FixtureIdentificationKind { Matching, Different, Unknown }
-internal sealed record FixtureIdentification(FixtureIdentificationKind Kind, IReadOnlyList<string> Names, bool HasAttributes = false, bool IsPartial = false);
+internal sealed record FixtureIdentification(FixtureIdentificationKind Kind, IReadOnlyList<string> Names, bool HasAttributes = false, bool IsPartial = false, bool Namespaced = false);
 
 internal static class FixtureFileIdentification
 {
@@ -162,7 +135,43 @@ internal static class FixtureFileIdentification
                 else if (token == "}" && --depth < 0) return unknown;
             }
             if (depth != 0) return unknown;
+            // Record namespace ownership at each token, rather than assuming any namespace
+            // somewhere in a file also contains a global declaration.
+            var namespaceTokens = new bool[tokens.Count];
+            var namespaceBraces = new HashSet<int>();
+            var namespaceDepths = new Stack<int>();
+            var fileNamespace = false;
+            var braceDepth = 0;
+            for (var n = 0; n < tokens.Count; n++)
+            {
+                namespaceTokens[n] = fileNamespace || namespaceDepths.Count > 0;
+                if (tokens[n] == "namespace")
+                {
+                    var end = n + 1;
+                    var expectName = true;
+                    while (end < tokens.Count && tokens[end] is not (";" or "{"))
+                    {
+                        if (expectName ? !IsIdentifier(tokens[end]) : tokens[end] != ".") return unknown;
+                        expectName = !expectName;
+                        end++;
+                    }
+                    if (end == tokens.Count || expectName) return unknown;
+                    if (tokens[end] == ";") fileNamespace = true;
+                    else namespaceBraces.Add(end);
+                }
+                if (tokens[n] == "{")
+                {
+                    braceDepth++;
+                    if (namespaceBraces.Contains(n)) namespaceDepths.Push(braceDepth);
+                }
+                else if (tokens[n] == "}")
+                {
+                    if (namespaceDepths.TryPeek(out var namespaceDepth) && namespaceDepth == braceDepth) namespaceDepths.Pop();
+                    braceDepth--;
+                }
+            }
             var names = new List<string>();
+            var namespaced = true;
             var isPartial = false;
             var declarationSyntax = false;
             for (var i = 0; i < tokens.Count; i++)
@@ -183,6 +192,9 @@ internal static class FixtureFileIdentification
             {
                 if (tokens[i] is "record" or "struct" or "interface") return unknown;
                 if (tokens[i] != "class") continue;
+                // File-local types have compiler-generated runtime names, not the source name.
+                for (var modifier = i - 1; modifier >= 0 && tokens[modifier] is not (";" or "{" or "}" or "]"); modifier--)
+                    if (tokens[modifier] is "file" or "abstract") return unknown;
                 isPartial |= i > 0 && tokens[i - 1] == "partial";
                 if (i + 1 == tokens.Count || !IsIdentifier(tokens[i + 1])) return unknown;
                 // Generic classes, primary constructors and malformed/constraint syntax are
@@ -213,11 +225,12 @@ internal static class FixtureFileIdentification
                     }
                     if (j == tokens.Count || expectName) return unknown;
                 }
+                namespaced &= namespaceTokens[i];
                 names.Add(tokens[++i]);
             }
             if (names.Count == 0) return unknown;
             var inferred = Path.GetFileNameWithoutExtension(full).Split('.')[0];
-            return new(names.Count == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different, names, declarationSyntax, isPartial);
+            return new(names.Count == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different, names, declarationSyntax, isPartial, namespaced);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -244,45 +257,36 @@ internal static class TaskTestSelection
         return target;
     }
 
-    internal static (string[] Classes, string? FallbackReason, string[]? ReviewFixtures) Evaluate(string root, string project, IReadOnlyList<string> changed)
+    internal static (string[] Classes, string? FallbackReason, string[]? ReviewFixtures) Evaluate(string root, string project, IReadOnlyList<string> changed,
+        TestInputOwnership? ownership = null)
     {
-        var relative = Path.GetRelativePath(root, Path.GetFullPath(project, root)).Replace('\\', '/');
-        var directory = (Path.GetDirectoryName(relative) ?? "").Replace('\\', '/');
-        var prefix = directory.Length == 0 ? "" : directory + "/";
-        var solution = !project.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
         var unsafeFiles = new List<string>();
         var reviewNames = new HashSet<string>(StringComparer.Ordinal);
-        var reviewUnknown = false;
+        if (ownership?.Limitation is { } limitation) unsafeFiles.Add(limitation);
         foreach (var raw in changed)
         {
             var path = raw.Replace('\\', '/');
+            if (!path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) continue;
+            // Only evaluated compile ownership exempts production inputs. Test ownership wins
+            // for files compiled into both kinds of project, including linked sources under src/.
+            if (ownership is not null && ownership.ProductionFiles.Contains(path) && !ownership.TestFiles.Contains(path)) continue;
             var name = Path.GetFileNameWithoutExtension(path).Split('.')[0];
-            var inScope = solution ? path.Split('/').Any(s => s.EndsWith(".Tests", StringComparison.Ordinal)) : path.StartsWith(prefix, StringComparison.Ordinal);
-            if (!path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) reviewUnknown = true;
-                continue;
-            }
             var identification = FixtureFileIdentification.Identify(root, path);
-            // A plain, matching class outside the test project is eligible for the existing
-            // source pairing/consumer lookup. Partial declarations may have tests in another
-            // file; attributes, different declarations and unknown syntax are also unsafe.
-            var outsideFixtureDirectory = !inScope || (!solution && prefix.Length == 0 && path.Contains('/'));
-            var source = outsideFixtureDirectory && identification.Kind == FixtureIdentificationKind.Matching &&
-                !identification.HasAttributes && !identification.IsPartial && !name.EndsWith("Tests", StringComparison.Ordinal);
-            var pairedSource = outsideFixtureDirectory && identification.Kind == FixtureIdentificationKind.Matching &&
-                !identification.HasAttributes && !identification.IsPartial && !solution && File.Exists(Path.Combine(root, directory, name + "Tests.cs"));
-            if (source || pairedSource) { reviewUnknown = true; continue; }
-            if (identification.Kind == FixtureIdentificationKind.Unknown) reviewUnknown = true;
-            else foreach (var fixture in identification.Names) reviewNames.Add(fixture);
-            if (!inScope || !name.EndsWith("Tests", StringComparison.Ordinal) || identification.Kind != FixtureIdentificationKind.Matching)
-                unsafeFiles.Add((path.Length <= 256 ? path : path[..256] + "…") + " (" + (identification.IsPartial && (!inScope || !name.EndsWith("Tests", StringComparison.Ordinal)) ? "nonconventional partial may contain tests in another file" : !inScope ? "outside conventional scope" : identification.Kind.ToString()) + ")");
+            foreach (var fixture in identification.Names) reviewNames.Add(fixture);
+            var reasons = new List<string>();
+            if (ownership is not null && !ownership.TestFiles.Contains(path)) reasons.Add("compile ownership is unknown for the configured scope");
+            if (!name.EndsWith("Tests", StringComparison.Ordinal)) reasons.Add("filename outside *Tests convention");
+            if (identification.IsPartial && reasons.Count > 0) reasons.Add("nonconventional partial may contain tests in another file");
+            if (identification.Kind != FixtureIdentificationKind.Matching) reasons.Add(identification.Kind.ToString());
+            else if (!identification.Namespaced) reasons.Add("global fixture identity is not supported by the boundary filter");
+            if (reasons.Count > 0)
+                unsafeFiles.Add((path.Length <= 256 ? path : path[..256] + "…") + " (" + string.Join("; ", reasons) + ")");
         }
         return unsafeFiles.Count > 0 ? ([], "Unsafe fixture identification: " + string.Join(", ", unsafeFiles.Take(16)) +
-            (unsafeFiles.Count > 16 ? $"; and {unsafeFiles.Count - 16} more" : ""), reviewUnknown ? null : reviewNames.ToArray()) : (Classes(root, project, changed), null, null);
+            (unsafeFiles.Count > 16 ? $"; and {unsafeFiles.Count - 16} more" : ""), reviewNames.ToArray()) : (Classes(root, project, changed, ownership), null, null);
     }
 
-    internal static string[] Classes(string root, string project, IReadOnlyList<string> changed)
+    internal static string[] Classes(string root, string project, IReadOnlyList<string> changed, TestInputOwnership? ownership = null)
     {
         var relative = Path.GetRelativePath(root, Path.GetFullPath(project, root)).Replace('\\', '/');
         if (relative.StartsWith("../", StringComparison.Ordinal) || Path.IsPathRooted(relative)) return [];
@@ -298,7 +302,8 @@ internal static class TaskTestSelection
             if (!path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) return []; // project, settings, scripts, assets
             var name = Path.GetFileNameWithoutExtension(path).Split('.')[0]; // partial test classes
             if (name.Length == 0 || !char.IsAsciiLetter(name[0]) || !name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')) return [];
-            var inTestScope = solution ? path.Split('/').Any(s => s.EndsWith(".Tests", StringComparison.Ordinal)) : path.StartsWith(prefix, StringComparison.Ordinal);
+            var inTestScope = ownership is not null ? ownership.TestFiles.Contains(path) :
+                solution ? path.Split('/').Any(s => s.EndsWith(".Tests", StringComparison.Ordinal)) : path.StartsWith(prefix, StringComparison.Ordinal);
             if (inTestScope && name.EndsWith("Tests", StringComparison.Ordinal)) classes.Add(name);
             else if (!solution && File.Exists(Path.Combine(root, directory, name + "Tests.cs"))) classes.Add(name + "Tests");
             else sources.Add(name);

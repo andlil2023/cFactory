@@ -5,7 +5,8 @@ using System.Text.RegularExpressions;
 namespace CFactory.Core;
 
 /// <summary>Use the repository's own SDK, build, adapter and settings. No model dispatch or separate discovery.</summary>
-public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider workspaces, ICommandRunner commands) : IAttemptCheck
+public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider workspaces, ICommandRunner commands,
+    ITestInputResolver? inputResolver = null) : IAttemptCheck
 {
     private sealed class IncompleteMatchException : Exception;
 
@@ -66,7 +67,13 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
         var originalDiff = before is null ? await workspaces.DiffAsync(ws, ct) : null;
         // Take current names, not an earlier check's snapshot (an intervening build might generate sources).
         var changed = await workspaces.ChangedFilesAsync(ws, ct);
-        var (classes, fallbackReason, reviewFixtures) = TaskTestSelection.Evaluate(context.WorkingDirectory, project, changed);
+        var ownership = await (inputResolver ?? new EvaluatedTestInputResolver(commands)).ResolveAsync(context.WorkingDirectory, command, ct);
+        await services.WriteAsync("test-impact-inputs", JsonSerializer.Serialize(new
+        {
+            testInputs = ownership.TestFiles.Count, productionInputs = ownership.ProductionFiles.Count, ownership.Limitation
+        }));
+        await workspaces.VerifyAsync(ws, ct);
+        var (classes, fallbackReason, reviewFixtures) = TaskTestSelection.Evaluate(context.WorkingDirectory, project, changed, ownership);
         if (fallbackReason is not null) await services.WriteAsync("system", $"test-impact: {fallbackReason}; verifying original configured scope");
         await services.WriteAsync("test-impact-input", JsonSerializer.Serialize(new { command.Name, classes, fallbackReason }));
         var directory = Directory.CreateTempSubdirectory("cf-task-tests-");

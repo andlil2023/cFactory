@@ -2,7 +2,7 @@ using CFactory.Core;
 
 namespace CFactory.Core.Tests;
 
-public sealed class TestImpactTests
+public sealed partial class TestImpactTests
 {
     private static readonly VerifyCommand Command = new() { Name = "tests", Command = "dotnet", Args = ["test", "tests/App.Tests/App.Tests.csproj"] };
     private static readonly string Root = CreateRoot();
@@ -10,8 +10,8 @@ public sealed class TestImpactTests
     {
         var root = Directory.CreateTempSubdirectory().FullName;
         var dir = Directory.CreateDirectory(Path.Combine(root, "tests", "App.Tests"));
-        File.WriteAllText(Path.Combine(dir.FullName, "ConsumerTests.cs"), "class ConsumerTests { }");
-        File.WriteAllText(Path.Combine(dir.FullName, "ConsumerTests.More.cs"), "partial class ConsumerTests { }");
+        File.WriteAllText(Path.Combine(dir.FullName, "ConsumerTests.cs"), "namespace App.Tests; class ConsumerTests { }");
+        File.WriteAllText(Path.Combine(dir.FullName, "ConsumerTests.More.cs"), "namespace App.Tests; partial class ConsumerTests { }");
         var src = Directory.CreateDirectory(Path.Combine(root, "src"));
         File.WriteAllText(Path.Combine(src.FullName, "App.csproj"), "<Project />");
         File.WriteAllText(Path.Combine(src.FullName, "Product.cs"), "class Product { }");
@@ -37,7 +37,24 @@ public sealed class TestImpactTests
 
     private const string Method = "App.Tests.ConsumerTests.Dependency";
     private static string Trx(string method = Method, string outcome = "Passed") => SelectedTestExecutionTests.Trx([(method, outcome)]);
-    private static TestImpactCheck Check(Commands commands) => new(Command,
+    // Ownership is an explicit test-fixture contract, not a production directory heuristic.
+    private sealed class Inputs : ITestInputResolver
+    {
+        internal static TestInputOwnership Ownership(string root)
+        {
+            var production = new HashSet<string>(StringComparer.Ordinal)
+                { "src/Product.cs", "lib/Product.cs", "src/LoadTests.cs", "tests/Support/TestClock.cs" };
+            var tests = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
+                .Select(p => Path.GetRelativePath(root, p).Replace('\\', '/')).Where(p => !production.Contains(p)).ToHashSet(StringComparer.Ordinal);
+            return new(tests, production);
+        }
+        public Task<TestInputOwnership> ResolveAsync(string root, VerifyCommand command, CancellationToken ct) => Task.FromResult(Ownership(root));
+    }
+
+    private static TestImpactCheck FixtureCheck(VerifyCommand command, IWorkspaceProvider workspace, ICommandRunner commands) =>
+        new(command, workspace, commands, new Inputs());
+
+    private static TestImpactCheck Check(Commands commands) => FixtureCheck(Command,
         new FakeWorkspaceProvider { ChangedFiles = [["tests/App.Tests/ConsumerTests.cs", "src/Product.cs"]] }, commands);
 
     [Theory]
@@ -65,6 +82,8 @@ public sealed class TestImpactTests
     [InlineData("ConsumerTests.cs", "class new { }", FixtureIdentificationKind.Unknown, "")]
     [InlineData("ConsumerTests.cs", "class ConsumerTests { string s = $\"class OtherTests\"; }", FixtureIdentificationKind.Unknown, "")]
     [InlineData("ConsumerTests.cs", "#if TEST\nclass ConsumerTests {}\n#endif", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "file class ConsumerTests {}", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests {} file class OtherTests {}", FixtureIdentificationKind.Unknown, "")]
     [InlineData("ConsumerTests.cs", "record ConsumerTests;", FixtureIdentificationKind.Unknown, "")]
     [InlineData("ConsumerTests.cs", "/* incomplete", FixtureIdentificationKind.Unknown, "")]
     public void Fixture_identification_is_conservative(string filename, string source, object kind, string names)
@@ -121,7 +140,7 @@ public sealed class TestImpactTests
             var method = $"App.Tests.{fixture}.Works";
             var commands = new Commands(_ => (0, Trx(method)));
             var workspace = new FakeWorkspaceProvider { ChangedFiles = [["src/Product.cs"]] };
-            Assert.Null(await new TestImpactCheck(Command, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            Assert.Null(await FixtureCheck(Command, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
             var args = Assert.Single(commands.Calls).Args;
             Assert.Equal(Command.Args.Concat(new[] { "--filter", $"FullyQualifiedName~.{fixture}.", "--results-directory" }), args.Take(Command.Args.Count + 3));
             Assert.Equal(new[] { "--logger", "trx;LogFilePrefix=task" }, args.TakeLast(2));
@@ -244,7 +263,7 @@ public sealed class TestImpactTests
         };
         var workspace = new FakeWorkspaceProvider { ChangedFiles = [["src/Metrics.razor", "tests/App.Tests/ConsumerTests.cs"]] };
         var output = new FakeAttemptServices();
-        Assert.Null(await new TestImpactCheck(Command, workspace, commands).CheckAsync(context, new(1, []), output, default));
+        Assert.Null(await FixtureCheck(Command, workspace, commands).CheckAsync(context, new(1, []), output, default));
         Assert.DoesNotContain("--filter", Assert.Single(commands.Calls).Args);
         var evidence = Assert.Single(context.TaskTestEvidence);
         Assert.Equal("full configured scope", evidence.Scope);
@@ -268,17 +287,17 @@ public sealed class TestImpactTests
         {
             var dir = root.CreateSubdirectory("tests/App.Tests");
             var file = Path.Combine(dir.FullName, "ConsumerTests.cs");
-            File.WriteAllText(file, "class ConsumerTests {} ");
+            File.WriteAllText(file, "namespace App.Tests; class ConsumerTests {} ");
             var store = new InMemoryRunStore();
             var run = await store.AddRunAsync("pbi:1", "title", PbiSnapshot.Create("AC1"), "r", root.FullName);
             var context = new RunContext(run with { FinalVerificationEnrolled = true }, root.FullName)
             { Workspace = new(root.FullName, root.FullName, "branch", root.FullName, "gitdir: fake"), TaskNumber = 1 };
             var workspace = new FakeWorkspaceProvider { ChangedFiles = [["tests/App.Tests/ConsumerTests.cs"]] };
             var first = new Commands(_ => (0, Trx()));
-            Assert.Null(await new TestImpactCheck(Command, workspace, first).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            Assert.Null(await FixtureCheck(Command, workspace, first).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
             Assert.Contains("--filter", Assert.Single(first.Calls).Args);
             context.TaskTestEvidence.Clear();
-            File.WriteAllText(file, "class ConsumerTests {} class OtherTests {} ");
+            File.WriteAllText(file, "namespace App.Tests; class ConsumerTests {} class OtherTests {} ");
             const string method = "App.Tests.OtherTests.Theory";
             const string caseName = "App.Tests.OtherTests.Theory(value: 42)";
             var xml = System.Xml.Linq.XDocument.Parse(SelectedTestExecutionTests.Trx([(Method, "Passed"), (method, "Passed")]));
@@ -286,7 +305,7 @@ public sealed class TestImpactTests
             var runner = new ScopeSensitiveCommands(xml.ToString());
             var configured = Command with { Args = [.. Command.Args, "-c", "Release", "--nologo"], TimeoutMinutes = 7, Env = new() { ["CF_TEST"] = "value" } };
             var output = new FakeAttemptServices();
-            Assert.Null(await new TestImpactCheck(configured, workspace, runner).CheckAsync(context, new(2, []), output, default));
+            Assert.Null(await FixtureCheck(configured, workspace, runner).CheckAsync(context, new(2, []), output, default));
             var request = Assert.Single(runner.Calls);
             Assert.Equal(configured.Command, request.FileName);
             Assert.Equal(root.FullName, request.WorkingDirectory);
@@ -323,12 +342,18 @@ public sealed class TestImpactTests
             var workspace = new FakeWorkspaceProvider { ChangedFiles = [["tests/App.Tests/ConsumerTests.cs"]] };
             var context = MakeContext();
             var failure = new Commands(_ => (1, Trx(outcome: "Failed")));
-            Assert.NotNull(await new TestImpactCheck(Command, workspace, failure).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            Assert.NotNull(await FixtureCheck(Command, workspace, failure).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
             Assert.DoesNotContain("--filter", Assert.Single(failure.Calls).Args);
             Assert.Empty(context.TaskTestEvidence);
             context = MakeContext();
+            var skipped = new Commands(_ => (0, Trx(outcome: "NotExecuted")));
+            var skippedError = await Assert.ThrowsAsync<StepFailedException>(() => FixtureCheck(Command, workspace, skipped).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            Assert.Contains("no usable", skippedError.Message);
+            Assert.DoesNotContain("--filter", Assert.Single(skipped.Calls).Args);
+            Assert.Empty(context.TaskTestEvidence);
+            context = MakeContext();
             var mutation = new Commands(_ => { workspace.Diff = "changed"; return (0, Trx()); });
-            await Assert.ThrowsAsync<StepFailedException>(() => new TestImpactCheck(Command, workspace, mutation).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            await Assert.ThrowsAsync<StepFailedException>(() => FixtureCheck(Command, workspace, mutation).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
             Assert.Empty(context.TaskTestEvidence);
         }
         finally { root.Delete(true); }
@@ -350,6 +375,15 @@ public sealed class TestImpactTests
                 Assert.Empty(decision.Classes);
                 Assert.Contains("BadTests.cs", decision.FallbackReason);
             }
+            var unusual = Path.Combine(dir.FullName, "InvoiceScenarios.cs");
+            File.WriteAllText(unusual, "class InvoiceScenarios { [Fact] public void Smoke() {} }");
+            var matchingReason = TaskTestSelection.Evaluate(root.FullName, Command.Args[1], ["tests/App.Tests/InvoiceScenarios.cs"]).FallbackReason;
+            Assert.Contains("filename outside *Tests convention", matchingReason);
+            Assert.DoesNotContain("Different", matchingReason);
+            File.WriteAllText(unusual, "class AnotherFixture {} ");
+            var mismatchReason = TaskTestSelection.Evaluate(root.FullName, Command.Args[1], ["tests/App.Tests/InvoiceScenarios.cs"]).FallbackReason;
+            Assert.Contains("filename outside *Tests convention", mismatchReason);
+            Assert.Contains("Different", mismatchReason);
             var rows = Enumerable.Range(0, 100).Select(i => new SelectedTestActual("App.OtherTests.Theory", new string('x', 1000) + i, SelectedTestOutcome.Passed)).ToArray();
             var full = new TaskTestVerificationEvidence("tests", "full configured scope", [], rows) { FallbackReason = "unknown" };
             var review = full.ForReview([]);
@@ -381,9 +415,9 @@ public sealed class TestImpactTests
         var known = json.RootElement[0];
         Assert.True(known.GetRawText().Length < 48000);
         Assert.False(known.TryGetProperty("reviewFixtures", out _));
-        Assert.Equal(100, known.GetProperty("omittedResults").GetInt32());
-        Assert.False(known.GetProperty("evidenceLimited").GetBoolean());
-        Assert.Equal(2, known.GetProperty("results").GetArrayLength());
+        Assert.Equal(0, known.GetProperty("omittedResults").GetInt32());
+        Assert.True(known.GetProperty("evidenceLimited").GetBoolean());
+        Assert.Equal(rows.Length, known.GetProperty("results").GetArrayLength() + known.GetProperty("omittedPotentiallyRelevantResults").GetInt32());
         Assert.Contains(known.GetProperty("results").EnumerateArray(), r => r.GetProperty("method").GetString() == other.Method && r.GetProperty("testName").GetString() == other.TestName && r.GetProperty("outcome").GetString() == "Passed");
         Assert.Contains(known.GetProperty("results").EnumerateArray(), r => r.GetProperty("method").GetString() == failed.Method && r.GetProperty("outcome").GetString() == "Failed");
         var unknown = json.RootElement[1];
@@ -418,8 +452,8 @@ public sealed class TestImpactTests
         Assert.Equal(1, json.RootElement.GetArrayLength());
         Assert.True(summary.GetProperty("evidenceLimited").GetBoolean());
         Assert.Equal(3, summary.GetProperty("omittedCommands").GetInt32());
-        Assert.Equal(3, summary.GetProperty("omittedPotentiallyRelevantResults").GetInt32());
-        Assert.Equal(3, summary.GetProperty("omittedResults").GetInt32());
+        Assert.Equal(6, summary.GetProperty("omittedPotentiallyRelevantResults").GetInt32());
+        Assert.Equal(0, summary.GetProperty("omittedResults").GetInt32());
         Assert.All(context.TaskTestEvidence, e => { Assert.Equal(reason, e.FallbackReason); Assert.Equal(new[] { row, unrelated }, e.Results); });
     }
 
@@ -431,7 +465,7 @@ public sealed class TestImpactTests
         var commands = new Commands(_ => (0, Trx()));
         var context = Context();
         var workspace = new FakeWorkspaceProvider { ChangedFiles = [["tests/App.Tests/ConsumerTests.More.cs"]] };
-        Assert.Null(await new TestImpactCheck(Command with { Args = ["test", target] }, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+        Assert.Null(await FixtureCheck(Command with { Args = ["test", target] }, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
         Assert.Contains("FullyQualifiedName~.ConsumerTests.", Assert.Single(commands.Calls).Args);
         Assert.Equal("selected classes", Assert.Single(context.TaskTestEvidence).Scope);
     }
@@ -453,7 +487,7 @@ public sealed class TestImpactTests
                 { Workspace = new(root.FullName, root.FullName, "branch", root.FullName, "gitdir: fake"), TaskNumber = 1 };
             var workspace = new FakeWorkspaceProvider { ChangedFiles = [["tests/App.Tests/ConsumerTests.cs", "qa/Unit/FixtureCases.cs"]] };
             var commands = new ScopeSensitiveCommands(SelectedTestExecutionTests.Trx([(Method, "Passed"), ("InvoiceScenarios.Test", "Passed")]));
-            Assert.Null(await new TestImpactCheck(Command with { Args = ["test", target] }, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            Assert.Null(await FixtureCheck(Command with { Args = ["test", target] }, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
             Assert.DoesNotContain("--filter", Assert.Single(commands.Calls).Args);
             Assert.Contains(Assert.Single(context.TaskTestEvidence).Results, r => r.Method == "InvoiceScenarios.Test");
         }
@@ -461,22 +495,27 @@ public sealed class TestImpactTests
     }
 
     [Theory]
-    [InlineData("solution")]
-    [InlineData("linked")]
-    [InlineData("root")]
-    public async Task Nonconventional_partial_helper_forces_full_scope_and_theory_reaches_review(string layout)
+    [InlineData("solution", "qa/Unit")]
+    [InlineData("linked", "qa/Unit")]
+    [InlineData("root", "qa/Unit")]
+    [InlineData("solution", "src/Qa")]
+    [InlineData("linked", "src/Qa")]
+    [InlineData("root", "src/Qa")]
+    public async Task Nonconventional_partial_helper_forces_full_scope_and_theory_reaches_review(string layout, string folder)
     {
         var root = Directory.CreateTempSubdirectory();
         try
         {
             var conventional = layout == "root" ? root : root.CreateSubdirectory("tests/App.Tests");
-            var qa = root.CreateSubdirectory("qa/Unit");
-            File.WriteAllText(Path.Combine(conventional.FullName, "ConsumerTests.cs"), "class ConsumerTests {} ");
+            var qa = root.CreateSubdirectory(folder);
+            File.WriteAllText(Path.Combine(conventional.FullName, "ConsumerTests.cs"), "namespace App.Tests; class ConsumerTests {} ");
             File.WriteAllText(Path.Combine(qa.FullName, "FixtureCases.cs"), "public partial class FixtureCases { int Helper() => 42; }");
             File.WriteAllText(Path.Combine(qa.FullName, "FixtureCases.More.cs"), "public partial class FixtureCases { public class NestedCases { [Theory] [InlineData(42)] public void Theory(int value) { Assert.Equal(value, new FixtureCases().Helper()); } } }");
             File.WriteAllText(Path.Combine(qa.FullName, "Qa.csproj"), "<Project />");
-            File.WriteAllText(Path.Combine(conventional.FullName, "App.Tests.csproj"), "<Project><ItemGroup><Compile Include=\"../../qa/Unit/FixtureCases*.cs\" /></ItemGroup></Project>");
-            File.WriteAllText(Path.Combine(root.FullName, "App.slnx"), "<Solution><Project Path=\"tests/App.Tests/App.Tests.csproj\" /><Project Path=\"qa/Unit/Qa.csproj\" /></Solution>");
+            var linkedPattern = Path.GetRelativePath(conventional.FullName, Path.Combine(qa.FullName, "FixtureCases*.cs")).Replace('\\', '/');
+            File.WriteAllText(Path.Combine(conventional.FullName, "App.Tests.csproj"), $"<Project><ItemGroup><Compile Include=\"{linkedPattern}\" /></ItemGroup></Project>");
+            var relativeProject = Path.GetRelativePath(root.FullName, Path.Combine(conventional.FullName, "App.Tests.csproj")).Replace('\\', '/');
+            File.WriteAllText(Path.Combine(root.FullName, "App.slnx"), $"<Solution><Project Path=\"{relativeProject}\" /><Project Path=\"{folder}/Qa.csproj\" /></Solution>");
             if (layout == "root") File.WriteAllText(Path.Combine(root.FullName, "FixtureCasesTests.cs"), "class FixtureCasesTests {} ");
             var target = layout == "solution" ? "App.slnx" : layout == "linked" ? "tests/App.Tests/App.Tests.csproj" : "App.Tests.csproj";
             var changed = layout == "root" ? "ConsumerTests.cs" : "tests/App.Tests/ConsumerTests.cs";
@@ -484,14 +523,15 @@ public sealed class TestImpactTests
             var run = await store.AddRunAsync("pbi:1", "title", PbiSnapshot.Create("AC1"), "r", root.FullName);
             var context = new RunContext(run with { FinalVerificationEnrolled = true }, root.FullName)
             { Workspace = new(root.FullName, root.FullName, "branch", root.FullName, "gitdir: fake"), TaskNumber = 1 };
-            var workspace = new FakeWorkspaceProvider { ChangedFiles = [[changed, "qa/Unit/FixtureCases.cs"]] };
+            var workspace = new FakeWorkspaceProvider { ChangedFiles = [[changed, folder + "/FixtureCases.cs"]] };
             const string method = "Qa.Unit.FixtureCases+NestedCases.Theory";
             const string caseName = "Qa.Unit.FixtureCases+NestedCases.Theory(value: 42)";
             var xml = System.Xml.Linq.XDocument.Parse(SelectedTestExecutionTests.Trx([(Method, "Passed"), (method, "Passed")]));
             xml.Descendants().Where(e => e.Name.LocalName == "UnitTestResult").Last().SetAttributeValue("testName", caseName);
-            var commands = new ScopeSensitiveCommands(xml.ToString());
+            var subset = layout == "root" ? SelectedTestExecutionTests.Trx([(Method, "Passed"), ("App.Tests.FixtureCasesTests.Works", "Passed")]) : Trx();
+            var commands = new ScopeSensitiveCommands(xml.ToString(), subset);
             var output = new FakeAttemptServices();
-            Assert.Null(await new TestImpactCheck(Command with { Args = ["test", target] }, workspace, commands).CheckAsync(context, new(1, []), output, default));
+            Assert.Null(await FixtureCheck(Command with { Args = ["test", target] }, workspace, commands).CheckAsync(context, new(1, []), output, default));
             Assert.DoesNotContain("--filter", Assert.Single(commands.Calls).Args);
             var evidence = Assert.Single(context.TaskTestEvidence);
             Assert.Equal("full configured scope", evidence.Scope);
@@ -526,7 +566,7 @@ public sealed class TestImpactTests
                 { Workspace = new(root.FullName, root.FullName, "branch", root.FullName, "gitdir: fake"), TaskNumber = 1 };
             var workspace = new FakeWorkspaceProvider { ChangedFiles = [["ConsumerTests.cs", "FixtureCases.cs"]] };
             var commands = new Commands(_ => (0, Trx()));
-            Assert.Null(await new TestImpactCheck(Command with { Args = ["test", "App.Tests.csproj"] }, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            Assert.Null(await FixtureCheck(Command with { Args = ["test", "App.Tests.csproj"] }, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
             Assert.DoesNotContain("--filter", Assert.Single(commands.Calls).Args);
         }
         finally { root.Delete(true); }
@@ -550,9 +590,9 @@ public sealed class TestImpactTests
             File.WriteAllText(Path.Combine(src.FullName, "Product.cs"), "class Product {}");
             File.WriteAllText(Path.Combine(src.FullName, "LoadTests.cs"), "class LoadTests {}");
             File.WriteAllText(Path.Combine(root.FullName, "ProductTests.cs"), "class ProductTests {}");
-            Assert.Equal(new[] { "ProductTests" }, TaskTestSelection.Evaluate(root.FullName, "App.Tests.csproj", ["src/Product.cs"]).Classes);
+            Assert.Equal(new[] { "ProductTests" }, TaskTestSelection.Evaluate(root.FullName, "App.Tests.csproj", ["src/Product.cs"], Inputs.Ownership(root.FullName)).Classes);
             File.WriteAllText(Path.Combine(conventional.FullName, "LoadTestsTests.cs"), "class LoadTestsTests {}");
-            Assert.Equal(new[] { "LoadTestsTests" }, TaskTestSelection.Evaluate(root.FullName, "tests/Smoke.Tests/Smoke.Tests.csproj", ["src/LoadTests.cs"]).Classes);
+            Assert.Equal(new[] { "LoadTestsTests" }, TaskTestSelection.Evaluate(root.FullName, "tests/Smoke.Tests/Smoke.Tests.csproj", ["src/LoadTests.cs"], Inputs.Ownership(root.FullName)).Classes);
             File.WriteAllText(Path.Combine(root.FullName, "FixtureCases.cs"), "class OtherTests {}");
             Assert.Empty(TaskTestSelection.Evaluate(root.FullName, "App.Tests.csproj", ["ProductTests.cs", "FixtureCases.cs"]).Classes);
             var decision = TaskTestSelection.Evaluate(root.FullName, "App.slnx", ["tests/Smoke.Tests/SmokeTests.cs", "tests/Unit/ConsumerTests.cs"]);
@@ -572,19 +612,19 @@ public sealed class TestImpactTests
             File.WriteAllText(Path.Combine(support.FullName, "Support.csproj"), "<Project />");
             File.WriteAllText(Path.Combine(support.FullName, "TestClock.cs"), "class TestClock {}");
             File.WriteAllText(Path.Combine(tests.FullName, "ConsumerTests.cs"), "class ConsumerTests { TestClock clock; }");
-            Assert.Equal(new[] { "ConsumerTests" }, TaskTestSelection.Evaluate(root.FullName, Command.Args[1], ["tests/Support/TestClock.cs"]).Classes);
+            Assert.Equal(new[] { "ConsumerTests" }, TaskTestSelection.Evaluate(root.FullName, Command.Args[1], ["tests/Support/TestClock.cs"], Inputs.Ownership(root.FullName)).Classes);
         }
         finally { root.Delete(true); }
     }
 
-    private sealed class ScopeSensitiveCommands(string fullTrx) : ICommandRunner
+    private sealed class ScopeSensitiveCommands(string fullTrx, string? selectedTrx = null) : ICommandRunner
     {
         public List<CommandRequest> Calls { get; } = [];
         public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct)
         {
             Calls.Add(request);
             var args = request.Args.ToList();
-            File.WriteAllText(Path.Combine(args[args.IndexOf("--results-directory") + 1], "task.trx"), args.Contains("--filter") ? Trx() : fullTrx);
+            File.WriteAllText(Path.Combine(args[args.IndexOf("--results-directory") + 1], "task.trx"), args.Contains("--filter") ? selectedTrx ?? Trx() : fullTrx);
             return Task.FromResult(new CommandResult(0, false, TimeSpan.FromSeconds(1)));
         }
     }
