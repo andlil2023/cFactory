@@ -1,0 +1,410 @@
+{
+  "schemaVersion": 1,
+  "kind": "manual-execution-evidence-not-factory-acceptance",
+  "codeCommit": "3f1980ce005f0c62edfd24078c73e56ea91777c3",
+  "configuration": "Release",
+  "sdk": "10.0.404",
+  "focused": {
+    "command": [
+      "dotnet",
+      "test",
+      "CFactory.slnx",
+      "-c",
+      "Release",
+      "--filter",
+      "FullyQualifiedName~PiQuickCheck",
+      "--nologo",
+      "-nodeReuse:false",
+      "-p:UseSharedCompilation=false",
+      "--logger",
+      "trx;LogFilePrefix=focused",
+      "--results-directory",
+      "artifacts/run91-validation/focused"
+    ],
+    "passed": 38,
+    "failed": 0,
+    "skipped": 0,
+    "zeroMatchAssemblyReports": 4,
+    "assemblies": [
+      {
+        "assembly": "cfactory.core.tests.dll",
+        "sourceTrx": "focused_net10.0_20261207183319.trx",
+        "sourceTrxSha256": "9f3708cfabc44ccf9e1c3f820d835628d94019d4adf2d5adb20f9d522f93c65e",
+        "passed": 9,
+        "results": [
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Cancellation_during_command_propagates",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Cancellation_during_command_propagates",
+            "outcome": "Passed",
+            "duration": "00:00:00.0070981",
+            "testId": "9288532e-77d5-66fd-18c2-688affadd2cc",
+            "executionId": "766a72bb-e337-488a-9930-d4731482ce90"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Check_runs_only_fixed_arguments_and_budget_resets_per_attempt",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Check_runs_only_fixed_arguments_and_budget_resets_per_attempt",
+            "outcome": "Passed",
+            "duration": "00:00:00.0032854",
+            "testId": "16f4a525-b5da-cd1f-eaec-cd39dcc4a03b",
+            "executionId": "f1d2a81f-c899-4e14-87b9-87a3d223f0a9"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Refused_start_restores_only_slot_but_nonzero_exit_spends_it",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Refused_start_restores_only_slot_but_nonzero_exit_spends_it",
+            "outcome": "Passed",
+            "duration": "00:00:00.0193058",
+            "testId": "14fd3d2f-b180-c795-41ae-1a510b597e92",
+            "executionId": "869b780f-7b91-4cb8-a571-4e8238be5446"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions(project: \"../elsewhere.csproj\", operation: \"build\", filter: null)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0000064",
+            "testId": "ac253319-52ec-6e91-373f-43662657664c",
+            "executionId": "c9ca5656-dbe0-486e-9d38-8fa8615c0588"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions(project: \"A.csproj\", operation: \"build\", filter: \"anything\")",
+            "outcome": "Passed",
+            "duration": "00:00:00.1718440",
+            "testId": "ebcae300-3497-8d6e-9f40-a1a18d890214",
+            "executionId": "a18f5b73-3bad-47de-969b-bb66df3fb185"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions(project: \"A.csproj\", operation: \"run\", filter: null)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0003767",
+            "testId": "8844d6bc-d473-08b5-4488-88f368d937da",
+            "executionId": "8ea12aca-d454-421d-86fa-a799e589c610"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions(project: \"A.csproj\", operation: \"test\", filter: \"\")",
+            "outcome": "Passed",
+            "duration": "00:00:00.0000020",
+            "testId": "cabbb049-32ae-f924-7d1a-5eff36739831",
+            "executionId": "733ed1dc-2313-4aa5-9122-4fbd1a4a4b61"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions(project: \"C:/elsewhere.csproj\", operation: \"build\", filter: null)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0000022",
+            "testId": "e50a64cf-1ca6-54c9-89f8-89217cf5bd27",
+            "executionId": "a29af199-9dd2-48ce-baee-4b59ec17d119"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Workspace_verification_precedes_launch_and_rejection_prevents_it",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Workspace_verification_precedes_launch_and_rejection_prevents_it",
+            "outcome": "Passed",
+            "duration": "00:00:00.0077948",
+            "testId": "950562b6-6aad-7fee-e69c-8dc9d60bff5b",
+            "executionId": "98679159-44fb-4347-915c-4ad1190b1967"
+          }
+        ]
+      },
+      {
+        "assembly": "cfactory.host.tests.dll",
+        "sourceTrx": "focused_net10.0_20261207183326.trx",
+        "sourceTrxSha256": "3ee662be5dcca2a991be6b32e656df023cbbc1baabe1d457b0659416a11c1d26",
+        "passed": 29,
+        "results": [
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Cancellation_during_command_propagates",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Cancellation_during_command_propagates",
+            "outcome": "Passed",
+            "duration": "00:00:00.2876168",
+            "testId": "d578ab09-85e6-6c40-2d9a-0010c48b97b5",
+            "executionId": "ff787287-c656-4f38-86ff-8956f05409d8"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Check_runs_only_fixed_arguments_and_budget_resets_per_attempt",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Check_runs_only_fixed_arguments_and_budget_resets_per_attempt",
+            "outcome": "Passed",
+            "duration": "00:00:00.0032701",
+            "testId": "162e6b16-4861-e71e-dc62-a79b1739fd81",
+            "executionId": "ca0956d6-8103-4acf-a8cc-c852a2a9c7c1"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Refused_start_restores_only_slot_but_nonzero_exit_spends_it",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Refused_start_restores_only_slot_but_nonzero_exit_spends_it",
+            "outcome": "Passed",
+            "duration": "00:00:00.0213161",
+            "testId": "21a42e13-4e7a-7729-eb0d-10ddc3b9121a",
+            "executionId": "2bc5b870-23c0-4713-bd74-48fafb3406a4"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions(project: \"../elsewhere.csproj\", operation: \"build\", filter: null)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0000077",
+            "testId": "33201ff0-def9-f16d-ff16-2911a54a63c5",
+            "executionId": "c6583f95-dfa5-42aa-b55f-cccf9ace7ff4"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions(project: \"A.csproj\", operation: \"build\", filter: \"anything\")",
+            "outcome": "Passed",
+            "duration": "00:00:00.0000684",
+            "testId": "586b7045-887f-2a30-14a2-21e68db39102",
+            "executionId": "52f61c4c-dcf8-4af9-8b07-34c4f8853c34"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions(project: \"A.csproj\", operation: \"run\", filter: null)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0000019",
+            "testId": "08bd9753-7c56-cd61-0a8d-0cf9092737b8",
+            "executionId": "43ba0ee1-cd0c-491e-9547-65326206e230"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions(project: \"A.csproj\", operation: \"test\", filter: \"\")",
+            "outcome": "Passed",
+            "duration": "00:00:00.0001462",
+            "testId": "f9e8b9af-2dcd-b281-2d3d-d9c2c7850787",
+            "executionId": "4211e99d-a544-4c27-8395-62f55df4a450"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Rejects_invalid_definitions(project: \"C:/elsewhere.csproj\", operation: \"build\", filter: null)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0000051",
+            "testId": "47320f8c-d384-5729-3ff5-8c182ef9cf02",
+            "executionId": "b39120d2-7429-401a-8936-a9e9b3d708fd"
+          },
+          {
+            "method": "CFactory.Core.Tests.PiQuickCheckTests.Workspace_verification_precedes_launch_and_rejection_prevents_it",
+            "caseName": "CFactory.Core.Tests.PiQuickCheckTests.Workspace_verification_precedes_launch_and_rejection_prevents_it",
+            "outcome": "Passed",
+            "duration": "00:00:00.0050733",
+            "testId": "7d2a268d-32ce-dc32-2c29-7548f6e9e05d",
+            "executionId": "6d43dbf4-8031-417d-af47-2a0ad01d72a3"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Cancellation_while_validating_prevents_any_launch",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Cancellation_while_validating_prevents_any_launch",
+            "outcome": "Passed",
+            "duration": "00:00:00.0027469",
+            "testId": "d6ecef41-48e4-9e06-d5b1-71c1f8672efb",
+            "executionId": "0796a04a-fd76-40e5-a020-44b16a668161"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Failing_check_returns_the_full_diagnostic_but_logs_only_its_status",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Failing_check_returns_the_full_diagnostic_but_logs_only_its_status",
+            "outcome": "Passed",
+            "duration": "00:00:00.0020166",
+            "testId": "64c2ad06-344c-0be8-206e-e999330aed32",
+            "executionId": "41af2315-d78a-460c-87b2-5f4b7454ff40"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Malformed_worker_requests_never_launch_or_take_a_slot",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Malformed_worker_requests_never_launch_or_take_a_slot",
+            "outcome": "Passed",
+            "duration": "00:00:00.0026800",
+            "testId": "344fa3c1-71a8-fe41-6eeb-44e17e73cf6d",
+            "executionId": "4001fee9-d06e-42d7-bfb2-a731a5587654"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Pipeline_only_offers_named_checks_to_eligible_pi_implementations",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Pipeline_only_offers_named_checks_to_eligible_pi_implementations(backend: \"claude-code\", selfVerify: False, namedChecks: True, offered: False, profile: WorktreeEdit)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0001259",
+            "testId": "ec2b91db-639d-ea66-42e4-592d1d99f922",
+            "executionId": "1b0a0a37-7bb9-48ed-889e-4f0d5f7a0dbc"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Pipeline_only_offers_named_checks_to_eligible_pi_implementations",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Pipeline_only_offers_named_checks_to_eligible_pi_implementations(backend: \"claude-code\", selfVerify: True, namedChecks: True, offered: False, profile: WorktreeEditVerify)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0011007",
+            "testId": "2fcb6b56-0e83-2b3b-dbce-ed61ceb73c3f",
+            "executionId": "614e69ab-a68a-4274-9943-70e7948fc5bb"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Pipeline_only_offers_named_checks_to_eligible_pi_implementations",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Pipeline_only_offers_named_checks_to_eligible_pi_implementations(backend: \"pi\", selfVerify: False, namedChecks: True, offered: False, profile: WorktreeEdit)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0001052",
+            "testId": "70f4a255-8052-2905-2cfb-376f381b6f04",
+            "executionId": "ef9ad8bb-5e05-458f-b96f-a0253353c2c4"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Pipeline_only_offers_named_checks_to_eligible_pi_implementations",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Pipeline_only_offers_named_checks_to_eligible_pi_implementations(backend: \"pi\", selfVerify: True, namedChecks: False, offered: False, profile: WorktreeEdit)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0157070",
+            "testId": "45d490ac-0da4-e98d-7c4f-c7ddcf0c04b9",
+            "executionId": "baae2b98-331e-4369-b73f-e1dd6332e78a"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Pipeline_only_offers_named_checks_to_eligible_pi_implementations",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Pipeline_only_offers_named_checks_to_eligible_pi_implementations(backend: \"pi\", selfVerify: True, namedChecks: True, offered: True, profile: WorktreeEdit)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0001878",
+            "testId": "1a86a1b3-d3a3-595c-5a60-ca46ee8ef136",
+            "executionId": "771109af-c2b2-42c3-86be-71ddd637d4d7"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Runner_refuses_check_callbacks_outside_named_edit_implementations",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Runner_refuses_check_callbacks_outside_named_edit_implementations(role: \"implement\", tools: WorktreeEdit, namedChecks: False)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0002495",
+            "testId": "9d15ddee-ee6b-a4b9-200d-e779219da1c7",
+            "executionId": "6726528b-8638-42c7-9f46-76fb7175e9fa"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Runner_refuses_check_callbacks_outside_named_edit_implementations",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Runner_refuses_check_callbacks_outside_named_edit_implementations(role: \"implement\", tools: WorktreeRead, namedChecks: True)",
+            "outcome": "Passed",
+            "duration": "00:00:00.2717506",
+            "testId": "ca2f1f66-4362-8cf2-b063-fed5306ea96b",
+            "executionId": "14f3e667-7d2a-42de-9453-f0b00a252931"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Runner_refuses_check_callbacks_outside_named_edit_implementations",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Runner_refuses_check_callbacks_outside_named_edit_implementations(role: \"review\", tools: WorktreeEdit, namedChecks: True)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0000051",
+            "testId": "bd653b29-ff98-d978-67d0-a589e441114a",
+            "executionId": "d9050a8c-fd71-4700-b4ae-a79a3dfa26fc"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Serialized_selectors_replace_one_argument_without_changing_the_configured_project_or_filter",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Serialized_selectors_replace_one_argument_without_changing_the_configured_project_or_filter",
+            "outcome": "Passed",
+            "duration": "00:00:00.0007131",
+            "testId": "847ea3bc-b24e-f92f-0604-2272c4654c3e",
+            "executionId": "bf1fcc7e-1d7d-4b78-9d1e-af0410257a29"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Stdout_routing_rejects_an_undecodable_discriminator_before_dispatch",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Stdout_routing_rejects_an_undecodable_discriminator_before_dispatch",
+            "outcome": "Passed",
+            "duration": "00:00:00.0076242",
+            "testId": "013dcefe-e779-28b1-a458-dc5a615cc68e",
+            "executionId": "189ef995-baa0-438e-8c31-c606b054c109"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Timeout_and_configured_control_characters_remain_on_one_scoped_line",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Timeout_and_configured_control_characters_remain_on_one_scoped_line",
+            "outcome": "Passed",
+            "duration": "00:00:00.0372704",
+            "testId": "bccc243e-2878-ff39-9c0f-590eb6bc27e3",
+            "executionId": "84a642c3-c63a-4e4a-b7b7-008a5c4b2a19"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Workspace_validation_must_succeed_before_a_direct_timed_launch_and_cancellation_reaches_the_runner",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckDispatchTests.Workspace_validation_must_succeed_before_a_direct_timed_launch_and_cancellation_reaches_the_runner",
+            "outcome": "Passed",
+            "duration": "00:00:00.0057516",
+            "testId": "b20c388f-f309-a823-e500-1c25840cb9ad",
+            "executionId": "6f2790f9-c3a2-473d-95fe-622c6f2a5174"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckSchedulerTests.Failed_Pi_quick_check_is_diagnostic_and_does_not_replace_verification_or_review",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckSchedulerTests.Failed_Pi_quick_check_is_diagnostic_and_does_not_replace_verification_or_review",
+            "outcome": "Passed",
+            "duration": "00:00:00.4934398",
+            "testId": "6298d0e4-4a66-7b6b-19bd-80aa85dbd08b",
+            "executionId": "2ac7b93a-8db9-4fd1-b7e1-080fd262c7b3"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckSchedulerTests.Quick_check_instructions_make_completion_the_handoff_condition_only_when_checks_are_offered",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckSchedulerTests.Quick_check_instructions_make_completion_the_handoff_condition_only_when_checks_are_offered(backend: \"claude-code\", selfVerify: True, namedChecks: True, offered: False)",
+            "outcome": "Passed",
+            "duration": "00:00:00.3852693",
+            "testId": "46e00d90-4cb1-6481-ecbc-db29bda0a501",
+            "executionId": "a9e2a1a2-3165-4e46-b103-d3623c40fcb4"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckSchedulerTests.Quick_check_instructions_make_completion_the_handoff_condition_only_when_checks_are_offered",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckSchedulerTests.Quick_check_instructions_make_completion_the_handoff_condition_only_when_checks_are_offered(backend: \"pi\", selfVerify: False, namedChecks: True, offered: False)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0049064",
+            "testId": "41048706-b72b-65fe-fbe4-582304fad03a",
+            "executionId": "44546570-3006-47e8-823c-8a810f086ba5"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckSchedulerTests.Quick_check_instructions_make_completion_the_handoff_condition_only_when_checks_are_offered",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckSchedulerTests.Quick_check_instructions_make_completion_the_handoff_condition_only_when_checks_are_offered(backend: \"pi\", selfVerify: True, namedChecks: False, offered: False)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0012855",
+            "testId": "35ac6a3e-f0e7-3110-3896-1cd81591bb66",
+            "executionId": "dca7f936-cac4-4287-9720-6532c2d20356"
+          },
+          {
+            "method": "CFactory.Host.Tests.PiQuickCheckSchedulerTests.Quick_check_instructions_make_completion_the_handoff_condition_only_when_checks_are_offered",
+            "caseName": "CFactory.Host.Tests.PiQuickCheckSchedulerTests.Quick_check_instructions_make_completion_the_handoff_condition_only_when_checks_are_offered(backend: \"pi\", selfVerify: True, namedChecks: True, offered: True)",
+            "outcome": "Passed",
+            "duration": "00:00:00.0021091",
+            "testId": "578ea11d-8899-aaa3-98f8-9f06d35a94ec",
+            "executionId": "33ff7638-c478-4402-869c-ab7f35a819c2"
+          }
+        ]
+      }
+    ]
+  },
+  "fullSolution": {
+    "command": [
+      "dotnet",
+      "test",
+      "CFactory.slnx",
+      "-c",
+      "Release",
+      "--nologo",
+      "-nodeReuse:false",
+      "-p:UseSharedCompilation=false",
+      "--logger",
+      "trx;LogFilePrefix=full",
+      "--results-directory",
+      "artifacts/run91-validation/full"
+    ],
+    "exitCode": 0,
+    "passed": 3113,
+    "failed": 0,
+    "skipped": 0,
+    "processSeconds": 378.49,
+    "assemblies": [
+      {
+        "assembly": "cfactory.storage.tests.dll",
+        "sourceTrx": "full_net10.0_20261207183407.trx",
+        "sourceTrxSha256": "397c314ae4b6e16b42a0f6cb840beddb3f8cf2ce73f36a7070087dd525546c94",
+        "passed": 106
+      },
+      {
+        "assembly": "cfactory.dashboard.tests.dll",
+        "sourceTrx": "full_net10.0_20261207183409.trx",
+        "sourceTrxSha256": "6b06a9b90be7c6a02743155975f4df3a6df6ca0500a4c7f47a7b89fe17cb1d83",
+        "passed": 357
+      },
+      {
+        "assembly": "cfactory.agents.tests.dll",
+        "sourceTrx": "full_net10.0_20261207183413.trx",
+        "sourceTrxSha256": "12b9b7e458b5d120775a170f9066f08e6a251b914fe4633ed6533e0c598a72fc",
+        "passed": 74
+      },
+      {
+        "assembly": "cfactory.core.tests.dll",
+        "sourceTrx": "full_net10.0_20261207183416.trx",
+        "sourceTrxSha256": "6ecdf9389b6e7c51e6351a518d2d6c4c01ce5e5ac65c4bbc2d12de78fdd6c4c2",
+        "passed": 1424
+      },
+      {
+        "assembly": "cfactory.workspaces.tests.dll",
+        "sourceTrx": "full_net10.0_20261207183559.trx",
+        "sourceTrxSha256": "97382b3a4ccf81e047fe9d1a6cef1a41b77b0298fb2d897973ad10b2637a6367",
+        "passed": 107
+      },
+      {
+        "assembly": "cfactory.host.tests.dll",
+        "sourceTrx": "full_net10.0_20261207184016.trx",
+        "sourceTrxSha256": "298bbf1c108e5ac00b451e9a541453d55c6b1175992e13e5033c453fa270c177",
+        "passed": 1045
+      }
+    ]
+  }
+}
