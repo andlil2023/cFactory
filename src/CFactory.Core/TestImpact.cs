@@ -16,6 +16,28 @@ public sealed record TestImpactPilot
     }
 }
 
+/// <summary>Actual TRX rows from one completed verification invocation, not inferred AC coverage.</summary>
+public sealed record TaskTestVerificationEvidence(string Command, string Scope, IReadOnlyList<string> Classes,
+    IReadOnlyList<SelectedTestActual> Results, int OmittedResults = 0)
+{
+    internal static readonly System.Text.Json.JsonSerializerOptions Json = new(System.Text.Json.JsonSerializerDefaults.Web)
+    {
+        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
+    };
+
+    // Keep full rows in durable output. Review receives selected/changed fixtures and non-passes,
+    // with an explicit omission count, instead of thousands of unrelated full-suite results.
+    public TaskTestVerificationEvidence ForReview(IReadOnlyList<string> changed)
+    {
+        var fixtures = changed.Where(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            .Select(p => Path.GetFileNameWithoutExtension(p.Replace('\\', '/')).Split('.')[0])
+            .Where(n => n.EndsWith("Tests", StringComparison.Ordinal)).Concat(Classes).Distinct().ToArray();
+        var relevant = Results.Where(r => r.Outcome != SelectedTestOutcome.Passed ||
+            fixtures.Any(f => r.Method.Contains("." + f + ".", StringComparison.Ordinal))).ToArray();
+        return this with { Results = relevant, OmittedResults = OmittedResults + Results.Count - relevant.Length };
+    }
+}
+
 /// <summary>A deterministic, task-local smoke selection; not a claim about transitive coverage.
 /// The final candidate still has to pass the entire enrolled suite.</summary>
 internal static class TaskTestSelection

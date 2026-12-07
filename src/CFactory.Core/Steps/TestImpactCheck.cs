@@ -33,9 +33,9 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
     }
 
     private Task ReportAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, string[]? classes, int? resultRows,
-        double selectionSeconds, double executionSeconds, string? error) => services.WriteAsync("test-impact-evidence",
+        double selectionSeconds, double executionSeconds, string? error, IReadOnlyList<SelectedTestActual>? results = null) => services.WriteAsync("test-impact-evidence",
             JsonSerializer.Serialize(new { task = context.TaskNumber, attempt = attempt.Number, command = command.Name,
-                classes, resultRows, selectionSeconds, executionSeconds, error }));
+                classes, resultRows, selectionSeconds, executionSeconds, error, results }, TaskTestVerificationEvidence.Json));
 
     public async Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, CancellationToken ct)
     {
@@ -70,6 +70,7 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
         await services.WriteAsync("test-impact-input", JsonSerializer.Serialize(new { command.Name, classes }));
         var directory = Directory.CreateTempSubdirectory("cf-task-tests-");
         var ran = 0;
+        IReadOnlyList<SelectedTestActual> observed = [];
         string? error = null;
         var selectionSeconds = timer.Elapsed.TotalSeconds;
         timer.Restart();
@@ -82,12 +83,14 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
                 if (classes.Length > 0) args.AddRange(["--filter", string.Join('|', classes.Select(c => "FullyQualifiedName~." + c + "."))]);
                 args.AddRange(["--results-directory", directory.FullName, "--logger", "trx;LogFilePrefix=task"]);
                 long? runnerMs = null;
+                observed = [];
                 void Inspect(CommandResult process, IReadOnlyCollection<string> lines)
                 {
                     var files = directory.GetFiles("*.trx");
                     var results = files.Select(f => SelectedTestTrx.Read(command.Name, [], f.FullName)).ToArray();
                     runnerMs = RunnerMilliseconds(results, process.Duration);
                     var actual = results.SelectMany(p => p.Actual).ToList();
+                    observed = actual;
                     ran += actual.Count;
                     if (process.ExitCode != 0 && !process.TimedOut && (actual.Any(a => a.Outcome == SelectedTestOutcome.Failed) ||
                         lines.Any(IsSourceDiagnostic))) return; // actionable code or assertion failure
@@ -109,6 +112,7 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
                 {
                     await services.WriteAsync("system", $"test-impact: incomplete class match for {command.Name}; verifying original project scope");
                     foreach (var file in directory.GetFiles("*.trx")) file.Delete();
+                    observed = [];
                     classes = [];
                     continue;
                 }
@@ -120,14 +124,16 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
                 if (before is not null ? await workspaces.SnapshotAsync(ws, ct) != before : await workspaces.DiffAsync(ws, ct) != originalDiff)
                     throw new StepFailedException("test-impact", "Task changes mutated during test execution; results cannot authorize this candidate.");
                 error = feedback?.Summary;
-                context.TaskTestEvidence.Add($"{command.Name}: {(classes.Length == 0 ? "full project" : string.Join(", ", classes))}; {ran} result rows across invocations.");
+                if (feedback is null)
+                    context.TaskTestEvidence.Add(new(command.Name,
+                        classes.Length == 0 ? "full configured scope" : "selected classes", classes, observed));
                 return feedback;
             }
         }
         catch (Exception ex) { error = ex.Message; throw; }
         finally
         {
-            await ReportAsync(context, attempt, services, classes, ran, selectionSeconds, timer.Elapsed.TotalSeconds, error);
+            await ReportAsync(context, attempt, services, classes, ran, selectionSeconds, timer.Elapsed.TotalSeconds, error, observed);
             try { directory.Delete(recursive: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* A busy logger must not override the verdict. */ }
         }
     }

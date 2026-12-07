@@ -37,7 +37,7 @@ public sealed class RunContext(Run run, string workingDirectory)
     /// <summary>The verify results of the attempt being checked; cleared before each attempt's checks.</summary>
     public List<VerifyResult> VerifyResults { get; } = [];
 
-    public List<string> TaskTestEvidence { get; } = [];
+    public List<TaskTestVerificationEvidence> TaskTestEvidence { get; } = [];
 
     /// <summary>The task being worked on; null outside the task loop.</summary>
     public int? TaskNumber { get; set; }
