@@ -38,8 +38,9 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
                 if (used >= maxCalls) return exhausted;
             } while (Interlocked.CompareExchange(ref calls, used + 1, used) != used);
 
+            var filter = filterOverride ?? check.Filter;
             var args = new List<string> { check.Operation, "./" + check.Project, "--nologo", "--disable-build-servers" };
-            if ((filterOverride ?? check.Filter) is { } filter) args.AddRange(["--filter", filter]);
+            if (filter is not null) args.AddRange(["--filter", filter]);
             var tail = new Queue<string>();
             var clock = Stopwatch.StartNew();
             try
@@ -51,7 +52,9 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
                     return Task.CompletedTask;
                 }, ct);
                 var status = result.ExitCode switch { 0 => "passed", null => "timed out", _ => $"failed (exit {result.ExitCode})" };
-                var summary = $"{name}: {status} in {clock.Elapsed.TotalSeconds:F0}s";
+                // JSON strings keep trusted configured filters reversible and on one log line.
+                var summary = $"{name}: {status} in {clock.Elapsed.TotalSeconds:F0}s (exploratory, non-authoritative; project={System.Text.Json.JsonSerializer.Serialize(check.Project)}; operation={check.Operation}" +
+                    (filter is null ? ")" : $"; filter={System.Text.Json.JsonSerializer.Serialize(filter)})");
                 if (result.ExitCode == 0) return summary;
                 var lines = tail.ToArray();
                 var digest = VerifyOutputDigest.Build(lines, workspace.Path, 3000) ?? string.Join('\n', lines.TakeLast(6));

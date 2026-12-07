@@ -1,3 +1,5 @@
+using System.Text.Json;
+using CFactory.Agents;
 using CFactory.Core;
 using CFactory.Core.Tests;
 using CFactory.Storage;
@@ -94,7 +96,7 @@ public sealed class PiQuickCheckSchedulerTests
             Path = Path.Combine(root, "repo"), Investigate = false, Review = true, SelfVerify = true,
             Verify = [new() { Name = verifyName, Command = "dotnet", Args = ["test", "tests/All.csproj"] }],
         };
-        repo.PiQuickChecks.Add(quickName, new("tests/Focused.csproj", "test", "FullyQualifiedName~NewRegression"));
+        repo.PiQuickChecks.Add(quickName, new("tests/Focused.csproj", "test", "FullyQualifiedName~OldRegression"));
         var config = new FactoryConfig
         {
             AgentBackend = AgentBackends.Pi, Pi = new() { DefaultModel = "gpt" },
@@ -106,13 +108,24 @@ public sealed class PiQuickCheckSchedulerTests
         var workspaces = new FakeWorkspaceProvider();
         var notifier = new RecordingNotifier();
         var runner = new ScriptedRunner();
+        string? quickFirstLine = null;
         runner.Handler = async (call, index, ct) =>
         {
             if (index == 0)
             {
                 Assert.Equal("implement", call.Request.Role);
                 var check = Assert.IsType<Func<string, string?, CancellationToken, Task<string>>>(call.Request.RunQuickCheck);
-                var diagnostic = await check(quickName, null, ct);
+                using var message = JsonDocument.Parse(JsonSerializer.Serialize(new { type = "check", text = quickName, filter = "FullyQualifiedName~NewRegression" }));
+                var response = await PiAgentRunner.DispatchQuickCheckAsync(message.RootElement, check, call.OnOutput, ct);
+                using var parsed = JsonDocument.Parse(response);
+                var diagnostic = parsed.RootElement.GetProperty("diagnostic").GetString()!;
+                quickFirstLine = diagnostic.Split('\n')[0];
+                var request = Assert.Single(commands.Requests);
+                Assert.Contains("project=" + JsonSerializer.Serialize(request.Args[1][2..]), quickFirstLine);
+                Assert.Contains("operation=" + request.Args[0], quickFirstLine);
+                Assert.Contains("filter=" + JsonSerializer.Serialize(request.Args[5]), quickFirstLine);
+                Assert.DoesNotContain("OldRegression", quickFirstLine);
+                Assert.Contains("exploratory, non-authoritative", quickFirstLine);
                 Assert.StartsWith($"{quickName}: failed (exit 7)", diagnostic);
                 Assert.Contains(quickFailure, diagnostic);
                 Assert.Equal([quickCommand], commands.CommandLines); // Verification has not run before handoff.
@@ -121,6 +134,7 @@ public sealed class PiQuickCheckSchedulerTests
 
             Assert.Equal(1, index);
             Assert.Equal("review", call.Request.Role);
+            Assert.DoesNotContain("<test_impact_evidence>", call.Request.Prompt);
             Assert.Equal([quickCommand, verifyCommand], commands.CommandLines);
             Assert.Contains(notifier.Outputs, entry => entry.Output.Text.StartsWith(
                 $"verify {verifyName}: passed in ", StringComparison.Ordinal));
@@ -141,6 +155,12 @@ public sealed class PiQuickCheckSchedulerTests
             {
                 await notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
                 Assert.Equal([quickCommand, verifyCommand], commands.CommandLines);
+                var implementation = Assert.Single(await store.ListExecutionsAsync(run.Id), e => e.Stage == "implement");
+                var output = await store.ListOutputAsync(implementation.Id);
+                var quickEvent = Assert.Single(output, e => e.Text.StartsWith("quick check: ", StringComparison.Ordinal));
+                Assert.Equal("system", quickEvent.Kind);
+                Assert.Equal("quick check: " + quickFirstLine, quickEvent.Text);
+                Assert.DoesNotContain(quickFailure, quickEvent.Text);
                 Assert.Equal(new VerifyResult(verifyName, true, 0, TimeSpan.FromSeconds(65)),
                     Assert.Single(await store.ListVerifyResultsAsync(run.Id)));
                 var review = Assert.Single(await store.ListReviewsAsync(run.Id));

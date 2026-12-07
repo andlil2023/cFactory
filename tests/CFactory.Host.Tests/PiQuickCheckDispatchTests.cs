@@ -40,11 +40,12 @@ public sealed class PiQuickCheckDispatchTests
         var equality = "FullyQualifiedName=NewRegression";
         var maxLength = "FullyQualifiedName=" + new string('A', 256 - "FullyQualifiedName=".Length);
 
-        Assert.Contains("passed", await DispatchAsync(TestMessage(substring), check));
-        Assert.Contains("passed", await DispatchAsync(TestMessage(maxLength), check));
+        var replies = new List<string>();
+        replies.Add(await DispatchAsync(TestMessage(substring), check));
+        replies.Add(await DispatchAsync(TestMessage(maxLength), check));
         // Overrides are per call, even within the same attempt.
-        Assert.Contains("passed", await DispatchAsync(TestMessage(equality), check));
-        Assert.Contains("passed", await DispatchAsync(UnfilteredTest, check));
+        replies.Add(await DispatchAsync(TestMessage(equality), check));
+        replies.Add(await DispatchAsync(UnfilteredTest, check));
 
         Assert.Equal(4, commands.Requests.Count);
         string[] expectedFilters = [substring, maxLength, equality, ConfiguredFilter];
@@ -53,7 +54,22 @@ public sealed class PiQuickCheckDispatchTests
             var request = commands.Requests[i];
             Assert.Equal("dotnet", request.FileName);
             Assert.Equal(["test", "./tests/Unit.csproj", "--nologo", "--disable-build-servers", "--filter", expectedFilters[i]], request.Args);
+            AssertScope(replies[i], request);
+            Assert.Contains("passed", replies[i]);
+            if (i < 3) Assert.DoesNotContain(JsonSerializer.Serialize(ConfiguredFilter), replies[i]);
         }
+    }
+
+    private static void AssertScope(string reply, CommandRequest request)
+    {
+        var firstLine = reply.Split('\n')[0];
+        Assert.Contains("exploratory, non-authoritative", firstLine);
+        Assert.Contains("project=" + JsonSerializer.Serialize(request.Args[1][2..]), firstLine);
+        Assert.Contains("operation=" + request.Args[0], firstLine);
+        if (request.Args[0] == "test")
+            Assert.Contains("filter=" + JsonSerializer.Serialize(request.Args[5]), firstLine);
+        else
+            Assert.DoesNotContain("filter=", firstLine);
     }
 
     [Fact]
@@ -62,8 +78,10 @@ public sealed class PiQuickCheckDispatchTests
         var commands = new FakeCommandRunner();
         var workspaces = new FakeWorkspaceProvider();
         var check = Checks(workspaces, commands).Bind(Work);
-        Assert.Contains("passed", await DispatchAsync("""{"type":"check","text":"build"}""", check));
+        var buildReply = await DispatchAsync("""{"type":"check","text":"build"}""", check);
+        Assert.Contains("passed", buildReply);
         Assert.Equal(["build", "./src/Build.csproj", "--nologo", "--disable-build-servers"], Assert.Single(commands.Requests).Args);
+        AssertScope(buildReply, commands.Requests[0]);
 
         string[] invalidMessages =
         [
@@ -86,7 +104,10 @@ public sealed class PiQuickCheckDispatchTests
         ];
         foreach (var invalid in invalidMessages.Concat(invalidFilters.Select(TestMessage)))
         {
-            Assert.StartsWith("Denied", await DispatchAsync(invalid, check));
+            var denied = await DispatchAsync(invalid, check);
+            Assert.StartsWith("Denied", denied);
+            Assert.DoesNotContain("project=", denied);
+            Assert.DoesNotContain("operation=", denied);
             Assert.Single(commands.Requests);
             Assert.Single(workspaces.Calls);
         }
@@ -123,9 +144,28 @@ public sealed class PiQuickCheckDispatchTests
             Checks(new FakeWorkspaceProvider(), commands).Bind(Work), log);
 
         var status = reply.Split('\n')[0];
+        AssertScope(reply, Assert.Single(commands.Requests));
+        Assert.DoesNotContain(JsonSerializer.Serialize(ConfiguredFilter), status);
         Assert.StartsWith("unit: failed (exit 1)", status);
         Assert.Equal(status + "\ndiagnostic first line\ndiagnostic second line", reply);
         Assert.Equal(new AgentOutput("system", "quick check: " + status), Assert.Single(log));
+    }
+
+    [Fact]
+    public async Task Timeout_and_configured_control_characters_remain_on_one_scoped_line()
+    {
+        const string filter = "FullyQualifiedName~Case\nCategory=Other";
+        var commands = new FakeCommandRunner().On(
+            "dotnet test ./tests/Unit.csproj --nologo --disable-build-servers --filter " + filter,
+            FakeCommand.Timeout("timeout detail"));
+        var checks = new PiQuickChecks(new Dictionary<string, PiQuickCheck> { ["unit"] = new("tests/Unit.csproj", "test", filter) },
+            new FakeWorkspaceProvider(), commands);
+        var log = new List<AgentOutput>();
+        var reply = await DispatchAsync(UnfilteredTest, checks.Bind(Work), log);
+        AssertScope(reply, Assert.Single(commands.Requests));
+        Assert.Contains("timed out", reply);
+        Assert.EndsWith("\ntimeout detail", reply);
+        Assert.Equal(new AgentOutput("system", "quick check: " + reply.Split('\n')[0]), Assert.Single(log));
     }
 
     [Fact]
