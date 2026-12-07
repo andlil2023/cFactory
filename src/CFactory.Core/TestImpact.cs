@@ -25,10 +25,36 @@ public sealed record TaskTestVerificationEvidence(string Command, string Scope, 
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
     };
 
+    public string? FallbackReason { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string>? ReviewFixtures { get; init; }
+    public int OmittedPotentiallyRelevantResults { get; init; }
+    public bool EvidenceLimited { get; init; }
+
     // Keep full rows in durable output. Review receives selected/changed fixtures and non-passes,
     // with an explicit omission count, instead of thousands of unrelated full-suite results.
-    public TaskTestVerificationEvidence ForReview(IReadOnlyList<string> changed)
+    public TaskTestVerificationEvidence ForReview(IReadOnlyList<string> changed, int budget = 48000)
     {
+        if (FallbackReason is not null)
+        {
+            // Known declarations allow unrelated passing rows to be omitted before applying the budget.
+            budget = Math.Max(0, budget);
+            var candidates = ReviewFixtures is null ? Results : Results.Where(r => r.Outcome != SelectedTestOutcome.Passed ||
+                ReviewFixtures.Any(f => r.Method.StartsWith(f + ".", StringComparison.Ordinal) || r.Method.Contains("." + f + ".", StringComparison.Ordinal) || r.Method.Contains("+" + f + ".", StringComparison.Ordinal) || r.Method.StartsWith(f + "+", StringComparison.Ordinal) || r.Method.Contains("." + f + "+", StringComparison.Ordinal) || r.Method.Contains("+" + f + "+", StringComparison.Ordinal)) ||
+                !r.Method.Contains('.')).ToArray();
+            var kept = new List<SelectedTestActual>();
+            var size = 0;
+            foreach (var row in candidates)
+            {
+                var length = System.Text.Json.JsonSerializer.Serialize(row, Json).Length + 1;
+                if (size + length > budget) break;
+                kept.Add(row);
+                size += length;
+            }
+            var omitted = candidates.Count - kept.Count;
+            return this with { Results = kept, OmittedResults = OmittedResults + Results.Count - candidates.Count,
+                OmittedPotentiallyRelevantResults = omitted, EvidenceLimited = omitted > 0 };
+        }
         var fixtures = changed.Where(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             .Select(p => Path.GetFileNameWithoutExtension(p.Replace('\\', '/')).Split('.')[0])
             .Where(n => n.EndsWith("Tests", StringComparison.Ordinal)).Concat(Classes).Distinct().ToArray();
@@ -42,7 +68,7 @@ public sealed record TaskTestVerificationEvidence(string Command, string Scope, 
 /// The final candidate still has to pass the entire enrolled suite.</summary>
 // Positive identification is deliberately lexical, not a C# semantic analysis.
 internal enum FixtureIdentificationKind { Matching, Different, Unknown }
-internal sealed record FixtureIdentification(FixtureIdentificationKind Kind, IReadOnlyList<string> Names);
+internal sealed record FixtureIdentification(FixtureIdentificationKind Kind, IReadOnlyList<string> Names, bool HasAttributes = false, bool IsPartial = false);
 
 internal static class FixtureFileIdentification
 {
@@ -137,10 +163,12 @@ internal static class FixtureFileIdentification
             }
             if (depth != 0) return unknown;
             var names = new List<string>();
+            var isPartial = false;
             for (var i = 0; i < tokens.Count; i++)
             {
                 if (tokens[i] is "record" or "struct" or "interface") return unknown;
                 if (tokens[i] != "class") continue;
+                isPartial |= i > 0 && tokens[i - 1] == "partial";
                 if (i + 1 == tokens.Count || !IsIdentifier(tokens[i + 1])) return unknown;
                 // Generic classes, primary constructors and malformed/constraint syntax are
                 // outside this positive subset; never turn a constraint into a name.
@@ -173,7 +201,7 @@ internal static class FixtureFileIdentification
             }
             if (names.Count == 0) return unknown;
             var inferred = Path.GetFileNameWithoutExtension(full).Split('.')[0];
-            return new(names.Count == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different, names);
+            return new(names.Count == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different, names, tokens.Contains("[") || tokens.Contains(":"), isPartial);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -198,6 +226,44 @@ internal static class TaskTestSelection
             else if (args[i] is not ("--nologo" or "--no-restore" or "-nodeReuse:false" or "-p:UseSharedCompilation=false")) return null;
         }
         return target;
+    }
+
+    internal static (string[] Classes, string? FallbackReason, string[]? ReviewFixtures) Evaluate(string root, string project, IReadOnlyList<string> changed)
+    {
+        var relative = Path.GetRelativePath(root, Path.GetFullPath(project, root)).Replace('\\', '/');
+        var directory = (Path.GetDirectoryName(relative) ?? "").Replace('\\', '/');
+        var prefix = directory.Length == 0 ? "" : directory + "/";
+        var solution = !project.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
+        var unsafeFiles = new List<string>();
+        var reviewNames = new HashSet<string>(StringComparer.Ordinal);
+        var reviewUnknown = false;
+        foreach (var raw in changed)
+        {
+            var path = raw.Replace('\\', '/');
+            var name = Path.GetFileNameWithoutExtension(path).Split('.')[0];
+            var inScope = solution ? path.Split('/').Any(s => s.EndsWith(".Tests", StringComparison.Ordinal)) : path.StartsWith(prefix, StringComparison.Ordinal);
+            if (!path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) reviewUnknown = true;
+                continue;
+            }
+            var identification = FixtureFileIdentification.Identify(root, path);
+            // A plain, matching class outside the test project is eligible for the existing
+            // source pairing/consumer lookup. Partial declarations may have tests in another
+            // file; attributes, different declarations and unknown syntax are also unsafe.
+            var outsideFixtureDirectory = !inScope || (!solution && prefix.Length == 0 && path.Contains('/'));
+            var source = outsideFixtureDirectory && identification.Kind == FixtureIdentificationKind.Matching &&
+                !identification.HasAttributes && !identification.IsPartial && !name.EndsWith("Tests", StringComparison.Ordinal);
+            var pairedSource = outsideFixtureDirectory && identification.Kind == FixtureIdentificationKind.Matching &&
+                !identification.HasAttributes && !identification.IsPartial && !solution && File.Exists(Path.Combine(root, directory, name + "Tests.cs"));
+            if (source || pairedSource) { reviewUnknown = true; continue; }
+            if (identification.Kind == FixtureIdentificationKind.Unknown) reviewUnknown = true;
+            else foreach (var fixture in identification.Names) reviewNames.Add(fixture);
+            if (!inScope || !name.EndsWith("Tests", StringComparison.Ordinal) || identification.Kind != FixtureIdentificationKind.Matching)
+                unsafeFiles.Add((path.Length <= 256 ? path : path[..256] + "…") + " (" + (identification.IsPartial && (!inScope || !name.EndsWith("Tests", StringComparison.Ordinal)) ? "nonconventional partial may contain tests in another file" : !inScope ? "outside conventional scope" : identification.Kind.ToString()) + ")");
+        }
+        return unsafeFiles.Count > 0 ? ([], "Unsafe fixture identification: " + string.Join(", ", unsafeFiles.Take(16)) +
+            (unsafeFiles.Count > 16 ? $"; and {unsafeFiles.Count - 16} more" : ""), reviewUnknown ? null : reviewNames.ToArray()) : (Classes(root, project, changed), null, null);
     }
 
     internal static string[] Classes(string root, string project, IReadOnlyList<string> changed)

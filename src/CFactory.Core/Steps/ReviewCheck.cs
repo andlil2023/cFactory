@@ -116,16 +116,49 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var repairLines = finalFix ? null : RepairLineMap.Read(repairDelta);
         var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff.Full, previous, context.Specification, context.Scope, repairDelta,
             claims is null ? attempt.FinalText : null, firstOrdinaryReview: !finalFix && !repair, ordinaryRepair: !finalFix && repair);
+        // Reserve serialized envelope space as well as sharing the row budget across fallbacks.
+        // Oversized summaries are represented by a bounded aggregate, with full details retained durably.
+        var envelopeSize = context.TaskTestEvidence.Where(e => e.FallbackReason is not null)
+            .Sum(e => (long)System.Text.Json.JsonSerializer.Serialize(e with { Results = [], OmittedPotentiallyRelevantResults = e.Results.Count, EvidenceLimited = true }, TaskTestVerificationEvidence.Json).Length + 32);
+        var evidenceBudget = (int)Math.Max(0, 48000 - envelopeSize - 2);
+        var reviewEvidence = new List<object>();
+        var aggregate = envelopeSize + 2 > 48000;
+        if (aggregate)
+        {
+            var fallbacks = context.TaskTestEvidence.Where(e => e.FallbackReason is not null).ToArray();
+            var projections = fallbacks.Select(e => e.ForReview(changed, 0)).ToArray();
+            reviewEvidence.Add(new {
+                scope = "fallback summaries omitted; see durable test-impact-evidence output",
+                evidenceLimited = true,
+                omittedCommands = fallbacks.Length,
+                omittedPotentiallyRelevantResults = projections.Sum(e => (long)e.OmittedPotentiallyRelevantResults) +
+                    fallbacks.Sum(e => (long)e.OmittedPotentiallyRelevantResults),
+                omittedResults = projections.Sum(e => (long)e.OmittedResults)
+            });
+        }
+        foreach (var evidence in context.TaskTestEvidence)
+        {
+            if (aggregate && evidence.FallbackReason is not null) continue;
+            var projection = evidence.ForReview(changed, evidenceBudget);
+            reviewEvidence.Add(projection);
+            if (evidence.FallbackReason is not null)
+            {
+                var used = projection.Results.Sum(row => System.Text.Json.JsonSerializer.Serialize(row, TaskTestVerificationEvidence.Json).Length + 1);
+                evidenceBudget = Math.Max(0, evidenceBudget - used);
+            }
+        }
         if (context.TaskTestEvidence.Count > 0)
             prompt += "\n\nFactory verification evidence follows. Scope identifies selected classes or a full configured scope fallback; " +
                 "the independent final candidate still requires its full verification gate. " +
                 "Results are actual TRX method identities, case names and outcomes from the latest successful check pass, " +
-                "not inferred from names, agent claims or an exit code. Relevant selected/changed test fixtures and all non-passing rows are included; " +
+                "not inferred from names, agent claims or an exit code. Ordinarily relevant selected/changed fixtures and non-passing rows are included; " +
                 "omittedResults counts unrelated passing rows retained in durable test-impact-evidence output. " +
+                "For unsafe fixture identification, known fixture rows and non-passes are shown where relevance is identifiable; otherwise full scope rows are shown, unless evidenceLimited is true; omittedPotentiallyRelevantResults counts rows not shown and missing rows must not be assumed passed. All rows remain in durable output. " +
+                "An aggregate with omittedCommands means entire fallback summaries are absent from this prompt; consult durable output for their reasons and results. " +
                 "An omitted test has no individual outcome shown here. Treat these rows as execution evidence, not proof of AC coverage: " +
                 "inspect the test assertions and production code to judge whether each criterion is demonstrated. " +
                 "Do not reject missing execution proof for a case whose actual passing outcome is supplied.\n<test_impact_evidence>\n" +
-                System.Text.Json.JsonSerializer.Serialize(context.TaskTestEvidence.Select(e => e.ForReview(changed)),
+                System.Text.Json.JsonSerializer.Serialize(reviewEvidence,
                     TaskTestVerificationEvidence.Json) + "\n</test_impact_evidence>\n";
         if (claims is not null)
         {

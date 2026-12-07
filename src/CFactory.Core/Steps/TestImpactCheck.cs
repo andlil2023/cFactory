@@ -33,9 +33,9 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
     }
 
     private Task ReportAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, string[]? classes, int? resultRows,
-        double selectionSeconds, double executionSeconds, string? error, IReadOnlyList<SelectedTestActual>? results = null) => services.WriteAsync("test-impact-evidence",
+        double selectionSeconds, double executionSeconds, string? error, IReadOnlyList<SelectedTestActual>? results = null, string? fallbackReason = null) => services.WriteAsync("test-impact-evidence",
             JsonSerializer.Serialize(new { task = context.TaskNumber, attempt = attempt.Number, command = command.Name,
-                classes, resultRows, selectionSeconds, executionSeconds, error, results }, TaskTestVerificationEvidence.Json));
+                classes, resultRows, selectionSeconds, executionSeconds, error, results, fallbackReason }, TaskTestVerificationEvidence.Json));
 
     public async Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, CancellationToken ct)
     {
@@ -66,8 +66,9 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
         var originalDiff = before is null ? await workspaces.DiffAsync(ws, ct) : null;
         // Take current names, not an earlier check's snapshot (an intervening build might generate sources).
         var changed = await workspaces.ChangedFilesAsync(ws, ct);
-        var classes = TaskTestSelection.Classes(context.WorkingDirectory, project, changed);
-        await services.WriteAsync("test-impact-input", JsonSerializer.Serialize(new { command.Name, classes }));
+        var (classes, fallbackReason, reviewFixtures) = TaskTestSelection.Evaluate(context.WorkingDirectory, project, changed);
+        if (fallbackReason is not null) await services.WriteAsync("system", $"test-impact: {fallbackReason}; verifying original configured scope");
+        await services.WriteAsync("test-impact-input", JsonSerializer.Serialize(new { command.Name, classes, fallbackReason }));
         var directory = Directory.CreateTempSubdirectory("cf-task-tests-");
         var ran = 0;
         IReadOnlyList<SelectedTestActual> observed = [];
@@ -126,14 +127,14 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
                 error = feedback?.Summary;
                 if (feedback is null)
                     context.TaskTestEvidence.Add(new(command.Name,
-                        classes.Length == 0 ? "full configured scope" : "selected classes", classes, observed));
+                        classes.Length == 0 ? "full configured scope" : "selected classes", classes, observed) { FallbackReason = fallbackReason, ReviewFixtures = reviewFixtures });
                 return feedback;
             }
         }
         catch (Exception ex) { error = ex.Message; throw; }
         finally
         {
-            await ReportAsync(context, attempt, services, classes, ran, selectionSeconds, timer.Elapsed.TotalSeconds, error, observed);
+            await ReportAsync(context, attempt, services, classes, ran, selectionSeconds, timer.Elapsed.TotalSeconds, error, observed, fallbackReason);
             try { directory.Delete(recursive: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* A busy logger must not override the verdict. */ }
         }
     }
