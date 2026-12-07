@@ -3,7 +3,13 @@ using CFactory.Core;
 
 namespace CFactory.Workspaces.Tests;
 
+// The PATH lookup test changes process-wide PATH. Keep this entire collection from
+// overlapping any other collection so concurrent process launches cannot inherit it.
+[CollectionDefinition("Process environment", DisableParallelization = true)]
+public sealed class ProcessEnvironmentCollection;
+
 /// <summary>Real processes (cmd.exe, powershell.exe) in temp folders.</summary>
+[Collection("Process environment")]
 public sealed class ProcessCommandRunnerTests : IDisposable
 {
     private static readonly TimeSpan Long = TimeSpan.FromMinutes(1);
