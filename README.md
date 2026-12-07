@@ -462,6 +462,10 @@ The rules folder is `rules` in the state folder (`%LOCALAPPDATA%\cFactory\rules`
 Set `rulesPath` in `config.json` to use another folder, for example a folder in a shared repository. A `rulesPath` that does not exist fails every repository run at `load-rules`.
 A default rules folder that does not exist simply means no rules.
 
+**Use the versioned testing policy.** This checkout includes two [testing rules](rules/testing): one preserves required verification (`must`); the other guides test selection and review (`should`). To activate them on each computer, set `rulesPath` in the factory's state-folder `config.json` to the absolute path of this checkout's `rules` folder, for example `"rulesPath": "C:/src/cFactory/rules"`. Restart a running factory after changing its configuration. Run `cfactory rules` to confirm that `testing/preserve-verification` and `testing/minimum-sufficient-tests` are listed. Both apply to all configured repositories and leave verification commands unchanged.
+
+The factory reads one rules folder; it does not merge this checkout with local rules. If you already maintain other rules, keep your current `rulesPath` and copy the two files into a `testing` subfolder there instead. With the checkout path, pulling policy updates is enough for new runs; with copies, refresh them after an update.
+
 Every `.md` file under the rules folder, at any depth, is one rule. These are not rules: files named `README.md`, and everything under a folder whose name starts with a dot (so a `.git` folder is ignored).
 A rule file looks like this:
 
