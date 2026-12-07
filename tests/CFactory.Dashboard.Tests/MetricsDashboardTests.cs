@@ -209,11 +209,11 @@ public class MetricsDashboardTests : BunitContext
         Assert.Equal("2026-06-01", cut.Find("input.filter-since").GetAttribute("value"));
         Assert.Equal("2026-06-30", cut.Find("input.filter-until").GetAttribute("value"));
         cut.WaitForElement(".reliability-weeks");
-        await cut.Find("input.filter-repo").ChangeAsync(new ChangeEventArgs { Value = "repo-a" });
-        await cut.Find("input.filter-model").ChangeAsync(new ChangeEventArgs { Value = "opus" });
-        await cut.Find("input.filter-since").ChangeAsync(new ChangeEventArgs { Value = "2026-11-01" });
-        await cut.Find("input.filter-until").ChangeAsync(new ChangeEventArgs { Value = "2026-11-30" });
-        await cut.Find("form.metrics-filters").TriggerEventAsync("onsubmit", EventArgs.Empty);
+        await cut.InvokeAsync(() => cut.Find("input.filter-repo").ChangeAsync(new ChangeEventArgs { Value = "repo-a" }));
+        await cut.InvokeAsync(() => cut.Find("input.filter-model").ChangeAsync(new ChangeEventArgs { Value = "opus" }));
+        await cut.InvokeAsync(() => cut.Find("input.filter-since").ChangeAsync(new ChangeEventArgs { Value = "2026-11-01" }));
+        await cut.InvokeAsync(() => cut.Find("input.filter-until").ChangeAsync(new ChangeEventArgs { Value = "2026-11-30" }));
+        await cut.InvokeAsync(() => cut.Find("form.metrics-filters").TriggerEventAsync("onsubmit", EventArgs.Empty));
 
         Assert.Equal(2, source.Queries.Count);
         var last = source.Queries[^1];
@@ -367,9 +367,11 @@ public class MetricsDashboardTests : BunitContext
         Assert.Null(rate.QuerySelector(".reliability-trend"));
         Assert.Equal(5, cut.FindAll(".reliability-weeks tbody tr").Count);
 
-        await cut.Find(".filter-until").ChangeAsync(new ChangeEventArgs { Value = "2026-12-08" });
-        await cut.Find("form").TriggerEventAsync("onsubmit", EventArgs.Empty);
-        await cut.WaitForElement(".weeks-next:not([disabled])").ClickAsync(new MouseEventArgs());
+        // Resolve and dispatch on the renderer so a background render cannot stale the handler ID.
+        await cut.InvokeAsync(() => cut.Find(".filter-until").ChangeAsync(new ChangeEventArgs { Value = "2026-12-08" }));
+        await cut.InvokeAsync(() => cut.Find("form").TriggerEventAsync("onsubmit", EventArgs.Empty));
+        cut.WaitForElement(".weeks-next:not([disabled])");
+        await cut.InvokeAsync(() => cut.Find(".weeks-next:not([disabled])").ClickAsync(new MouseEventArgs()));
         Assert.Equal("2026-W49", cut.Find(".reliability-weeks tbody th").TextContent);
         Assert.Equal(2, cut.FindAll(".reliability-weeks tbody tr").Count);
         Assert.True(cut.Find(".weeks-next").HasAttribute("disabled"));
@@ -396,12 +398,13 @@ public class MetricsDashboardTests : BunitContext
         Register(source);
         var cut = Render<Metrics>();
         cut.WaitForElement(".reliability-task-weeks");
-        await cut.Find(".filter-repo").ChangeAsync(new ChangeEventArgs { Value = "repo-a" });
-        await cut.Find(".filter-model").ChangeAsync(new ChangeEventArgs { Value = "model-a" });
-        await cut.Find("form").TriggerEventAsync("onsubmit", EventArgs.Empty);
+        await cut.InvokeAsync(() => cut.Find(".filter-repo").ChangeAsync(new ChangeEventArgs { Value = "repo-a" }));
+        await cut.InvokeAsync(() => cut.Find(".filter-model").ChangeAsync(new ChangeEventArgs { Value = "model-a" }));
+        await cut.InvokeAsync(() => cut.Find("form").TriggerEventAsync("onsubmit", EventArgs.Empty));
         // Unsubmitted edits must not change figure or case scope.
-        await cut.Find(".filter-repo").ChangeAsync(new ChangeEventArgs { Value = "draft-only" });
-        await cut.WaitForElement("button[aria-label^='First-attempt review acceptance — observed denominator · 2026-W23:']").ClickAsync(new MouseEventArgs());
+        await cut.InvokeAsync(() => cut.Find(".filter-repo").ChangeAsync(new ChangeEventArgs { Value = "draft-only" }));
+        cut.WaitForElement("button[aria-label^='First-attempt review acceptance — observed denominator · 2026-W23:']");
+        await cut.InvokeAsync(() => cut.Find("button[aria-label^='First-attempt review acceptance — observed denominator · 2026-W23:']").ClickAsync(new MouseEventArgs()));
         var initial = Assert.Single(source.CaseQueries);
         Assert.Equal(new ReliabilityCaseQuery(new("repo-a", "model-a", June1, June30), ReliabilityFigure.FirstAttemptReviewAcceptance,
             ReliabilityBasis.Denominator, 2026, 23), initial);
@@ -413,23 +416,23 @@ public class MetricsDashboardTests : BunitContext
         Assert.Contains("1 observed", row.TextContent);
         Assert.Contains("Reported completed outside factory", row.TextContent);
         Assert.Equal("1", row.QuerySelector("td:nth-child(3)")!.TextContent);
-        await cut.Find(".cases-next").ClickAsync(new MouseEventArgs());
-        await cut.Find(".cases-next").ClickAsync(new MouseEventArgs());
+        await cut.InvokeAsync(() => cut.Find(".cases-next").ClickAsync(new MouseEventArgs()));
+        await cut.InvokeAsync(() => cut.Find(".cases-next").ClickAsync(new MouseEventArgs()));
         Assert.Equal(initial with { Page = 3 }, source.CaseQueries[^1]);
         Assert.Single(cut.FindAll(".reliability-cases tbody tr"));
         Assert.Equal("true", cut.Find(".cases-next").GetAttribute("aria-disabled"));
-        await cut.Find(".cases-prev").ClickAsync(new MouseEventArgs());
+        await cut.InvokeAsync(() => cut.Find(".cases-prev").ClickAsync(new MouseEventArgs()));
         Assert.Equal(initial with { Page = 2 }, source.CaseQueries[^1]);
-        await cut.Find(".case-sort").ChangeAsync(new ChangeEventArgs { Value = nameof(ReliabilityCaseSort.RunTaskAscending) });
+        await cut.InvokeAsync(() => cut.Find(".case-sort").ChangeAsync(new ChangeEventArgs { Value = nameof(ReliabilityCaseSort.RunTaskAscending) }));
         Assert.Equal(initial with { Sort = ReliabilityCaseSort.RunTaskAscending }, source.CaseQueries[^1]);
 
-        await cut.Find(".cases-back").ClickAsync(new MouseEventArgs());
-        await cut.Find("button[aria-label^='verification / no-changes:']").ClickAsync(new MouseEventArgs());
+        await cut.InvokeAsync(() => cut.Find(".cases-back").ClickAsync(new MouseEventArgs()));
+        await cut.InvokeAsync(() => cut.Find("button[aria-label^='verification / no-changes:']").ClickAsync(new MouseEventArgs()));
         Assert.Equal(new ReliabilityCaseQuery(initial.Filter, ReliabilityFigure.FeedbackEvents, Source: "verification", Reason: "no-changes"), source.CaseQueries[^1]);
         Assert.NotNull(cut.Find(".reliability-cases a[href='/runs/27/tasks/9#feedback-42']"));
 
-        await cut.Find(".cases-back").ClickAsync(new MouseEventArgs());
-        await cut.Find("button[aria-label^='Reported completed outside factory · 2026-W23:']").ClickAsync(new MouseEventArgs());
+        await cut.InvokeAsync(() => cut.Find(".cases-back").ClickAsync(new MouseEventArgs()));
+        await cut.InvokeAsync(() => cut.Find("button[aria-label^='Reported completed outside factory · 2026-W23:']").ClickAsync(new MouseEventArgs()));
         Assert.Equal(new ReliabilityCaseQuery(initial.Filter, ReliabilityFigure.Reported, IsoYear: 2026, IsoWeek: 23), source.CaseQueries[^1]);
         var link = cut.Find(".reliability-cases tbody th a");
         Assert.Equal("/runs/27", link.GetAttribute("href"));
@@ -445,14 +448,15 @@ public class MetricsDashboardTests : BunitContext
         var source = new FakeMetrics { ReadCases = _ => Task.FromException<ReliabilityCasePageDto>(new InvalidOperationException("query failed")) };
         Register(source);
         var cut = Render<Metrics>();
-        await cut.WaitForElement($"button[aria-label^='{label}']").ClickAsync(new MouseEventArgs());
+        cut.WaitForElement($"button[aria-label^='{label}']");
+        await cut.InvokeAsync(() => cut.Find($"button[aria-label^='{label}']").ClickAsync(new MouseEventArgs()));
         var query = new ReliabilityCaseQuery(new(Since: June1, Until: June30), figure, basis,
             IsoYear: weekly ? 2026 : null, IsoWeek: weekly ? 23 : null, FinalReviewFixOnly: fixes);
         Assert.Equal(query, Assert.Single(source.CaseQueries));
         Assert.Contains("Could not load cases", cut.Find("[role=alert]").TextContent);
 
         source.ReadCases = null;
-        await cut.Find(".cases-retry").ClickAsync(new MouseEventArgs());
+        await cut.InvokeAsync(() => cut.Find(".cases-retry").ClickAsync(new MouseEventArgs()));
         Assert.Equal(query, source.CaseQueries[^1]);
         Assert.Contains("No cases on this page", cut.Markup);
     }

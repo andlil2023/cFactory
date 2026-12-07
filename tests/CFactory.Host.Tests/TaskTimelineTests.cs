@@ -152,6 +152,8 @@ public sealed class TaskTimelineTests
             };
             var router = context.Render<Router>(p => p.Add(c => c.AppAssembly, typeof(TaskTimeline).Assembly).Add(c => c.Found, found));
             var page = router.FindComponent<TaskTimeline>();
+            // This load crosses the real SignalR hub; allow the same budget as connection setup,
+            // rather than bUnit's one-second default under parallel solution-test load.
             page.WaitForAssertion(() =>
             {
                 Assert.Contains("Plan 1 · Replaced", page.Find("#task-timeline-heading + p").TextContent);
@@ -174,7 +176,7 @@ public sealed class TaskTimelineTests
                 Assert.Contains("code-quality · approved", page.Find($"#review-{panelVerdict}").TextContent);
                 Assert.DoesNotContain("draft-only", page.Markup);
                 Assert.DoesNotContain("Replacement-only evidence", page.Markup);
-            });
+            }, TimeSpan.FromSeconds(15));
 
             var routingLink = context.Render<ReliabilityCaseTable>(p => p.Add(c => c.Cases, new[] { routingCase }))
                 .Find("td:last-child a").GetAttribute("href");
@@ -185,10 +187,10 @@ public sealed class TaskTimelineTests
                 var target = Assert.Single(page.FindAll($"#execution-{failedRouting.Id}"));
                 Assert.Contains($"review-routing · {routingState}", target.TextContent);
                 Assert.DoesNotContain("draft-only", page.Markup);
-            });
+            }, TimeSpan.FromSeconds(15));
 
             nav.NavigateTo(newLink.GetAttribute("href")!);
-            router.WaitForAssertion(() => Assert.Equal(replacement.Number, router.FindComponent<TaskTimeline>().Instance.TaskNumber));
+            router.WaitForAssertion(() => Assert.Equal(replacement.Number, router.FindComponent<TaskTimeline>().Instance.TaskNumber), TimeSpan.FromSeconds(15));
             var current = router.FindComponent<TaskTimeline>();
             current.WaitForAssertion(() =>
             {
@@ -198,7 +200,7 @@ public sealed class TaskTimelineTests
                 Assert.Contains("Attempt 3", current.Find($"#execution-{replacementOuter.Id}").TextContent);
                 Assert.Contains("Replacement-only evidence", current.Markup);
                 Assert.DoesNotContain("Original needs a guard", current.Markup);
-            });
+            }, TimeSpan.FromSeconds(15));
         }
         finally
         {
