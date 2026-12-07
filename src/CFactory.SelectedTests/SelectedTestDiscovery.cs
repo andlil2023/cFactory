@@ -51,7 +51,8 @@ public sealed class SelectedTestDiscovery
         }
         catch (Exception ex)
         {
-            return new(target, filter, handler.Tests.ToArray(), false, ex.Message);
+            return new(target, filter, handler.Tests.ToArray(), false, ex.InnerException is null
+                ? ex.Message : $"{ex.Message} {ex.GetBaseException().Message}");
         }
         finally
         {

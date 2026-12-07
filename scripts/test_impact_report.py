@@ -4,7 +4,7 @@ import argparse
 from contextlib import closing
 from datetime import datetime
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import sqlite3
 
@@ -31,7 +31,8 @@ def summarize(events):
                               'Initial non-test checks, ordinary review retries and the final full suite are outside this total.',
                 confirmed_misses=list(misses.values()),
                 ac_evidence=[dict(task=r['task'], attempt=r['attempt'], error=r['error'],
-                                  criteria=r['criteria'], regressions=r['regressions']) for r in reports])
+                                  criteria=r.get('criteria', []), regressions=r.get('regressions', []),
+                                  classes=r.get('classes'), result_rows=r.get('resultRows')) for r in reports])
 
 
 def historical_seconds(events, names):
@@ -47,7 +48,7 @@ def historical_seconds(events, names):
                 continue
             suffix = text[len(prefix):]
             key = (execution, name)
-            if suffix.startswith('dotnet test '):
+            if re.match(r'^(?:.*[/\\])?dotnet(?:\.exe)? test(?: |$)', suffix, re.IGNORECASE):
                 starts[key] = event['at']
             elif re.fullmatch(r'passed in \d+:\d\d', suffix) and key in starts:
                 seconds = (datetime.fromisoformat(event['at']) - datetime.fromisoformat(starts.pop(key))).total_seconds()
@@ -84,7 +85,7 @@ def report(path, run_id):
         if suite:
             commands = [{key[0].lower() + key[1:]: value for key, value in command.items()}
                         for command in json.loads(suite[0])]
-            names = [c['name'] for c in commands if c['command'] == 'dotnet' and c['args'][:1] == ['test']]
+            names = [c['name'] for c in commands if PureWindowsPath(c['command']).name.lower() in ('dotnet', 'dotnet.exe') and c['args'][:1] == ['test']]
             candidates = db.execute('''SELECT r.id FROM runs r JOIN final_verification_enrollments f ON f.run_id=r.id
                 WHERE r.id<? AND r.repo=? AND r.state='Succeeded' AND f.commands_json=? ORDER BY r.id DESC''',
                                     (run_id, run['repo'], suite[0]))

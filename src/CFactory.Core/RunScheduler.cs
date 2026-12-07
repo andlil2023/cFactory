@@ -231,7 +231,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 [.. selected.Select(i => i.Ref)], [.. items.Except(selected).Select(i => i.Ref)], note)
             {
                 // Disabling future reviews does not undo a dismissal under the legacy display policy.
-                CarryDismissalsIntoPendingRound = config.ReviewRoutingFor(repo) == "all",
+                CarryDismissalsIntoPendingRound = true,
             });
 
             var toFix = selected.Where(i => i.Kind != ReviewItemKind.Error).ToList();
@@ -334,10 +334,9 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     var text = string.Join("\n", details.Select(o => o.Text));
                     if (text.Length > 30000) text = text[^30000..];
                     await store.AddTasksAsync(runId, latestPlan,
-                        [new TaskDraft(TestImpactMisses.RepairTitle,
+                        [new TaskDraft("Repair final-suite failure",
                             "Repair the final-suite failure. Preserve verification; do not weaken tests. " +
-                            "A read-only analyst will trace confirmed unselected regressions to original task changes. " +
-                            "Unrelated or unexplained failures are not selection misses.\n" + text,
+                            "Use the actual final verification diagnostics:\n" + text,
                             [.. specification?.Criteria.Select(c => c.Id) ?? []], [])]);
                 }
                 else if (latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))

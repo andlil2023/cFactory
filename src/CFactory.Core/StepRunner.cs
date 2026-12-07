@@ -62,8 +62,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var end = await new TaskLoop(store, this, workspaces, config, notify).RunAsync(loop, context, ct);
         if (end is not null) return end;
         if (loop.FinalVerificationCommands is { } commands)
-            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, notify, ct,
-                context.Run.Repo is { } name && config.TryGetRepo(name, out _, out var repo) ? repo.TestImpact : null);
+            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, notify, ct);
         return null;
     }
 
@@ -116,12 +115,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             return StepEnd.FailedWith(Failed(panel, ex.Message));
         }
 
-        if (plan.Routing is { } routing && plan.RecordRouting)
-        {
-            var end = await RecordRoutingAsync(context, routing, ct);
-            if (end is not null) return end;
-        }
-        if (plan.Routing is not null) ct.ThrowIfCancellationRequested();
+        ct.ThrowIfCancellationRequested();
 
         var results = await Task.WhenAll(plan.Entries.Select(async entry =>
         {
@@ -173,42 +167,6 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             ct.ThrowIfCancellationRequested();
             await store.RecordEmptyLegacyReviewRoundAsync(runId, plan.Round);
         }
-        return null;
-    }
-
-    private async Task<StepEnd?> RecordRoutingAsync(RunContext context, ReviewerRoutingRound routing, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        var runId = context.Run.Id;
-        const string stage = ReviewerRoutingRound.Stage;
-        var execution = await StartExecutionAsync(runId, stage, FactoryRole, "", 1, context.TaskNumber);
-        OutputEvent payload;
-        OutputEvent log;
-        try
-        {
-            payload = await store.AppendOutputAsync(execution.Id, ReviewerRoutingRound.OutputKind,
-                System.Text.Json.JsonSerializer.Serialize(routing));
-            var details = routing.Decisions.Count == 0 ? "no enabled reviewers" : string.Join("; ",
-                routing.Decisions.Select(d => $"{d.Name}: {(d.Selected ? "selected" : "not run")} — {d.Reason}"));
-            log = await store.AppendOutputAsync(execution.Id, "system", $"Review panel round {routing.Round} routing: {details}");
-            ct.ThrowIfCancellationRequested();
-            await FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
-        }
-        catch (Exception) when (ct.IsCancellationRequested)
-        {
-            await FinishOrRetryAsync(execution.Id, ExecutionState.Stopped, 0, 0, null);
-            ct.ThrowIfCancellationRequested();
-            throw;
-        }
-        catch (Exception ex)
-        {
-            await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
-            return StepEnd.FailedWith($"Step '{stage}' failed: {ex.Message}");
-        }
-
-        // Execution success is the commit boundary. Don't announce a draft if either append failed.
-        await notify(n => n.OutputAppendedAsync(runId, payload));
-        await notify(n => n.OutputAppendedAsync(runId, log));
         return null;
     }
 
@@ -365,6 +323,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     async (execution, agent, output) =>
                     {
                         context.VerifyResults.Clear();
+                        context.TaskTestEvidence.Clear();
                         var services = new AttemptServices(this, context, execution.Id, current, maxAttempts);
                         context.PassChangedFiles = null;
                         var info = new AttemptInfo(current, output, agent.FinalText);
@@ -394,6 +353,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                                 prompt, repairStep.Notes(context), ct);
                             if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);
                             context.VerifyResults.Clear();
+                            context.TaskTestEvidence.Clear();
                             context.PassChangedFiles = null;
                             info = new AttemptInfo(current, repaired.Output, repaired.FinalText);
                             (checkedPass, rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, ct);
@@ -505,11 +465,14 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
             var request = await prepare();
             var output = new List<AgentOutput>();
+            var agentClock = System.Diagnostics.Stopwatch.StartNew();
             var result = await runner.RunAsync(request, async line =>
             {
                 await WriteAsync(runId, execution.Id, line.Kind, line.Text);
                 output.Add(line);
             }, ct);
+            if (stage is "implement" or "implement-repair")
+                await WriteAsync(runId, execution.Id, "agent-work-ms", agentClock.ElapsedMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
             (inputTokens, outputTokens) = (result.InputTokens, result.OutputTokens);
             usage = result.Usage;
 
@@ -605,7 +568,15 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 var history = PassHistory(attempt.FinalText, context.PassChangedFiles);
                 context.RejectedPassHistory = (context.TaskNumber, history);
             }
-            if (await check.CheckAsync(context, attempt, services, ct) is { } feedback)
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            AttemptFeedback? result;
+            try { result = await check.CheckAsync(context, attempt, services, ct); }
+            finally
+            {
+                if (check is VerifyCommandCheck or TestImpactCheck)
+                    await services.WriteAsync("task-check-ms", clock.ElapsedMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            if (result is { } feedback)
             {
                 var verifyFailed = check is VerifyCommandCheck or TestImpactCheck;
                 if (verifyFailed && context.TaskNumber is not null && context.FixRound is null)

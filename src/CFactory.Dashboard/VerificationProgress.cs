@@ -14,8 +14,18 @@ public sealed class VerificationProgress
     }
     private readonly Dictionary<(long Execution, string Name), Command> _commands = [];
 
+    private readonly HashSet<(long Id, int Seq)> _observed = [];
+    private readonly Dictionary<(long Id, string Kind), long> _elapsed = [];
+    public long? Milliseconds(long execution, string kind) => _elapsed.TryGetValue((execution, kind), out var ms) ? ms : null;
+
     public void Observe(OutputEventDto line)
     {
+        if (line.Kind is "agent-work-ms" or "task-check-ms" or "test-runner-ms" && long.TryParse(line.Text, out var ms) && ms >= 0 &&
+            _observed.Add((line.ExecutionId, line.Seq)))
+        {
+            var keyMs = (line.ExecutionId, line.Kind);
+            _elapsed[keyMs] = _elapsed.GetValueOrDefault(keyMs) + ms;
+        }
         if (line.Kind != "system" || !line.Text.StartsWith("verify ", StringComparison.Ordinal)) return;
         var separator = line.Text.IndexOf(": ", StringComparison.Ordinal);
         if (separator <= 7 || line.Text.Contains("[truncated]", StringComparison.Ordinal)) return;

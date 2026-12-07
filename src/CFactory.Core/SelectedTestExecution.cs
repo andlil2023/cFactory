@@ -31,6 +31,8 @@ public sealed record SelectedTestProjectEvidence(
     IReadOnlyList<SelectedTestActual> Actual,
     string? Error)
 {
+    public DateTimeOffset? StartedAt { get; init; }
+    public DateTimeOffset? FinishedAt { get; init; }
     public bool Satisfied => Error is null && Tests.Count > 0 && Tests.All(t => t.Outcome == SelectedTestOutcome.Passed);
 }
 

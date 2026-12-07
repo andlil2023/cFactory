@@ -225,9 +225,8 @@ public sealed class OrdinaryTaskReviewTests
         static bool IsPanel(AgentRequest r) => r.Role == "review" && r.Prompt.StartsWith("## Your focus", StringComparison.Ordinal);
         static bool IsAcceptance(AgentRequest r) => r.Prompt.Contains("You are the acceptance reviewer.", StringComparison.Ordinal);
 
-        await using var h = new AutomaticFinalReviewRepairTests.Harness(enabled: false, routing: "changed-files", reviewers:
-            [new() { Name = "acceptance" }, new() { Name = "code-quality" }, new() { Name = "ui", Paths = ["ops/**"] }]);
-        h.Workspaces.BaseChangedFiles = [["src/Orders.cs"]];
+        await using var h = new AutomaticFinalReviewRepairTests.Harness(enabled: false, reviewers:
+            [new() { Name = "acceptance" }, new() { Name = "code-quality" }]);
         var fallback = h.Runner.Handler!;
         h.Runner.Handler = (call, index, ct) => call.Request.Role != "review" ? fallback(call, index, ct)
             : Task.FromResult(IsPanel(call.Request)
@@ -301,9 +300,7 @@ public sealed class OrdinaryTaskReviewTests
             Assert.Equal(8, advisory.GetProperty("line").GetInt32());
         }
 
-        var routing = Assert.Single(await ReviewerRoutingRound.ListCommittedAsync(h.Store, run.Id));
-        Assert.Equal(new[] { ("acceptance", true), ("code-quality", true), ("ui", false) },
-            routing.Decisions.Select(d => (d.Name, d.Selected)));
+        Assert.Empty(await ReviewerRoutingRound.ListCommittedAsync(h.Store, run.Id));
         var verdicts = (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Reviewer is "acceptance" or "code-quality").ToArray();
         Assert.Equal(2, verdicts.Length);
         Assert.All(verdicts, r =>

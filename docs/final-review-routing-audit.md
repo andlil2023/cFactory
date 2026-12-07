@@ -1,5 +1,7 @@
 # Auditing final-review rework
 
+**Historical audit:** Changed-file reviewer routing has been removed. The policies and fixtures below describe the older implementation; use this report to interpret existing run history.
+
 `reviewRouting` selects **who reviews the final candidate**. It does not choose the investigator, the ordinary task reviewer, the implementation attempt/inner verification repair budget, or the replanner. A task can exhaust its budget before there is a routing decision. A blocking **panel** verdict, on the other hand, can lead to a manual or automatic send-back, a numbered fix task, verification and another panel. Attribute these costs to the stage that incurred them; the presence of the flag on a failed run is not a cause of failure.
 
 ## What can repeat?

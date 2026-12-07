@@ -140,7 +140,7 @@
             @if (_detail.Executions is { Count: > 0 } executions)
             {
                 <RunDetailSection SectionId="executions" Title="Executions" Count="executions.Count" @bind-Expanded='Sections["executions"]'>
-                    <ExecutionsBlock Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" SelectedExecution="_selectedExecution" />
+                    <ExecutionsBlock Timing="_verification" Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" SelectedExecution="_selectedExecution" />
                 </RunDetailSection>
             }
 

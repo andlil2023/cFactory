@@ -49,7 +49,9 @@ public partial class RunSchedulerTests
             ("system", "verify test: dotnet test"),
             ("verify", "Passed: 3"),
             ("system", "verify test: passed in 1:05"),
-        ], output.Skip(1));
+        ], output.Skip(1).Where(o => o.Kind is "system" or "verify"));
+        Assert.Single(output, o => o.Kind == "agent-work-ms" && long.Parse(o.Text) >= 0);
+        Assert.Equal(2, output.Count(o => o.Kind == "task-check-ms" && long.Parse(o.Text) >= 0));
         Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
     }
 
@@ -67,7 +69,7 @@ public partial class RunSchedulerTests
         var implements = await Implements(h.Store, run.Id);
         Assert.Equal([ExecutionState.Failed, ExecutionState.Succeeded], implements.Select(e => e.State));
         Assert.Equal("build failed with exit code 1.", implements[0].Error);
-        Assert.Equal(("system", "verify build: failed with exit code 1 after 1:05"), (await OutputOf(h.Store, implements[0]))[^1]);
+        Assert.Equal(("system", "verify build: failed with exit code 1 after 1:05"), (await OutputOf(h.Store, implements[0])).Last(o => o.Kind == "system"));
 
         var (step, feedback) = Assert.Single(await h.Store.ListFeedbackAsync(run.Id));
         Assert.Equal("implement", step);

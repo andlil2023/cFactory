@@ -5,6 +5,7 @@
     <Project Path="src/CFactory.Core/CFactory.Core.csproj" />
     <Project Path="src/CFactory.Dashboard/CFactory.Dashboard.csproj" />
     <Project Path="src/CFactory.Host/CFactory.Host.csproj" />
+    <Project Path="src/CFactory.SelectedTests/CFactory.SelectedTests.csproj" />
     <Project Path="src/CFactory.Storage/CFactory.Storage.csproj" />
     <Project Path="src/CFactory.Workspaces/CFactory.Workspaces.csproj" />
   </Folder>
