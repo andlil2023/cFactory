@@ -29,6 +29,48 @@ public sealed class TestImpactTests
     private static TestImpactCheck Check(Commands commands) => new(Command,
         new FakeWorkspaceProvider { ChangedFiles = [["tests/App.Tests/ConsumerTests.cs", "src/Product.cs"]] }, commands);
 
+    [Theory]
+    [InlineData("ConsumerTests.cs", "public class ConsumerTests { }", FixtureIdentificationKind.Matching, "ConsumerTests")]
+    [InlineData("ConsumerTests.More.cs", "public partial class ConsumerTests { }", FixtureIdentificationKind.Matching, "ConsumerTests")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests {} class OtherTests {}", FixtureIdentificationKind.Different, "ConsumerTests,OtherTests")]
+    [InlineData("ConsumerTests.cs", "// class ConsumerTests\nclass OtherTests {}", FixtureIdentificationKind.Different, "OtherTests")]
+    [InlineData("ConsumerTests.cs", "/* class ConsumerTests {} */ class OtherTests {}", FixtureIdentificationKind.Different, "OtherTests")]
+    [InlineData("ConsumerTests.cs", "class OtherTests { string x = \"class ConsumerTests\"; }", FixtureIdentificationKind.Different, "OtherTests")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests {}\n// note\rclass OtherTests {}\n", FixtureIdentificationKind.Different, "ConsumerTests,OtherTests")]
+    [InlineData("ConsumerTests.cs", "[Trait(\"category\", \"class OtherTests\")] class ConsumerTests { void Test() { var x = \"a\\\".txt\"; var c = 'x'; } }", FixtureIdentificationKind.Matching, "ConsumerTests")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests :", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests { void Test() { }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests : Base.Tests, Other { }", FixtureIdentificationKind.Matching, "ConsumerTests")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests : Base, new { }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests : Base, __arglist { }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests : __makeref { }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests : __reftype { }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests : __refvalue { }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "public class ConsumerTests : object { [Xunit.Fact] public void Smoke() { } }", FixtureIdentificationKind.Matching, "ConsumerTests")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests : Base.object { }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests : object.Base { }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class object { }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests : Base.class { }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class new { }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests { string s = $\"class OtherTests\"; }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "#if TEST\nclass ConsumerTests {}\n#endif", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "record ConsumerTests;", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "/* incomplete", FixtureIdentificationKind.Unknown, "")]
+    public void Fixture_identification_is_conservative(string filename, string source, object kind, string names)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, filename), source);
+            var result = FixtureFileIdentification.Identify(root.FullName, filename);
+            Assert.Equal(kind, result.Kind);
+            Assert.Equal(names.Length == 0 ? [] : names.Split(','), result.Names);
+            Assert.Equal(FixtureIdentificationKind.Unknown, FixtureFileIdentification.Identify(root.FullName, "missing.cs").Kind);
+            Assert.Equal(FixtureIdentificationKind.Unknown, FixtureFileIdentification.Identify(root.FullName, "../outside.cs").Kind);
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public async Task Uses_configured_command_once_without_an_agent_or_discovery_process()
     {

@@ -40,6 +40,148 @@ public sealed record TaskTestVerificationEvidence(string Command, string Scope, 
 
 /// <summary>A deterministic, task-local smoke selection; not a claim about transitive coverage.
 /// The final candidate still has to pass the entire enrolled suite.</summary>
+// Positive identification is deliberately lexical, not a C# semantic analysis.
+internal enum FixtureIdentificationKind { Matching, Different, Unknown }
+internal sealed record FixtureIdentification(FixtureIdentificationKind Kind, IReadOnlyList<string> Names);
+
+internal static class FixtureFileIdentification
+{
+    private static readonly HashSet<string> ReservedKeywords = new(StringComparer.Ordinal)
+    {
+        "abstract", "as", "base", "bool", "break", "byte", "case", "catch", "char", "checked",
+        "class", "const", "continue", "decimal", "default", "delegate", "do", "double", "else",
+        "enum", "event", "explicit", "extern", "false", "finally", "fixed", "float", "for",
+        "foreach", "goto", "if", "implicit", "in", "int", "interface", "internal", "is", "lock",
+        "long", "namespace", "new", "null", "object", "operator", "out", "override", "params",
+        "private", "protected", "public", "readonly", "ref", "return", "sbyte", "sealed", "short",
+        "sizeof", "stackalloc", "static", "string", "struct", "switch", "this", "throw", "true",
+        "try", "typeof", "uint", "ulong", "unchecked", "unsafe", "ushort", "using", "virtual",
+        "void", "volatile", "while", "__arglist", "__makeref", "__reftype", "__refvalue"
+    };
+
+    private static bool IsIdentifier(string token) => token.Length > 0 &&
+        (char.IsAsciiLetter(token[0]) || token[0] == '_') && !ReservedKeywords.Contains(token);
+
+    internal static FixtureIdentification Identify(string root, string path)
+    {
+        var unknown = new FixtureIdentification(FixtureIdentificationKind.Unknown, []);
+        try
+        {
+            var basePath = Path.GetFullPath(root);
+            var full = Path.GetFullPath(path, basePath);
+            var relative = Path.GetRelativePath(basePath, full);
+            if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return unknown;
+            var current = basePath;
+            foreach (var part in relative.Split(Path.DirectorySeparatorChar))
+            {
+                current = Path.Combine(current, part);
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return unknown;
+            }
+            var file = new FileInfo(full);
+            if (file.Length > 1_000_000) return unknown;
+            var text = File.ReadAllText(full);
+            if (text.Length > 1_000_000) return unknown;
+            var tokens = new List<string>();
+            for (var i = 0; i < text.Length;)
+            {
+                var c = text[i];
+                if (char.IsWhiteSpace(c)) { i++; continue; }
+                if (c == '/' && i + 1 < text.Length && text[i + 1] == '/')
+                {
+                    i += 2; while (i < text.Length && text[i] is not ('\n' or '\r' or '\u0085' or '\u2028' or '\u2029')) i++;
+                    continue;
+                }
+                if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
+                {
+                    var end = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                    if (end < 0) return unknown;
+                    i = end + 2; continue;
+                }
+                // Ordinary quoted literals are opaque; interpolated, verbatim and raw forms
+                // remain unsupported. Do not let their contents masquerade as declarations.
+                if (c is '"' or '\'')
+                {
+                    var quote = c;
+                    if (quote == '"' && i + 2 < text.Length && text[i + 1] == '"' && text[i + 2] == '"') return unknown;
+                    i++;
+                    var closed = false;
+                    while (i < text.Length)
+                    {
+                        c = text[i++];
+                        if (c is '\r' or '\n' or '\u0085' or '\u2028' or '\u2029') return unknown;
+                        if (c == '\\')
+                        {
+                            if (i == text.Length || text[i] is '\r' or '\n' or '\u0085' or '\u2028' or '\u2029') return unknown;
+                            i++;
+                        }
+                        else if (c == quote) { closed = true; break; }
+                    }
+                    if (!closed) return unknown;
+                    tokens.Add("<literal>");
+                    continue;
+                }
+                if (c is '#' or '@' or '$' or '\\') return unknown;
+                if (char.IsAsciiLetter(c) || c == '_')
+                {
+                    var start = i++;
+                    while (i < text.Length && (char.IsAsciiLetterOrDigit(text[i]) || text[i] == '_')) i++;
+                    tokens.Add(text[start..i]);
+                }
+                else { tokens.Add(c.ToString()); i++; }
+            }
+            var depth = 0;
+            foreach (var token in tokens)
+            {
+                if (token == "{") depth++;
+                else if (token == "}" && --depth < 0) return unknown;
+            }
+            if (depth != 0) return unknown;
+            var names = new List<string>();
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (tokens[i] is "record" or "struct" or "interface") return unknown;
+                if (tokens[i] != "class") continue;
+                if (i + 1 == tokens.Count || !IsIdentifier(tokens[i + 1])) return unknown;
+                // Generic classes, primary constructors and malformed/constraint syntax are
+                // outside this positive subset; never turn a constraint into a name.
+                if (i + 2 >= tokens.Count || tokens[i + 2] is not ("{" or ":")) return unknown;
+                if (tokens[i + 2] == ":")
+                {
+                    // Only simple qualified base-type names are recognized here.
+                    var j = i + 3;
+                    var expectName = true;
+                    while (j < tokens.Count && tokens[j] != "{")
+                    {
+                        var token = tokens[j++];
+                        if (expectName)
+                        {
+                            // The predefined type object is valid only as a whole base type,
+                            // never as a class name or part of a qualified name.
+                            if (token == "object")
+                            {
+                                if ((j > i + 4 && tokens[j - 2] == ".") ||
+                                    (j < tokens.Count && tokens[j] == ".")) return unknown;
+                            }
+                            else if (!IsIdentifier(token)) return unknown;
+                        }
+                        else if (token is not ("." or ",")) return unknown;
+                        expectName = !expectName;
+                    }
+                    if (j == tokens.Count || expectName) return unknown;
+                }
+                names.Add(tokens[++i]);
+            }
+            if (names.Count == 0) return unknown;
+            var inferred = Path.GetFileNameWithoutExtension(full).Split('.')[0];
+            return new(names.Count == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different, names);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return unknown;
+        }
+    }
+}
+
 internal static class TaskTestSelection
 {
     internal static string? Target(VerifyCommand command)
