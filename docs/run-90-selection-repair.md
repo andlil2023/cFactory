@@ -76,8 +76,9 @@ dotnet test CFactory.slnx -c Release --nologo -nodeReuse:false -p:UseSharedCompi
 Both built successfully and each produced **3,112 passed, zero failed/skipped**
 TRX results across the six solution test assemblies. Process elapsed times were
 360.12s (Debug) and 344.72s (Release), not a paired performance comparison.
-The focused selection/ownership/review group also passed 190 cases. Full logs and
-TRX artifacts remain local; no private logs or database contents are published.
+The focused selection/ownership/review group also passed 190 cases, and all five
+offline test-impact report tests passed. Full logs and TRX artifacts remain local;
+no private logs or database contents are published.
 
 A development full-solution replay reached a local command timeout while safely
 falling back because standard SDK reference metadata was initially unsupported.
@@ -87,6 +88,15 @@ covered explicitly; the final solution runs above passed. A production-check
 Core-project replay then completed successfully, reported evaluated input counts,
 retained fallback evidence, and reconciled all 1,424 Core results. It was a check
 replay, not an agent run, final candidate gate or independent code review.
+
+A second SDK-backed replay used a disposable worktree at code commit `7e48ae7`
+with only a comment added to the conventional
+`EvaluatedTestInputResolverFixtureTests.cs` fixture. It evaluated the complete
+solution graph (163 test inputs and 163 production inputs, no ownership limitation),
+dispatched exactly `FullyQualifiedName~.EvaluatedTestInputResolverFixtureTests.`,
+and reconciled one passing actual result without full-scope retry. Selection took
+8.54s and execution 9.84s (18.42s process-check wall). This demonstrates retained
+narrow selection, not an end-to-end agent-run performance claim.
 
 Hosted CI and independent PR review must still evaluate the delivered branch.
 After merge/deployment, use a fresh normal Factory task to observe convergence;
