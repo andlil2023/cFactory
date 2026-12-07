@@ -247,14 +247,16 @@ public class MetricsDashboardTests : BunitContext
         var metrics = router.FindComponent<Metrics>();
         var originalPage = metrics.Instance;
         metrics.WaitForElement(".reliability-weeks");
-        await metrics.Find(".filter-repo").ChangeAsync(new ChangeEventArgs { Value = "repo & co" });
+        // Keep element lookup and event dispatch together: URL navigation can re-render the form.
+        await metrics.InvokeAsync(() => metrics.Find(".filter-repo").ChangeAsync(new ChangeEventArgs { Value = "repo & co" }));
         if (model is not null)
-            await metrics.Find(".filter-model").ChangeAsync(new ChangeEventArgs { Value = model });
-        await metrics.Find(".filter-since").ChangeAsync(new ChangeEventArgs { Value = "" });
-        await metrics.Find(".filter-until").ChangeAsync(new ChangeEventArgs { Value = "2026-07-14" });
-        await metrics.Find("form").TriggerEventAsync("onsubmit", EventArgs.Empty);
-        await metrics.Find(".filter-repo").ChangeAsync(new ChangeEventArgs { Value = "unsaved" });
-        await metrics.WaitForElement("button[aria-label^='verification / no-changes:']").ClickAsync(new MouseEventArgs());
+            await metrics.InvokeAsync(() => metrics.Find(".filter-model").ChangeAsync(new ChangeEventArgs { Value = model }));
+        await metrics.InvokeAsync(() => metrics.Find(".filter-since").ChangeAsync(new ChangeEventArgs { Value = "" }));
+        await metrics.InvokeAsync(() => metrics.Find(".filter-until").ChangeAsync(new ChangeEventArgs { Value = "2026-07-14" }));
+        await metrics.InvokeAsync(() => metrics.Find("form").TriggerEventAsync("onsubmit", EventArgs.Empty));
+        metrics.WaitForElement(".totals-table");
+        await metrics.InvokeAsync(() => metrics.Find(".filter-repo").ChangeAsync(new ChangeEventArgs { Value = "unsaved" }));
+        await metrics.InvokeAsync(() => metrics.Find("button[aria-label^='verification / no-changes:']").ClickAsync(new MouseEventArgs()));
         var savedUrl = nav.Uri;
         var applied = new MetricsQuery("repo & co", model, Until: new DateOnly(2026, 7, 14));
         Assert.Equal(applied, Assert.Single(source.CaseQueries).Filter);
@@ -281,26 +283,26 @@ public class MetricsDashboardTests : BunitContext
     }
 
     [Fact]
-    public void Invalid_dates_are_visible_and_do_not_replace_the_applied_range()
+    public async Task Invalid_dates_are_visible_and_do_not_replace_the_applied_range()
     {
         var source = new FakeMetrics();
         Register(source);
         var cut = Render<Metrics>();
         cut.WaitForElement(".reliability-weeks");
 
-        cut.Find(".filter-since").Change("2026-02-30");
-        cut.Find("form").Submit();
+        await cut.InvokeAsync(() => cut.Find(".filter-since").ChangeAsync(new ChangeEventArgs { Value = "2026-02-30" }));
+        await cut.InvokeAsync(() => cut.Find("form").TriggerEventAsync("onsubmit", EventArgs.Empty));
         Assert.Contains("Enter valid UTC dates", cut.Find(".metrics-validation").TextContent);
         Assert.Single(source.Queries);
         Assert.Contains("2026-06-01 to 2026-06-30", cut.Find(".metrics-applied").TextContent);
 
-        cut.Find(".filter-since").Change("2026-07-01");
-        cut.Find("form").Submit();
+        await cut.InvokeAsync(() => cut.Find(".filter-since").ChangeAsync(new ChangeEventArgs { Value = "2026-07-01" }));
+        await cut.InvokeAsync(() => cut.Find("form").TriggerEventAsync("onsubmit", EventArgs.Empty));
         Assert.Contains("Since must not be after Until", cut.Find(".metrics-validation").TextContent);
         Assert.Single(source.Queries);
 
-        cut.Find(".filter-since").Change("");
-        cut.Find("form").Submit();
+        await cut.InvokeAsync(() => cut.Find(".filter-since").ChangeAsync(new ChangeEventArgs { Value = "" }));
+        await cut.InvokeAsync(() => cut.Find("form").TriggerEventAsync("onsubmit", EventArgs.Empty));
         Assert.Empty(cut.FindAll(".metrics-validation"));
         Assert.Equal(new MetricsQuery(Until: June30), source.Queries[^1]);
         Assert.Contains("open to 2026-06-30", cut.Find(".metrics-applied").TextContent);
