@@ -120,13 +120,14 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
             prompt += "\n\nFactory verification evidence follows. Scope identifies selected classes or a full configured scope fallback; " +
                 "the independent final candidate still requires its full verification gate. " +
                 "Results are actual TRX method identities, case names and outcomes from the latest successful check pass, " +
-                "not inferred from names, agent claims or an exit code. Relevant selected/changed test fixtures and all non-passing rows are included; " +
+                "not inferred from names, agent claims or an exit code. Ordinarily relevant selected/changed fixtures and non-passing rows are included; " +
                 "omittedResults counts unrelated passing rows retained in durable test-impact-evidence output. " +
+                "For unsafe fixture identification, full scope rows are considered, prioritizing known fixture names and non-passes; evidenceLimited indicates an incomplete view. omittedPotentiallyRelevantResults counts rows not shown and missing rows must not be assumed passed. All rows remain in durable output. " +
+                "An aggregate with omittedCommands means entire fallback summaries are absent from this prompt; consult durable output for their reasons and results. " +
                 "An omitted test has no individual outcome shown here. Treat these rows as execution evidence, not proof of AC coverage: " +
                 "inspect the test assertions and production code to judge whether each criterion is demonstrated. " +
                 "Do not reject missing execution proof for a case whose actual passing outcome is supplied.\n<test_impact_evidence>\n" +
-                System.Text.Json.JsonSerializer.Serialize(context.TaskTestEvidence.Select(e => e.ForReview(changed)),
-                    TaskTestVerificationEvidence.Json) + "\n</test_impact_evidence>\n";
+                TaskTestEvidenceFormatter.Format(context.TaskTestEvidence, changed) + "\n</test_impact_evidence>\n";
         if (claims is not null)
         {
             // Never clip structured claims at the legacy 4000-character summary limit. Default JSON escaping
