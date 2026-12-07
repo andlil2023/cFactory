@@ -127,6 +127,7 @@ public sealed class PiQuickCheckSchedulerTests
                 Assert.DoesNotContain("OldRegression", quickFirstLine);
                 Assert.Contains("exploratory, non-authoritative", quickFirstLine);
                 Assert.StartsWith($"{quickName}: failed (exit 7)", diagnostic);
+                Assert.Matches(@"^" + System.Text.RegularExpressions.Regex.Escape(quickName) + @": failed \(exit 7\) in [0-9]+s \(", quickFirstLine);
                 Assert.Contains(quickFailure, diagnostic);
                 Assert.Equal([quickCommand], commands.CommandLines); // Verification has not run before handoff.
                 return new AgentResult(true, null, 1, 1);

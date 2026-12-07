@@ -108,6 +108,7 @@ public sealed class PiQuickCheckDispatchTests
             Assert.StartsWith("Denied", denied);
             Assert.DoesNotContain("project=", denied);
             Assert.DoesNotContain("operation=", denied);
+            Assert.DoesNotContain("filter=", denied);
             Assert.Single(commands.Requests);
             Assert.Single(workspaces.Calls);
         }
