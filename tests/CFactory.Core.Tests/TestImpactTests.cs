@@ -37,7 +37,9 @@ public sealed class TestImpactTests
         var output = new FakeAttemptServices();
         Assert.Null(await Check(commands).CheckAsync(context, new(1, []), output, default));
         Assert.Contains("FullyQualifiedName~.ConsumerTests.", Assert.Single(commands.Calls).Args);
-        Assert.Contains("1 result rows", Assert.Single(context.TaskTestEvidence));
+        var evidence = Assert.Single(context.TaskTestEvidence);
+        Assert.Equal("selected classes", evidence.Scope);
+        Assert.Equal(new SelectedTestActual(Method, Method, SelectedTestOutcome.Passed), Assert.Single(evidence.Results));
         Assert.Contains(output.Lines, l => l.Kind == "test-impact-evidence");
     }
 
@@ -120,6 +122,89 @@ public sealed class TestImpactTests
         Assert.Null(TaskTestSelection.Target(Command with { Args = [.. Command.Args, "--settings", "ci.runsettings"] }));
         Assert.Equal("App.slnx", TaskTestSelection.Target(Command with { Args = ["test", "App.slnx", "-c", "Release"] }));
         Assert.Equal(["ConsumerTests"], TaskTestSelection.Classes(Root, "App.slnx", ["tests/App.Tests/ConsumerTests.More.cs"]));
+    }
+
+    [Fact]
+    public async Task Full_fallback_preserves_actual_theory_cases_in_output_and_review_prompt()
+    {
+        const string method = "App.Tests.ConsumerTests.InvalidUntil";
+        const string caseName = "App.Tests.ConsumerTests.InvalidUntil(since: valid, until: impossible)";
+        var xml = System.Xml.Linq.XDocument.Parse(Trx(method));
+        xml.Descendants().Single(e => e.Name.LocalName == "UnitTestResult").SetAttributeValue("testName", caseName);
+        var commands = new Commands(_ => (0, xml.ToString()));
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("pbi:1", "title", PbiSnapshot.Create("AC1"), "r", Root);
+        var context = new RunContext(run with { FinalVerificationEnrolled = true }, Root)
+        {
+            Workspace = new(Root, Root, "branch", Root, "gitdir: fake"), TaskNumber = 1
+        };
+        var workspace = new FakeWorkspaceProvider { ChangedFiles = [["src/Metrics.razor", "tests/App.Tests/ConsumerTests.cs"]] };
+        var output = new FakeAttemptServices();
+        Assert.Null(await new TestImpactCheck(Command, workspace, commands).CheckAsync(context, new(1, []), output, default));
+        Assert.DoesNotContain("--filter", Assert.Single(commands.Calls).Args);
+        var evidence = Assert.Single(context.TaskTestEvidence);
+        Assert.Equal("full configured scope", evidence.Scope);
+        Assert.Equal(caseName, Assert.Single(evidence.Results).TestName);
+        using var durable = System.Text.Json.JsonDocument.Parse(Assert.Single(output.Lines, l => l.Kind == "test-impact-evidence").Text);
+        Assert.Equal(caseName, durable.RootElement.GetProperty("results")[0].GetProperty("testName").GetString());
+        Assert.Equal("Passed", durable.RootElement.GetProperty("results")[0].GetProperty("outcome").GetString());
+        var services = new EvidenceReviewServices();
+        Assert.Null(await new ReviewCheck(store, workspace, []).CheckAsync(context, new(1, []), services, default));
+        Assert.Contains(caseName, services.Prompt);
+        Assert.Contains("full configured scope", services.Prompt);
+        Assert.Contains("Passed", services.Prompt);
+        Assert.Contains("inspect the test assertions", services.Prompt);
+    }
+
+    private sealed class EvidenceReviewServices : IAttemptServices
+    {
+        public string Prompt { get; private set; } = "";
+        public Task WriteAsync(string kind, string text) => Task.CompletedTask;
+        public Task<CheckAgentRun> RunAgentAsync(string stepName, string role, ToolProfile tools, string prompt,
+            IReadOnlyList<string> notes, CancellationToken ct)
+        {
+            Prompt = prompt;
+            return Task.FromResult(new CheckAgentRun(1, "{\"summary\":\"fine\",\"findings\":[]}", []));
+        }
+    }
+
+    [Fact]
+    public async Task Fallback_discards_incomplete_invocation_rows_from_review_evidence()
+    {
+        var commands = new Commands(i => (0, i == 0 ? Trx("Other.Tests.UnrelatedTests.One") : Trx()));
+        var context = Context();
+        Assert.Null(await Check(commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+        Assert.Equal(2, commands.Calls.Count);
+        var evidence = Assert.Single(context.TaskTestEvidence);
+        Assert.Equal("full configured scope", evidence.Scope);
+        Assert.Equal(Method, Assert.Single(evidence.Results).Method);
+    }
+
+    [Fact]
+    public async Task Failed_checks_do_not_publish_success_evidence_to_review()
+    {
+        var context = Context();
+        var commands = new Commands(_ => (1, Trx(outcome: "Failed")));
+        Assert.NotNull(await Check(commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+        Assert.Empty(context.TaskTestEvidence);
+    }
+
+    [Fact]
+    public void Review_evidence_keeps_changed_partial_fixture_cases_and_nonpasses_with_explicit_omissions()
+    {
+        var rows = new SelectedTestActual[]
+        {
+            new(Method, Method + "(case: 1)", SelectedTestOutcome.Passed),
+            new(Method, Method + "(case: 2)", SelectedTestOutcome.Passed),
+            new("Other.Tests.SlowTests.One", "unrelated pass", SelectedTestOutcome.Passed),
+            new("Other.Tests.SlowTests.Two", "unrelated skip", SelectedTestOutcome.Skipped)
+        };
+        var full = new TaskTestVerificationEvidence("tests", "full configured scope", [], rows);
+        var review = full.ForReview([@"tests\App.Tests\ConsumerTests.More.cs"]);
+        Assert.Equal(3, review.Results.Count);
+        Assert.Equal(1, review.OmittedResults);
+        Assert.Equal(4, full.Results.Count);
+        Assert.DoesNotContain(review.Results, r => r.TestName == "unrelated pass");
     }
 
     [Fact]

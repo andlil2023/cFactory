@@ -117,12 +117,16 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff.Full, previous, context.Specification, context.Scope, repairDelta,
             claims is null ? attempt.FinalText : null, firstOrdinaryReview: !finalFix && !repair, ordinaryRepair: !finalFix && repair);
         if (context.TaskTestEvidence.Count > 0)
-            prompt += "\n\nThis task uses the diff-based test-selection pilot: selected execution replaces task-level project test runs; " +
-                "the full configured suite is reserved for the final integrated candidate. " +
-                "These are task smoke tests, not AC coverage claims. " +
-                "Judge the change against the task scope. " +
-                "Do not infer passing evidence from a test name or command exit.\n<test_impact_evidence>\n" +
-                System.Text.Json.JsonSerializer.Serialize(context.TaskTestEvidence) + "\n</test_impact_evidence>\n";
+            prompt += "\n\nFactory verification evidence follows. Scope identifies selected classes or a full configured scope fallback; " +
+                "the independent final candidate still requires its full verification gate. " +
+                "Results are actual TRX method identities, case names and outcomes from the latest successful check pass, " +
+                "not inferred from names, agent claims or an exit code. Relevant selected/changed test fixtures and all non-passing rows are included; " +
+                "omittedResults counts unrelated passing rows retained in durable test-impact-evidence output. " +
+                "An omitted test has no individual outcome shown here. Treat these rows as execution evidence, not proof of AC coverage: " +
+                "inspect the test assertions and production code to judge whether each criterion is demonstrated. " +
+                "Do not reject missing execution proof for a case whose actual passing outcome is supplied.\n<test_impact_evidence>\n" +
+                System.Text.Json.JsonSerializer.Serialize(context.TaskTestEvidence.Select(e => e.ForReview(changed)),
+                    TaskTestVerificationEvidence.Json) + "\n</test_impact_evidence>\n";
         if (claims is not null)
         {
             // Never clip structured claims at the legacy 4000-character summary limit. Default JSON escaping
