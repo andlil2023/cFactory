@@ -20,7 +20,10 @@ internal sealed class TempRepo : IDisposable
     public string WorktreeRoot { get; }
 
     /// <param name="files">Files of the initial commit; each file's content is its own name.</param>
-    public TempRepo(params string[] files)
+    public TempRepo(params string[] files) : this(null, files) { }
+
+    // Explicit template selection avoids changing process-wide environment in fixture tests.
+    internal TempRepo(string? templateDirectory, string[] files)
     {
         Root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cfactory ws " + Guid.NewGuid().ToString("N")[..8]);
         Path = System.IO.Path.Combine(Root, "repo");
@@ -28,11 +31,39 @@ internal sealed class TempRepo : IDisposable
         Directory.CreateDirectory(Path);
         Directory.CreateDirectory(WorktreeRoot);
 
-        Git("init", "--quiet", "-b", "main");
-        Git("config", "user.name", UserName);
-        Git("config", "user.email", UserEmail);
-        Git("config", "commit.gpgsign", "false");
-        Git("config", "core.autocrlf", "false");
+        if (templateDirectory is null)
+            Git("init", "--quiet", "-b", "main");
+        else
+            Git("init", "--quiet", "-b", "main", "--template=" + templateDirectory);
+
+        // Ask Git to parse the config, including any template-supplied syntax. If a key
+        // already exists, retain git config's original replacement/error semantics.
+        var existing = TryRun(Path, "config", "--local", "--get-regexp",
+            "^(user\\.(name|email)|commit\\.gpgsign|core\\.autocrlf)$");
+        // An environment-selected Git directory or common directory may use a
+        // different config. Let Git write it rather than guessing its location.
+        var configPath = System.IO.Path.Combine(Path, ".git", "config");
+        var standardLayout = Environment.GetEnvironmentVariable("GIT_DIR") is null
+            && Environment.GetEnvironmentVariable("GIT_COMMON_DIR") is null
+            && Environment.GetEnvironmentVariable("GIT_CONFIG") is null
+            && File.Exists(configPath);
+        if (existing.ExitCode == 1 && standardLayout)
+        {
+            File.AppendAllText(configPath,
+                $"\n[user]\n\tname = {UserName}\n\temail = {UserEmail}\n" +
+                "[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n", Utf8NoBom);
+        }
+        else if (existing.ExitCode == 0 || existing.ExitCode == 1)
+        {
+            Git("config", "user.name", UserName);
+            Git("config", "user.email", UserEmail);
+            Git("config", "commit.gpgsign", "false");
+            Git("config", "core.autocrlf", "false");
+        }
+        else
+        {
+            throw new InvalidOperationException($"git config failed ({existing.ExitCode}): {existing.Stderr}");
+        }
 
         foreach (var file in files.Length == 0 ? ["a.txt", "b.txt"] : files)
             WriteFile(file, file + "\n");
