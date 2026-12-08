@@ -15,6 +15,13 @@ public sealed record ReviewDiff(string Full, string? Tree = null, string? Repair
 
 public sealed class WorkspaceException(string message) : Exception(message);
 
+/// <summary>Optional capability for new runs that follow the configured branch on origin, not a local revision.</summary>
+public interface IFreshOriginWorkspaceProvider
+{
+    /// <summary>Fetches the branch from origin and starts the worktree at the exact fetched commit.</summary>
+    Task<Workspace> CreateFromOriginAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct);
+}
+
 public interface IWorkspaceProvider
 {
     Task<Workspace> CreateAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct);

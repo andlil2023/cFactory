@@ -17,6 +17,9 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <!-- Run the real-Git workspace preparation regressions in the core verification suite as well. -->
+    <Compile Include="..\CFactory.Host.Tests\WorkspacePreparationTests.cs" Link="WorkspacePreparationTests.cs" />
+    <Compile Include="..\CFactory.Workspaces.Tests\TempRepo.cs" Link="Workspaces\TempRepo.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -27,6 +30,7 @@
     <ProjectReference Include="..\..\src\CFactory.Core\CFactory.Core.csproj" />
     <ProjectReference Include="..\..\src\CFactory.SelectedTests\CFactory.SelectedTests.csproj" />
     <ProjectReference Include="..\..\src\CFactory.Storage\CFactory.Storage.csproj" />
+    <ProjectReference Include="..\..\src\CFactory.Workspaces\CFactory.Workspaces.csproj" />
   </ItemGroup>
 
 </Project>

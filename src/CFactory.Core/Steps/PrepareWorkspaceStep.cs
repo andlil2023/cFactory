@@ -23,9 +23,12 @@ public sealed class PrepareWorkspaceStep(IRunStore store, IWorkspaceProvider wor
         try
         {
             // The run already has its worktree: it was paused by a usage limit and the factory restarted since.
-            workspace = run.WorktreePath is not null
-                ? await workspaces.OpenAsync(repoPath, baseRef, run.WorktreePath, run.Branch ?? branch, ct)
-                : await workspaces.CreateAsync(repoPath, baseRef, path, branch, ct);
+            if (run.WorktreePath is not null)
+                workspace = await workspaces.OpenAsync(repoPath, baseRef, run.WorktreePath, run.Branch ?? branch, ct);
+            else if (string.IsNullOrEmpty(run.BaseCommit) && workspaces is IFreshOriginWorkspaceProvider origin)
+                workspace = await origin.CreateFromOriginAsync(repoPath, repo.BaseBranch, path, branch, ct);
+            else
+                workspace = await workspaces.CreateAsync(repoPath, baseRef, path, branch, ct);
         }
         catch (WorkspaceException ex)
         {
