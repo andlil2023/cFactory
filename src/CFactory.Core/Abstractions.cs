@@ -57,7 +57,8 @@ public interface IRunStore
     Task<OutputEvent> AppendOutputAsync(long executionId, string kind, string text);
     Task<IReadOnlyList<AgentExecution>> ListExecutionsAsync(long runId);
     Task<IReadOnlyList<OutputEvent>> ListOutputAsync(long executionId);
-    Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath);
+    /// <summary>Records the workspace association. A null baseCommit leaves the stored base unchanged.</summary>
+    Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath, string? baseCommit = null);
     Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles);
     /// <summary>WorktreePath becomes null; branch, commit and changed files are kept.</summary>
     Task<Run> ClearRunWorktreeAsync(long id);

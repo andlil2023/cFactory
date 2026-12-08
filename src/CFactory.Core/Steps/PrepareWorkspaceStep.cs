@@ -20,13 +20,17 @@ public sealed class PrepareWorkspaceStep(IRunStore store, IWorkspaceProvider wor
         var repoPath = string.IsNullOrEmpty(run.RepoPath) ? repo.Path : run.RepoPath;
         var baseRef = string.IsNullOrEmpty(run.BaseCommit) ? repo.BaseBranch : run.BaseCommit;
         Workspace workspace;
+        string? fetchedBase = null;
         try
         {
             // The run already has its worktree: it was paused by a usage limit and the factory restarted since.
             if (run.WorktreePath is not null)
-                workspace = await workspaces.OpenAsync(repoPath, baseRef, run.WorktreePath, run.Branch ?? branch, ct);
+                workspace = await workspaces.OpenRunWorkspaceAsync(run, repo, ct);
             else if (string.IsNullOrEmpty(run.BaseCommit) && workspaces is IFreshOriginWorkspaceProvider origin)
+            {
                 workspace = await origin.CreateFromOriginAsync(repoPath, repo.BaseBranch, path, branch, ct);
+                fetchedBase = workspace.BaseCommit;
+            }
             else
                 workspace = await workspaces.CreateAsync(repoPath, baseRef, path, branch, ct);
         }
@@ -35,10 +39,11 @@ public sealed class PrepareWorkspaceStep(IRunStore store, IWorkspaceProvider wor
             return StepResult.Fail(ex.Message);
         }
 
-        await store.SetRunWorkspaceAsync(run.Id, workspace.Branch, workspace.Path);
+        await store.SetRunWorkspaceAsync(run.Id, workspace.Branch, workspace.Path, fetchedBase);
         context.Workspace = workspace;
         context.WorkingDirectory = workspace.Path;
-        await write("system", $"Worktree {workspace.Path} on branch {workspace.Branch} from {baseRef}");
+        var source = fetchedBase is null ? baseRef : $"origin/{repo.BaseBranch} at {fetchedBase}";
+        await write("system", $"Worktree {workspace.Path} on branch {workspace.Branch} from {source}");
         return StepResult.Ok;
     }
 }

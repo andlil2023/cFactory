@@ -455,6 +455,41 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Accept_opens_at_the_saved_base_and_still_requires_a_current_verification_pass()
+    {
+        await using var h = new TaskRecoveryHarness();
+        await h.Store.InitializeAsync();
+        h.UseWorkspaces(h.Workspaces);
+        var repo = h.Config.Repos["r"];
+        var run = await h.Store.AddEnrolledRunAsync("text", "title", PbiSnapshot.Create("PBI"), "r", repo.Path, repo.Verify);
+        const string savedBase = "fedcba9876543210fedcba9876543210fedcba98";
+        h.Workspaces.Head = savedBase;
+        var workspace = await h.Workspaces.CreateAsync(repo.Path, savedBase, Path.Combine(h.Root, "retained"),
+            $"cfactory/run-{run.Id}", CancellationToken.None);
+        await h.Store.SetRunWorkspaceAsync(run.Id, workspace.Branch, workspace.Path, savedBase);
+        await h.Store.SetRunStateAsync(run.Id, RunState.Running);
+        File.WriteAllText(Path.Combine(workspace.Path, "changed.txt"), "implementation");
+        var candidate = await h.Workspaces.CommitAllAsync(workspace, "implementation", CancellationToken.None);
+        await h.Store.SetRunCommitAsync(run.Id, candidate, ["changed.txt"]);
+        await h.Store.SetRunStateAsync(run.Id, RunState.ReviewFailed);
+
+        var refused = await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.AcceptAsync(run.Id, null));
+        Assert.Contains("no completed independent final-verification pass", refused.Message);
+        Assert.Equal(RunState.ReviewFailed, (await h.Store.GetRunAsync(run.Id))!.State);
+        Assert.Empty(await h.Store.ListReviewDecisionsAsync(run.Id));
+
+        var execution = await h.Store.AddExecutionAsync(run.Id, "final-verification", "factory", "");
+        var invocation = await h.Store.StartFinalVerificationAsync(run.Id, candidate, execution.Id);
+        await h.Store.AddFinalVerificationOutcomeAsync(invocation,
+            new(0, Assert.Single(repo.Verify).Name, FinalVerificationOutcome.Passed, 0, TimeSpan.Zero));
+        await h.Store.CompleteFinalVerificationAsync(invocation);
+        await h.Store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
+
+        Assert.Equal(RunState.Succeeded, (await h.Scheduler.AcceptAsync(run.Id, null))!.State);
+        Assert.Equal([savedBase, savedBase], h.Workspaces.OpenedBases);
+    }
+
+    [Fact]
     public async Task Stop_on_ReviewFailed_stops()
     {
         await using var h = new Harness(startLoop: false, review: true, reviewers: Panel(("code-quality", null)));

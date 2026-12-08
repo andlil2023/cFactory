@@ -401,8 +401,9 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         });
     }
 
-    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath) =>
-        UpdateRunAsync(id, "branch = $a, worktree_path = $b", branch, worktreePath);
+    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath, string? baseCommit = null) =>
+        UpdateRunAsync(id, baseCommit is null ? "branch = $a, worktree_path = $b"
+            : "branch = $a, worktree_path = $b, base_commit = $base", branch, worktreePath, baseCommit);
 
     public Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles) =>
         UpdateRunAsync(id, "commit_sha = $a, changed_files = $b", commitSha, JsonSerializer.Serialize(changedFiles));
@@ -425,13 +426,14 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         });
     }
 
-    private async Task<Run> UpdateRunAsync(long id, string assignments, string? a, string? b)
+    private async Task<Run> UpdateRunAsync(long id, string assignments, string? a, string? b, string? baseCommit = null)
     {
         return await WriteAsync(async conn =>
         {
             await using var cmd = Cmd(conn, $"UPDATE runs SET {assignments} WHERE id = $id");
             cmd.Parameters.AddWithValue("$a", (object?)a ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$b", (object?)b ?? DBNull.Value);
+            if (baseCommit is not null) cmd.Parameters.AddWithValue("$base", baseCommit);
             cmd.Parameters.AddWithValue("$id", id);
             if (await cmd.ExecuteNonQueryAsync() == 0) throw new KeyNotFoundException($"Run {id} not found.");
             return (await GetRunAsync(conn, id))!;

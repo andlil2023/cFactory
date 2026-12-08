@@ -174,7 +174,14 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         return new Workspace(repoPath, worktreePath, branch, gitDir, gitFileContent, baseCommit);
     }
 
-    public async Task<Workspace> OpenAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
+    public Task<Workspace> OpenAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct) =>
+        OpenCoreAsync(repoPath, baseBranch, worktreePath, branch, useRecordedBase: false, ct);
+
+    public Task<Workspace> OpenAtBaseAsync(string repoPath, string baseCommit, string worktreePath, string branch, CancellationToken ct) =>
+        OpenCoreAsync(repoPath, baseCommit, worktreePath, branch, useRecordedBase: true, ct);
+
+    private async Task<Workspace> OpenCoreAsync(string repoPath, string baseRef, string worktreePath, string branch,
+        bool useRecordedBase, CancellationToken ct)
     {
         repoPath = Path.GetFullPath(repoPath);
         worktreePath = Path.GetFullPath(worktreePath);
@@ -191,11 +198,15 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             throw new WorkspaceException($"workspace tampered: the .git file of '{worktreePath}' does not name its registration.");
 
         var gitFileContent = await File.ReadAllTextAsync(GitFilePath(worktreePath), ct);
-        var baseCommit = await git.RunAsync(null, repoOptions,
-            ["merge-base", "--end-of-options", baseBranch, "refs/heads/" + branch], ct);
+        var baseCommit = baseRef;
+        if (!useRecordedBase)
+        {
+            var mergeBase = await git.RunAsync(null, repoOptions,
+                ["merge-base", "--end-of-options", baseRef, "refs/heads/" + branch], ct);
+            baseCommit = mergeBase.ExitCode == 0 ? mergeBase.Stdout.Trim() : "";
+        }
         Directory.CreateDirectory(Path.Combine(registration, NoHooksFolder));
-        return new Workspace(repoPath, worktreePath, branch, registration, gitFileContent,
-            baseCommit.ExitCode == 0 ? baseCommit.Stdout.Trim() : "");
+        return new Workspace(repoPath, worktreePath, branch, registration, gitFileContent, baseCommit);
     }
 
     public async Task<bool> CommitExistsAsync(string repoPath, string commit, CancellationToken ct)

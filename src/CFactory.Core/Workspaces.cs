@@ -31,6 +31,9 @@ public interface IWorkspaceProvider
     /// </summary>
     Task<Workspace> OpenAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct) =>
         throw new WorkspaceException("this workspace provider cannot open an existing worktree.");
+    /// <summary>Opens a retained worktree and uses its recorded creation SHA, not an inferred merge base.</summary>
+    async Task<Workspace> OpenAtBaseAsync(string repoPath, string baseCommit, string worktreePath, string branch, CancellationToken ct) =>
+        (await OpenAsync(repoPath, baseCommit, worktreePath, branch, ct)) with { BaseCommit = baseCommit };
     /// <summary>
     /// Returns normally when the worktree is safe for git to act on; throws <see cref="WorkspaceException"/>
     /// ("workspace tampered: ...") when its <c>.git</c> file was changed or removed, or it holds a nested git
@@ -81,4 +84,20 @@ public interface IWorkspaceProvider
     /// <paramref name="branch"/> is given, the single registration whose HEAD is on that branch is used.
     /// </summary>
     Task RemoveAsync(string repoPath, string worktreePath, string? branch, CancellationToken ct);
+}
+
+internal static class RunWorkspaceOpening
+{
+    internal static Task<Workspace> OpenRunWorkspaceAsync(this IWorkspaceProvider workspaces, Run run, RepoConfig repo, CancellationToken ct)
+    {
+        var path = run.WorktreePath ?? throw new WorkspaceException("Run has no retained worktree.");
+        var repoPath = string.IsNullOrEmpty(run.RepoPath) ? repo.Path : run.RepoPath;
+        var branch = run.Branch ?? $"cfactory/run-{run.Id}";
+        var savedBase = string.IsNullOrEmpty(run.BaseCommit) ? null : run.BaseCommit;
+        // For a benchmark, BaseCommit is the original input revision (which may be abbreviated).
+        // For an ordinary run with provenance it is the full SHA captured at creation.
+        return savedBase is not null && run.BenchId is null
+            ? workspaces.OpenAtBaseAsync(repoPath, savedBase, path, branch, ct)
+            : workspaces.OpenAsync(repoPath, savedBase ?? repo.BaseBranch, path, branch, ct);
+    }
 }
