@@ -383,6 +383,14 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         return await StatusAsync(workspace, ct);
     }
 
+    public async Task<IReadOnlyList<string>> TestImpactChangesAsync(Workspace workspace, CancellationToken ct)
+    {
+        using var _ = await LockRepoAsync(workspace.RepoPath, ct);
+        Verify(workspace, ct);
+        return ParseStatus(await RunInWorktreeAsync(workspace,
+            ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"], ct));
+    }
+
     private async Task<IReadOnlyList<string>> StatusAsync(Workspace workspace, CancellationToken ct)
     {
         var output = await RunInWorktreeAsync(workspace,

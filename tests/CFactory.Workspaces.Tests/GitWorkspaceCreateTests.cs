@@ -302,6 +302,7 @@ public sealed class GitWorkspaceCreateTests : GitWorkspaceTestBase
         var changed = await provider.ChangedFilesAsync(ws, CancellationToken.None);
 
         Assert.Equal(["renamed.txt"], changed);
+        Assert.Equal(["a.txt", "renamed.txt"], (await provider.TestImpactChangesAsync(ws, default)).Order());
     }
 
     [Fact]

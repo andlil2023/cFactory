@@ -34,6 +34,8 @@ public interface IWorkspaceProvider
     Task<bool> CommitExistsAsync(string repoPath, string commit, CancellationToken ct) => Task.FromResult(true);
     /// <summary>Verifies the worktree first (see <see cref="VerifyAsync"/>).</summary>
     Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace workspace, CancellationToken ct);
+    // Selection needs deleted paths too, including the source of a staged rename.
+    Task<IReadOnlyList<string>> TestImpactChangesAsync(Workspace workspace, CancellationToken ct) => ChangedFilesAsync(workspace, ct);
     /// <summary>Verifies the worktree first (see <see cref="VerifyAsync"/>); returns the commit id.</summary>
     Task<string> CommitAllAsync(Workspace workspace, string message, CancellationToken ct);
     /// <summary>

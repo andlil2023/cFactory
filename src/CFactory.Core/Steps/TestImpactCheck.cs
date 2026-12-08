@@ -9,6 +9,7 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
     ITestInputResolver? inputResolver = null) : IAttemptCheck
 {
     private sealed class IncompleteMatchException : Exception;
+    private sealed record ProjectInvocation(string Target, string[] Classes, IReadOnlyList<SelectedTestActual> Results, string? Error);
 
     // Compiler errors can be locationless. For analyzers require a source location as well as a
     // recognized rule family: an adapter/SDK failure with no TRX must not become coding feedback.
@@ -34,9 +35,9 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
     }
 
     private Task ReportAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, string[]? classes, int? resultRows,
-        double selectionSeconds, double executionSeconds, string? error, IReadOnlyList<SelectedTestActual>? results = null, string? fallbackReason = null) => services.WriteAsync("test-impact-evidence",
+        double selectionSeconds, double executionSeconds, string? error, IReadOnlyList<SelectedTestActual>? results = null, string? fallbackReason = null, string[]? targets = null, IReadOnlyList<string>? executedTargets = null, IReadOnlyList<ProjectInvocation>? invocations = null) => services.WriteAsync("test-impact-evidence",
             JsonSerializer.Serialize(new { task = context.TaskNumber, attempt = attempt.Number, command = command.Name,
-                classes, resultRows, selectionSeconds, executionSeconds, error, results, fallbackReason }, TaskTestVerificationEvidence.Json));
+                classes, resultRows, selectionSeconds, executionSeconds, error, results, fallbackReason, scope = targets is null ? "configured" : "projects", targets, executedTargets, invocations }, TaskTestVerificationEvidence.Json));
 
     public async Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, CancellationToken ct)
     {
@@ -65,8 +66,14 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
         }
         var before = await workspaces.SnapshotAsync(ws, ct);
         var originalDiff = before is null ? await workspaces.DiffAsync(ws, ct) : null;
+        async Task VerifyCandidateAsync()
+        {
+            await workspaces.VerifyAsync(ws, ct);
+            if (before is not null ? await workspaces.SnapshotAsync(ws, ct) != before : await workspaces.DiffAsync(ws, ct) != originalDiff)
+                throw new StepFailedException("test-impact", "Task changes mutated during test execution; results cannot authorize this candidate.");
+        }
         // Take current names, not an earlier check's snapshot (an intervening build might generate sources).
-        var changed = await workspaces.ChangedFilesAsync(ws, ct);
+        var changed = await workspaces.TestImpactChangesAsync(ws, ct);
         var ownership = await (inputResolver ?? new EvaluatedTestInputResolver(commands)).ResolveAsync(context.WorkingDirectory, command, ct);
         await services.WriteAsync("test-impact-inputs", JsonSerializer.Serialize(new
         {
@@ -74,10 +81,18 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
         }));
         await workspaces.VerifyAsync(ws, ct);
         var (classes, fallbackReason, reviewFixtures) = TaskTestSelection.Evaluate(context.WorkingDirectory, project, changed, ownership);
-        if (fallbackReason is not null) await services.WriteAsync("system", $"test-impact: {fallbackReason}; verifying original configured scope");
-        await services.WriteAsync("test-impact-input", JsonSerializer.Serialize(new { command.Name, classes, fallbackReason }));
+        var plan = classes.Length == 0 ? ProjectFallbackPlan.Create(context.WorkingDirectory, changed, ownership) : null;
+        var targets = plan?.Select(p => p.Target).ToArray();
+        if (targets is not null && fallbackReason is null) fallbackReason = "No safely selected fixtures for affected source inputs.";
+        if (fallbackReason is not null) await services.WriteAsync("system", $"test-impact: {fallbackReason}; verifying {(targets is null ? "original configured scope" : "affected projects")}");
+        await services.WriteAsync("test-impact-input", JsonSerializer.Serialize(new { command.Name, classes, fallbackReason, scope = targets is null ? "configured" : "projects", targets, plan }));
         var directory = Directory.CreateTempSubdirectory("cf-task-tests-");
         var ran = 0;
+        var targetIndex = 0;
+        var invocationNumber = 0;
+        var retryUnfiltered = false;
+        var allObserved = new List<SelectedTestActual>();
+        var invocations = new List<ProjectInvocation>();
         IReadOnlyList<SelectedTestActual> observed = [];
         string? error = null;
         var selectionSeconds = timer.Elapsed.TotalSeconds;
@@ -88,13 +103,16 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
             {
                 ct.ThrowIfCancellationRequested();
                 var args = new List<string>(command.Args);
-                if (classes.Length > 0) args.AddRange(["--filter", string.Join('|', classes.Select(c => "FullyQualifiedName~." + c + "."))]);
-                args.AddRange(["--results-directory", directory.FullName, "--logger", "trx;LogFilePrefix=task"]);
+                var filters = plan is null ? classes : retryUnfiltered ? [] : plan[targetIndex].Classes;
+                if (targets is not null) args[1] = targets[targetIndex];
+                var resultDir = directory.CreateSubdirectory((++invocationNumber).ToString());
+                if (filters.Length > 0) args.AddRange(["--filter", string.Join('|', filters.Select(c => "FullyQualifiedName~." + c + "."))]);
+                args.AddRange(["--results-directory", resultDir.FullName, "--logger", "trx;LogFilePrefix=task"]);
                 long? runnerMs = null;
                 observed = [];
                 void Inspect(CommandResult process, IReadOnlyCollection<string> lines)
                 {
-                    var files = directory.GetFiles("*.trx");
+                    var files = resultDir.GetFiles("*.trx");
                     var results = files.Select(f => SelectedTestTrx.Read(command.Name, [], f.FullName)).ToArray();
                     runnerMs = RunnerMilliseconds(results, process.Duration);
                     var actual = results.SelectMany(p => p.Actual).ToList();
@@ -106,42 +124,71 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
                         throw new StepFailedException("test-impact", $"{command.Name}: test runner did not produce trustworthy results. " +
                             (results.FirstOrDefault(p => p.Error is not null)?.Error ?? string.Join("\n", lines.TakeLast(6))), failureKind: "tool failure");
                     bool Matches(string method, string c) => method.Contains("." + c + ".", StringComparison.Ordinal);
-                    if (classes.Length > 0 && (classes.Any(c => !actual.Any(a => Matches(a.Method, c) && a.Outcome == SelectedTestOutcome.Passed)) ||
-                        actual.Any(a => !classes.Any(c => Matches(a.Method, c)))))
+                    if (filters.Length > 0 && (filters.Any(c => !actual.Any(a => Matches(a.Method, c) && a.Outcome == SelectedTestOutcome.Passed)) ||
+                        actual.Any(a => !filters.Any(c => Matches(a.Method, c)))))
                         throw new IncompleteMatchException();
-                    if (actual.Count == 0 || actual.All(a => a.Outcome == SelectedTestOutcome.Skipped) || actual.Any(a => a.Outcome == SelectedTestOutcome.Failed))
+                    if (actual.Count == 0 || (targets is null && actual.All(a => a.Outcome == SelectedTestOutcome.Skipped)) || actual.Any(a => a.Outcome == SelectedTestOutcome.Failed))
                         throw new StepFailedException("test-impact", $"{command.Name}: no usable passing test run; inspect test discovery/results.", failureKind: "tool failure");
                 }
-                var name = classes.Length == 0 ? command.Name : command.Name + ".selected";
+                var name = targets is not null ? command.Name + ".project." + invocationNumber : classes.Length == 0 ? command.Name : command.Name + ".selected";
                 var check = new VerifyCommandCheck(command with { Name = name, Args = args }, commands, Inspect);
                 AttemptFeedback? feedback;
-                try { feedback = await check.CheckAsync(context, attempt, services, ct); }
+                string? invocationError = null;
+                try
+                {
+                    feedback = await check.CheckAsync(context, attempt, services, ct);
+                    await VerifyCandidateAsync();
+                    invocationError = feedback?.Summary;
+                }
+                catch (Exception ex) when (ex is not IncompleteMatchException)
+                {
+                    invocationError = ex.Message;
+                    throw;
+                }
                 catch (IncompleteMatchException)
                 {
                     await services.WriteAsync("system", $"test-impact: incomplete class match for {command.Name}; verifying original project scope");
-                    foreach (var file in directory.GetFiles("*.trx")) file.Delete();
-                    observed = [];
+                    invocationError = "Incomplete class match";
+                    retryUnfiltered = true;
                     classes = [];
+                    await VerifyCandidateAsync();
                     continue;
                 }
                 finally
                 {
+                    if (targets is not null) invocations.Add(new(targets[targetIndex], filters, observed.ToArray(), invocationError));
                     if (runnerMs.HasValue) await services.WriteAsync("test-runner-ms", runnerMs.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 }
-                await workspaces.VerifyAsync(ws, ct);
-                if (before is not null ? await workspaces.SnapshotAsync(ws, ct) != before : await workspaces.DiffAsync(ws, ct) != originalDiff)
-                    throw new StepFailedException("test-impact", "Task changes mutated during test execution; results cannot authorize this candidate.");
                 error = feedback?.Summary;
+                if (targets is not null)
+                {
+                    if (feedback is null && ++targetIndex < targets.Length)
+                    {
+                        allObserved.AddRange(observed);
+                        observed = [];
+                        retryUnfiltered = false;
+                        continue;
+                    }
+                    if (feedback is null)
+                    {
+                        observed = allObserved.Concat(observed).ToArray();
+                        allObserved.Clear();
+                        if (observed.All(a => a.Outcome == SelectedTestOutcome.Skipped))
+                            throw new StepFailedException("test-impact", $"{command.Name}: no usable passing test run; inspect test discovery/results.", failureKind: "tool failure");
+                    }
+                }
                 if (feedback is null)
                     context.TaskTestEvidence.Add(new(command.Name,
-                        classes.Length == 0 ? "full configured scope" : "selected classes", classes, observed) { FallbackReason = fallbackReason, ReviewFixtures = reviewFixtures });
+                        targets is not null ? "affected projects: " + string.Join(", ", targets) : classes.Length == 0 ? "full configured scope" : "selected classes", classes, observed) { FallbackReason = fallbackReason, ReviewFixtures = reviewFixtures });
                 return feedback;
             }
         }
         catch (Exception ex) { error = ex.Message; throw; }
         finally
         {
-            await ReportAsync(context, attempt, services, classes, ran, selectionSeconds, timer.Elapsed.TotalSeconds, error, observed, fallbackReason);
+            if (targets is not null) observed = invocations.SelectMany(i => i.Results).ToArray();
+            await ReportAsync(context, attempt, services, classes, ran, selectionSeconds, timer.Elapsed.TotalSeconds, error, observed, fallbackReason, targets,
+                targets is null ? null : invocations.Select(i => i.Target).ToArray(), targets is null ? null : invocations);
             try { directory.Delete(recursive: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* A busy logger must not override the verdict. */ }
         }
     }

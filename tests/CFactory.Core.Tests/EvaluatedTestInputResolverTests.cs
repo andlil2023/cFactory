@@ -11,6 +11,16 @@ public sealed class EvaluatedTestInputResolverTests
         public List<CommandRequest> Calls { get; } = [];
         public bool LinkProduct { get; set; }
         public string? Fault { get; set; }
+        public bool MultiProject { get; set; }
+        public void AddProjects()
+        {
+            MultiProject = true;
+            foreach (var name in new[] { "Linked", "Safe", "Consumer", "Unrelated" }) Write(name + ".csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+            Write("SafeTests.cs", "namespace App.Tests; class SafeTests { }");
+            Write("Compiled.md", "namespace App.Tests; class Extra { }");
+            Write("Notes.md", "notes");
+            Write("App.slnx", "<Solution>" + string.Concat(new[] { "App.Tests", "lib/App", "Linked", "Safe", "Consumer", "Unrelated" }.Select(p => $"<Project Path=\"{p}.csproj\" />")) + "</Solution>");
+        }
         public Fixture()
         {
             Write("App.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
@@ -33,8 +43,14 @@ public sealed class EvaluatedTestInputResolverTests
             Assert.DoesNotContain("-restore", request.Args);
             Assert.DoesNotContain("--filter", request.Args);
             var project = request.Args[1];
-            var test = Path.GetFileName(project) == "App.Tests.csproj";
+            var name = Path.GetFileNameWithoutExtension(project);
+            var test = name != "App";
             var compile = test ? new[] { "ConsumerTests.cs", "src/Qa/FixtureCases.cs" }.Concat(LinkProduct ? ["lib/Product.cs"] : []).ToArray() : ["lib/Product.cs", "src/Qa/FixtureCases.cs"];
+            if (MultiProject) compile = name switch
+            {
+                "Linked" => ["src/Qa/FixtureCases.cs"], "Safe" => ["SafeTests.cs"], "Unrelated" => ["Compiled.md"],
+                "Consumer" => [], "App" => ["lib/Product.cs"], _ => compile
+            };
             var properties = new Dictionary<string, string>
             {
                 ["MSBuildProjectFullPath"] = Fault == "identity" ? Path.Combine(Root.FullName, "wrong.csproj") : project,
@@ -49,7 +65,7 @@ public sealed class EvaluatedTestInputResolverTests
                 Items = new
                 {
                     Compile = compile.Select(p => new { FullPath = Fault == "outside" ? Path.GetFullPath(Path.Combine(Root.FullName, "../escape.cs")) : Path.Combine(Root.FullName, p) }),
-                    ProjectReference = test ? new[] { new
+                    ProjectReference = (name == "App.Tests" || name == "Consumer") ? new[] { new
                     {
                         FullPath = Path.Combine(Root.FullName, "lib/App.csproj"),
                         AdditionalProperties = Fault == "ref-props" ? "Configuration=Other" : "",
@@ -139,16 +155,98 @@ public sealed class EvaluatedTestInputResolverTests
         Assert.Contains("Could not establish evaluated compile-input ownership", services.Prompt);
     }
 
-    private sealed class VerificationRunner : ICommandRunner
+    [Theory]
+    [InlineData(false, "App.Tests.csproj")]
+    [InlineData(true, "App.slnx")]
+    public async Task Unsafe_owned_input_dispatches_its_project_instead_of_solution(bool unknown, string expected)
+    {
+        using var f = new Fixture();
+        var command = new VerifyCommand { Name = "test", Command = "dotnet", Args = ["test", "App.slnx"] };
+        var context = new RunContext(new Run(1, "pbi:1", "title", PbiSnapshot.Create("AC1"), RunState.Running, null,
+            DateTimeOffset.UtcNow, null, null, Repo: "r", RepoPath: f.Root.FullName, FinalVerificationEnrolled: true), f.Root.FullName)
+            { Workspace = new(f.Root.FullName, f.Root.FullName, "branch", f.Root.FullName, "gitdir: fake"), TaskNumber = 1 };
+        var runner = new VerificationRunner();
+        var workspace = new FakeWorkspaceProvider { ChangedFiles = [unknown ? ["src/Qa/FixtureCases.cs", "unowned.cs"] : ["src/Qa/FixtureCases.cs"]] };
+        Assert.Null(await new TestImpactCheck(command, workspace, runner, new EvaluatedTestInputResolver(f)).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+        Assert.Equal(expected, Assert.Single(runner.Calls).Args[1]);
+        Assert.DoesNotContain("--filter", runner.Calls[0].Args);
+        Assert.Equal("App.slnx", command.Args[1]);
+    }
+
+    [Theory]
+    [InlineData("mixed", "App.Tests.csproj,Consumer.csproj,Linked.csproj,Safe.csproj")]
+    [InlineData("production", "App.Tests.csproj,Consumer.csproj")]
+    [InlineData("compiled-markdown", "App.Tests.csproj,Linked.csproj,Unrelated.csproj")]
+    [InlineData("unowned", "App.slnx")]
+    [InlineData("docs", "App.slnx")]
+    [InlineData("evaluation-failed", "App.slnx")]
+    [InlineData("solution-context", "App.slnx")]
+    [InlineData("missing", "App.Tests.csproj,Linked.csproj")]
+    [InlineData("Failed", "App.Tests.csproj,Linked.csproj")]
+    [InlineData("NotExecuted", "App.Tests.csproj,Linked.csproj")]
+    [InlineData("mutated", "App.Tests.csproj,Linked.csproj")]
+    public async Task Solution_dispatch_preserves_scope_and_reports_actual_project_results(string scenario, string expected)
+    {
+        using var f = new Fixture();
+        f.AddProjects();
+        if (scenario == "solution-context") File.WriteAllText(Path.Combine(f.Root.FullName, "Linked.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup Condition=\"'$(SolutionName)' == 'App'\"><DefineConstants>IN_SOLUTION</DefineConstants></PropertyGroup></Project>");
+        if (scenario == "evaluation-failed") f.Fault = "json";
+        const string unsafeFile = "src/Qa/FixtureCases.cs";
+        string[] changed = scenario switch
+        {
+            "mixed" => [unsafeFile, "SafeTests.cs", "lib/Product.cs"], "production" => ["lib/Product.cs"],
+            "unowned" => [unsafeFile, "missing.cs"], "docs" => ["Notes.md"], "compiled-markdown" => [unsafeFile, "Compiled.md"], _ => [unsafeFile]
+        };
+        var ws = new FakeWorkspaceProvider { ChangedFiles = [changed], Snapshots = scenario == "mutated" ? ["a", "a", "b"] : ["a"] };
+        var command = new VerifyCommand { Name = "test", Command = "dotnet", Args = ["test", "App.slnx", "-c", "Release"], Env = new() { ["CF_FIXTURE"] = "keep" } };
+        var ctx = new RunContext(new Run(1, "pbi:1", "title", PbiSnapshot.Create("AC1"), RunState.Running, null,
+            DateTimeOffset.UtcNow, null, null, Repo: "r", RepoPath: f.Root.FullName, FinalVerificationEnrolled: true), f.Root.FullName)
+            { Workspace = new(f.Root.FullName, f.Root.FullName, "branch", f.Root.FullName, "gitdir: fake"), TaskNumber = 1 };
+        var runner = new VerificationRunner(scenario is "Failed" or "missing" or "NotExecuted" ? scenario : null);
+        var output = new FakeAttemptServices();
+        var check = new TestImpactCheck(command, ws, runner, new EvaluatedTestInputResolver(f));
+        var failed = scenario is "missing" or "mutated" or "Failed";
+        if (scenario is "missing" or "mutated") await Assert.ThrowsAsync<StepFailedException>(() => check.CheckAsync(ctx, new(1, []), output, default));
+        else Assert.Equal(failed, await check.CheckAsync(ctx, new(1, []), output, default) is not null);
+        Assert.Equal(!failed, ctx.TaskTestEvidence.Count == 1);
+        var targets = expected.Split(',');
+        Assert.Equal(targets, runner.Calls.Select(r => r.Args[1]));
+        Assert.Equal(new[] { "test", "App.slnx", "-c", "Release" }, command.Args);
+        foreach (var call in runner.Calls)
+        {
+            Assert.Equal(new[] { "-c", "Release" }, call.Args.Skip(2).Take(2));
+            Assert.Equal("keep", call.Env!["CF_FIXTURE"]);
+            Assert.Equal(call.Args[1] == "Safe.csproj", call.Args.Contains("--filter"));
+            if (call.Args[1] == "Safe.csproj") Assert.Contains("FullyQualifiedName~.SafeTests.", call.Args);
+        }
+        using var input = JsonDocument.Parse(Assert.Single(output.Lines, l => l.Kind == "test-impact-input").Text);
+        using var result = JsonDocument.Parse(Assert.Single(output.Lines, l => l.Kind == "test-impact-evidence").Text);
+        var scope = expected == "App.slnx" ? "configured" : "projects";
+        Assert.Equal(scope, input.RootElement.GetProperty("scope").GetString());
+        Assert.Equal(scope, result.RootElement.GetProperty("scope").GetString());
+        if (scope == "projects")
+        {
+            Assert.False(string.IsNullOrEmpty(input.RootElement.GetProperty("fallbackReason").GetString()));
+            Assert.Equal(targets, input.RootElement.GetProperty("targets").EnumerateArray().Select(e => e.GetString()));
+            var invocations = result.RootElement.GetProperty("invocations").EnumerateArray().ToArray();
+            Assert.Equal(targets, invocations.Select(e => e.GetProperty("target").GetString()));
+            Assert.Equal(scenario == "missing" ? 0 : 1, invocations[^1].GetProperty("results").GetArrayLength());
+            Assert.Equal(failed, invocations[^1].TryGetProperty("error", out var err) && err.ValueKind == JsonValueKind.String);
+        }
+    }
+
+    private sealed class VerificationRunner(string? lastOutcome = null) : ICommandRunner
     {
         public List<CommandRequest> Calls { get; } = [];
         public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct)
         {
             Calls.Add(request);
             var args = request.Args.ToList();
-            File.WriteAllText(Path.Combine(args[args.IndexOf("--results-directory") + 1], "task.trx"),
-                SelectedTestExecutionTests.Trx([("App.Tests.ConsumerTests.Works", "Passed")]));
-            return Task.FromResult(new CommandResult(0, false, TimeSpan.FromSeconds(1)));
+            var outcome = args[1] == "Linked.csproj" ? lastOutcome ?? "Passed" : "Passed";
+            if (outcome != "missing") File.WriteAllText(Path.Combine(args[args.IndexOf("--results-directory") + 1], "task.trx"),
+                SelectedTestExecutionTests.Trx([(args[1] == "Safe.csproj" ? "App.Tests.SafeTests.Works" : "App.Tests.ConsumerTests.Works", outcome)]));
+            return Task.FromResult(new CommandResult(outcome == "Failed" ? 1 : 0, false, TimeSpan.FromSeconds(1)));
         }
     }
 
