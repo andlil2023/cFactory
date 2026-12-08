@@ -37,9 +37,16 @@ public sealed class ChangedTestQuickCheckTests : IDisposable
     }, new FakeWorkspaceProvider(), commands, budget, inputs).BindTracked(new("repo", root, "branch", "git", "gitfile"));
 
     [Fact]
-    public async Task Runs_only_changed_fixture_filter_not_unchanged_sentinel_or_production_pairing()
+    public async Task Runs_only_changed_fixture_with_safe_helper_not_unchanged_sentinel_or_production_pairing()
     {
-        var edited = FileEdit("OwnedTests.cs", "namespace App; public class OwnedTests { }");
+        var edited = FileEdit("OwnedTests.cs", """
+            namespace App;
+            public class OwnedTests
+            {
+                [Xunit.Fact] public void Works() => Xunit.Assert.Equal(42, new Helper(42).Value);
+                private sealed class Helper(int value) { public int Value => value; }
+            }
+            """);
         FileEdit("SentinelTests.cs", "namespace App; public class SentinelTests { }");
         var production = FileEdit("Owned.cs", "namespace App; public class Owned { }", false);
         var reply = await Bind()("changed", null, [edited, production], default);
@@ -76,14 +83,19 @@ public sealed class ChangedTestQuickCheckTests : IDisposable
     [Theory]
     [InlineData("namespace App; public class OwnedTests { public class Nested { [Xunit.Fact] public void Test() { } } }")]
     [InlineData("namespace App; public class OwnedTests { private class Helper { } }")]
+    [InlineData("namespace App; public class OwnedTests { public sealed class Helper { } }")]
     [InlineData("namespace App; public class OwnedTests { private enum State { Ready } }")]
+    [InlineData("namespace App; public class OwnedTests { private sealed class Helper { [System.Obsolete] public void Work() { } } }")]
+    [InlineData("namespace App; public class OwnedTests { private sealed class Helper : object { } }")]
+    [InlineData("namespace App; public class OwnedTests { private sealed class Safe { } private sealed class Helper { private delegate void Callback(); } }")]
+    [InlineData("namespace App; public class OwnedTests { private sealed partial class Helper { } }")]
     [InlineData("namespace App; partial public class OwnedTests { [Xunit.Fact] public void Test() { } }")]
     public async Task Nested_or_partial_fixture_refuses_quick_check_even_with_a_safe_edit(string content)
     {
         var safe = FileEdit("SafeTests.cs", "namespace App; public class SafeTests { }");
         var edited = FileEdit("OwnedTests.cs", content);
         var reply = await Bind()("changed", null, [safe, edited], default);
-        Assert.StartsWith("changed: not run: unsafe", reply);
+        Assert.StartsWith("changed: not run: unsafe class filter", reply);
         Assert.Contains(edited.Path, reply);
         Assert.Empty(commands.Requests);
     }

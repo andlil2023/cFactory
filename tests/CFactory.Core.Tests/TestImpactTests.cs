@@ -226,26 +226,39 @@ public sealed partial class TestImpactTests
     [InlineData("namespace App.Tests; public partial class ConsumerTests;")]
     public async Task Unsafe_fixture_syntax_dispatches_original_scope_first(string source) => await AssertDispatch(source, false);
 
-    private static async Task AssertDispatch(string source, bool selected)
+    [Theory]
+    [InlineData("OuterTests", true)]
+    [InlineData("OuterChecks", false)]
+    public async Task Private_sealed_primary_constructor_helper_preserves_the_filename_gate(string fixture, bool selected) =>
+        await AssertDispatch($$"""
+            namespace App.Tests;
+            public class {{fixture}}
+            {
+                [Xunit.Fact] public void Dependency() => Xunit.Assert.Equal(42, new Helper(42).Value);
+                private sealed class Helper(int value) { public int Value => value; }
+            }
+            """, selected, fixture);
+
+    private static async Task AssertDispatch(string source, bool selected, string fixture = "ConsumerTests")
     {
         var root = Directory.CreateTempSubdirectory();
         try
         {
             var dir = root.CreateSubdirectory("tests/App.Tests");
-            File.WriteAllText(Path.Combine(dir.FullName, "ConsumerTests.cs"), source);
+            File.WriteAllText(Path.Combine(dir.FullName, fixture + ".cs"), source);
             var context = new RunContext(new Run(1, "pbi:1", "title", PbiSnapshot.Create("AC1"), RunState.Running, null,
                 DateTimeOffset.UtcNow, null, null, Repo: "r", RepoPath: root.FullName, FinalVerificationEnrolled: true), root.FullName)
                 { Workspace = new(root.FullName, root.FullName, "branch", root.FullName, "gitdir: fake"), TaskNumber = 1 };
-            var commands = new Commands(_ => (0, Trx()));
-            var workspace = new FakeWorkspaceProvider { ChangedFiles = [["tests/App.Tests/ConsumerTests.cs"]] };
+            var commands = new Commands(_ => (0, Trx($"App.Tests.{fixture}.Dependency")));
+            var workspace = new FakeWorkspaceProvider { ChangedFiles = [[$"tests/App.Tests/{fixture}.cs"]] };
             Assert.Null(await FixtureCheck(Command, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
             var args = Assert.Single(commands.Calls).Args;
             if (selected)
             {
-                Assert.Contains("FullyQualifiedName~.ConsumerTests.", args);
+                Assert.Equal(Command.Args.Concat(new[] { "--filter", $"FullyQualifiedName~.{fixture}." }), args.Take(Command.Args.Count + 2));
                 var evidence = Assert.Single(context.TaskTestEvidence);
                 Assert.Equal("selected classes", evidence.Scope);
-                Assert.Equal(new[] { "ConsumerTests" }, evidence.Classes);
+                Assert.Equal(new[] { fixture }, evidence.Classes);
             }
             else Assert.DoesNotContain("--filter", args);
         }

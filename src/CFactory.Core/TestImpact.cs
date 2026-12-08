@@ -69,6 +69,16 @@ internal static class FixtureFileIdentification
     private static bool IsIdentifier(string token) => token.Length > 0 &&
         (char.IsAsciiLetter(token[0]) || token[0] == '_') && !ReservedKeywords.Contains(token);
 
+    private static bool IsTypeDeclaration(SyntaxNode node) => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax;
+
+    // Exact modifiers exclude partial helpers, whose other declarations have not been checked.
+    private static bool IsNonTestHelper(MemberDeclarationSyntax member) =>
+        member is ClassDeclarationSyntax { BaseList: null } helper &&
+        helper.Modifiers.Count == 2 &&
+        helper.Modifiers.Any(m => m.IsKind(SyntaxKind.PrivateKeyword)) &&
+        helper.Modifiers.Any(m => m.IsKind(SyntaxKind.SealedKeyword)) &&
+        !helper.DescendantNodes().Any(node => node is AttributeListSyntax || IsTypeDeclaration(node));
+
     private static FixtureIdentification IdentifySyntax(string text, string full, FixtureIdentification unknown)
     {
         var tree = CSharpSyntaxTree.ParseText(text);
@@ -129,7 +139,7 @@ internal static class FixtureFileIdentification
             // Check every modifier independently of the historical, order-sensitive IsPartial hint.
             CanUseClassFilter = classes.Length == 1 &&
                 !classes[0].Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword)) &&
-                !classes[0].Members.Any(m => m is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax),
+                classes[0].Members.Where(IsTypeDeclaration).All(IsNonTestHelper),
             // Names were validated above. Render each namespace only once, without recursively
             // validating/rendering every prefix of a qualified namespace.
             QualifiedName = classes.Length == 1 && classes[0].Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Any()

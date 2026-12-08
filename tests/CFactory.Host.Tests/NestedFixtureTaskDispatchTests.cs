@@ -7,10 +7,15 @@ namespace CFactory.Host.Tests;
 
 public sealed class NestedFixtureTaskDispatchTests
 {
-    [Theory]
-    [InlineData(false, "Sample.slnx", "projects")]
-    [InlineData(true, "Unit.csproj", "configured")]
-    public async Task Task_verification_runs_nested_failure_without_a_class_filter(bool splitPartial, string target, string scope)
+    [Fact]
+    public Task Task_verification_surfaces_same_file_nested_failure_in_affected_project_scope() =>
+        AssertNestedFailureAsync(splitPartial: false, target: "Sample.slnx", scope: "projects");
+
+    [Fact]
+    public Task Task_verification_surfaces_nested_failure_in_unchanged_partial_declaration() =>
+        AssertNestedFailureAsync(splitPartial: true, target: "Unit.csproj", scope: "configured");
+
+    private static async Task AssertNestedFailureAsync(bool splitPartial, string target, string scope)
     {
         const string project = "Unit.csproj";
         const string changed = "OuterTests.cs";
