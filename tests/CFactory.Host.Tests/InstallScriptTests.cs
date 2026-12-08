@@ -119,7 +119,7 @@ internal static class InstallScript
     public static string TempDirectory() => Path.Combine(Path.GetTempPath(), "cfactory-install-" + Guid.NewGuid().ToString("N"));
 }
 
-[Collection("environment")]
+[Collection("powershell scripts")]
 public class InstallScriptTests : IDisposable
 {
     private readonly string _state = InstallScript.TempDirectory();

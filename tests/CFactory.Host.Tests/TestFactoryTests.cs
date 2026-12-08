@@ -80,9 +80,12 @@ public class TestFactoryTests
         var paused = await factory.SeedRunAsync(RunState.Paused, resumeAt: resumeAt);
 
         var submitted = (await (await factory.Http.PostAsJsonAsync("/api/runs", Valid)).Content.ReadFromJsonAsync<RunDto>())!;
-        await Poll.UntilAsync(async () => (await factory.Store.GetRunAsync(submitted.Id))!, r => r.State == RunState.Succeeded);
-        await Task.Delay(300);
+        await Task.Delay(1000);
 
+        // A paused run holds the queue (see RunSchedulerUsageLimitTests.While_a_run_is_paused_no_queued_run_starts),
+        // so the live scheduler leaves the new run queued and neither resumes nor runs the seeded one.
+        Assert.Equal(RunState.Queued, (await factory.Store.GetRunAsync(submitted.Id))!.State);
+        Assert.Empty(await factory.Store.ListExecutionsAsync(submitted.Id));
         var read = (await factory.Store.GetRunAsync(paused.Id))!;
         Assert.Equal(RunState.Paused, read.State);
         Assert.Equal(resumeAt.ToUnixTimeSeconds(), read.ResumeAt!.Value.ToUnixTimeSeconds());

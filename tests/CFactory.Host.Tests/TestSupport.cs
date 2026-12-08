@@ -212,7 +212,9 @@ public static class Poll
         while (true)
         {
             var value = await read();
-            if (done(value) || DateTime.UtcNow > deadline) return value;
+            if (done(value)) return value;
+            // Fail loudly: returning the last value on timeout let a test pass without its condition ever being met.
+            if (DateTime.UtcNow > deadline) throw new TimeoutException($"Condition not met within {seconds}s; last value: {value}");
             await Task.Delay(25);
         }
     }
