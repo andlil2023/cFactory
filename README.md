@@ -322,8 +322,10 @@ The `investigate` step is left out when the repository has `"investigate": false
 `load-rules` reads the rules folder first (see "Rules"), so a rule file that cannot be used fails the run before any worktree exists.
 
 - The worktree is `<worktreeRoot>\run-<id>` and the branch is `cfactory/run-<id>`.
-- The branch is cut from `baseBranch` as it is in your local clone. The factory does not fetch, and it pushes and opens a pull request only when you run `cfactory pr` (see "Pull request").
-  Your own checkout is not touched.
+- For a new branch-based run, workspace preparation fetches the configured `baseBranch` from the target clone's `origin` and starts the worktree at the exact commit returned by that fetch. The factory logs and saves the full base SHA. You do not need to pull the target clone first: its checked-out branch, index, and working files are left unchanged.
+- If `origin` is missing, the branch does not exist on `origin`, or the fetch fails (for example, because the remote is unreachable or authentication fails), preparation stops before creating a run branch or worktree or starting implementation. It reports `origin` and the branch to check without exposing credentials. It does not fall back to a stale local ref.
+- Resuming with a retained worktree does not fetch or move the run. The workspace keeps its recorded base even if `origin` has advanced or is unreachable. A benchmark or replay explicitly pinned to a commit uses that local commit instead of fetching the latest branch tip.
+- The base is current as of the preparation fetch, not necessarily when you open a pull request. The factory does not automatically rebase or resolve conflicts if the base branch advances. It pushes and opens a pull request only when you run `cfactory pr` (see "Pull request").
 - By default Claude Code's implement agent may run the offered verify commands with Bash (see "Self-verify"). Pi has worktree file tools and, when explicitly configured, named factory checks; it never gets a shell.
   It is given the coding rules that apply to the repository (see "Rules").
 - The factory makes one commit per task on the branch, with your git identity. A run with one task has one commit. The run page on the dashboard shows the repository, attempts and changed files.
