@@ -986,7 +986,10 @@ public sealed class RecordingNotifier : IRunNotifier
     private readonly List<Run> _runs = [];
     private readonly List<AgentExecution> _executions = [];
     private readonly List<(long RunId, OutputEvent Output)> _outputs = [];
-    private readonly List<(Func<bool> Condition, TaskCompletionSource Signal)> _waiters = [];
+    private readonly List<(Func<bool> Condition, TaskCompletionSource Signal, Func<string?> DeadEnd)> _waiters = [];
+
+    // States a run leaves only by an operator action (retry or resubmit), never on its own.
+    private static readonly RunState[] Settled = [RunState.Succeeded, RunState.Failed, RunState.NeedsClarification, RunState.Stopped];
 
     public bool Throws { get; set; }
 
@@ -1006,9 +1009,11 @@ public sealed class RecordingNotifier : IRunNotifier
         lock (_lock)
         {
             add();
-            foreach (var waiter in _waiters.Where(w => w.Condition()).ToList())
+            foreach (var waiter in _waiters.ToList())
             {
-                waiter.Signal.TrySetResult();
+                if (waiter.Condition()) waiter.Signal.TrySetResult();
+                else if (waiter.DeadEnd() is { } reason) waiter.Signal.TrySetException(new InvalidOperationException(reason));
+                else continue;
                 _waiters.Remove(waiter);
             }
         }
@@ -1016,16 +1021,28 @@ public sealed class RecordingNotifier : IRunNotifier
         return Task.CompletedTask;
     }
 
+    /// <summary>Completes when the run has reached <paramref name="state"/>. Fails at once, naming the actual state and failure
+    /// reason, when the run settles in another state it cannot leave on its own; only a run still in progress waits out
+    /// <see cref="WaitTimeout"/>.</summary>
     public Task WaitForRunStateAsync(long runId, RunState state) =>
-        WaitUntilAsync(() => _runs.Any(r => r.Id == runId && r.State == state));
+        WaitUntilAsync(() => _runs.Any(r => r.Id == runId && r.State == state), () =>
+        {
+            var latest = _runs.LastOrDefault(r => r.Id == runId);
+            return latest is not null && latest.State != state && Settled.Contains(latest.State)
+                ? $"Run {runId} ended {latest.State}, expected {state}." +
+                    (string.IsNullOrEmpty(latest.FailureReason) ? "" : $" Failure reason: {latest.FailureReason}")
+                : null;
+        });
 
-    private Task WaitUntilAsync(Func<bool> condition)
+    private Task WaitUntilAsync(Func<bool> condition, Func<string?>? deadEnd = null)
     {
+        deadEnd ??= () => null;
         lock (_lock)
         {
             if (condition()) return Task.CompletedTask;
+            if (deadEnd() is { } reason) return Task.FromException(new InvalidOperationException(reason));
             var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _waiters.Add((condition, signal));
+            _waiters.Add((condition, signal, deadEnd));
             return signal.Task.WaitAsync(WaitTimeout);
         }
     }

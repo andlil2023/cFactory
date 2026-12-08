@@ -23,6 +23,11 @@ public abstract class TaskRecoveryTestBase
 
     protected sealed class Harness : IAsyncDisposable
     {
+        // A run that settles in the wrong state fails the wait at once (RecordingNotifier), so this limit only bounds a run
+        // still in progress. Each scenario starts many git processes; on a loaded machine, such as a factory verifying
+        // two runs at once, a healthy scenario can exceed 90 seconds.
+        private static readonly TimeSpan RunWaitTimeout = TimeSpan.FromMinutes(5);
+
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "cf-recovery-" + Guid.NewGuid().ToString("N"));
         public string Repo => Path.Combine(Root, "repo");
         private string Database => Path.Combine(Root, "factory.db");
@@ -30,7 +35,7 @@ public abstract class TaskRecoveryTestBase
         public IWorkspaceProvider Workspaces { get; set; } = new GitWorkspaceProvider();
         public CFactory.Core.Tests.FakeAgentRunner Runner { get; } = new() { AnswersInvestigation = false };
         public FakeCommandRunner Commands { get; } = new();
-        public RecordingNotifier Notifier { get; private set; } = new() { WaitTimeout = TimeSpan.FromSeconds(90) };
+        public RecordingNotifier Notifier { get; private set; } = new() { WaitTimeout = RunWaitTimeout };
         public FactoryConfig Config { get; }
         public RunScheduler Scheduler { get; private set; } = null!;
         private CancellationTokenSource _stop = new();
@@ -155,7 +160,7 @@ public abstract class TaskRecoveryTestBase
             Store = new(Database, TimeProvider.System);
             await Store.InitializeAsync();
             Workspaces = new GitWorkspaceProvider();
-            Notifier = new() { WaitTimeout = TimeSpan.FromSeconds(90) };
+            Notifier = new() { WaitTimeout = RunWaitTimeout };
             CreateScheduler();
             Recovering = true;
             if (start) _loop = Scheduler.RunLoopAsync(_stop.Token);
