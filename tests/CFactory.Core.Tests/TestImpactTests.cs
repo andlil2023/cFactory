@@ -123,6 +123,8 @@ public sealed partial class TestImpactTests
     [InlineData("class Product : Base { }", true)]
     [InlineData("class Product { private System.String[] values = new System.String[1]; }", true)]
     [InlineData("class Product { void M() { var values = new Café[1]; } }", true)]
+    [InlineData("class Product { System.Collections.Generic.List<int>[] items; }", true)]
+    [InlineData("class Product { int[][] items; }", false)]
     public void Array_syntax_does_not_hide_possible_fixture_declarations(string source, bool hasAttributes)
     {
         var root = Directory.CreateTempSubdirectory();

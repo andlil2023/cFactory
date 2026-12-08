@@ -66,12 +66,22 @@ public sealed class ChangedTestQuickCheckTests : IDisposable
     [Theory]
     [InlineData("public class OwnedTests { }")]
     [InlineData("namespace App; public class OtherTests { }")]
-    [InlineData("namespace App; public class OwnedTests { string x = $\"text\"; }")]
     public async Task Unsafe_identification_refuses_instead_of_full_suite(string content)
     {
         var edited = FileEdit("OwnedTests.cs", content);
         Assert.Contains("unsafe fixture", await Bind()("changed", null, [edited], default));
         Assert.Empty(commands.Requests);
+    }
+
+    [Theory]
+    [InlineData("$\"text\"")]
+    [InlineData("@\"text\"")]
+    [InlineData("\"\"\"class PretendTests {}\"\"\"")]
+    public async Task Supported_string_literals_select_the_changed_fixture(string literal)
+    {
+        var edited = FileEdit("OwnedTests.cs", "namespace App; public class OwnedTests { string x = " + literal + "; }");
+        Assert.Contains("passed", await Bind()("changed", null, [edited], default));
+        Assert.Equal("FullyQualifiedName~App.OwnedTests.", Assert.Single(commands.Requests).Args.Last());
     }
 
     [Fact]

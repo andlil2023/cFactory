@@ -102,17 +102,31 @@ internal static class FixtureFileIdentification
                 return unknown;
         }
         var names = classes.Select(c => c.Identifier.Text).ToArray();
+        // Preserve the old bracket hint: List<int>[] is not the simple T[] exemption.
+        static bool SimpleEmptyRank(ArrayRankSpecifierSyntax rank)
+        {
+            var previous = rank.OpenBracketToken.GetPreviousToken().Text;
+            return ValidIdentifier(previous) || previous is "]" or "bool" or "byte" or "sbyte" or "short" or "ushort" or
+                "int" or "uint" or "long" or "ulong" or "char" or "float" or "double" or "decimal" or "string" or "object";
+        }
         var hint = classes.Any(c => c.BaseList is not null) || root.DescendantNodes().Any(n =>
             n is AttributeListSyntax or BracketedArgumentListSyntax or CollectionExpressionSyntax ||
             n is ArrayRankSpecifierSyntax rank && !(rank.Sizes.Count == 1 &&
-                (rank.Sizes[0] is OmittedArraySizeExpressionSyntax ||
+                (rank.Sizes[0] is OmittedArraySizeExpressionSyntax && SimpleEmptyRank(rank) ||
                  rank.Parent is ArrayTypeSyntax array && array.Parent is ArrayCreationExpressionSyntax &&
                  (array.ElementType is IdentifierNameSyntax element && ValidIdentifier(element.Identifier.Text) || array.ElementType is PredefinedTypeSyntax) && rank.Sizes[0] is LiteralExpressionSyntax literal &&
                  literal.Token.Text.Length > 0 && literal.Token.Text.All(char.IsAsciiDigit))));
         var inferred = Path.GetFileNameWithoutExtension(full).Split('.')[0];
         return new(names.Length == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different,
             names, hint, classes.Any(c => c.Modifiers.LastOrDefault().IsKind(SyntaxKind.PartialKeyword)),
-            classes.All(c => c.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Any()));
+            classes.All(c => c.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Any()))
+        {
+            // Names were validated above. Render each namespace only once, without recursively
+            // validating/rendering every prefix of a qualified namespace.
+            QualifiedName = classes.Length == 1 && classes[0].Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Any()
+                ? string.Join('.', classes[0].Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(n => n.Name.ToString())
+                    .Append(classes[0].Identifier.Text)) : null
+        };
     }
 
     internal static FixtureIdentification Identify(string root, string path)
@@ -135,172 +149,6 @@ internal static class FixtureFileIdentification
             var text = File.ReadAllText(full);
             if (text.Length > 1_000_000) return unknown;
             return IdentifySyntax(text, full, unknown);
-#if false
-            var tokens = new List<string>();
-            for (var i = 0; i < text.Length;)
-            {
-                var c = text[i];
-                if (char.IsWhiteSpace(c)) { i++; continue; }
-                if (c == '/' && i + 1 < text.Length && text[i + 1] == '/')
-                {
-                    i += 2; while (i < text.Length && text[i] is not ('\n' or '\r' or '\u0085' or '\u2028' or '\u2029')) i++;
-                    continue;
-                }
-                if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
-                {
-                    var end = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
-                    if (end < 0) return unknown;
-                    i = end + 2; continue;
-                }
-                // Ordinary quoted literals are opaque; interpolated, verbatim and raw forms
-                // remain unsupported. Do not let their contents masquerade as declarations.
-                if (c is '"' or '\'')
-                {
-                    var quote = c;
-                    if (quote == '"' && i + 2 < text.Length && text[i + 1] == '"' && text[i + 2] == '"') return unknown;
-                    i++;
-                    var closed = false;
-                    while (i < text.Length)
-                    {
-                        c = text[i++];
-                        if (c is '\r' or '\n' or '\u0085' or '\u2028' or '\u2029') return unknown;
-                        if (c == '\\')
-                        {
-                            if (i == text.Length || text[i] is '\r' or '\n' or '\u0085' or '\u2028' or '\u2029') return unknown;
-                            i++;
-                        }
-                        else if (c == quote) { closed = true; break; }
-                    }
-                    if (!closed) return unknown;
-                    tokens.Add("<literal>");
-                    continue;
-                }
-                if (c is '#' or '@' or '$' or '\\') return unknown;
-                if (char.IsAsciiLetter(c) || c == '_')
-                {
-                    var start = i++;
-                    while (i < text.Length && (char.IsAsciiLetterOrDigit(text[i]) || text[i] == '_')) i++;
-                    tokens.Add(text[start..i]);
-                }
-                else { tokens.Add(c.ToString()); i++; }
-            }
-            var depth = 0;
-            foreach (var token in tokens)
-            {
-                if (token == "{") depth++;
-                else if (token == "}" && --depth < 0) return unknown;
-            }
-            if (depth != 0) return unknown;
-            // Record namespace ownership at each token, rather than assuming any namespace
-            // somewhere in a file also contains a global declaration.
-            var namespaceTokens = new bool[tokens.Count];
-            var namespaceNames = new string[tokens.Count];
-            var braceNames = new Dictionary<int, string>();
-            var parentNames = new Stack<string>();
-            var currentNamespace = "";
-            var namespaceBraces = new HashSet<int>();
-            var namespaceDepths = new Stack<int>();
-            var fileNamespace = false;
-            var braceDepth = 0;
-            for (var n = 0; n < tokens.Count; n++)
-            {
-                namespaceTokens[n] = fileNamespace || namespaceDepths.Count > 0;
-                namespaceNames[n] = currentNamespace;
-                if (tokens[n] == "namespace")
-                {
-                    var end = n + 1;
-                    var expectName = true;
-                    while (end < tokens.Count && tokens[end] is not (";" or "{"))
-                    {
-                        if (expectName ? !IsIdentifier(tokens[end]) : tokens[end] != ".") return unknown;
-                        expectName = !expectName;
-                        end++;
-                    }
-                    if (end == tokens.Count || expectName) return unknown;
-                    var namespaceName = string.Concat(tokens.Skip(n + 1).Take(end - n - 1));
-                    if (tokens[end] == ";") { fileNamespace = true; currentNamespace = namespaceName; }
-                    else { namespaceBraces.Add(end); braceNames[end] = namespaceName; }
-                }
-                if (tokens[n] == "{")
-                {
-                    braceDepth++;
-                    if (namespaceBraces.Contains(n))
-                    {
-                        namespaceDepths.Push(braceDepth);
-                        parentNames.Push(currentNamespace);
-                        currentNamespace = currentNamespace.Length == 0 ? braceNames[n] : currentNamespace + "." + braceNames[n];
-                    }
-                }
-                else if (tokens[n] == "}")
-                {
-                    if (namespaceDepths.TryPeek(out var namespaceDepth) && namespaceDepth == braceDepth) { namespaceDepths.Pop(); currentNamespace = parentNames.Pop(); }
-                    braceDepth--;
-                }
-            }
-            var names = new List<string>();
-            var namespaced = true;
-            string? qualifiedName = null;
-            var isPartial = false;
-            var declarationSyntax = false;
-            for (var i = 0; i < tokens.Count; i++)
-            {
-                if (tokens[i] != "[") continue;
-                // Only recognize simple array type suffixes and simple new T[number]
-                // allocations. Everything else may be an attribute or unsupported syntax.
-                var arrayType = i > 0 && i + 1 < tokens.Count && tokens[i + 1] == "]" &&
-                    (IsIdentifier(tokens[i - 1]) || tokens[i - 1] is "]" or "bool" or "byte" or "sbyte" or "short" or "ushort" or "int" or "uint" or "long" or "ulong" or "char" or "float" or "double" or "decimal" or "string" or "object");
-                // Digits are individual tokens; consume the entire decimal dimension.
-                var end = i + 1;
-                while (end < tokens.Count && tokens[end].Length == 1 && char.IsAsciiDigit(tokens[end][0])) end++;
-                var allocation = i >= 2 && tokens[i - 2] == "new" && end > i + 1 &&
-                    end < tokens.Count && tokens[end] == "]";
-                if (!arrayType && !allocation) declarationSyntax = true;
-            }
-            for (var i = 0; i < tokens.Count; i++)
-            {
-                if (tokens[i] is "record" or "struct" or "interface") return unknown;
-                if (tokens[i] != "class") continue;
-                // File-local types have compiler-generated runtime names, not the source name.
-                for (var modifier = i - 1; modifier >= 0 && tokens[modifier] is not (";" or "{" or "}" or "]"); modifier--)
-                    if (tokens[modifier] is "file" or "abstract") return unknown;
-                isPartial |= i > 0 && tokens[i - 1] == "partial";
-                if (i + 1 == tokens.Count || !IsIdentifier(tokens[i + 1])) return unknown;
-                // Generic classes, primary constructors and malformed/constraint syntax are
-                // outside this positive subset; never turn a constraint into a name.
-                if (i + 2 >= tokens.Count || tokens[i + 2] is not ("{" or ":")) return unknown;
-                if (tokens[i + 2] == ":")
-                {
-                    declarationSyntax = true;
-                    // Only simple qualified base-type names are recognized here.
-                    var j = i + 3;
-                    var expectName = true;
-                    while (j < tokens.Count && tokens[j] != "{")
-                    {
-                        var token = tokens[j++];
-                        if (expectName)
-                        {
-                            // The predefined type object is valid only as a whole base type,
-                            // never as a class name or part of a qualified name.
-                            if (token == "object")
-                            {
-                                if ((j > i + 4 && tokens[j - 2] == ".") ||
-                                    (j < tokens.Count && tokens[j] == ".")) return unknown;
-                            }
-                            else if (!IsIdentifier(token)) return unknown;
-                        }
-                        else if (token is not ("." or ",")) return unknown;
-                        expectName = !expectName;
-                    }
-                    if (j == tokens.Count || expectName) return unknown;
-                }
-                namespaced &= namespaceTokens[i];
-                qualifiedName = namespaceNames[i].Length > 0 ? namespaceNames[i] + "." + tokens[i + 1] : null;
-                names.Add(tokens[++i]);
-            }
-            if (names.Count == 0) return unknown;
-            var inferred = Path.GetFileNameWithoutExtension(full).Split('.')[0];
-            return new(names.Count == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different, names, declarationSyntax, isPartial, namespaced) { QualifiedName = names.Count == 1 ? qualifiedName : null };
-#endif
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
