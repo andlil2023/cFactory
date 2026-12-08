@@ -275,23 +275,51 @@ public sealed partial class TestImpactTests
     {
         var root = Directory.CreateTempSubdirectory();
         var outside = Directory.CreateTempSubdirectory();
+        var directoryLink = Path.Combine(root.FullName, "linkdir");
         try
         {
+            const string source = "class ConsumerTests {}";
             var target = Path.Combine(outside.FullName, "ConsumerTests.cs");
-            File.WriteAllText(target, "class ConsumerTests {}");
+            File.WriteAllText(target, source);
+            var path = ancestor ? "linkdir/ConsumerTests.cs" : "ConsumerTests.cs";
+            var fixture = Path.Combine(root.FullName, path);
+            Func<string, FixtureIdentification> identify = relative => FixtureFileIdentification.Identify(root.FullName, relative);
+            if (ancestor)
+            {
+                // A junction is also a reparse point and needs no symlink privilege on Windows.
+                Assert.True(Junctions.TryCreate(directoryLink, outside.FullName), "Could not create an ancestor link.");
+            }
+            else
+            {
+                const int privilegeNotHeld = unchecked((int)0x80070522); // HRESULT_FROM_WIN32(ERROR_PRIVILEGE_NOT_HELD)
+                try
+                {
+                    File.CreateSymbolicLink(fixture, target);
+                }
+                catch (IOException ex) when (OperatingSystem.IsWindows() && ex.HResult == privilegeNotHeld)
+                {
+                    // Only substitute the OS attribute that a file symlink supplies. The same readable
+                    // fixture must match without that bit and be rejected with it, at the file itself.
+                    File.Copy(target, fixture);
+                    Assert.Equal(FixtureIdentificationKind.Matching, identify(path).Kind);
+                    identify = relative => FixtureFileIdentification.Identify(root.FullName, relative, candidate =>
+                        File.GetAttributes(candidate) | (candidate == fixture ? FileAttributes.ReparsePoint : 0));
+                }
+            }
+
+            // A broken or unreadable link would also produce Unknown, without exercising the guard.
+            Assert.Equal(source, File.ReadAllText(fixture));
+            Assert.Equal(FixtureIdentificationKind.Unknown, identify(path).Kind);
+        }
+        finally
+        {
             try
             {
-                if (ancestor) Directory.CreateSymbolicLink(Path.Combine(root.FullName, "linkdir"), outside.FullName);
-                else File.CreateSymbolicLink(Path.Combine(root.FullName, "ConsumerTests.cs"), target);
+                if (Directory.Exists(directoryLink)) Directory.Delete(directoryLink);
+                root.Delete(true);
             }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
-            {
-                throw Xunit.Sdk.SkipException.ForSkip($"Symbolic links unavailable: {ex.Message}");
-            }
-            var path = ancestor ? "linkdir/ConsumerTests.cs" : "ConsumerTests.cs";
-            Assert.Equal(FixtureIdentificationKind.Unknown, FixtureFileIdentification.Identify(root.FullName, path).Kind);
+            finally { outside.Delete(true); }
         }
-        finally { root.Delete(true); outside.Delete(true); }
     }
 
     [Fact]

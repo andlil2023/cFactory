@@ -1,0 +1,169 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace CFactory.Core;
+
+/// <summary>
+/// A capture of validated effective definitions, not a selection for a particular prompt.
+/// V1 is compact JSON in UTF-8 without a BOM. Object fields are written in the order shown
+/// by the encoder; definitions are ordered by ordinal ID, then by ordinal encoded definition
+/// for tied IDs. List items and effective text are preserved verbatim. Strings emit printable
+/// ASCII literally except for quotes and backslashes; all other UTF-16 code units use uppercase
+/// four-digit JSON Unicode escapes. Escapes represent individual code units, including unpaired
+/// surrogates. The revision is uppercase hex SHA-256 over these bytes, including the version,
+/// but excluding run identity, provenance and rules-folder location.
+/// </summary>
+public sealed class RuleSnapshot
+{
+    public const int FormatVersion = 1;
+
+    public string Payload { get; }
+    public string Revision { get; }
+    public RuleSet Definitions { get; }
+
+    private RuleSnapshot(string payload, RuleSet definitions)
+    {
+        Payload = payload;
+        Revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+        Definitions = definitions;
+    }
+
+    public static RuleSnapshot Capture(RuleSet definitions)
+    {
+        if (definitions.Problems.Count != 0)
+            throw new ArgumentException("Cannot capture a rule set with load problems.", nameof(definitions));
+
+        var ordered = definitions.Rules.Select(rule => rule with
+            {
+                Repos = Array.AsReadOnly(rule.Repos.ToArray()),
+                Paths = Array.AsReadOnly(rule.Paths.ToArray()),
+            })
+            .Select(rule => (Rule: rule, Encoded: EncodeRule(rule)))
+            .OrderBy(entry => entry.Rule.Id, StringComparer.Ordinal)
+            .ThenBy(entry => entry.Encoded, StringComparer.Ordinal)
+            .ToArray();
+        var payload = "{\"version\":" + FormatVersion.ToString(CultureInfo.InvariantCulture) +
+            ",\"rules\":[" + string.Join(",", ordered.Select(entry => entry.Encoded)) + "]}";
+        return new RuleSnapshot(payload, new RuleSet(Array.AsReadOnly(ordered.Select(entry => entry.Rule).ToArray()), []));
+    }
+
+    /// <summary>Restores definitions without reading Markdown or resolving paths. Invalid data fails closed.</summary>
+    public static RuleSnapshot Restore(string payload, string revision)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            var root = document.RootElement;
+            if (root.GetProperty("version").GetInt32() != FormatVersion)
+                throw new InvalidDataException("Unsupported rule snapshot version.");
+
+            var rules = root.GetProperty("rules").EnumerateArray().Select(DecodeRule).ToArray();
+            var snapshot = Capture(new RuleSet(rules, []));
+            if (snapshot.Payload != payload || snapshot.Revision != revision)
+                throw new InvalidDataException("Rule snapshot payload or revision does not match the canonical capture.");
+
+            return snapshot;
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            throw new InvalidDataException("Invalid rule snapshot payload.", e);
+        }
+    }
+
+    private static string EncodeRule(Rule rule)
+    {
+        var result = new StringBuilder("{\"id\":");
+        AppendString(result, rule.Id);
+        result.Append(",\"kind\":");
+        AppendString(result, rule.Kind switch
+        {
+            RuleKind.Coding => "coding",
+            RuleKind.Review => "review",
+            _ => throw new ArgumentOutOfRangeException(nameof(rule), "Unknown rule kind."),
+        });
+        result.Append(",\"severity\":");
+        AppendString(result, rule.Severity switch
+        {
+            RuleSeverity.Must => "must",
+            RuleSeverity.Should => "should",
+            _ => throw new ArgumentOutOfRangeException(nameof(rule), "Unknown rule severity."),
+        });
+        result.Append(",\"repos\":");
+        AppendList(result, rule.Repos);
+        result.Append(",\"paths\":");
+        AppendList(result, rule.Paths);
+        result.Append(",\"text\":");
+        AppendString(result, rule.Text);
+        return result.Append('}').ToString();
+    }
+
+    private static void AppendList(StringBuilder result, IReadOnlyList<string> values)
+    {
+        result.Append('[');
+        for (var i = 0; i < values.Count; i++)
+        {
+            if (i != 0) result.Append(',');
+            AppendString(result, values[i]);
+        }
+        result.Append(']');
+    }
+
+    private static void AppendString(StringBuilder result, string value)
+    {
+        result.Append('"');
+        foreach (var ch in value)
+        {
+            if (ch is >= ' ' and <= '~' and not ('"' or '\\')) result.Append(ch);
+            else result.Append("\\u").Append(((int)ch).ToString("X4", CultureInfo.InvariantCulture));
+        }
+        result.Append('"');
+    }
+
+    private static Rule DecodeRule(JsonElement element) => new(
+        RequiredString(element.GetProperty("id")),
+        RequiredString(element.GetProperty("kind")) switch
+        {
+            "coding" => RuleKind.Coding,
+            "review" => RuleKind.Review,
+            _ => throw new InvalidDataException("Unknown snapshot rule kind."),
+        },
+        RequiredString(element.GetProperty("severity")) switch
+        {
+            "must" => RuleSeverity.Must,
+            "should" => RuleSeverity.Should,
+            _ => throw new InvalidDataException("Unknown snapshot rule severity."),
+        },
+        element.GetProperty("repos").EnumerateArray().Select(RequiredString).ToArray(),
+        element.GetProperty("paths").EnumerateArray().Select(RequiredString).ToArray(),
+        RequiredString(element.GetProperty("text")));
+
+    private static string RequiredString(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.String)
+            throw new InvalidDataException("Expected a snapshot rule string.");
+
+        // Read the validated JSON token without GetString, which rejects unpaired surrogates.
+        var token = element.GetRawText().AsSpan()[1..^1];
+        if (token.IndexOf('\\') < 0) return token.ToString();
+
+        var result = new StringBuilder(token.Length);
+        for (var i = 0; i < token.Length; i++)
+        {
+            if (token[i] != '\\')
+            {
+                result.Append(token[i]);
+                continue;
+            }
+
+            // JSON parsing has already checked the escape syntax and length.
+            if (token[++i] != 'u')
+                throw new InvalidDataException("Expected a v1 Unicode escape in a snapshot rule string.");
+            result.Append((char)ushort.Parse(token.Slice(i + 1, 4), NumberStyles.AllowHexSpecifier,
+                CultureInfo.InvariantCulture));
+            i += 4;
+        }
+        return result.ToString();
+    }
+}
