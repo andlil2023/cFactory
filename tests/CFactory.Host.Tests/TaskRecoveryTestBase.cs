@@ -49,7 +49,7 @@ public abstract class TaskRecoveryTestBase
         private string _title = "";
         private readonly bool _providerFailure;
 
-        public Harness(bool providerFailure = false, bool immediate = false, int maxReplans = 0, bool verify = true, bool twoBlockers = false)
+        public Harness(bool providerFailure = false, bool immediate = false, int maxReplans = 0, bool verify = true, bool twoBlockers = false, int maxAttempts = 2)
         {
             _providerFailure = providerFailure;
             Directory.CreateDirectory(Repo);
@@ -74,7 +74,7 @@ public abstract class TaskRecoveryTestBase
             File.WriteAllText(Path.Combine(Repo, ".gitignore"), "ignored.txt\n");
             Git(Repo, "add", "-A");
             Git(Repo, "commit", "--quiet", "-m", "base");
-            Config = new FactoryConfig { MaxAttempts = 2, MaxReplans = maxReplans, MaxVerifyRepairs = 0,
+            Config = new FactoryConfig { MaxAttempts = maxAttempts, MaxReplans = maxReplans, MaxVerifyRepairs = 0,
                 Repos = new() { ["r"] = new RepoConfig { Path = Repo, BaseBranch = "main", Verify = verify ? [new() { Name = "verify", Command = "check" }] : [] } },
                 Reviewers = [new() { Name = "acceptance" }] };
             Store = new(Database, TimeProvider.System);

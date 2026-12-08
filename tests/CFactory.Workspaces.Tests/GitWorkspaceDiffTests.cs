@@ -6,6 +6,45 @@ namespace CFactory.Workspaces.Tests;
 public sealed class GitWorkspaceDiffTests : GitWorkspaceTestBase
 {
     [Fact]
+    public async Task Blocked_snapshot_tracks_force_added_ignored_file_and_survives_pruned_baseline()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, ".gitignore"), "ignored.txt\n");
+        var file = Path.Combine(ws.Path, "ignored.txt");
+        File.WriteAllText(file, "first\n");
+        repo.Git("-C", ws.Path, "add", "-f", "ignored.txt");
+        var index = repo.Git("-C", ws.Path, "ls-files", "--stage");
+        var first = await provider.BlockedCandidateDiffAsync(ws, null, default);
+        File.WriteAllText(file, "second\n");
+        var second = await provider.BlockedCandidateDiffAsync(ws, first.Tree, default);
+        Assert.Contains("-first\n+second", second.Repair);
+        Assert.Equal(index, repo.Git("-C", ws.Path, "ls-files", "--stage"));
+        repo.Git("prune", "--expire=now");
+        var afterPrune = await provider.BlockedCandidateDiffAsync(ws, first.Tree, default);
+        Assert.NotNull(afterPrune.Tree);
+        Assert.Null(afterPrune.Repair);
+    }
+
+    [Fact]
+    public async Task Blocked_repair_delta_includes_staged_gitlink_when_config_hides_submodules()
+    {
+        var ws = await CreateRun1Async();
+        var firstPointer = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        TempRepo.Run(ws.Path, "update-index", "--add", "--cacheinfo", $"160000,{firstPointer},module");
+        TempRepo.Run(ws.Path, "commit", "-m", "gitlink");
+        Directory.CreateDirectory(Path.Combine(ws.Path, "module"));
+        var secondPointer = TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim();
+        repo.Git("config", "diff.ignoreSubmodules", "all");
+        var first = await provider.BlockedCandidateDiffAsync(ws, null, default);
+        TempRepo.Run(ws.Path, "update-index", "--cacheinfo", $"160000,{secondPointer},module");
+        var index = TempRepo.Run(ws.Path, "ls-files", "--stage");
+        var second = await provider.BlockedCandidateDiffAsync(ws, first.Tree, default);
+        Assert.Contains("-Subproject commit " + firstPointer, second.Repair);
+        Assert.Contains("+Subproject commit " + secondPointer, second.Repair);
+        Assert.Equal(index, TempRepo.Run(ws.Path, "ls-files", "--stage"));
+    }
+
+    [Fact]
     public async Task Diff_is_empty_when_nothing_changed()
     {
         var ws = await CreateRun1Async();

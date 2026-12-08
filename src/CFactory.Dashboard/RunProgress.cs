@@ -57,7 +57,7 @@ public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity
             .Where(x => x.Reviewer is not null).ToList();
         var results = detail.Evidence?.Reviewers ?? [];
         var routing = detail.Evidence?.RoutingRounds ?? [];
-        var lastRelevant = executions.LastOrDefault(e => e.Stage is "implement" or "review" or "commit" or "replan" or "final-review" or "review-routing"
+        var lastRelevant = executions.LastOrDefault(e => e.Stage is "implement" or "review" or "commit" or "replan" or "replan-blocked-pair" or "final-review" or "review-routing"
             || ParseReviewer(e.Stage) is not null);
         var panelFocus = lastRelevant is null ? routing.Count > 0
             : lastRelevant.Stage == "review-routing" || ParseReviewer(lastRelevant.Stage) is not null;
@@ -83,7 +83,7 @@ public sealed record RunProgress(string State, IReadOnlyList<RunProgressActivity
                 .DistinctBy(b => b.Label, StringComparer.OrdinalIgnoreCase).ToList();
         }
         if (lastRelevant?.Stage == "final-review") return [ReviewBadge(lastRelevant, run, detail, "Review")];
-        if (lastRelevant is null || lastRelevant.Stage == "replan") return [];
+        if (lastRelevant is null || lastRelevant.Stage is "replan" or "replan-blocked-pair") return [];
         if (run.TaskCount != detail.Run.TaskCount || run.TasksDone != detail.Run.TasksDone) return [];
 
         var tasks = detail.Tasks ?? [];

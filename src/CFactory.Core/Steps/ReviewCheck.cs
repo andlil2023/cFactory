@@ -59,7 +59,29 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         // A durable correction reservation is not an intervening implementation rejection.
         var priorRejection = previous.LastOrDefault(f => f.Source != HandoffSource || f.Reason != CorrectionRequested);
         var blocked = BlockedFeedback(attempt.Number, claims, changed, priorRejection);
-        return (attempt, blocked.Feedback, blocked.Final);
+        // Compare rejected candidates, not the last reviewed tree or a correction reservation.
+        var comparable = blocked.Final && priorRejection?.ReviewExecutionId == review.ExecutionId;
+        var diff = await workspaces.BlockedCandidateDiffAsync(workspace, comparable ? priorRejection!.BlockedCandidateTree : null, ct);
+        string? comparison = null;
+        string? delta = null;
+        if (blocked.Final)
+        {
+            comparison = "unavailable";
+            if (comparable && priorRejection!.BlockedCandidateTree is { } previousTree && diff.Tree is { } tree)
+            {
+                if (previousTree == tree) comparison = "unchanged";
+                else if (diff.Repair is { } repair && !string.IsNullOrWhiteSpace(repair))
+                {
+                    comparison = "changed";
+                    delta = repair.Length <= AttemptFeedback.MaxDetails ? repair : repair[..AttemptFeedback.MaxDetails] + "\n[repair delta truncated]";
+                }
+            }
+        }
+        var feedback = blocked.Feedback with { ReviewExecutionId = review.ExecutionId, BlockedCandidateTree = diff.Tree,
+            BlockedComparison = comparison, BlockedRepairDelta = delta };
+        if (comparison is not null)
+            feedback = feedback with { Summary = feedback.Summary + $" Blocked candidate comparison: {comparison}." };
+        return (attempt, feedback, blocked.Final);
     }
 
     private static (AttemptFeedback Feedback, bool Final) BlockedFeedback(int attempt, TaskReviewDispositionResult claims,

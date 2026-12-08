@@ -13,6 +13,18 @@ public sealed record AttemptFeedback(int Attempt, string Source, string Reason, 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? BlockedIds { get; init; }
 
+    /// <summary>Factory snapshot of a blocked candidate, when the workspace supports it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? BlockedCandidateTree { get; init; }
+
+    /// <summary>Comparison with the preceding blocked candidate: changed, unchanged, or unavailable.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? BlockedComparison { get; init; }
+
+    /// <summary>Bounded untrusted diff from the preceding blocked candidate to this candidate.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? BlockedRepairDelta { get; init; }
+
     /// <summary>Actual command outcomes from this rejected pass, not verification of the next edit. Absent on older rows.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<VerifyResult>? FactoryVerification { get; init; }

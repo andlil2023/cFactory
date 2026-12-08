@@ -817,6 +817,12 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
 
     /// <summary>Returned by SnapshotAsync: Snapshots[i] on call i, repeating the last entry. Empty means the provider cannot tell (null).</summary>
     public List<string?> Snapshots { get; set; } = [];
+    public string? BlockedTree { get; set; }
+    public string? ReviewedTree { get; set; }
+    public async Task<ReviewDiff> ReviewDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
+        new(await DiffAsync(workspace, ct), ReviewedTree);
+    public Task<ReviewDiff> BlockedCandidateDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
+        Task.FromResult(new ReviewDiff(Diff, BlockedTree, previousTree is null || BlockedTree is null ? null : previousTree == BlockedTree ? "" : "changed"));
     private int _snapshotCalls;
 
     public Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct)
