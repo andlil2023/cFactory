@@ -97,7 +97,7 @@ public sealed class AutomaticFinalReviewRepairTests
 
         private RunScheduler CreateScheduler()
         {
-            // Delegation intentionally exposes only IRunStore, not the optional atomic capability.
+            // Delegation intentionally hides the optional atomic final-review repair capability.
             FlakyStore = _repairCapability ? null : new FlakyRunStore(Store);
             IRunStore schedulerStore = FlakyStore is { } flaky ? flaky : Store;
             var pipelines = new PipelineSelector(schedulerStore, Workspaces, Config, Path.Combine(_root, "trees"), Commands,

@@ -134,6 +134,17 @@ internal static class Schema
             ON external_completion_revisions(run_id, id);
         """;
 
+    public const string RuleSnapshots = """
+        CREATE TABLE IF NOT EXISTS rule_snapshots (
+            run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+            format_version INTEGER NOT NULL,
+            revision TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            source TEXT NOT NULL,
+            captured_at TEXT NOT NULL
+        );
+        """;
+
     public const string PassHistory = """
         CREATE TABLE IF NOT EXISTS pass_history (
             run_id INTEGER NOT NULL REFERENCES runs(id),

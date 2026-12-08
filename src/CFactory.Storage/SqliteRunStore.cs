@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAlreadySatisfiedStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IExternalCompletionStore, IRunDetailReviewReader, IAsyncDisposable
+public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAlreadySatisfiedStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IExternalCompletionStore, IRunDetailReviewReader, IRuleSnapshotStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
@@ -51,6 +51,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             await ExecAsync(conn, Schema.Create);
             await UpgradeAsync(conn);
             await ExecAsync(conn, Schema.PassHistory);
+            await ExecAsync(conn, Schema.RuleSnapshots);
         }
         finally { _writeLock.Release(); }
     }

@@ -64,9 +64,24 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore
+public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore, IRuleSnapshotStore
 {
     private readonly object _lock = new();
+    private readonly Dictionary<long, RuleSnapshot> _ruleSnapshots = [];
+
+    public Task<RuleSnapshot?> GetRuleSnapshotAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult(_ruleSnapshots.GetValueOrDefault(runId));
+    }
+
+    public Task<RuleSnapshot> CaptureRuleSnapshotAsync(long runId, RuleSnapshot candidate)
+    {
+        lock (_lock)
+        {
+            _ruleSnapshots.TryAdd(runId, candidate);
+            return Task.FromResult(_ruleSnapshots[runId]);
+        }
+    }
     private readonly Dictionary<(long, int?), string> _passHistory = [];
     public Task<string?> GetPassHistoryAsync(long runId, int? task)
     {
@@ -1189,8 +1204,15 @@ public sealed class RecordingNotifier : IRunNotifier
 }
 
 /// <summary>Delegating store that can be told to throw, to exercise scheduler error paths.</summary>
-public sealed class FlakyRunStore(IRunStore inner) : IRunStore
+public sealed class FlakyRunStore(IRunStore inner) : IRunStore, IRuleSnapshotStore
 {
+    private IRuleSnapshotStore RuleSnapshots => inner as IRuleSnapshotStore
+        ?? throw new InvalidOperationException("The wrapped store does not support repository rule snapshots.");
+
+    public Task<RuleSnapshot?> GetRuleSnapshotAsync(long runId) => RuleSnapshots.GetRuleSnapshotAsync(runId);
+    public Task<RuleSnapshot> CaptureRuleSnapshotAsync(long runId, RuleSnapshot candidate) =>
+        RuleSnapshots.CaptureRuleSnapshotAsync(runId, candidate);
+
     private int _listFailures;
     private int _appendFailures;
     public void FailListRunsTimes(int count) => _listFailures = count;
