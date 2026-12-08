@@ -6,7 +6,16 @@ using System.Xml.Linq;
 namespace CFactory.Core;
 
 /// <summary>Normalized worktree-relative evaluated compile inputs. Test ownership wins over production ownership.</summary>
-public sealed record TestInputOwnership(IReadOnlySet<string> TestFiles, IReadOnlySet<string> ProductionFiles, string? Limitation = null);
+public sealed record TestInputOwnership(IReadOnlySet<string> TestFiles, IReadOnlySet<string> ProductionFiles, string? Limitation = null)
+{
+    /// <summary>Complete evaluated graph, or null when project ownership is unavailable.</summary>
+    public EvaluatedProjectGraph? Projects { get; init; }
+}
+
+/// <summary>Worktree-relative configured roots and evaluated projects, including referenced dependencies.</summary>
+public sealed record EvaluatedProjectGraph(IReadOnlySet<string> Roots, IReadOnlyDictionary<string, EvaluatedProject> Projects);
+
+public sealed record EvaluatedProject(bool IsTestProject, IReadOnlySet<string> CompileFiles, IReadOnlySet<string> ProjectReferences);
 
 public interface ITestInputResolver
 {
@@ -74,6 +83,9 @@ public sealed class EvaluatedTestInputResolver(ICommandRunner runner) : ITestInp
             }
             else return Unknown("Evaluated input ownership is unavailable for this solution format.");
             if (pending.Count == 0) return Unknown("No projects found for input ownership.");
+            string Relative(string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
+            var roots = new HashSet<string>(pending.Select(Relative), Paths);
+            var projects = new Dictionary<string, EvaluatedProject>(Paths);
             var visited = new HashSet<string>(Paths);
             while (pending.TryDequeue(out var project))
             {
@@ -129,10 +141,14 @@ public sealed class EvaluatedTestInputResolver(ICommandRunner runner) : ITestInp
                 if (!isTest && testProperty.Length == 0 && items.GetProperty("PackageReference").EnumerateArray().Any(p =>
                     IsTestPackage(p.GetProperty("Identity").GetString() ?? "")))
                     return Unknown("Potential test-project imports are not evaluated; restore/build before narrowing.");
+                var compileFiles = new HashSet<string>(Paths);
+                var references = new HashSet<string>(Paths);
                 foreach (var item in items.GetProperty("Compile").EnumerateArray())
                 {
                     var full = Contained(item.GetProperty("FullPath").GetString()!, Path.GetDirectoryName(project)!);
-                    (isTest ? tests : production).Add(Path.GetRelativePath(root, full).Replace('\\', '/'));
+                    var file = Relative(full);
+                    compileFiles.Add(file);
+                    (isTest ? tests : production).Add(file);
                 }
                 foreach (var reference in items.GetProperty("ProjectReference").EnumerateArray())
                 {
@@ -143,12 +159,15 @@ public sealed class EvaluatedTestInputResolver(ICommandRunner runner) : ITestInp
                         return Unknown("Reference-specific evaluation properties are unsupported for input ownership.");
                     var path = reference.GetProperty("FullPath").GetString()!;
                     if (!path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) return Unknown("Unsupported referenced project type.");
-                    pending.Enqueue(Contained(path, Path.GetDirectoryName(project)!));
+                    var referencedProject = Contained(path, Path.GetDirectoryName(project)!);
+                    references.Add(Relative(referencedProject));
+                    pending.Enqueue(referencedProject);
                 }
+                projects.Add(Relative(project), new EvaluatedProject(isTest, compileFiles, references));
             }
             if (clock.Elapsed > TimeSpan.FromSeconds(30)) return Unknown("Evaluated input ownership exceeded its time bound.");
             production.ExceptWith(tests);
-            return new(tests, production);
+            return new(tests, production) { Projects = new EvaluatedProjectGraph(roots, projects) };
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException or XmlException or JsonException or KeyNotFoundException or InvalidOperationException or CommandStartException)
         {

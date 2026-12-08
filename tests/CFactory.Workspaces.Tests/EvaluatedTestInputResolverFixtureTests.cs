@@ -39,12 +39,24 @@ public sealed class EvaluatedTestInputResolverFixtureTests
             Assert.Contains("lib/Product.cs", first.ProductionFiles);
             Assert.Contains("src/Qa/FixtureCases.cs", first.TestFiles);
             Assert.DoesNotContain("src/Qa/FixtureCases.cs", first.ProductionFiles);
+            var graph = Assert.IsType<EvaluatedProjectGraph>(first.Projects);
+            Assert.Equal(new[] { "specs/Spec.csproj" }, graph.Roots);
+            Assert.True(graph.Projects["specs/Spec.csproj"].IsTestProject);
+            Assert.False(graph.Projects["lib/App.csproj"].IsTestProject);
+            Assert.Contains("lib/App.csproj", graph.Projects["specs/Spec.csproj"].ProjectReferences);
+            Assert.Contains("src/Qa/FixtureCases.cs", graph.Projects["specs/Spec.csproj"].CompileFiles);
+            Assert.Contains("src/Qa/FixtureCases.cs", graph.Projects["lib/App.csproj"].CompileFiles);
             itemGroup.Add(new XElement("Compile", new XAttribute("Include", "../lib/Product.cs"), new XAttribute("Link", "Product.cs")));
             testProject.Save(path);
             var second = await resolver.ResolveAsync(root.FullName, command, default);
             Assert.Null(second.Limitation);
             Assert.Contains("lib/Product.cs", second.TestFiles);
             Assert.DoesNotContain("lib/Product.cs", second.ProductionFiles);
+            var updated = Assert.IsType<EvaluatedProjectGraph>(second.Projects);
+            Assert.Contains("lib/Product.cs", updated.Projects["specs/Spec.csproj"].CompileFiles);
+            Assert.Contains("lib/Product.cs", updated.Projects["lib/App.csproj"].CompileFiles);
+            Assert.Contains("lib/App.csproj", updated.Projects["specs/Spec.csproj"].ProjectReferences);
+            Assert.DoesNotContain("lib/Product.cs", graph.Projects["specs/Spec.csproj"].CompileFiles);
         }
         finally { TempRepo.DeleteFolder(root.FullName); }
     }
