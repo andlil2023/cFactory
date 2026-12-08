@@ -13,7 +13,10 @@ public sealed record TestInputOwnership(IReadOnlySet<string> TestFiles, IReadOnl
 }
 
 /// <summary>Worktree-relative configured roots and evaluated projects, including referenced dependencies.</summary>
-public sealed record EvaluatedProjectGraph(IReadOnlySet<string> Roots, IReadOnlyDictionary<string, EvaluatedProject> Projects);
+public sealed record EvaluatedProjectGraph(IReadOnlySet<string> Roots, IReadOnlyDictionary<string, EvaluatedProject> Projects)
+{
+    public bool CanDispatchProjects { get; init; }
+}
 
 public sealed record EvaluatedProject(bool IsTestProject, IReadOnlySet<string> CompileFiles, IReadOnlySet<string> ProjectReferences);
 
@@ -58,10 +61,15 @@ public sealed class EvaluatedTestInputResolver(ICommandRunner runner) : ITestInp
                 }
                 return full;
             }
+            bool standalone = true;
             bool SupportedBuildFile(string path, bool projectFile)
             {
                 using var reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 1_000_000 });
                 var xml = XDocument.Load(reader);
+                // A standalone project does not receive solution global properties. Do not
+                // reinterpret conditional/dynamic user build definitions on this new route.
+                if (xml.Descendants().Any(e => e.Attributes().Any(a => a.Name.LocalName == "Condition" || a.Value.Contains("$(")) ||
+                    (!e.HasElements && e.Value.Contains("$(")))) standalone = false;
                 if (projectFile && (string?)xml.Root?.Attribute("Sdk") is not ("Microsoft.NET.Sdk" or "Microsoft.NET.Sdk.Web")) return false;
                 return !xml.Descendants().Any(e => e.Name.LocalName is "Target" or "Import" or
                     "DirectoryBuildPropsPath" or "DirectoryBuildTargetsPath" or "CustomBeforeMicrosoftCommonTargets" or "CustomAfterMicrosoftCommonTargets");
@@ -74,6 +82,13 @@ public sealed class EvaluatedTestInputResolver(ICommandRunner runner) : ITestInp
             {
                 using var reader = XmlReader.Create(fullTarget, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 1_000_000 });
                 var solution = XDocument.Load(reader);
+                standalone = solution.Root?.Name == "Solution" && !solution.Root.HasAttributes && solution.Descendants().Skip(1).All(e =>
+                    (e.Name == "Folder" || e.Name == "Project") && e.Attributes().Count() == 1 &&
+                    e.Attribute(e.Name == "Folder" ? "Name" : "Path") is not null && (e.Name != "Project" || !e.HasElements));
+                for (var dir = new DirectoryInfo(Path.GetDirectoryName(fullTarget)!); dir is not null; dir = dir.Parent)
+                    if (new[] { "Directory.Solution.props", "Directory.Solution.targets" }.Any(n => File.Exists(Path.Combine(dir.FullName, n)))) standalone = false;
+                foreach (var prefix in new[] { "before.", "after." })
+                    if (File.Exists(Path.Combine(Path.GetDirectoryName(fullTarget)!, prefix + Path.GetFileName(fullTarget) + ".targets"))) standalone = false;
                 foreach (var project in solution.Descendants().Where(e => e.Name.LocalName == "Project"))
                 {
                     var path = (string?)project.Attribute("Path") ?? throw new InvalidDataException("Missing solution project path.");
@@ -167,7 +182,7 @@ public sealed class EvaluatedTestInputResolver(ICommandRunner runner) : ITestInp
             }
             if (clock.Elapsed > TimeSpan.FromSeconds(30)) return Unknown("Evaluated input ownership exceeded its time bound.");
             production.ExceptWith(tests);
-            return new(tests, production) { Projects = new EvaluatedProjectGraph(roots, projects) };
+            return new(tests, production) { Projects = new EvaluatedProjectGraph(roots, projects) { CanDispatchProjects = !explicitProject && standalone } };
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException or XmlException or JsonException or KeyNotFoundException or InvalidOperationException or CommandStartException)
         {
