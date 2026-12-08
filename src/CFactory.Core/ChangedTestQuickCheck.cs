@@ -68,6 +68,8 @@ internal static class ChangedTestQuickCheck
                 !name.EndsWith("Tests", StringComparison.Ordinal) || fixture.QualifiedName is null ||
                 !Regex.IsMatch(fixture.QualifiedName, @"\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\z"))
                 return (null, "unsafe fixture identification: " + Bound(edit.Path));
+            if (!fixture.CanUseClassFilter)
+                return (null, "unsafe class filter for a fixture with nested declarations or unchecked partial parts: " + Bound(edit.Path));
             classes.Add(fixture.QualifiedName);
         }
         if (classes.Count == 0) return (null, "no safely identified changed test classes in the configured project.");

@@ -48,6 +48,7 @@ internal enum FixtureIdentificationKind { Matching, Different, Unknown }
 internal sealed record FixtureIdentification(FixtureIdentificationKind Kind, IReadOnlyList<string> Names, bool HasAttributes = false, bool IsPartial = false, bool Namespaced = false)
 {
     public string? QualifiedName { get; init; }
+    public bool CanUseClassFilter { get; init; }
 }
 
 internal static class FixtureFileIdentification
@@ -67,6 +68,16 @@ internal static class FixtureFileIdentification
 
     private static bool IsIdentifier(string token) => token.Length > 0 &&
         (char.IsAsciiLetter(token[0]) || token[0] == '_') && !ReservedKeywords.Contains(token);
+
+    private static bool IsTypeDeclaration(SyntaxNode node) => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax;
+
+    // Exact modifiers exclude partial helpers, whose other declarations have not been checked.
+    private static bool IsNonTestHelper(MemberDeclarationSyntax member) =>
+        member is ClassDeclarationSyntax { BaseList: null } helper &&
+        helper.Modifiers.Count == 2 &&
+        helper.Modifiers.Any(m => m.IsKind(SyntaxKind.PrivateKeyword)) &&
+        helper.Modifiers.Any(m => m.IsKind(SyntaxKind.SealedKeyword)) &&
+        !helper.DescendantNodes().Any(node => node is AttributeListSyntax || IsTypeDeclaration(node));
 
     private static FixtureIdentification IdentifySyntax(string text, string full, FixtureIdentification unknown)
     {
@@ -90,8 +101,10 @@ internal static class FixtureFileIdentification
         static bool ValidIdentifier(string value) => IsIdentifier(value) && value.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
 
         if (root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>().Any(n => !SimpleName(n.Name))) return unknown;
-        if (root.DescendantNodes().Any(n => n is RecordDeclarationSyntax or StructDeclarationSyntax or InterfaceDeclarationSyntax)) return unknown;
-        var classes = root.DescendantNodes().OfType<ClassDeclarationSyntax>().ToArray();
+        var topLevelTypes = root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>()
+            .Where(n => n.Parent is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).ToArray();
+        if (topLevelTypes.Any(n => n is RecordDeclarationSyntax or StructDeclarationSyntax or InterfaceDeclarationSyntax)) return unknown;
+        var classes = topLevelTypes.OfType<ClassDeclarationSyntax>().ToArray();
         if (classes.Length == 0) return unknown;
         foreach (var c in classes)
         {
@@ -109,8 +122,9 @@ internal static class FixtureFileIdentification
             return ValidIdentifier(previous) || previous is "]" or "bool" or "byte" or "sbyte" or "short" or "ushort" or
                 "int" or "uint" or "long" or "ulong" or "char" or "float" or "double" or "decimal" or "string" or "object";
         }
-        var hint = classes.Any(c => c.BaseList is not null) || root.DescendantNodes().Any(n =>
-            n is AttributeListSyntax or BracketedArgumentListSyntax or CollectionExpressionSyntax ||
+        // Hints remain whole-file, even though nested classes are not fixture candidates.
+        var hint = root.DescendantNodes().Any(n =>
+            n is ClassDeclarationSyntax { BaseList: not null } or AttributeListSyntax or BracketedArgumentListSyntax or CollectionExpressionSyntax ||
             n is ArrayRankSpecifierSyntax rank && !(rank.Sizes.Count == 1 &&
                 (rank.Sizes[0] is OmittedArraySizeExpressionSyntax && SimpleEmptyRank(rank) ||
                  rank.Parent is ArrayTypeSyntax array && array.Parent is ArrayCreationExpressionSyntax &&
@@ -121,6 +135,11 @@ internal static class FixtureFileIdentification
             names, hint, classes.Any(c => c.Modifiers.LastOrDefault().IsKind(SyntaxKind.PartialKeyword)),
             classes.All(c => c.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Any()))
         {
+            // The dot-delimited filter misses nested tests, including any in an unchecked partial part.
+            // Check every modifier independently of the historical, order-sensitive IsPartial hint.
+            CanUseClassFilter = classes.Length == 1 &&
+                !classes[0].Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword)) &&
+                classes[0].Members.Where(IsTypeDeclaration).All(IsNonTestHelper),
             // Names were validated above. Render each namespace only once, without recursively
             // validating/rendering every prefix of a qualified namespace.
             QualifiedName = classes.Length == 1 && classes[0].Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Any()
@@ -199,6 +218,7 @@ internal static class TaskTestSelection
             if (identification.IsPartial && reasons.Count > 0) reasons.Add("nonconventional partial may contain tests in another file");
             if (identification.Kind != FixtureIdentificationKind.Matching) reasons.Add(identification.Kind.ToString());
             else if (!identification.Namespaced) reasons.Add("global fixture identity is not supported by the boundary filter");
+            if (reasons.Count == 0 && !identification.CanUseClassFilter) reasons.Add("class filter cannot cover nested declarations or unchecked partial parts");
             if (reasons.Count > 0)
                 unsafeFiles.Add((path.Length <= 256 ? path : path[..256] + "…") + " (" + string.Join("; ", reasons) + ")");
         }
