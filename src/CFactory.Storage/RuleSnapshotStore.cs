@@ -16,7 +16,11 @@ public sealed partial class SqliteRunStore
         await using var transaction = conn.BeginTransaction();
         await using (var cmd = Cmd(conn, """
             INSERT INTO rule_snapshots (run_id, format_version, revision, payload, source, captured_at)
-            VALUES ($run, $version, $revision, $payload, 'configured-folder', $at)
+            SELECT $run, $version, $revision, $payload,
+                CASE WHEN $run <= last_legacy_run_id THEN 'post-upgrade-configured-folder'
+                     ELSE 'configured-folder' END,
+                $at
+            FROM rule_snapshot_installation WHERE singleton = 1
             ON CONFLICT(run_id) DO NOTHING
             """))
         {

@@ -143,6 +143,15 @@ internal static class Schema
             source TEXT NOT NULL,
             captured_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS rule_snapshot_installation (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            last_legacy_run_id INTEGER NOT NULL
+        );
+
+        -- Run IDs are AUTOINCREMENT. Remember the boundary once, without backfilling rule data.
+        INSERT INTO rule_snapshot_installation (singleton, last_legacy_run_id)
+        VALUES (1, (SELECT COALESCE(MAX(id), 0) FROM runs))
+        ON CONFLICT(singleton) DO NOTHING;
         """;
 
     public const string PassHistory = """
