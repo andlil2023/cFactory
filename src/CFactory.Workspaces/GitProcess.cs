@@ -12,6 +12,10 @@ internal sealed class GitProcess(string gitPath)
 {
     private static readonly UTF8Encoding Utf8NoBom = new(false);
     private static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
+    private long started;
+
+    /// <summary>How many git processes this instance has started; lets tests measure git process cost.</summary>
+    public long Started => Interlocked.Read(ref started);
 
     /// <summary>
     /// Variables that tell git where the repository, work tree or index is. Inherited from the factory's own
@@ -47,6 +51,7 @@ internal sealed class GitProcess(string gitPath)
         try
         {
             process.Start();
+            Interlocked.Increment(ref started);
         }
         catch (Win32Exception ex)
         {

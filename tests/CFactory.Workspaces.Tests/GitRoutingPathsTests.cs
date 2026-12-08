@@ -1,8 +1,6 @@
 using CFactory.Core;
-using CFactory.Workspaces;
-using CFactory.Workspaces.Tests;
 
-namespace CFactory.Host.Tests;
+namespace CFactory.Workspaces.Tests;
 
 public sealed class GitRoutingPathsTests
 {

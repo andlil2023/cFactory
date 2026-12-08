@@ -61,6 +61,13 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
 
     private readonly GitProcess git = new(gitPath);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> repoLocks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, RepositorySettings> repositorySettings = new(StringComparer.OrdinalIgnoreCase);
+    // The last candidate proved clean per worktree git dir. A later validation of the same commit skips git only when
+    // the index bytes, the listing and every tracked file's bytes are unchanged.
+    private readonly ConcurrentDictionary<string, ValidatedCandidate> validatedCandidates = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>How many git processes this provider has started; lets tests measure git process cost.</summary>
+    internal long GitProcessesStarted => git.Started;
 
     public async Task<Workspace> CreateAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
     {
@@ -167,17 +174,148 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
                 throw new WorkspaceException("candidate unavailable: cannot read registration: " + ex.Message);
             }
             string[] candidateOptions = [.. WorktreeOptions(workspace), "--no-replace-objects"];
-            var branch = await git.RunAsync(workspace.Path, candidateOptions, ["symbolic-ref", "--quiet", "HEAD"], ct);
-            var head = (await git.RunCheckedAsync(workspace.Path, candidateOptions, ["rev-parse", "--verify", "HEAD^{commit}"], ct)).Trim();
-            if (branch.ExitCode != 0 || branch.Stdout.Trim() != "refs/heads/" + workspace.Branch || head != commit)
+            // One process for both: the peeled HEAD commit, then HEAD's full symbolic name ("HEAD" when detached).
+            var heads = await git.RunAsync(workspace.Path, candidateOptions, ["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"], ct);
+            var headLines = heads.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (heads.ExitCode != 0 || headLines.Length != 2 || headLines[1] != "refs/heads/" + workspace.Branch || headLines[0] != commit)
                 throw new WorkspaceException("candidate unavailable: branch or commit changed.");
+
+            var dirty = new WorkspaceException("candidate unavailable: worktree is dirty or cannot be inspected.");
+            var simple = await InspectSimpleCandidateAsync(workspace, candidateOptions, ct);
+            if (simple is { HasUntracked: true }) throw dirty;
+            if (simple is not null && validatedCandidates.TryGetValue(workspace.GitDir, out var previous)
+                && previous == new ValidatedCandidate(commit, simple.Fingerprint))
+                return; // Same commit, index bytes, entries and file bytes as a snapshot already proved clean.
+
             var staged = await git.RunAsync(workspace.Path, candidateOptions,
                 ["diff", "--cached", "--quiet", "--no-ext-diff", "--ignore-submodules=none", commit, "--"], ct);
             if (staged.ExitCode != 0) throw new WorkspaceException("candidate unavailable: index differs from commit.");
+
+            if (simple is not null)
+            {
+                var clean = await MatchesIndexAsync(workspace, candidateOptions, simple, ct);
+                if (clean == false) throw dirty;
+                // Record the snapshot only if no file changed while git read it.
+                if (clean == true && await FingerprintAsync(workspace, simple.Index, simple.Listing, ct) == simple.Fingerprint)
+                {
+                    validatedCandidates[workspace.GitDir] = new ValidatedCandidate(commit, simple.Fingerprint);
+                    return;
+                }
+            }
+
             var changes = await ChangedFilesFromBaseLockedAsync(workspace with { BaseCommit = commit }, ct, noReplaceObjects: true);
-            if (changes is null || changes.Count != 0)
-                throw new WorkspaceException("candidate unavailable: worktree is dirty or cannot be inspected.");
+            if (changes is null || changes.Count != 0) throw dirty;
         }
+    }
+
+    private sealed record ValidatedCandidate(string Commit, string Fingerprint);
+
+    private sealed record RepositorySettings(bool SparseCheckout, bool IgnoreCase, bool FileMode);
+
+    /// <summary>The tracked entries of a worktree that needs no special handling, and a fingerprint of it.</summary>
+    private sealed record SimpleCandidate(bool HasUntracked, IReadOnlyList<IndexEntry> Index, string Listing, string Fingerprint);
+
+    private sealed record IndexEntry(string Mode, string Blob, string Path);
+
+    /// <summary>
+    /// Lists the worktree in one git process and decides whether the fast exact check applies: no sparse checkout, no
+    /// assume-unchanged or skip-worktree flags, no conflicts, gitlinks or symbolic links, and every tracked path a regular
+    /// file. Returns null when the full temporary-index check must decide instead.
+    /// </summary>
+    private async Task<SimpleCandidate?> InspectSimpleCandidateAsync(Workspace workspace, string[] options, CancellationToken ct)
+    {
+        var settings = await SettingsAsync(workspace, options, ct);
+        if (settings is null || settings.SparseCheckout) return null;
+        var listing = await git.RunAsync(workspace.Path, [.. options, "-c", "core.untrackedCache=false"],
+            ["ls-files", "-z", "-v", "--stage", "--others", "--exclude-standard"], ct, strictUtf8Stdout: true);
+        if (listing.ExitCode != 0) return null;
+        var index = new List<IndexEntry>();
+        foreach (var line in listing.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            // Untracked: "? <path>". Tracked: "<tag> <mode> <blob> <stage>\t<path>", tag H for an ordinary entry.
+            if (line.StartsWith("? ", StringComparison.Ordinal)) return new SimpleCandidate(true, [], listing.Stdout, "");
+            var tab = line.IndexOf('\t');
+            var fields = tab < 0 ? [] : line[..tab].Split(' ');
+            if (fields.Length != 4 || fields[0] != "H" || fields[3] != "0" || fields[1] is not ("100644" or "100755")) return null;
+            var path = line[(tab + 1)..];
+            // hash-object --stdin-paths reads one path per line and unquotes C-style quoted lines.
+            if (path.Contains('\n') || path.StartsWith('"')) return null;
+            index.Add(new IndexEntry(fields[1], fields[2], path));
+        }
+        foreach (var entry in index)
+        {
+            var info = new FileInfo(Path.Combine(workspace.Path, entry.Path.Replace('/', Path.DirectorySeparatorChar)));
+            if (!info.Exists || info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+            // Where git tracks the executable bit, a changed bit is a change add -A would stage: let the full check decide.
+            // Windows has no executable bit to compare, so there any executable entry goes to the full check.
+            if (settings.FileMode && (OperatingSystem.IsWindows() ? entry.Mode == "100755"
+                    : ((info.UnixFileMode & UnixFileMode.UserExecute) != 0) != (entry.Mode == "100755"))) return null;
+        }
+        var fingerprint = await FingerprintAsync(workspace, index, listing.Stdout, ct);
+        return fingerprint is null ? null : new SimpleCandidate(false, index, listing.Stdout, fingerprint);
+    }
+
+    /// <summary>
+    /// True when git's own hash of every tracked file, with the same attributes and clean filters as <c>add -A</c>, equals
+    /// its index blob; the index already equals the commit. False when a file differs. Null when git could not tell.
+    /// Content is always read in full, so an edit that keeps size and timestamp is found.
+    /// </summary>
+    private async Task<bool?> MatchesIndexAsync(Workspace workspace, string[] options, SimpleCandidate candidate, CancellationToken ct)
+    {
+        if (candidate.Index.Count == 0) return true;
+        var hashes = await git.RunAsync(workspace.Path, options, ["hash-object", "--stdin-paths"], ct,
+            input: string.Concat(candidate.Index.Select(e => e.Path + "\n")));
+        if (hashes.ExitCode != 0) return null;
+        var actual = hashes.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (actual.Length != candidate.Index.Count) return null;
+        return candidate.Index.Select(e => e.Blob).SequenceEqual(actual, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// SHA-256 over the real index bytes, the listing and the raw bytes of every tracked file, or null when a file cannot
+    /// be read. Equal fingerprints for the same commit mean git would reach the same answer.
+    /// </summary>
+    private static async Task<string?> FingerprintAsync(Workspace workspace, IReadOnlyList<IndexEntry> index, string listing, CancellationToken ct)
+    {
+        try
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            await using (var stream = File.OpenRead(Path.Combine(workspace.GitDir, "index")))
+                hash.AppendData(await SHA256.HashDataAsync(stream, ct));
+            hash.AppendData(Encoding.UTF8.GetBytes(listing));
+            foreach (var entry in index)
+            {
+                ct.ThrowIfCancellationRequested();
+                await using var stream = OpenCheckpointFile(Path.Combine(workspace.Path, entry.Path.Replace('/', Path.DirectorySeparatorChar)));
+                hash.AppendData(await SHA256.HashDataAsync(stream, ct));
+            }
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or WorkspaceException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// <c>core.sparseCheckout</c>, <c>core.ignoreCase</c> and <c>core.fileMode</c>, read in one git process the first time
+    /// a workspace needs them and kept for that workspace. Null when git could not read them.
+    /// </summary>
+    private async Task<RepositorySettings?> SettingsAsync(Workspace workspace, string[] options, CancellationToken ct)
+    {
+        if (repositorySettings.TryGetValue(workspace.GitDir, out var cached)) return cached;
+        var result = await git.RunAsync(workspace.Path, options,
+            ["config", "--type=bool", "--get-regexp", @"^core\.(sparsecheckout|ignorecase|filemode)$"], ct);
+        // Exit 1: none of the keys is set, so every default applies.
+        if (result.ExitCode is not (0 or 1)) return null;
+        var values = result.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(line => line.Split(' ', 2)).Where(parts => parts.Length == 2)
+            .GroupBy(parts => parts[0], StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Last()[1] == "true", StringComparer.OrdinalIgnoreCase);
+        var settings = new RepositorySettings(
+            values.GetValueOrDefault("core.sparsecheckout"), values.GetValueOrDefault("core.ignorecase"),
+            values.TryGetValue("core.filemode", out var fileMode) ? fileMode : true);
+        return repositorySettings.GetOrAdd(workspace.GitDir, settings);
     }
 
     private static bool SameDirectory(string left, string right)
@@ -333,7 +471,11 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         return names.Split('\0', StringSplitOptions.RemoveEmptyEntries);
     }
 
-    public async Task<IReadOnlyList<string>?> ChangedFilesFromBaseAsync(Workspace workspace, CancellationToken ct)
+    /// <summary>
+    /// Net changed paths from <see cref="Workspace.BaseCommit"/> to the current worktree, including nonignored untracked
+    /// files; null when unavailable. The full temporary-index check that candidate validation falls back to.
+    /// </summary>
+    internal async Task<IReadOnlyList<string>?> ChangedFilesFromBaseAsync(Workspace workspace, CancellationToken ct)
     {
         using var _ = await LockRepoAsync(workspace.RepoPath, ct);
         return await ChangedFilesFromBaseLockedAsync(workspace, ct);
@@ -354,7 +496,8 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         try
         {
             // An absent path in a sparse checkout need not be a deletion; don't route from that partial worktree.
-            if ((await Read(["config", "--type=bool", "--default=false", "--get", "core.sparseCheckout"])).Trim() == "true")
+            var settings = await SettingsAsync(workspace, options, ct) ?? throw new WorkspaceException("git config could not be read.");
+            if (settings.SparseCheckout)
             {
                 ct.ThrowIfCancellationRequested();
                 return null;
@@ -407,8 +550,7 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             {
                 if (trackedGitlinks.Length != 0)
                 {
-                    var ignoreCase = (await Read(["config", "--type=bool", "--default=false", "--get", "core.ignoreCase"])).Trim() == "true";
-                    var pathComparer = ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+                    var pathComparer = settings.IgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
                     var stagedPaths = staged.Split('\0', StringSplitOptions.RemoveEmptyEntries)
                         .Select(IndexEntryPath).ToHashSet(pathComparer);
                     var stagedDirectories = stagedPaths.SelectMany(GitParentPaths).ToHashSet(pathComparer);

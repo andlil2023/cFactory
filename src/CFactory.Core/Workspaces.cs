@@ -34,16 +34,6 @@ public interface IWorkspaceProvider
     Task<bool> CommitExistsAsync(string repoPath, string commit, CancellationToken ct) => Task.FromResult(true);
     /// <summary>Verifies the worktree first (see <see cref="VerifyAsync"/>).</summary>
     Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace workspace, CancellationToken ct);
-    /// <summary>
-    /// Optional net changed paths from <see cref="Workspace.BaseCommit"/> to the current worktree, including nonignored
-    /// untracked files. Null means unavailable; an empty list means no changes. Implementations must not turn workspace
-    /// verification failures or cancellation into an unavailable result. This is separate from task/commit status.
-    /// </summary>
-    Task<IReadOnlyList<string>?> ChangedFilesFromBaseAsync(Workspace workspace, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        return Task.FromResult<IReadOnlyList<string>?>(null);
-    }
     /// <summary>Verifies the worktree first (see <see cref="VerifyAsync"/>); returns the commit id.</summary>
     Task<string> CommitAllAsync(Workspace workspace, string message, CancellationToken ct);
     /// <summary>
