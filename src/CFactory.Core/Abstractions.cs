@@ -1,5 +1,9 @@
 namespace CFactory.Core;
 
+/// <summary>Internal worker edit provenance; never a model-supplied tool parameter.</summary>
+public sealed record QuickCheckEdit(string Path, string? Original, string Current);
+public delegate Task<string> TrackedQuickCheck(string name, string? filter, IReadOnlyList<QuickCheckEdit>? changes, CancellationToken ct);
+
 public enum ToolProfile { None, WorktreeEdit, WorktreeRead, WorktreeEditVerify }
 
 /// <summary>AllowedCommands: command lines the agent may run (WorktreeEditVerify only). CommandTimeoutMinutes: the Bash timeout for them.</summary>
@@ -9,6 +13,8 @@ public sealed record AgentRequest(string Role, string Model, string Prompt, stri
     public IReadOnlyList<string> QuickCheckNames { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore]
     public Func<string, string?, CancellationToken, Task<string>>? RunQuickCheck { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public TrackedQuickCheck? RunTrackedQuickCheck { get; init; }
     public IReadOnlyList<string> AllowedCommands { get; init; } = AllowedCommands ?? [];
 }
 public sealed record AgentOutput(string Kind, string Text);

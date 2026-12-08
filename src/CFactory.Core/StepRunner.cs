@@ -313,11 +313,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         }
                         if (step is ImplementStep && precedingPass is not null)
                             prompt += precedingPass;
+                        var trackedCheck = checks?.BindTracked(context.Workspace ?? throw new InvalidOperationException("No implementation worktree."));
                         return new AgentRequest(step.Role, model, prompt,
                             context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes)
                         {
                             QuickCheckNames = checks?.Names ?? [],
-                            RunQuickCheck = checks?.Bind(context.Workspace ?? throw new InvalidOperationException("No implementation worktree.")),
+                            RunQuickCheck = trackedCheck is null ? null : (name, filter, token) => trackedCheck(name, filter, null, token),
+                            RunTrackedQuickCheck = trackedCheck,
                         };
                     },
                     async (execution, agent, output) =>

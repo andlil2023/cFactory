@@ -20,6 +20,42 @@ function fixture(t) {
     return { dir, cwd, agentDirectory };
 }
 
+test("edit provenance keeps the session original, drops reverts and excludes carry-over", t => {
+    const { cwd } = fixture(t);
+    fs.writeFileSync(path.join(cwd, "OwnedTests.cs"), "original");
+    const workspace = createWorkspace(cwd);
+    workspace.edit("OwnedTests.cs", "original", "first");
+    const first = workspace.changes()[0];
+    workspace.edit("OwnedTests.cs", "first", "second");
+    assert.equal(workspace.changes()[0].original, first.original);
+    assert.notEqual(workspace.changes()[0].current, first.current);
+    assert.deepEqual(createWorkspace(cwd).changes(), []);
+    workspace.write("OwnedTests.cs", "original");
+    assert.deepEqual(workspace.changes(), []);
+    workspace.write("NewTests.cs", "new");
+    assert.equal(workspace.changes()[0].original, null);
+});
+
+test("factory_check sends internal edits without exposing a model provenance parameter", async t => {
+    const { cwd } = fixture(t);
+    const calls = [];
+    const tools = workspaceTools("edit", cwd, undefined, (...args) => { calls.push(args); return "ok"; });
+    await tools.find(t => t.name === "workspace_write").execute("1", { path: "OwnedTests.cs", content: "class OwnedTests {}" });
+    const check = tools.find(t => t.name === "factory_check");
+    await check.execute("2", { name: "changed" });
+    assert.equal(calls[0][2][0].path, "OwnedTests.cs");
+    assert.equal(calls[0][2][0].current.length, 64);
+    assert.equal(check.parameters.properties.changes, undefined);
+    await assert.rejects(() => check.execute("3", { name: "changed", changes: [] }), /configured check/);
+});
+
+test("provenance overflow fails closed", t => {
+    const { cwd } = fixture(t);
+    const workspace = createWorkspace(cwd);
+    for (let i = 0; i < 129; i++) workspace.write(`File${i}.cs`, "text");
+    assert.equal(workspace.changes(), null);
+});
+
 test("worktree tools read, search and edit regular UTF-8 files", t => {
     const { cwd } = fixture(t);
     const workspace = createWorkspace(cwd);
