@@ -80,7 +80,7 @@ public sealed partial class TestImpactTests
     [InlineData("ConsumerTests.cs", "class object { }", FixtureIdentificationKind.Unknown, "")]
     [InlineData("ConsumerTests.cs", "class ConsumerTests : Base.class { }", FixtureIdentificationKind.Unknown, "")]
     [InlineData("ConsumerTests.cs", "class new { }", FixtureIdentificationKind.Unknown, "")]
-    [InlineData("ConsumerTests.cs", "class ConsumerTests { string s = $\"class OtherTests\"; }", FixtureIdentificationKind.Unknown, "")]
+    [InlineData("ConsumerTests.cs", "class ConsumerTests { string s = $\"class OtherTests\"; }", FixtureIdentificationKind.Matching, "ConsumerTests")]
     [InlineData("ConsumerTests.cs", "#if TEST\nclass ConsumerTests {}\n#endif", FixtureIdentificationKind.Unknown, "")]
     [InlineData("ConsumerTests.cs", "file class ConsumerTests {}", FixtureIdentificationKind.Unknown, "")]
     [InlineData("ConsumerTests.cs", "class ConsumerTests {} file class OtherTests {}", FixtureIdentificationKind.Unknown, "")]
@@ -102,11 +102,27 @@ public sealed partial class TestImpactTests
     }
 
     [Theory]
+    [InlineData("partial public class ConsumerTests {}", false)]
+    [InlineData("public partial class ConsumerTests {}", true)]
+    public void Partial_hint_depends_on_modifier_order(string source, bool expected)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "ConsumerTests.cs"), source);
+            Assert.Equal(expected, FixtureFileIdentification.Identify(root.FullName, "ConsumerTests.cs").IsPartial);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
     [InlineData("class Product { private int[] values = new int[1]; }", false)]
     [InlineData("class Product { [Fact] public void Test() { int[] values = new int[1]; } }", true)]
     [InlineData("[Fixture] class Product { private int[] values = new int[1]; }", true)]
     [InlineData("class Product { private string[] values = new string[16]; [Fact] public void Test() { } }", true)]
     [InlineData("class Product : Base { }", true)]
+    [InlineData("class Product { private System.String[] values = new System.String[1]; }", true)]
+    [InlineData("class Product { void M() { var values = new Café[1]; } }", true)]
     public void Array_syntax_does_not_hide_possible_fixture_declarations(string source, bool hasAttributes)
     {
         var root = Directory.CreateTempSubdirectory();
@@ -150,6 +166,130 @@ public sealed partial class TestImpactTests
             Assert.Equal(new SelectedTestActual(method, method, SelectedTestOutcome.Passed), Assert.Single(evidence.Results));
         }
         finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("\"\"\"\n#if X\nclass OtherTests {}\n#endif\n\"\"\"", false)]
+    [InlineData("\"\"\"\n#if X\nclass OtherTests {}\n#endif\n\"\"\"", true)]
+    [InlineData("$\"class OtherTests {{ }}\"", false)]
+    [InlineData("$\"class OtherTests {{ }}\"", true)]
+    [InlineData("@\"class OtherTests {}\"", false)]
+    [InlineData("@\"class OtherTests {}\"", true)]
+    public async Task String_literals_dispatch_selected_class(string literal, bool field)
+    {
+        var member = field ? $"string value = {literal};" : $"void Test() {{ var value = {literal}; }}";
+        await AssertDispatch($"namespace App.Tests; class ConsumerTests {{ {member} }}", true);
+    }
+
+    [Fact]
+    public async Task Unicode_local_identifier_preserves_selected_dispatch() =>
+        await AssertDispatch("namespace App.Tests; public class ConsumerTests { void Smoke() { int café = 1; System.Console.WriteLine(café); } }", true);
+
+    [Theory]
+    [InlineData("namespace App.Tests; class ConsumerTests<T> {}")]
+    [InlineData("namespace App.Tests; struct ConsumerTests {}")]
+    [InlineData("namespace App.Tests; interface ConsumerTests {}")]
+    [InlineData("namespace App.Tests; class ConsumerTests { class Nested {} }")]
+    [InlineData("namespace App.Tests; class ConsumerTests { void Test() { int x = ; } }")]
+    [InlineData("namespace App.Tests; class ConsumerTests {}\n#if NEVER\nclass Other {}\n#endif")]
+    [InlineData("namespace App.Tests; class ConsumerTests(int x) {}")]
+    [InlineData("namespace App.Tests; class ConsumerTests : Base<int> {}")]
+    [InlineData("namespace App.Tests; class @ConsumerTests {}")]
+    [InlineData("namespace App.Tests; public partial class ConsumerTests;")]
+    public async Task Unsupported_syntax_dispatches_original_scope_first(string source) => await AssertDispatch(source, false);
+
+    private static async Task AssertDispatch(string source, bool selected)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var dir = root.CreateSubdirectory("tests/App.Tests");
+            File.WriteAllText(Path.Combine(dir.FullName, "ConsumerTests.cs"), source);
+            var context = new RunContext(new Run(1, "pbi:1", "title", PbiSnapshot.Create("AC1"), RunState.Running, null,
+                DateTimeOffset.UtcNow, null, null, Repo: "r", RepoPath: root.FullName, FinalVerificationEnrolled: true), root.FullName)
+                { Workspace = new(root.FullName, root.FullName, "branch", root.FullName, "gitdir: fake"), TaskNumber = 1 };
+            var commands = new Commands(_ => (0, Trx()));
+            var workspace = new FakeWorkspaceProvider { ChangedFiles = [["tests/App.Tests/ConsumerTests.cs"]] };
+            Assert.Null(await FixtureCheck(Command, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            var args = Assert.Single(commands.Calls).Args;
+            if (selected)
+            {
+                Assert.Contains("FullyQualifiedName~.ConsumerTests.", args);
+                var evidence = Assert.Single(context.TaskTestEvidence);
+                Assert.Equal("selected classes", evidence.Scope);
+                Assert.Equal(new[] { "ConsumerTests" }, evidence.Classes);
+            }
+            else Assert.DoesNotContain("--filter", args);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(1000000, FixtureIdentificationKind.Matching)]
+    [InlineData(1000001, FixtureIdentificationKind.Unknown)]
+    public void Fixture_size_limit_is_inclusive(int size, object expected)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            const string prefix = "class ConsumerTests {} //";
+            File.WriteAllText(Path.Combine(root.FullName, "ConsumerTests.cs"), prefix + new string('a', size - prefix.Length));
+            Assert.Equal(expected, FixtureFileIdentification.Identify(root.FullName, "ConsumerTests.cs").Kind);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void Fixture_byte_limit_is_guarded()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            const string prefix = "class ConsumerTests {} //";
+            File.WriteAllText(Path.Combine(root.FullName, "ConsumerTests.cs"), prefix + new string('é', (1000000 - prefix.Length) / 2 + 1));
+            Assert.Equal(FixtureIdentificationKind.Unknown, FixtureFileIdentification.Identify(root.FullName, "ConsumerTests.cs").Kind);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void Exclusive_file_is_unreadable_to_identifier()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(root.FullName, "ConsumerTests.cs");
+            File.WriteAllText(path, "class ConsumerTests {}");
+            using var hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            Assert.Equal(FixtureIdentificationKind.Unknown, FixtureFileIdentification.Identify(root.FullName, "ConsumerTests.cs").Kind);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Fixture_file_and_ancestor_links_are_guarded(bool ancestor)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        var outside = Directory.CreateTempSubdirectory();
+        try
+        {
+            var target = Path.Combine(outside.FullName, "ConsumerTests.cs");
+            File.WriteAllText(target, "class ConsumerTests {}");
+            try
+            {
+                if (ancestor) Directory.CreateSymbolicLink(Path.Combine(root.FullName, "linkdir"), outside.FullName);
+                else File.CreateSymbolicLink(Path.Combine(root.FullName, "ConsumerTests.cs"), target);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+            {
+                throw Xunit.Sdk.SkipException.ForSkip($"Symbolic links unavailable: {ex.Message}");
+            }
+            var path = ancestor ? "linkdir/ConsumerTests.cs" : "ConsumerTests.cs";
+            Assert.Equal(FixtureIdentificationKind.Unknown, FixtureFileIdentification.Identify(root.FullName, path).Kind);
+        }
+        finally { root.Delete(true); outside.Delete(true); }
     }
 
     [Fact]

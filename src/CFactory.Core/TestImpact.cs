@@ -1,3 +1,7 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
 namespace CFactory.Core;
 
 /// <summary>Names of the existing verification commands eligible for task-level narrowing.
@@ -39,7 +43,7 @@ public sealed record TaskTestVerificationEvidence(string Command, string Scope, 
 
 /// <summary>A deterministic, task-local smoke selection; not a claim about transitive coverage.
 /// The final candidate still has to pass the entire enrolled suite.</summary>
-// Positive identification is deliberately lexical, not a C# semantic analysis.
+// Positive identification is syntax-only, not a C# semantic analysis.
 internal enum FixtureIdentificationKind { Matching, Different, Unknown }
 internal sealed record FixtureIdentification(FixtureIdentificationKind Kind, IReadOnlyList<string> Names, bool HasAttributes = false, bool IsPartial = false, bool Namespaced = false)
 {
@@ -64,6 +68,53 @@ internal static class FixtureFileIdentification
     private static bool IsIdentifier(string token) => token.Length > 0 &&
         (char.IsAsciiLetter(token[0]) || token[0] == '_') && !ReservedKeywords.Contains(token);
 
+    private static FixtureIdentification IdentifySyntax(string text, string full, FixtureIdentification unknown)
+    {
+        var tree = CSharpSyntaxTree.ParseText(text);
+        var root = tree.GetRoot();
+        if (tree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error) ||
+            root.DescendantTrivia(descendIntoTrivia: true).Any(t => t.IsDirective)) return unknown;
+
+        // The previous positive subset used unescaped ASCII names and simple namespace/base names.
+        static bool SimpleName(NameSyntax name)
+        {
+            var qualified = name is QualifiedNameSyntax;
+            while (name is QualifiedNameSyntax q)
+            {
+                if (!ValidIdentifier(q.Right.Identifier.Text)) return false;
+                name = q.Left;
+            }
+            return name is IdentifierNameSyntax id &&
+                (ValidIdentifier(id.Identifier.Text) || !qualified && id.Identifier.Text == "object");
+        }
+        static bool ValidIdentifier(string value) => IsIdentifier(value) && value.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
+
+        if (root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>().Any(n => !SimpleName(n.Name))) return unknown;
+        if (root.DescendantNodes().Any(n => n is RecordDeclarationSyntax or StructDeclarationSyntax or InterfaceDeclarationSyntax)) return unknown;
+        var classes = root.DescendantNodes().OfType<ClassDeclarationSyntax>().ToArray();
+        if (classes.Length == 0) return unknown;
+        foreach (var c in classes)
+        {
+            if (!ValidIdentifier(c.Identifier.Text) || c.OpenBraceToken.IsMissing || c.OpenBraceToken.RawKind == 0 ||
+                c.Modifiers.Any(m => m.IsKind(SyntaxKind.AbstractKeyword) || m.IsKind(SyntaxKind.FileKeyword)) ||
+                c.TypeParameterList is not null || c.ParameterList is not null || c.ConstraintClauses.Count != 0 ||
+                c.BaseList?.Types.Any(b => b.Type is not NameSyntax name ? b.Type.ToString() != "object" : !SimpleName(name)) == true)
+                return unknown;
+        }
+        var names = classes.Select(c => c.Identifier.Text).ToArray();
+        var hint = classes.Any(c => c.BaseList is not null) || root.DescendantNodes().Any(n =>
+            n is AttributeListSyntax or BracketedArgumentListSyntax or CollectionExpressionSyntax ||
+            n is ArrayRankSpecifierSyntax rank && !(rank.Sizes.Count == 1 &&
+                (rank.Sizes[0] is OmittedArraySizeExpressionSyntax ||
+                 rank.Parent is ArrayTypeSyntax array && array.Parent is ArrayCreationExpressionSyntax &&
+                 (array.ElementType is IdentifierNameSyntax element && ValidIdentifier(element.Identifier.Text) || array.ElementType is PredefinedTypeSyntax) && rank.Sizes[0] is LiteralExpressionSyntax literal &&
+                 literal.Token.Text.Length > 0 && literal.Token.Text.All(char.IsAsciiDigit))));
+        var inferred = Path.GetFileNameWithoutExtension(full).Split('.')[0];
+        return new(names.Length == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different,
+            names, hint, classes.Any(c => c.Modifiers.LastOrDefault().IsKind(SyntaxKind.PartialKeyword)),
+            classes.All(c => c.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Any()));
+    }
+
     internal static FixtureIdentification Identify(string root, string path)
     {
         var unknown = new FixtureIdentification(FixtureIdentificationKind.Unknown, []);
@@ -83,6 +134,8 @@ internal static class FixtureFileIdentification
             if (file.Length > 1_000_000) return unknown;
             var text = File.ReadAllText(full);
             if (text.Length > 1_000_000) return unknown;
+            return IdentifySyntax(text, full, unknown);
+#if false
             var tokens = new List<string>();
             for (var i = 0; i < text.Length;)
             {
@@ -247,6 +300,7 @@ internal static class FixtureFileIdentification
             if (names.Count == 0) return unknown;
             var inferred = Path.GetFileNameWithoutExtension(full).Split('.')[0];
             return new(names.Count == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different, names, declarationSyntax, isPartial, namespaced) { QualifiedName = names.Count == 1 ? qualifiedName : null };
+#endif
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
