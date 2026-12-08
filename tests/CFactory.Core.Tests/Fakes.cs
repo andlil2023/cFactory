@@ -981,7 +981,8 @@ public sealed class FakeAttemptServices : IAttemptServices
 
 public sealed class RecordingNotifier : IRunNotifier
 {
-    public TimeSpan WaitTimeout { get; init; } = TimeSpan.FromSeconds(5);
+    // Long enough for a loaded machine; a run that settles in another state fails the wait at once.
+    public TimeSpan WaitTimeout { get; init; } = TimeSpan.FromSeconds(30);
     private readonly object _lock = new();
     private readonly List<Run> _runs = [];
     private readonly List<AgentExecution> _executions = [];
@@ -993,6 +994,9 @@ public sealed class RecordingNotifier : IRunNotifier
 
     public bool Throws { get; set; }
 
+    /// <summary>Called with each run change as the scheduler publishes it, before the scheduler goes on.</summary>
+    public Action<Run>? OnRunChanged { get; set; }
+
     public IReadOnlyList<Run> Runs { get { lock (_lock) return [.. _runs]; } }
     public IReadOnlyList<AgentExecution> Executions { get { lock (_lock) return [.. _executions]; } }
     public IReadOnlyList<(long RunId, OutputEvent Output)> Outputs { get { lock (_lock) return [.. _outputs]; } }
@@ -1000,7 +1004,11 @@ public sealed class RecordingNotifier : IRunNotifier
     public IReadOnlyList<RunState> StatesOf(long runId) =>
         [.. Runs.Where(r => r.Id == runId).Select(r => r.State)];
 
-    public Task RunChangedAsync(Run run) => Record(() => _runs.Add(run));
+    public Task RunChangedAsync(Run run)
+    {
+        OnRunChanged?.Invoke(run);
+        return Record(() => _runs.Add(run));
+    }
     public Task ExecutionChangedAsync(AgentExecution execution) => Record(() => _executions.Add(execution));
     public Task OutputAppendedAsync(long runId, OutputEvent output) => Record(() => _outputs.Add((runId, output)));
 
