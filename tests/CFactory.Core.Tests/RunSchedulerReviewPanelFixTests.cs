@@ -8,12 +8,12 @@ namespace CFactory.Core.Tests;
 public partial class RunSchedulerTests
 {
     /// <summary>A repository run in ReviewFailed after round 1: Task 1 Done, one failed code-quality review with Must findings.</summary>
-    private static async Task<(Run Run, long ReviewId)> SeedReviewFailedAsync(Harness h, int findings = 1, string repo = "r")
+    private static async Task<(Run Run, long ReviewId)> SeedReviewFailedAsync(Harness h, int findings = 1, string repo = "r", bool testCriterion = false)
     {
-        var run = await h.Store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("the PBI body"), repo, h.RepoPath);
+        var run = await h.Store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("the PBI body"), repo, h.RepoPath, agentBackend: h.Config.AgentBackend);
         await h.Store.SetRunStateAsync(run.Id, RunState.Running);
         await h.Store.AddSpecificationAsync(run.Id, new Specification(0, SpecificationOutcome.Clear, "S",
-            [new Criterion("AC1", "Logout works.", null, CriterionCheck.Review, null)], [], []));
+            [new Criterion("AC1", "Logout works.", null, testCriterion ? CriterionCheck.Test : CriterionCheck.Review, null)], [], []));
         await h.Store.AddTasksAsync(run.Id, 1, [new TaskDraft("Only task", "Do it.", ["AC1"], [])]);
         await h.Store.SetTaskDoneAsync(run.Id, 1, FirstSha, ["a.cs"]);
         var reviewId = await h.Store.AddReviewAsync(run.Id, new Review(1, 0, false, "bad", [],
@@ -63,8 +63,8 @@ public partial class RunSchedulerTests
     [InlineData(true)]
     public async Task Manual_checklist_contains_only_selected_replay_cases(bool all)
     {
-        await using var h = new Harness(startLoop: false, review: true, reviewers: Panel(("code-quality", null)));
-        var (run, _) = await SeedReviewFailedAsync(h);
+        await using var h = new Harness(startLoop: false, review: true, reviewers: Panel(("code-quality", null)), pi: new() { DefaultModel = "gpt" });
+        var (run, _) = await SeedReviewFailedAsync(h, testCriterion: true);
         var cases = new[]
         {
             "Case: unique rejection then approval without citation\nExpected: link rejection\nProof: Older_feedback_prefers_the_only_rejection_over_a_later_approval",
@@ -136,6 +136,7 @@ public partial class RunSchedulerTests
         Assert.Contains("Developer's note: operator note", prompt);
         Assert.Contains("AC1", prompt);
         Assert.Contains("### Decision rule: Resolve rejection feedback", prompt);
+        Assert.DoesNotContain("<required_tests>", prompt);
         for (var i = 0; i < cases.Length; i++)
         {
             if (all || i == 0)

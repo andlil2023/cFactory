@@ -73,7 +73,7 @@ public static class ConfigLoader
             if (config.HostingFor(repo) == GitHosting.GitHub && GitHubRepository.Parse(repo.GitHubRepository) is null)
                 return $"repos.{name}.githubRepository must be a GitHub owner/repository.";
             if (repo.PiQuickChecks is null || repo.PiQuickChecks.Count > 32 || repo.PiQuickChecks.Any(p => p.Value is null || !PiQuickChecks.Valid(p.Key, p.Value)))
-                return $"repos.{name}.piQuickChecks must contain at most 32 named build or filtered test checks with relative .csproj paths.";
+                return $"repos.{name}.piQuickChecks must contain at most 32 named build, filtered test or changed-tests checks with relative .csproj paths.";
             if (repo.PiQuickCheckMaxCalls < 1) return $"repos.{name}.piQuickCheckMaxCalls must be at least 1.";
             if (ValidateVerify(name, repo.Verify) is { } problem) return problem;
             if (repo.TestImpact is { } pilot)

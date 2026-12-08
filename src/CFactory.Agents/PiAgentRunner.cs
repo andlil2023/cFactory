@@ -52,7 +52,7 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
         {
             command = "run", agentDirectory = AgentDirectory, request.Model, request.Prompt,
             workingDirectory = Path.GetFullPath(request.WorkingDirectory), tools, checks = check is null ? Array.Empty<string>() : request.QuickCheckNames,
-        }, onOutput, ct, check);
+        }, onOutput, ct, check, request.RunTrackedQuickCheck);
         return result.Success && string.IsNullOrWhiteSpace(result.FinalText)
             ? result with { Success = false, Error = "Pi stopped without a complete final answer." }
             : result;
@@ -95,7 +95,7 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
     }
 
     private async Task<AgentResult> InvokeAsync(object request, Func<AgentOutput, Task> onOutput, CancellationToken ct,
-        Func<string, string?, CancellationToken, Task<string>>? check = null)
+        Func<string, string?, CancellationToken, Task<string>>? check = null, TrackedQuickCheck? trackedCheck = null)
     {
         ct.ThrowIfCancellationRequested();
         var info = StartInfo(out var error);
@@ -109,7 +109,7 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
 
         // Never display SDK stderr: diagnostics can contain provider data. The worker emits safe error codes on stdout.
         var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
-        var stdout = PumpAsync(process, onOutput, check, ct);
+        var stdout = PumpAsync(process, onOutput, check, ct, trackedCheck);
         try
         {
             try
@@ -138,11 +138,11 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
     }
 
     private static async Task<AgentResult?> PumpAsync(Process process, Func<AgentOutput, Task> onOutput,
-        Func<string, string?, CancellationToken, Task<string>>? check, CancellationToken ct)
+        Func<string, string?, CancellationToken, Task<string>>? check, CancellationToken ct, TrackedQuickCheck? trackedCheck = null)
     {
         try
         {
-            return await PumpMessagesAsync(process.StandardOutput, process.StandardInput, onOutput, check, ct);
+            return await PumpMessagesAsync(process.StandardOutput, process.StandardInput, onOutput, check, ct, trackedCheck);
         }
         catch
         {
@@ -152,7 +152,7 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
     }
 
     internal static async Task<AgentResult?> PumpMessagesAsync(TextReader stdout, TextWriter stdin, Func<AgentOutput, Task> onOutput,
-        Func<string, string?, CancellationToken, Task<string>>? check, CancellationToken ct)
+        Func<string, string?, CancellationToken, Task<string>>? check, CancellationToken ct, TrackedQuickCheck? trackedCheck = null)
     {
         AgentResult? result = null;
         while (await stdout.ReadLineAsync(ct) is { } line)
@@ -162,7 +162,7 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
             var root = document.RootElement;
             if (check is not null && IsQuickCheckMessage(root))
             {
-                var reply = await DispatchQuickCheckAsync(root, check, onOutput, ct);
+                var reply = await DispatchQuickCheckAsync(root, check, onOutput, ct, trackedCheck);
                 await stdin.WriteLineAsync(reply.AsMemory(), ct);
                 await stdin.FlushAsync(ct);
                 continue;
@@ -192,10 +192,11 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
     }
 
     internal static async Task<string> DispatchQuickCheckAsync(JsonElement message,
-        Func<string, string?, CancellationToken, Task<string>> check, Func<AgentOutput, Task> onOutput, CancellationToken ct)
+        Func<string, string?, CancellationToken, Task<string>> check, Func<AgentOutput, Task> onOutput, CancellationToken ct,
+        TrackedQuickCheck? trackedCheck = null)
     {
-        var reply = TryReadQuickCheck(message, out var name, out var filter)
-            ? await check(name, filter, ct)
+        var reply = TryReadQuickCheck(message, out var name, out var filter, out var changes)
+            ? trackedCheck is not null ? await trackedCheck(name, filter, changes, ct) : await check(name, filter, ct)
             : "Denied: expected only a quick check name and optional test filter.";
         // Only the status is logged; the bounded diagnostic goes back to the current session.
         var newline = reply.IndexOfAny(['\r', '\n']);
@@ -203,16 +204,41 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
         return JsonSerializer.Serialize(new { diagnostic = reply }, Json);
     }
 
-    private static bool TryReadQuickCheck(JsonElement message, out string name, out string? filter)
+    private static bool TryReadQuickCheck(JsonElement message, out string name, out string? filter, out IReadOnlyList<QuickCheckEdit>? changes)
     {
         name = "";
         filter = null;
+        changes = null;
+        var hasChanges = false;
         if (message.ValueKind != JsonValueKind.Object) return false;
         var hasType = false;
         try
         {
             foreach (var field in message.EnumerateObject())
             {
+                if (field.Name == "changes")
+                {
+                    if (hasChanges) return false;
+                    hasChanges = true;
+                    if (field.Value.ValueKind == JsonValueKind.Null) continue;
+                    if (field.Value.ValueKind != JsonValueKind.Array || field.Value.GetArrayLength() > 128) return false;
+                    var edits = new List<QuickCheckEdit>();
+                    foreach (var item in field.Value.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.Object || item.EnumerateObject().Count() != 3 ||
+                            !item.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String ||
+                            !item.TryGetProperty("original", out var original) || original.ValueKind is not (JsonValueKind.String or JsonValueKind.Null) ||
+                            !item.TryGetProperty("current", out var current) || current.ValueKind != JsonValueKind.String) return false;
+                        var p = path.GetString()!;
+                        var o = original.GetString();
+                        var h = current.GetString()!;
+                        if (p.Length is 0 or > 1024 || h.Length != 64 || !h.All(char.IsAsciiHexDigit) ||
+                            o is not null && (o.Length != 64 || !o.All(char.IsAsciiHexDigit))) return false;
+                        edits.Add(new(p, o, h));
+                    }
+                    changes = edits;
+                    continue;
+                }
                 if (field.Value.ValueKind != JsonValueKind.String) return false;
                 switch (field.Name)
                 {

@@ -347,6 +347,16 @@ For Pi, `selfVerify` permits an optional `factory_check` tool **only** when the 
 }
 ```
 
+To enable an edit-scoped check, add a named entry such as:
+
+```json
+"changed-core": { "project": "tests/CFactory.Core.Tests/CFactory.Core.Tests.csproj", "operation": "changed-tests" }
+```
+
+A `changed-tests` check takes no filter. It selects only safely identified test classes from net file edits made by the **current Pi worker session**, using the same fixture identification as test impact and evaluated compile ownership for the configured project. Earlier attempts' edits are not attributed to this session. Re-editing keeps the original content identity; restoring that content removes the file from selection. Production-only edits do not trigger consumer-test search. Missing/stale/overflowed provenance, unsafe fixtures, ambiguous names, unknown ownership, configuration changes or an empty selection return a bounded reason and run **no tests**, never the full suite. On versions with lexical fixture identification, raw/interpolated/verbatim strings can still cause refusal. Ownership evaluation and selection spend the same per-attempt check budget; all subprocesses require a direct executable. Successful selection launches a bounded class filter. These checks do not replace authoritative verification.
+
+The first ordinary Pi implement prompt also lists the current task's assigned `check: test` criteria and asks for tests exercising each stated behavior. Review/manual criteria, other tasks' criteria and repair dispatches do not receive that list.
+
 The implementer selects a configured name, not a project or command. For a test check, an optional `filter` replaces the configured filter for that call only. Use `FullyQualifiedName~Name` or `FullyQualifiedName=Name` (case-sensitive, up to 256 characters total); `Name` must contain one or more ASCII letters, digits, dots or underscores. If omitted, the configured filter is used unchanged. Build checks do not accept a filter. The factory verifies the worktree, runs `dotnet` directly and returns bounded diagnostics. Each launch has a 90-second timeout. Set `piQuickCheckMaxCalls` to a positive integer to cap launches per implementation attempt (default 10; set to 2 for the previous limit). Invalid requests do not spend a slot, and each new attempt starts with a fresh budget. The execution log records only the status of each invocation. These checks execute repository build/test code under the factory account, just like verification: enable only on trusted repositories. Omit the mapping (default) or set `selfVerify` false to disable. The full configured verification still runs independently after handoff.
 
 For Claude Code:

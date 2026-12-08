@@ -41,7 +41,10 @@ public sealed record TaskTestVerificationEvidence(string Command, string Scope, 
 /// The final candidate still has to pass the entire enrolled suite.</summary>
 // Positive identification is deliberately lexical, not a C# semantic analysis.
 internal enum FixtureIdentificationKind { Matching, Different, Unknown }
-internal sealed record FixtureIdentification(FixtureIdentificationKind Kind, IReadOnlyList<string> Names, bool HasAttributes = false, bool IsPartial = false, bool Namespaced = false);
+internal sealed record FixtureIdentification(FixtureIdentificationKind Kind, IReadOnlyList<string> Names, bool HasAttributes = false, bool IsPartial = false, bool Namespaced = false)
+{
+    public string? QualifiedName { get; init; }
+}
 
 internal static class FixtureFileIdentification
 {
@@ -138,6 +141,10 @@ internal static class FixtureFileIdentification
             // Record namespace ownership at each token, rather than assuming any namespace
             // somewhere in a file also contains a global declaration.
             var namespaceTokens = new bool[tokens.Count];
+            var namespaceNames = new string[tokens.Count];
+            var braceNames = new Dictionary<int, string>();
+            var parentNames = new Stack<string>();
+            var currentNamespace = "";
             var namespaceBraces = new HashSet<int>();
             var namespaceDepths = new Stack<int>();
             var fileNamespace = false;
@@ -145,6 +152,7 @@ internal static class FixtureFileIdentification
             for (var n = 0; n < tokens.Count; n++)
             {
                 namespaceTokens[n] = fileNamespace || namespaceDepths.Count > 0;
+                namespaceNames[n] = currentNamespace;
                 if (tokens[n] == "namespace")
                 {
                     var end = n + 1;
@@ -156,22 +164,29 @@ internal static class FixtureFileIdentification
                         end++;
                     }
                     if (end == tokens.Count || expectName) return unknown;
-                    if (tokens[end] == ";") fileNamespace = true;
-                    else namespaceBraces.Add(end);
+                    var namespaceName = string.Concat(tokens.Skip(n + 1).Take(end - n - 1));
+                    if (tokens[end] == ";") { fileNamespace = true; currentNamespace = namespaceName; }
+                    else { namespaceBraces.Add(end); braceNames[end] = namespaceName; }
                 }
                 if (tokens[n] == "{")
                 {
                     braceDepth++;
-                    if (namespaceBraces.Contains(n)) namespaceDepths.Push(braceDepth);
+                    if (namespaceBraces.Contains(n))
+                    {
+                        namespaceDepths.Push(braceDepth);
+                        parentNames.Push(currentNamespace);
+                        currentNamespace = currentNamespace.Length == 0 ? braceNames[n] : currentNamespace + "." + braceNames[n];
+                    }
                 }
                 else if (tokens[n] == "}")
                 {
-                    if (namespaceDepths.TryPeek(out var namespaceDepth) && namespaceDepth == braceDepth) namespaceDepths.Pop();
+                    if (namespaceDepths.TryPeek(out var namespaceDepth) && namespaceDepth == braceDepth) { namespaceDepths.Pop(); currentNamespace = parentNames.Pop(); }
                     braceDepth--;
                 }
             }
             var names = new List<string>();
             var namespaced = true;
+            string? qualifiedName = null;
             var isPartial = false;
             var declarationSyntax = false;
             for (var i = 0; i < tokens.Count; i++)
@@ -226,11 +241,12 @@ internal static class FixtureFileIdentification
                     if (j == tokens.Count || expectName) return unknown;
                 }
                 namespaced &= namespaceTokens[i];
+                qualifiedName = namespaceNames[i].Length > 0 ? namespaceNames[i] + "." + tokens[i + 1] : null;
                 names.Add(tokens[++i]);
             }
             if (names.Count == 0) return unknown;
             var inferred = Path.GetFileNameWithoutExtension(full).Split('.')[0];
-            return new(names.Count == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different, names, declarationSyntax, isPartial, namespaced);
+            return new(names.Count == 1 && names[0] == inferred ? FixtureIdentificationKind.Matching : FixtureIdentificationKind.Different, names, declarationSyntax, isPartial, namespaced) { QualifiedName = names.Count == 1 ? qualifiedName : null };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {

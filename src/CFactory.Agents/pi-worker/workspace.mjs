@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import childProcess from "node:child_process";
 import path from "node:path";
 import { Type } from "typebox";
@@ -98,6 +99,16 @@ export function createWorkspace(cwd, workerArea) {
         }
     }
 
+    const edits = new Map();
+    let complete = true;
+    const hash = text => createHash("sha256").update(text, "utf8").digest("hex");
+    function record(file, before, after) {
+        const name = path.relative(root, file).replaceAll("\\", "/");
+        if (!edits.has(name) && edits.size >= 128) { complete = false; return; }
+        const original = edits.has(name) ? edits.get(name).original : before;
+        edits.set(name, { path: name, original, current: hash(after) });
+    }
+
     function writeText(file, text, existing) {
         if (typeof text !== "string" || text.includes("\0") || Buffer.byteLength(text, "utf8") > fileLimit)
             fail("Only UTF-8 text up to 2 MiB can be written.");
@@ -153,6 +164,10 @@ export function createWorkspace(cwd, workerArea) {
     }
 
     return {
+        changes() {
+            if (!complete) return null;
+            return [...edits.values()].filter(e => e.original !== e.current);
+        },
         read(name, start = 1, lines = 200) {
             const entries = readText(resolve(name)).split("\n");
             const end = Math.min(start + lines - 1, entries.length);
@@ -253,8 +268,11 @@ export function createWorkspace(cwd, workerArea) {
         write(name, content) {
             const file = resolve(name, { create: true });
             const existing = fs.existsSync(file);
-            if (existing) readText(file); // Do not clobber a binary/special file.
-            writeText(file, content, existing);
+            const before = existing ? hash(readText(file)) : null; // Do not clobber a binary/special file.
+            // Fail closed if a native write fails after truncating a file.
+            try { writeText(file, content, existing); }
+            catch (error) { complete = false; throw error; }
+            record(file, before, content);
             return "Wrote " + name;
         },
         edit(name, oldText, newText) {
@@ -263,7 +281,10 @@ export function createWorkspace(cwd, workerArea) {
             const position = current.indexOf(oldText);
             if (!oldText || position < 0 || current.indexOf(oldText, position + 1) >= 0)
                 fail("oldText must occur exactly once. Read the file and include enough surrounding text.");
-            writeText(file, current.slice(0, position) + newText + current.slice(position + oldText.length), true);
+            const updated = current.slice(0, position) + newText + current.slice(position + oldText.length);
+            try { writeText(file, updated, true); }
+            catch (error) { complete = false; throw error; }
+            record(file, hash(current), updated);
             return "Edited " + name;
         },
     };
@@ -323,7 +344,7 @@ export function workspaceTools(profile, cwd, workerArea, check) {
             if (Object.hasOwn(p, "filter") &&
                 (typeof filter !== "string" || filter.length > 256 || !selector.test(filter)))
                 fail("Use FullyQualifiedName~Name or FullyQualifiedName=Name with only ASCII letters, digits, dots and underscores in Name.");
-            return check(p.name, filter);
+            return check(p.name, filter, workspace.changes());
         }));
     return tools;
 }
