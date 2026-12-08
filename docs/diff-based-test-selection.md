@@ -13,6 +13,12 @@ Use `testImpact` to narrow existing task checks, not to add a test-writing agent
 
 Keep normal task review enabled. Every command you want in the **final suite** must be in `verify`. New TIA runs are automatically enrolled for an independent, full configured suite on the committed candidate. A configuration that lists only the host project does **not** run every other project at the final gate. Omit `testImpact` to retain ordinary task checks. The old `reviewRouting` setting was for final reviewers and is no longer used. No selector model, assigned projects, SDK console paths or adapter paths are needed. Old pilot JSON with these fields still loads; remove `testImpact.assignedProjects`, `testImpact.projects` and `models.test-impact`/`pi.models.test-impact` when tidying existing configs. Restart the host after updating its binaries/config. Do not switch an unenrolled in-flight run to TIA.
 
+## Proof from unchanged tests
+
+When deleting redundant tests, the tests that justify deletion often live in untouched fixtures. Name those paths in the owning task's optional `evidence.fixtureFiles` array (up to 32 repository-relative paths using `/`). For example, a task removing stale scheduler rows can name `tests/CFactory.Workspaces.Tests/GitWorkspaceSnapshotTests.cs`; the description should identify the exact replacement cases and expected outcomes. Assign whole-set retention to one task rather than requiring every migration task to prove it.
+
+For supported commands the factory adds safely identified fixture classes to the normal selection. If selection for either the actual changes or the additional inputs cannot be narrowed safely, it keeps the full configured command scope and prioritizes fixture outcomes for review. A request never expands a project outside the configured suite, grants shell access, or certifies that a named case passed. The reviewer must find the actual case outcomes, not just a successful build, a fixture name, or a full suite promised later. Existing stored plans have no additional fixture inputs.
+
 ## What runs
 
 For each named `dotnet test` command in its original pipeline position:

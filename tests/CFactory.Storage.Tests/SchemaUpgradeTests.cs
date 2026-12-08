@@ -726,7 +726,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         var store = await OpenAsync();
         var run = await store.AddRunAsync("text", "Evidence", PbiSnapshot.Create("t"));
         var first = new TaskEvidence("AC1", "merged before original", "excluded");
-        var second = new TaskEvidence("AC2", "merged exactly 30 days later", "included");
+        var second = new TaskEvidence("AC2", "merged exactly 30 days later", "included") { FixtureFiles = ["tests/RetentionTests.cs"] };
         await store.AddTasksAsync(run.Id, 1, [new TaskDraft("First", "Original description", ["AC1"], ["src"], Evidence: first)]);
         await store.ReplacePendingTasksAsync(run.Id, 2, [new TaskDraft("Second", "Replacement description", ["AC2"], ["docs"], Evidence: second)]);
 
@@ -737,7 +737,9 @@ public sealed class SchemaUpgradeTests : IDisposable
         Assert.Equal("Original description", tasks[0].Description);
         Assert.Equal(first, tasks[0].Evidence);
         Assert.Equal("Replacement description", tasks[1].Description);
-        Assert.Equal(second, tasks[1].Evidence);
+        var saved = Assert.IsType<TaskEvidence>(tasks[1].Evidence);
+        Assert.Equal(new[] { "tests/RetentionTests.cs" }, saved.FixtureFiles);
+        Assert.Equal(second with { FixtureFiles = null }, saved with { FixtureFiles = null });
     }
 
     [Fact]

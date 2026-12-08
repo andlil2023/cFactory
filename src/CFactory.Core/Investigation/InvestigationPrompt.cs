@@ -12,7 +12,7 @@ public static class InvestigationPrompt
 
     private const string NoVerifySentence = "This repository has no verify commands. Do not claim automated tests passed; preserve explicitly required tests and identify how they must be run or escalated.";
 
-    internal const string EvidenceExample = "Describe each behavior, its tests and any applicable fallback cases and their tests in the same owning task, rather than deferring them as separate work. Split independent behaviors into separate tasks. For a boundary, exception or existing behavior at risk, optionally give that task an evidence object: its criterion id, a distinguishing condition and expected observation grounded in the PBI or repository. Contrast a plausible wrong interpretation; do not invent requirements. For documentation, comparison with a named implementation is valid. Simple tasks need no case. The case illustrates, but does not replace or extend, the criterion.";
+    internal const string EvidenceExample = "Describe each behavior, its tests and any applicable fallback cases and their tests in the same owning task, rather than deferring them as separate work. Split independent behaviors into separate tasks. For a boundary, exception or existing behavior at risk, optionally give that task an evidence object: its criterion id, a distinguishing condition and expected observation grounded in the PBI or repository. Contrast a plausible wrong interpretation; do not invent requirements. For documentation, comparison with a named implementation is valid. Simple tasks need no case. The case illustrates, but does not replace or extend, the criterion. For required execution, assign one owning task/gate for the whole retained set rather than making every migration task prove it. In the description name the configured check and the observable outcomes it must expose, including individual cases or theory rows when needed. A deletion task owns the deleted cases and their replacement coverage. When unchanged fixtures must run, include their repository-relative paths in evidence.fixtureFiles (an array, slash separators). These are additional selection inputs, not evidence of passing. If the configured checks cannot produce the required outcomes before the owning review, record the missing capability; do not rely on a later final suite or on a build pass.";
 
     private static readonly string[] InstructionLines =
     [
@@ -24,7 +24,7 @@ public static class InvestigationPrompt
             "\"test\" when suitable automated verification run by the verify commands can prove it, at the appropriate level (whether it exists or has to be written), " +
             "\"review\" when a reviewer can judge it by reading the change, " +
             "\"manual\" when a person must look, for example because it needs a running application or hardware.",
-        "- Before splitting tasks, record a verification object for each criterion: a meaningful risk or boundary, existing verification with repository evidence that it exists (or unknown), gaps (or unknown), appropriate level, and the exact title of the task responsible for necessary new or changed verification. Use 'none' for gaps and ownership only when no new or changed verification is needed; use 'unknown' if unresolved. Evidence that a test exists is not evidence that it passed. Unknown is not proof. Preserve explicit PBI test requirements and safety or regulatory obligations.",
+        "- Before splitting tasks, record a verification object for each criterion: a meaningful risk or boundary, existing verification with repository evidence that it exists (or unknown), gaps (or unknown), appropriate level, and the exact title of the task responsible for necessary new or changed verification. A required execution of unchanged fixtures is verification work too: name its owning task in ownership even if no test edits are needed. Use 'none' for gaps and ownership only when neither verification changes nor a specifically owned execution are needed; use 'unknown' if unresolved. Evidence that a test exists is not evidence that it passed. Unknown is not proof. Preserve explicit PBI test requirements and safety or regulatory obligations.",
         "- Keep implementable code obligations and deployment-only operational observations explicit as separate criteria with separate proof strategies. " +
             "Use a manual criterion to say what to measure later when appropriate; passing repository checks does not prove that the later outcome occurred. Do not claim a measurement result before it exists. " +
             "A deployment-only follow-up that is not a prerequisite for implementation does not by itself require a blocking gap; keep blocking clarification for unresolved decisions or prerequisites that prevent implementation, except a known wait for a declared external dependency.",
@@ -118,7 +118,7 @@ public static class InvestigationPrompt
 
     /// <summary>As above; with external dependencies the prompt lists them and explains blockedOn and blockedReason.</summary>
     public static string Build(Run run, IReadOnlyList<VerifyCommand> verify, int maxTasks,
-        IReadOnlyList<ExternalDependency>? dependencies)
+        IReadOnlyList<ExternalDependency>? dependencies, IReadOnlyList<string>? narrowedChecks = null)
     {
         var nl = Environment.NewLine;
         var parts = new List<string>
@@ -130,6 +130,10 @@ public static class InvestigationPrompt
                 ? Block("verify", string.Join(nl, verify.Select(v => $"- {v.Name}: {string.Join(" ", [v.Command, .. v.Args])}")), nl)
                 : NoVerifySentence,
         };
+        if (narrowedChecks is { Count: > 0 })
+            parts.Add("During task review these configured checks use test-impact selection, not necessarily the full suite: " +
+                string.Join(", ", narrowedChecks) + ". Request unchanged fixtures needed at this gate via evidence.fixtureFiles. " +
+                "Only actual test outcomes establish execution. The full final gate occurs after the tasks.");
         if (dependencies is { Count: > 0 })
         {
             parts.Add(string.Join(nl, DependencyLines));

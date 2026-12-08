@@ -165,6 +165,17 @@ public static class TaskPlan
                 return null;
             }
             evidence = new TaskEvidence(known, condition, expected);
+            if (TryEvidenceProperty(example, "fixtureFiles", out var files))
+            {
+                var fixtures = new List<string>();
+                if (files.ValueKind != JsonValueKind.Array || files.GetArrayLength() > 32 ||
+                    !files.EnumerateArray().All(item => TryFixturePath(item, fixtures)))
+                {
+                    reason = $"task {number} evidence fixtureFiles must be at most 32 repository-relative file paths";
+                    return null;
+                }
+                evidence = evidence with { FixtureFiles = fixtures };
+            }
         }
 
         var areas = new List<string>();
@@ -195,6 +206,17 @@ public static class TaskPlan
 
         return new TaskDraft(title, Text(item, "description") ?? "", criteria, areas,
             BlockedOn: blockedOn, BlockedReason: blockedReason, Evidence: evidence);
+    }
+
+    private static bool TryFixturePath(JsonElement item, List<string> paths)
+    {
+        string? path;
+        try { path = item.ValueKind == JsonValueKind.String ? item.GetString() : null; }
+        catch (InvalidOperationException) { return false; }
+        if (string.IsNullOrWhiteSpace(path) || path.Length > 512 || path.Any(char.IsControl) ||
+            path.IndexOfAny([':', '\\', '*', '?']) >= 0 || path.Split('/').Any(s => s is "" or "." or "..")) return false;
+        paths.Add(path);
+        return true;
     }
 
     // Skip undecodable unknown property names, preserving the usual last-property-wins behavior.

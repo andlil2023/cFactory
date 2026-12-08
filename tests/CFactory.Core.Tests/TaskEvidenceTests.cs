@@ -26,6 +26,20 @@ public class TaskEvidenceTests
     }
 
     [Fact]
+    public void Required_fixture_execution_needs_an_owner_even_if_the_tests_already_exist()
+    {
+        const string json = """
+            {"criteria":[{"id":"AC1","text":"Replacement tests pass","check":"test","verification":{
+              "risk":"loss of coverage","existingEvidence":"tests/ReplacementTests.cs","gaps":"none","level":"integration","ownership":"none"}}],
+             "gaps":[],"tasks":[{"title":"Prune","criteria":["AC1"],"evidence":{"criterion":"AC1","condition":"old rows removed",
+               "expected":"replacement cases pass","fixtureFiles":["tests/ReplacementTests.cs"]}}]}
+            """;
+        Assert.Null(InvestigationResult.Parse(json, true, 8, "T", out var reason));
+        Assert.Contains("task requesting fixture execution", reason);
+        Assert.NotNull(InvestigationResult.Parse(json.Replace("\"ownership\":\"none\"", "\"ownership\":\"Prune\""), true, 8, "T"));
+    }
+
+    [Fact]
     public void Replan_parses_case_and_rejects_a_siblings_criterion()
     {
         const string valid = """
@@ -43,6 +57,8 @@ public class TaskEvidenceTests
     }
 
     [Theory]
+    [InlineData("{\"criterion\":\"AC1\",\"condition\":\"a\",\"expected\":\"b\",\"fixtureFiles\":[\"../OtherTests.cs\"]}")]
+    [InlineData("{\"criterion\":\"AC1\",\"condition\":\"a\",\"expected\":\"b\",\"fixtureFiles\":\"SomeTests.cs\"}")]
     [InlineData("{}")]
     [InlineData("[]")]
     [InlineData("{\"criterion\":\"AC1\",\"condition\":\" \",\"expected\":\"x\"}")]
@@ -51,7 +67,7 @@ public class TaskEvidenceTests
     {
         using var json = JsonDocument.Parse("[{\"title\":\"T\",\"criteria\":[\"AC1\"],\"evidence\":" + evidence + "}]");
         Assert.Null(TaskPlan.Read(json.RootElement, ["AC1"], new HashSet<string> { "AC1" }, 3, id => id, out var reason));
-        Assert.Contains("malformed evidence", reason);
+        Assert.Contains("evidence", reason);
     }
 
     [Theory]

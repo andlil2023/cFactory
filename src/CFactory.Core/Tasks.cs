@@ -15,7 +15,12 @@ public sealed record AssignedBlocker(string Id, ReviewFinding Finding)
 }
 
 /// <summary>A task-local example of a criterion's observable behavior.</summary>
-public sealed record TaskEvidence(string Criterion, string Condition, string Expected);
+public sealed record TaskEvidence(string Criterion, string Condition, string Expected)
+{
+    // Additional fixture inputs, never a replacement for diff-based selection or proof of a pass.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? FixtureFiles { get; init; }
+}
 
 /// <summary>
 /// A task as a plan proposes it, before the store gives it a number. BlockedOn: the name of the external dependency the

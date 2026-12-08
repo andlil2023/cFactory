@@ -81,11 +81,29 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
         }));
         await workspaces.VerifyAsync(ws, ct);
         var (classes, fallbackReason, reviewFixtures) = TaskTestSelection.Evaluate(context.WorkingDirectory, project, changed, ownership);
-        var plan = classes.Length == 0 ? ProjectFallbackPlan.Create(context.WorkingDirectory, changed, ownership) : null;
+        var requested = context.Scope?.Task.Evidence?.FixtureFiles;
+        if (requested is { Count: > 0 })
+        {
+            // Evaluate proof inputs separately: adding a known test must never turn an ambiguous
+            // change (or a full-scope baseline) into a narrower class selection.
+            var additional = TaskTestSelection.Evaluate(context.WorkingDirectory, project, requested, ownership);
+            var hints = requested.Select(p => Path.GetFileNameWithoutExtension(p).Split('.')[0]);
+            reviewFixtures = (reviewFixtures ?? []).Concat(classes).Concat(additional.ReviewFixtures ?? [])
+                .Concat(hints).Distinct(StringComparer.Ordinal).ToArray();
+            if (classes.Length > 0 && additional.Classes.Length > 0 && requested.All(ownership.TestFiles.Contains))
+                classes = classes.Union(additional.Classes, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            else
+            {
+                classes = [];
+                fallbackReason ??= additional.FallbackReason ?? "Task evidence requests fixtures beyond the proven selection.";
+            }
+        }
+        var plan = classes.Length == 0 && requested is not { Count: > 0 }
+            ? ProjectFallbackPlan.Create(context.WorkingDirectory, changed, ownership) : null;
         var targets = plan?.Select(p => p.Target).ToArray();
         if (targets is not null && fallbackReason is null) fallbackReason = "No safely selected fixtures for affected source inputs.";
         if (fallbackReason is not null) await services.WriteAsync("system", $"test-impact: {fallbackReason}; verifying {(targets is null ? "original configured scope" : "affected projects")}");
-        await services.WriteAsync("test-impact-input", JsonSerializer.Serialize(new { command.Name, classes, fallbackReason, scope = targets is null ? "configured" : "projects", targets, plan }));
+        await services.WriteAsync("test-impact-input", JsonSerializer.Serialize(new { command.Name, classes, requestedFixtureFiles = requested, fallbackReason, scope = targets is null ? "configured" : "projects", targets, plan }));
         var directory = Directory.CreateTempSubdirectory("cf-task-tests-");
         var ran = 0;
         var targetIndex = 0;

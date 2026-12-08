@@ -35,6 +35,39 @@ public sealed partial class TestImpactTests
         }
     }
 
+    [Theory]
+    [InlineData("tests/App.Tests/ChangedTests.cs", true, true)]
+    [InlineData("settings.json", true, false)]
+    [InlineData("tests/App.Tests/ChangedTests.cs", false, false)]
+    public async Task Requested_unchanged_fixture_adds_evidence_without_narrowing_existing_scope(string changed, bool safeFixture, bool filtered)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var dir = root.CreateSubdirectory("tests/App.Tests");
+            foreach (var name in new[] { "ChangedTests", "ReplacementTests" })
+                File.WriteAllText(Path.Combine(dir.FullName, name + ".cs"), $"namespace App.Tests; class {name} {{ }}");
+            if (!safeFixture) File.AppendAllText(Path.Combine(dir.FullName, "ReplacementTests.cs"), " class Helper {} ");
+            using var json = System.Text.Json.JsonDocument.Parse("""
+                [{"title":"prune","criteria":["AC1"],"evidence":{"criterion":"AC1","condition":"pruned","expected":"covered",
+                  "fixtureFiles":["tests/App.Tests/ReplacementTests.cs"]}}]
+                """);
+            var draft = Assert.Single(TaskPlan.Read(json.RootElement, ["AC1"], new HashSet<string> { "AC1" }, 2)!);
+            var task = new PlanTask(1, 1, draft.Title, "", draft.Criteria, [], Evidence: draft.Evidence);
+            var context = new RunContext(Context().Run, root.FullName) { Workspace = new(root.FullName, root.FullName, "branch", root.FullName, "gitdir: fake"),
+                Scope = new(task, 1, 1, [task], null), TaskNumber = 1 };
+            var commands = new Commands(_ => (0, SelectedTestExecutionTests.Trx([("App.Tests.ChangedTests.Bytes", "Passed"), ("App.Tests.ReplacementTests.Head", "Passed")])));
+            var ws = new FakeWorkspaceProvider { ChangedFiles = [[changed]] };
+            Assert.Null(await FixtureCheck(Command, ws, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            var args = Assert.Single(commands.Calls).Args;
+            Assert.Equal(filtered, args.Contains("--filter"));
+            if (filtered) Assert.Contains("FullyQualifiedName~.ChangedTests.|FullyQualifiedName~.ReplacementTests.", args);
+            var evidence = Assert.Single(context.TaskTestEvidence).ForReview([changed]);
+            Assert.Contains(evidence.Results, r => r.Method == "App.Tests.ReplacementTests.Head" && r.Outcome == SelectedTestOutcome.Passed);
+        }
+        finally { root.Delete(true); }
+    }
+
     private const string Method = "App.Tests.ConsumerTests.Dependency";
     private static string Trx(string method = Method, string outcome = "Passed") => SelectedTestExecutionTests.Trx([(method, outcome)]);
     // Ownership is an explicit test-fixture contract, not a production directory heuristic.

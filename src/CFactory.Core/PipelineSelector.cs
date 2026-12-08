@@ -36,7 +36,7 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         // A proceed run implements a PBI that was already investigated.
         if (configured && repo.Investigate && run.ProceedsFrom is null)
             steps.Add(new InvestigateStep(store, workspaces, verify, config.EffectiveMaxTasks,
-                repo.ExternalDependencies));
+                repo.ExternalDependencies, pilot?.Replaces));
         var pi = config.AgentBackend == AgentBackends.Pi;
         var quickChecks = pi && configured && repo.SelfVerify && repo.PiQuickChecks.Count > 0
             ? new PiQuickChecks(repo.PiQuickChecks, workspaces, commands, repo.PiQuickCheckMaxCalls) : null;
