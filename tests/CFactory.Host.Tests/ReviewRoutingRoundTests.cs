@@ -60,7 +60,6 @@ public sealed class ReviewRoutingRoundTests
             [new() { Name = "ui" }, new() { Name = "acceptance" }, new() { Name = "code-quality" },
              new() { Name = "edge-cases", Enabled = false }, new() { Name = "test-coverage" }],
             repoReviewers: ["code-quality", "edge-cases", "acceptance", "ui"]);
-        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
         h.PanelResponse = (name, _) => name == "acceptance" ? AcceptancePass : Pass;
 
         var run = await h.ExecuteAsync(RunState.Succeeded);
@@ -75,7 +74,6 @@ public sealed class ReviewRoutingRoundTests
     {
         await using var h = new Harness(enabled: false, reviewers:
             [new() { Name = "ui" }, new() { Name = "code-quality" }, new() { Name = "acceptance" }]);
-        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
         h.PanelResponse = (name, call) => name == "acceptance" ? AcceptancePass
             : name == "code-quality" && call == 1 ? Must : Pass;
         var run = await h.ExecuteAsync(RunState.ReviewFailed);
@@ -103,7 +101,6 @@ public sealed class ReviewRoutingRoundTests
         bool reviewAtSendBack, bool reviewOnReopen)
     {
         await using var h = new Harness(enabled: false, repairFailure: "implement", maxReplans: 0);
-        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
         h.PanelResponse = (name, _) => name == "acceptance" ? AcceptancePass : Must;
         var answer = h.Runner.Handler!;
         var fixStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -170,7 +167,6 @@ public sealed class ReviewRoutingRoundTests
     {
         await using var h = new Harness(enabled: false, repairFailure: "implement", maxReplans: 0);
         h.PanelResponse = (name, _) => name == "acceptance" ? AcceptancePass : Must;
-        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
         var run = await h.ExecuteAsync(RunState.ReviewFailed);
         var reviews = await h.Store.ListReviewsAsync(run.Id);
         var sent = Assert.Single(reviews, r => r.Reviewer == "code-quality" && r.Round == 1);
@@ -219,11 +215,9 @@ public sealed class ReviewRoutingRoundTests
     public async Task Review_disabled_and_summary_only_runs_do_not_route_or_launch_a_panel(string? repo)
     {
         await using var h = new Harness(review: repo is null);
-        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
         var run = await h.BeginAsync(repo);
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
         Assert.DoesNotContain(h.Runner.Requests, r => r.Role == "review");
-        Assert.DoesNotContain("changed-base", h.Workspaces.Calls);
         Assert.DoesNotContain("diff-base", h.Workspaces.Calls);
         Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), ReviewerRoutingRound.IsRoutingExecution);
         Assert.Empty(await h.Store.ListLegacyReviewRoundEvidenceAsync(run.Id));
@@ -244,7 +238,6 @@ public sealed class ReviewRoutingRoundTests
     {
         await using var h = new Harness(enabled: false, repairCapability: !retry, reviewers:
             [new() { Name = "code-quality" }, new() { Name = "ui" }]);
-        h.Workspaces.BaseChangedFiles = [["View.xaml"], ["View.xaml"]];
         var answer = h.Runner.Handler!;
         h.Runner.Handler = (call, index, ct) => !IsPanel(call.Request) ? answer(call, index, ct)
             : Task.FromResult(call.Request.Prompt.Contains("You are the code-quality reviewer.", StringComparison.Ordinal)

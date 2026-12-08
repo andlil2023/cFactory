@@ -199,7 +199,6 @@ public sealed class AutomaticFinalReviewRepairTests
 
     internal static async Task AssertNoRoutingAsync(Harness h, long runId)
     {
-        Assert.DoesNotContain("changed-base", h.Workspaces.Calls);
         Assert.DoesNotContain(await h.Store.ListExecutionsAsync(runId), e => e.Stage == ReviewerRoutingRound.Stage);
         Assert.DoesNotContain(h.Notifier.Outputs, o => o.RunId == runId && (o.Output.Kind == ReviewerRoutingRound.OutputKind
             || o.Output.Text.Contains(" routing:", StringComparison.Ordinal)));
@@ -514,7 +513,6 @@ public sealed class AutomaticFinalReviewRepairTests
     public async Task Manual_partial_fix_dismissals_are_not_resurrected_by_later_automatic_repair()
     {
         await using var h = new Harness();
-        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
         // The first panel requires human action because acceptance exhausts unreadable retries.
         h.PanelResponse = (owner, call) => owner switch
         {
@@ -607,7 +605,6 @@ public sealed class AutomaticFinalReviewRepairTests
     public async Task Human_can_rerun_an_error_only_panel_without_a_fix_task()
     {
         await using var h = new Harness();
-        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
         h.PanelResponse = (owner, call) => owner == "ui" && call <= 2 ? "unreadable"
             : owner == "acceptance" ? Acceptance(true) : Pass;
         var run = await h.ExecuteAsync(RunState.ReviewFailed);
@@ -723,7 +720,6 @@ public sealed class AutomaticFinalReviewRepairTests
     public async Task SQLite_resume_or_restart_keeps_one_repair_and_does_not_repeat_completed_reviewers(bool pauseInPanel, bool restart)
     {
         await using var h = new Harness(persistent: true);
-        h.Workspaces.Throws["changed-base"] = new InvalidOperationException("unexpected routing read");
         var answer = h.Runner.Handler!;
         var implementations = 0;
         var qualityPanels = 0;
