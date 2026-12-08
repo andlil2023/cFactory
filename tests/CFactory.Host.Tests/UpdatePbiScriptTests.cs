@@ -9,7 +9,7 @@ namespace CFactory.Host.Tests;
 /// Runs skills/factory-update-pbi/update-pbi.ps1 against invented work items, a stand-in for cfactory that hands out a
 /// prepared proposal, and a stand-in az (.cmd, like the real one) that records every argument it receives on its own line.
 /// </summary>
-[Collection("environment")]
+[Collection("powershell scripts")]
 public class UpdatePbiScriptTests : IDisposable
 {
     private const string Title = "Fix \"quoted\" title with 100% Åke";

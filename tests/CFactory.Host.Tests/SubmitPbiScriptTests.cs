@@ -6,7 +6,7 @@ using System.Text.Json;
 namespace CFactory.Host.Tests;
 
 /// <summary>Runs skills/factory-submit/submit-pbi.ps1 against invented work items and a stand-in for cfactory.</summary>
-[Collection("environment")]
+[Collection("powershell scripts")]
 public class SubmitPbiScriptTests : IDisposable
 {
     private const string Title = "Fix \"quoted\" title for $env:USERNAME with `tick` and 100% Åke";
