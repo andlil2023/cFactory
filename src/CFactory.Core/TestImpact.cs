@@ -148,7 +148,9 @@ internal static class FixtureFileIdentification
         };
     }
 
-    internal static FixtureIdentification Identify(string root, string path)
+    internal static FixtureIdentification Identify(string root, string path) => Identify(root, path, File.GetAttributes);
+
+    internal static FixtureIdentification Identify(string root, string path, Func<string, FileAttributes> getAttributes)
     {
         var unknown = new FixtureIdentification(FixtureIdentificationKind.Unknown, []);
         try
@@ -161,7 +163,7 @@ internal static class FixtureFileIdentification
             foreach (var part in relative.Split(Path.DirectorySeparatorChar))
             {
                 current = Path.Combine(current, part);
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return unknown;
+                if ((getAttributes(current) & FileAttributes.ReparsePoint) != 0) return unknown;
             }
             var file = new FileInfo(full);
             if (file.Length > 1_000_000) return unknown;

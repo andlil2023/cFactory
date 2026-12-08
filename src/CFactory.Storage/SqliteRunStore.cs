@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAlreadySatisfiedStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IExternalCompletionStore, IRunDetailReviewReader, IAsyncDisposable
+public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAlreadySatisfiedStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IExternalCompletionStore, IRunDetailReviewReader, IRuleSnapshotStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
@@ -99,6 +99,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             if (current < 27) await ExecAsync(conn, Schema.UpgradeToV27 + "\nPRAGMA user_version = 27;");
             if (current < 28) await ExecAsync(conn, Schema.UpgradeToV28 + "\nPRAGMA user_version = 28;");
 
+            // Install the snapshot table and record its run boundary in the same write transaction.
+            await ExecAsync(conn, Schema.RuleSnapshots);
             await ExecAsync(conn, "COMMIT");
         }
         catch

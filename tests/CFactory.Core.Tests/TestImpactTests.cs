@@ -307,6 +307,23 @@ public sealed partial class TestImpactTests
         finally { root.Delete(true); }
     }
 
+    [Fact]
+    public void Fixture_file_reparse_attribute_is_guarded_without_symlink_privileges()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            const string path = "ConsumerTests.cs";
+            var fixture = Path.Combine(root.FullName, path);
+            File.WriteAllText(fixture, "class ConsumerTests {}");
+            Assert.Equal(FixtureIdentificationKind.Matching, FixtureFileIdentification.Identify(root.FullName, path).Kind);
+            var result = FixtureFileIdentification.Identify(root.FullName, path, candidate =>
+                File.GetAttributes(candidate) | (candidate == fixture ? FileAttributes.ReparsePoint : 0));
+            Assert.Equal(FixtureIdentificationKind.Unknown, result.Kind);
+        }
+        finally { root.Delete(true); }
+    }
+
     [FileSymbolicLinkFact]
     public void Fixture_file_link_is_guarded() => AssertFixtureLinkIsGuarded(ancestor: false);
 
