@@ -224,7 +224,7 @@ public sealed partial class TestImpactTests
     [InlineData("namespace App.Tests; class ConsumerTests : Base<int> {}")]
     [InlineData("namespace App.Tests; class @ConsumerTests {}")]
     [InlineData("namespace App.Tests; public partial class ConsumerTests;")]
-    public async Task Unsupported_syntax_dispatches_original_scope_first(string source) => await AssertDispatch(source, false);
+    public async Task Unsafe_fixture_syntax_dispatches_original_scope_first(string source) => await AssertDispatch(source, false);
 
     private static async Task AssertDispatch(string source, bool selected)
     {

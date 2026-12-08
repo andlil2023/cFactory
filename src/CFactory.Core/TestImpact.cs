@@ -91,8 +91,10 @@ internal static class FixtureFileIdentification
         static bool ValidIdentifier(string value) => IsIdentifier(value) && value.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
 
         if (root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>().Any(n => !SimpleName(n.Name))) return unknown;
-        if (root.DescendantNodes().Any(n => n is RecordDeclarationSyntax or StructDeclarationSyntax or InterfaceDeclarationSyntax)) return unknown;
-        var classes = root.DescendantNodes().OfType<ClassDeclarationSyntax>().ToArray();
+        var topLevelTypes = root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>()
+            .Where(n => n.Parent is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).ToArray();
+        if (topLevelTypes.Any(n => n is RecordDeclarationSyntax or StructDeclarationSyntax or InterfaceDeclarationSyntax)) return unknown;
+        var classes = topLevelTypes.OfType<ClassDeclarationSyntax>().ToArray();
         if (classes.Length == 0) return unknown;
         foreach (var c in classes)
         {
@@ -110,8 +112,9 @@ internal static class FixtureFileIdentification
             return ValidIdentifier(previous) || previous is "]" or "bool" or "byte" or "sbyte" or "short" or "ushort" or
                 "int" or "uint" or "long" or "ulong" or "char" or "float" or "double" or "decimal" or "string" or "object";
         }
-        var hint = classes.Any(c => c.BaseList is not null) || root.DescendantNodes().Any(n =>
-            n is AttributeListSyntax or BracketedArgumentListSyntax or CollectionExpressionSyntax ||
+        // Hints remain whole-file, even though nested classes are not fixture candidates.
+        var hint = root.DescendantNodes().Any(n =>
+            n is ClassDeclarationSyntax { BaseList: not null } or AttributeListSyntax or BracketedArgumentListSyntax or CollectionExpressionSyntax ||
             n is ArrayRankSpecifierSyntax rank && !(rank.Sizes.Count == 1 &&
                 (rank.Sizes[0] is OmittedArraySizeExpressionSyntax && SimpleEmptyRank(rank) ||
                  rank.Parent is ArrayTypeSyntax array && array.Parent is ArrayCreationExpressionSyntax &&
