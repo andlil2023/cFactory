@@ -48,6 +48,7 @@ internal enum FixtureIdentificationKind { Matching, Different, Unknown }
 internal sealed record FixtureIdentification(FixtureIdentificationKind Kind, IReadOnlyList<string> Names, bool HasAttributes = false, bool IsPartial = false, bool Namespaced = false)
 {
     public string? QualifiedName { get; init; }
+    public bool CanUseClassFilter { get; init; }
 }
 
 internal static class FixtureFileIdentification
@@ -121,6 +122,11 @@ internal static class FixtureFileIdentification
             names, hint, classes.Any(c => c.Modifiers.LastOrDefault().IsKind(SyntaxKind.PartialKeyword)),
             classes.All(c => c.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Any()))
         {
+            // The dot-delimited filter misses nested tests, including any in an unchecked partial part.
+            // Check every modifier independently of the historical, order-sensitive IsPartial hint.
+            CanUseClassFilter = classes.Length == 1 &&
+                !classes[0].Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword)) &&
+                !classes[0].Members.Any(m => m is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax),
             // Names were validated above. Render each namespace only once, without recursively
             // validating/rendering every prefix of a qualified namespace.
             QualifiedName = classes.Length == 1 && classes[0].Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Any()
@@ -197,6 +203,7 @@ internal static class TaskTestSelection
             if (identification.IsPartial && reasons.Count > 0) reasons.Add("nonconventional partial may contain tests in another file");
             if (identification.Kind != FixtureIdentificationKind.Matching) reasons.Add(identification.Kind.ToString());
             else if (!identification.Namespaced) reasons.Add("global fixture identity is not supported by the boundary filter");
+            if (reasons.Count == 0 && !identification.CanUseClassFilter) reasons.Add("class filter cannot cover nested declarations or unchecked partial parts");
             if (reasons.Count > 0)
                 unsafeFiles.Add((path.Length <= 256 ? path : path[..256] + "…") + " (" + string.Join("; ", reasons) + ")");
         }

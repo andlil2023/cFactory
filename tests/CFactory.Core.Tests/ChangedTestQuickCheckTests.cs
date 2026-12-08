@@ -74,6 +74,21 @@ public sealed class ChangedTestQuickCheckTests : IDisposable
     }
 
     [Theory]
+    [InlineData("namespace App; public class OwnedTests { public class Nested { [Xunit.Fact] public void Test() { } } }")]
+    [InlineData("namespace App; public class OwnedTests { private class Helper { } }")]
+    [InlineData("namespace App; public class OwnedTests { private enum State { Ready } }")]
+    [InlineData("namespace App; partial public class OwnedTests { [Xunit.Fact] public void Test() { } }")]
+    public async Task Nested_or_partial_fixture_refuses_quick_check_even_with_a_safe_edit(string content)
+    {
+        var safe = FileEdit("SafeTests.cs", "namespace App; public class SafeTests { }");
+        var edited = FileEdit("OwnedTests.cs", content);
+        var reply = await Bind()("changed", null, [safe, edited], default);
+        Assert.StartsWith("changed: not run: unsafe", reply);
+        Assert.Contains(edited.Path, reply);
+        Assert.Empty(commands.Requests);
+    }
+
+    [Theory]
     [InlineData("$\"text\"")]
     [InlineData("@\"text\"")]
     [InlineData("\"\"\"class PretendTests {}\"\"\"")]
