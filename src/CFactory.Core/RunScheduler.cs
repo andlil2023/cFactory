@@ -628,22 +628,29 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
     private void StartWait(long runId, DateTimeOffset resumeAt)
     {
         var cts = new CancellationTokenSource();
+        // Start the first timer here, before the caller publishes the pause. On a background thread it could start after
+        // the clock had already moved: its due time would then be measured from the later time, and the run would resume late.
+        var firstDelay = DelayUntil(resumeAt, cts.Token);
         lock (_sync)
         {
             _waits[runId] = cts;
-            _waitTasks.Add(Task.Run(() => WaitAndResumeAsync(runId, resumeAt, cts)));
+            _waitTasks.Add(Task.Run(() => WaitAndResumeAsync(runId, resumeAt, cts, firstDelay)));
         }
     }
 
-    private async Task WaitAndResumeAsync(long runId, DateTimeOffset resumeAt, CancellationTokenSource wait)
+    private Task DelayUntil(DateTimeOffset resumeAt, CancellationToken ct)
+    {
+        var left = resumeAt - _time.GetUtcNow();
+        return left <= TimeSpan.Zero ? Task.CompletedTask : Task.Delay(left < MaxWait ? left : MaxWait, _time, ct);
+    }
+
+    private async Task WaitAndResumeAsync(long runId, DateTimeOffset resumeAt, CancellationTokenSource wait, Task firstDelay)
     {
         try
         {
+            await firstDelay;
             while (_time.GetUtcNow() < resumeAt)
-            {
-                var left = resumeAt - _time.GetUtcNow();
-                await Task.Delay(left < MaxWait ? left : MaxWait, _time, wait.Token);
-            }
+                await DelayUntil(resumeAt, wait.Token);
 
             await _gate.WaitAsync(wait.Token);
             try

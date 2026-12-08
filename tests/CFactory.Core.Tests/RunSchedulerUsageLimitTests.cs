@@ -23,6 +23,37 @@ public partial class RunSchedulerTests
 
     private static Task SettleAsync() => Task.Delay(250);
 
+    private sealed class TimerCountingTimeProvider(DateTimeOffset start) : FakeTimeProvider(start)
+    {
+        private int created;
+        public int Created => Volatile.Read(ref created);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Interlocked.Increment(ref created);
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
+    }
+
+    [Fact]
+    public async Task The_resume_timer_exists_before_the_pause_is_published()
+    {
+        var time = new TimerCountingTimeProvider(LimitNow);
+        await using var h = new Harness(maxAttempts: 1, time: time);
+        Answer(h, Investigation("Only task"), (_, index, _) => Task.FromResult(index == 0 ? Limited() : Ok));
+        var timersAtPause = -1;
+        h.Notifier.OnRunChanged = r => { if (r.State == RunState.Paused) timersAtPause = time.Created; };
+        var timersBefore = time.Created;
+
+        var run = await h.SubmitRepoRunAsync();
+        await WaitForPausesAsync(h, run.Id, 1);
+
+        // A clock advanced as soon as the pause is visible must find the timer, or the run would never resume.
+        Assert.True(timersAtPause > timersBefore, $"no timer when the pause was published ({timersAtPause} vs {timersBefore})");
+        time.Advance(TimeSpan.FromMinutes(30));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+    }
+
     [Fact]
     public async Task A_limited_task_pauses_the_run_and_the_step_is_repeated_in_the_same_worktree()
     {
