@@ -5,7 +5,7 @@ namespace CFactory.Core;
 /// after each attempt; the prompt lists them so the agent knows what will be judged.
 /// </summary>
 public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnlyList<VerifyCommand>? verify = null,
-    bool selfVerify = false, bool factoryOnlyVerify = false, PiQuickChecks? quickChecks = null) : IAgentStep
+    bool selfVerify = false, bool factoryOnlyVerify = false, PiQuickChecks? quickChecks = null, bool piImplement = false) : IAgentStep
 {
     private readonly SelfVerifySelection selection = SelfVerifySelection.Select(verify ?? [], selfVerify);
 
@@ -62,6 +62,18 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         if (context.Scope is { } scope)
             prompt += nl + nl + TaskSection(scope, nl, context.RetainedReplan == scope.Task.Plan, taskReviewHandoff);
 
+        if (piImplement && previousAttempts.Count == 0 && context.FixRound is null && context.Specification is { } spec)
+        {
+            var tests = spec.Criteria.Where(c => c.Check == CriterionCheck.Test);
+            if (context.Scope is { EvidenceOnly: false } owned)
+                tests = tests.Where(c => owned.Task.Criteria.Contains(c.Id, StringComparer.OrdinalIgnoreCase));
+            var required = tests.ToArray();
+            if (required.Length > 0)
+                prompt += nl + nl + "<required_tests>" + nl +
+                    "Each criterion below needs a test exercising its stated behavior; suitable existing tests may provide that evidence." + nl +
+                    string.Join(nl, required.Select(c => $"- {EscapeRequiredTest(c.Id)}: {EscapeRequiredTest(c.Text)}")) + nl + "</required_tests>";
+        }
+
         if (context.ReplanHandoff is { } handoff && handoff.Task == context.TaskNumber)
             prompt += nl + nl + handoff.Prompt;
 
@@ -86,6 +98,9 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             AttemptFeedback.ToJsonArray(previousAttempts) + nl +
             "</previous_attempts>";
     }
+
+    private static string EscapeRequiredTest(string text) => text.Replace("&", "&amp;", StringComparison.Ordinal)
+        .Replace("<", "&lt;", StringComparison.Ordinal).Replace(">", "&gt;", StringComparison.Ordinal);
 
     /// <summary>The task sentence, the plan and task blocks and, on a re-planned run, the replan sentence and block.</summary>
     private static string TaskSection(TaskScope scope, string nl, bool retained, bool taskReviewHandoff)

@@ -315,8 +315,9 @@ public partial class RunSchedulerTests
             interrupted = store.SeedRun("old", "old body", RunState.Running);
             store.SeedExecution(interrupted.Id, "summarise", "summarise", "haiku");
             queued = store.SeedRun("new", "new body", RunState.Queued);
-        });
+        }, startLoop: false);
         h.Runner.Handler = (_, _, _) => Task.FromResult(Ok);
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
 
         await h.Notifier.WaitForRunStateAsync(queued.Id, RunState.Succeeded);
 

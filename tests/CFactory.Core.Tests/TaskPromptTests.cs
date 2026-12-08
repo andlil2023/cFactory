@@ -37,6 +37,32 @@ public class TaskPromptTests
     private static string[] Strings(JsonElement element, string property) =>
         element.GetProperty(property).EnumerateArray().Select(e => e.GetString()!).ToArray();
 
+    [Fact]
+    public void Required_tests_are_limited_to_current_task_and_initial_pi_prompt()
+    {
+        var task = new PlanTask(1, 1, "first", "work", ["ac2", "AC3", "AC4"], []);
+        var context = new RunContext(Run(), @"C:\wt")
+        {
+            Scope = new TaskScope(task, 1, 2, [task, Task(2, "later")], null),
+            Specification = new Specification(0, SpecificationOutcome.Clear, "scope",
+                [new("AC1", "later test", null, CriterionCheck.Test, null),
+                 new("AC2", "owned behavior", null, CriterionCheck.Test, null),
+                 new("AC3", "another behavior", null, CriterionCheck.Test, null),
+                 new("AC4", "review only", null, CriterionCheck.Review, null)], [], [])
+        };
+        var pi = new ImplementStep([], piImplement: true);
+        var prompt = pi.BuildPrompt(context, []);
+        var section = prompt.Split("<required_tests>")[1].Split("</required_tests>")[0];
+        Assert.Contains("AC2: owned behavior", section);
+        Assert.Contains("AC3: another behavior", section);
+        Assert.DoesNotContain("AC1", section);
+        Assert.DoesNotContain("AC4", section);
+        Assert.Contains("later test", prompt);
+        Assert.DoesNotContain("<required_tests>", new ImplementStep([]).BuildPrompt(context, []));
+        context.Scope = new TaskScope(task with { Criteria = ["AC4"] }, 1, 1, [task], null);
+        Assert.DoesNotContain("<required_tests>", pi.BuildPrompt(context, []));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

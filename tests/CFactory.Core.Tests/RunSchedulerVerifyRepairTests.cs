@@ -10,14 +10,19 @@ public partial class RunSchedulerTests
     public async Task Verification_is_repaired_within_the_attempt_even_when_no_outer_attempts_remain(bool pi)
     {
         await using var h = new Harness(verify: BuildAndTest, investigate: false, maxAttempts: 1,
-            maxVerifyRepairs: new FactoryConfig().MaxVerifyRepairs, pi: pi ? new() { DefaultModel = "gpt-code" } : null);
+            maxVerifyRepairs: new FactoryConfig().MaxVerifyRepairs, pi: pi ? new() { DefaultModel = "gpt-code" } : null, startLoop: false);
         h.Runner.Script(Ok);
         h.Commands.On(Build, FakeCommand.Fail(1, "Program.cs(3,1): error CS1002: ; expected"), FakeCommand.Pass());
         h.Commands.On(Test, FakeCommand.Fail(1, "Assertion failed"), FakeCommand.Pass());
 
         var run = await h.SubmitRepoRunAsync();
+        await h.Store.AddSpecificationAsync(run.Id, new Specification(0, SpecificationOutcome.Clear, "scope",
+            [new("AC1", "repair fixture behavior", null, CriterionCheck.Test, null)], [], []));
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
+        if (pi) Assert.Contains("AC1: repair fixture behavior", h.Runner.Requests[0].Prompt.Split("<required_tests>")[1].Split("</required_tests>")[0]);
+        else Assert.DoesNotContain("<required_tests>", h.Runner.Requests[0].Prompt);
         var implement = Assert.Single(await Implements(h.Store, run.Id));
         Assert.Equal(ExecutionState.Succeeded, implement.State);
         var repairs = (await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Stage == "implement-repair").ToList();
@@ -36,6 +41,7 @@ public partial class RunSchedulerTests
             Assert.Equal("implement", r.Role);
             Assert.Equal(ToolProfile.WorktreeEdit, r.Tools);
             Assert.Empty(r.AllowedCommands);
+            Assert.DoesNotContain("<required_tests>", r.Prompt);
             Assert.Contains("verification repair pass", r.Prompt);
             Assert.Contains("Do not weaken tests", r.Prompt);
         });
