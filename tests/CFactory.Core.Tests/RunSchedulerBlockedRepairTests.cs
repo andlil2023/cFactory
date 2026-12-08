@@ -13,8 +13,9 @@ public partial class RunSchedulerTests
     public async Task Repeated_blocked_ids_stop_before_verification_with_budget_left(bool pi, bool unchanged)
     {
         await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest,
-            maxAttempts: 4, pi: pi ? new PiConfig { DefaultModel = "model" } : null);
-        h.Workspaces.Snapshots = unchanged ? ["A", "A"] : ["A", "B"];
+            maxAttempts: 4, maxReplans: 2, pi: pi ? new PiConfig { DefaultModel = "model" } : null);
+        h.Workspaces.BlockedTree = unchanged ? "repair-tree" : null;
+        h.Workspaces.ReviewedTree = "original-review-tree";
         h.Workspaces.ChangedFiles = [["one.cs", "two.cs"]];
         string? blockedAnswer = null;
         h.Runner.Handler = async (call, index, _) =>
@@ -56,8 +57,14 @@ public partial class RunSchedulerTests
         var gates = (await h.Store.ListFeedbackAsync(run.Id)).Where(f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason).ToArray();
         Assert.Equal([2, 3], gates.Select(f => f.Feedback.Attempt));
         Assert.Contains("Decision unavailable", gates[0].Feedback.Details);
+        // Only the unchanged rows supply comparable blocked-candidate trees.
+        Assert.Equal(unchanged ? "unchanged" : "unavailable", gates[1].Feedback.BlockedComparison);
+        Assert.Null(gates[1].Feedback.BlockedRepairDelta);
+        Assert.Contains(unchanged ? "comparison: unchanged" : "comparison: unavailable", gates[1].Feedback.Summary);
+        if (unchanged) Assert.Equal("repair-tree", gates[0].Feedback.BlockedCandidateTree);
         var failed = (await h.Store.GetRunAsync(run.Id))!;
         Assert.Contains("same blocked IDs", failed.FailureReason);
+        Assert.Contains(unchanged ? "comparison: unchanged" : "comparison: unavailable", failed.FailureReason);
         Assert.Null(failed.CommitSha);
         Assert.Empty(await h.Store.ListReplansAsync(run.Id));
         Assert.DoesNotContain("reset", h.Workspaces.Calls);

@@ -446,6 +446,9 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
     public Task<ReviewDiff> ReviewDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
         DiffAgainstAsync(workspace, "HEAD", true, previousTree, ct);
 
+    public Task<ReviewDiff> BlockedCandidateDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
+        DiffAgainstAsync(workspace, "HEAD", true, previousTree, ct, blockedCandidate: true);
+
     public async Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct) =>
         (await DiffAgainstAsync(workspace, "HEAD", true, null, ct)).Tree;
 
@@ -641,7 +644,7 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         }
     }
 
-    private async Task<ReviewDiff> DiffAgainstAsync(Workspace workspace, string against, bool snapshot, string? previousTree, CancellationToken ct)
+    private async Task<ReviewDiff> DiffAgainstAsync(Workspace workspace, string against, bool snapshot, string? previousTree, CancellationToken ct, bool blockedCandidate = false)
     {
         using var _ = await LockRepoAsync(workspace.RepoPath, ct);
 
@@ -652,7 +655,14 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         var env = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = indexFile };
         try
         {
-            await RunInWorktreeAsync(workspace, ["read-tree", "HEAD"], ct, env);
+            var realIndex = Path.Combine(workspace.GitDir, "index");
+            if (blockedCandidate && File.Exists(realIndex))
+            {
+                File.Copy(realIndex, indexFile);
+                File.SetAttributes(indexFile, File.GetAttributes(indexFile) & ~FileAttributes.ReadOnly);
+            }
+            else
+                await RunInWorktreeAsync(workspace, ["read-tree", "HEAD"], ct, env);
             await RunInWorktreeAsync(workspace, ["add", "-A"], ct, env);
 
             if (await FindNewGitlinkAsync(workspace, ct, env) is { } gitlink)
@@ -663,11 +673,21 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
                 [.. WorktreeOptions(workspace), "-c", "core.quotepath=false",
                  .. (forRepair ? new[] { "-c", "diff.suppressBlankEmpty=false" } : Array.Empty<string>())],
                 ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-M",
-                 .. (forRepair ? new[] { "--src-prefix=a/", "--dst-prefix=b/" } : Array.Empty<string>()), tree, "--"], ct, env);
+                 .. (forRepair ? new[] { "--src-prefix=a/", "--dst-prefix=b/" } : Array.Empty<string>()),
+                 .. (blockedCandidate && forRepair ? new[] { "--ignore-submodules=none", "--submodule=short" } : Array.Empty<string>()), tree, "--"], ct, env);
             var full = await Diff(against);
             if (!snapshot) return new(full);
             var current = (await RunInWorktreeAsync(workspace, ["write-tree"], ct, env)).Trim();
             // The repair line map needs standard paths and a context prefix even on empty lines.
+            if (blockedCandidate && previousTree is not null)
+            {
+                // A captured tree is not a ref and may have been pruned. Do not mask other git failures.
+                var exists = await git.RunAsync(workspace.Path, WorktreeOptions(workspace), ["cat-file", "-e", previousTree], ct);
+                if (exists.ExitCode == 1 && (string.IsNullOrWhiteSpace(exists.Stderr) || exists.Stderr.Contains("not a valid object", StringComparison.OrdinalIgnoreCase)))
+                    previousTree = null;
+                else if (exists.ExitCode != 0)
+                    throw GitProcess.Failure(["cat-file", "-e", previousTree], exists);
+            }
             var repair = previousTree is null ? null : previousTree == current ? "" : await Diff(previousTree, forRepair: true);
             return new(full, current, repair)
             {

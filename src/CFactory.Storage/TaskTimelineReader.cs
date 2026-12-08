@@ -48,7 +48,7 @@ public sealed partial class SqliteRunStore : ITaskTimelineReader
                 typeof(attempt) = 'integer' AND attempt BETWEEN 1 AND {int.MaxValue},
                 {SuccessfulSatisfactionReview}
             FROM executions WHERE run_id = $run AND (
-                (typeof(task) = 'integer' AND task = $task) OR stage = 'replan' OR
+                (typeof(task) = 'integer' AND task = $task) OR stage IN ('replan', 'replan-blocked-pair') OR
                 (stage = $routing AND role = 'factory' AND state = 'Succeeded'))
             ORDER BY id
             """);
@@ -63,7 +63,7 @@ public sealed partial class SqliteRunStore : ITaskTimelineReader
         {
             var execution = ReadExecution(reader);
             var isRouting = ReviewerRoutingRound.IsRoutingExecution(execution);
-            if (execution.Stage == "replan") replans.Add(execution);
+            if (execution.Stage is "replan" or "replan-blocked-pair") replans.Add(execution);
             else if (isRouting && execution.State == ExecutionState.Succeeded) routing.Add(execution);
             else if ((!isRouting || execution.State is ExecutionState.Failed or ExecutionState.Stopped or ExecutionState.Limited) &&
                 !reader.IsDBNull(reader.FieldCount - 3) && reader.GetBoolean(reader.FieldCount - 3))

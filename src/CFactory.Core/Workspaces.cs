@@ -56,6 +56,9 @@ public interface IWorkspaceProvider
     /// Null when the provider cannot tell. Same checks and temporary index as <see cref="DiffAsync"/>.
     /// </summary>
     Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct) => Task.FromResult<string?>(null);
+    /// <summary>Capture and compare blocked candidates, when supported.</summary>
+    Task<ReviewDiff> BlockedCandidateDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
+        ReviewDiffAsync(workspace, previousTree, ct);
     /// <summary>
     /// The whole branch as a unified diff against <see cref="Workspace.BaseCommit"/>: every commit on the branch plus
     /// uncommitted and untracked files. Same checks and temporary index as <see cref="DiffAsync"/>.

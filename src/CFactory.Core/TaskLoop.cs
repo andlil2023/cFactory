@@ -147,16 +147,25 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             feedback, implemented?.FailureKind ?? "commit or workspace failure");
         var executions = await store.ListExecutionsAsync(runId);
         var budget = ReplanBudget.Read(executions, await store.ListReplansAsync(runId), running.Number, config.EffectiveMaxReplans);
+        // The persisted execution reserves the run-wide allowance even when its answer fails.
+        // A limited execution may resume its own decision, never a later task's decision.
+        var previousPair = executions.Where(e => e.Stage == TaskRecoveryDecision.BlockedPairStage).MaxBy(e => e.Id);
+        var pairUsed = decision.Trigger == RecoveryTrigger.ChangedBlockedPair && previousPair is not null &&
+            !(previousPair.Task == running.Number && previousPair.State == ExecutionState.Limited);
+        var dispatch = decision.Trigger != RecoveryTrigger.None && budget.Available && !pairUsed;
+        var gate = pairUsed ? " Changed-pair recovery already used." : decision.Trigger == RecoveryTrigger.ChangedBlockedPair
+            ? dispatch ? " Dispatching changed-pair recovery." : " Skipped changed-pair recovery: lifetime budget exhausted."
+            : implemented?.Rejection?.BlockedComparison is { } comparison ? $" Skipped changed-pair recovery: comparison {comparison}." : "";
         if (executions.LastOrDefault(e => e.Task == running.Number && e.State == ExecutionState.Failed) is { } terminal)
         {
             var output = await store.AppendOutputAsync(terminal.Id, "system",
-                $"recovery: {decision.Outcome}; decision trigger: {decision.Trigger}; lifetime budget used {budget.Consumed}/{config.EffectiveMaxReplans}." + decision.Outstanding);
+                $"recovery: {decision.Outcome}; decision trigger: {decision.Trigger}; lifetime budget used {budget.Consumed}/{config.EffectiveMaxReplans}." + gate + decision.Outstanding);
             await notify(n => n.OutputAppendedAsync(runId, output));
         }
         if (implemented is { Rejection: { } rejection })
         {
             var failure = RejectedForGood(tasks, running, scope, implemented);
-            if (decision.Trigger != RecoveryTrigger.None && budget.Available)
+            if (dispatch)
             {
                 try
                 {
@@ -179,7 +188,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                 }
             }
             await CaptureCheckpointAsync(context, running, implemented, ct);
-            var diagnostic = decision.Trigger != RecoveryTrigger.None ? $" Lifetime replan budget exhausted ({budget.Consumed}/{config.EffectiveMaxReplans})." : "";
+            var diagnostic = pairUsed ? gate : decision.Trigger != RecoveryTrigger.None ? $" Lifetime replan budget exhausted ({budget.Consumed}/{config.EffectiveMaxReplans})." : "";
             return StepEnd.FailedWith(failure.Reason + diagnostic + decision.Outstanding);
         }
         // An agent error, a review without a verdict, a tampered worktree or a failed commit is not a problem of the
@@ -382,7 +391,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         private int _unreadable;
         private volatile string? _rejection;
 
-        public string Name => "replan";
+        public string Name => decision.Trigger == RecoveryTrigger.ChangedBlockedPair ? TaskRecoveryDecision.BlockedPairStage : "replan";
         public string Role => "investigate";
         public ToolProfile Tools => ToolProfile.WorktreeRead;
         public string Unreadable => "re-plan produced no result";

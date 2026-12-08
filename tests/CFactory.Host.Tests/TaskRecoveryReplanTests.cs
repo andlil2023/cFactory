@@ -12,6 +12,79 @@ namespace CFactory.Host.Tests;
 public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
 {
     [Theory]
+    [InlineData("exhausted")]
+    [InlineData("stop")]
+    [InlineData("replace")]
+    [InlineData("churn")]
+    public async Task Blocked_repairs_persist_same_path_delta_after_correction(string outcome)
+    {
+        await using var h = new Harness(maxReplans: outcome == "exhausted" ? 0 : 2, maxAttempts: 4);
+        var original = h.Runner.Handler!;
+        var repairs = 0;
+        string? id = null;
+        var decisions = 0;
+        string? acceptedHead = null;
+        h.Runner.Handler = async (call, index, ct) =>
+        {
+            var request = call.Request;
+            if (request.Role == "investigate" && request.Prompt.Contains("<recovery_evidence>"))
+            {
+                decisions++;
+                using var evidence = JsonDocument.Parse(request.Prompt.Split("<recovery_evidence>")[1].Split("</recovery_evidence>")[0]);
+                Assert.Contains("-blocked 1", evidence.RootElement.GetProperty("repairToRepairDelta").GetString());
+                Assert.Contains("+blocked 2", evidence.RootElement.GetProperty("repairToRepairDelta").GetString());
+                Assert.Equal(id, evidence.RootElement.GetProperty("reportedBlockedIds")[0].GetString());
+                Assert.Contains("old blocker", request.Prompt);
+                acceptedHead = Harness.Git(request.WorkingDirectory, "rev-parse", "HEAD");
+                var answer = outcome == "stop" ? """{"solvable":false,"reason":"Need an operator decision"}""" : JsonSerializer.Serialize(new {
+                    solvable = true, reason = "Combine the remaining tasks under one owner.", planChange = "ownership",
+                    tasks = new[] { new { title = outcome == "churn" ? "Partial" : "Replacement", criteria = new[] { "AC1" }, blockerIds = new[] { id } } } });
+                return new AgentResult(true, null, 1, 1, answer);
+            }
+            if (decisions == 1 && request.Role == "implement" && !request.Prompt.Contains("<task_review_checklist>"))
+            {
+                Assert.Equal("base\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "seed.txt")));
+                Assert.Contains(id!, request.Prompt);
+            }
+            if (request.Role == "implement" && request.Prompt.StartsWith("Correct only the handoff", StringComparison.Ordinal))
+                return new AgentResult(true, null, 1, 1, JsonSerializer.Serialize(new { dispositions = new[] { new { id, status = "blocked", impediment = "Need decision" } } }));
+            if (request.Role == "implement" && request.Prompt.Contains("<task_review_checklist>"))
+            {
+                using var checklist = JsonDocument.Parse(request.Prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0]);
+                id = checklist.RootElement[0].GetProperty("id").GetString();
+                repairs++;
+                File.WriteAllText(Path.Combine(request.WorkingDirectory, "seed.txt"), $"blocked {repairs}\n");
+                if (repairs == 1) return new AgentResult(true, null, 1, 1, "{}");
+                return new AgentResult(true, null, 1, 1, JsonSerializer.Serialize(new { dispositions = new[] { new { id, status = "blocked", impediment = "Need decision" } } }));
+            }
+            if (request.Role == "implement" && id is not null && repairs == 1)
+                return new AgentResult(true, null, 1, 1, JsonSerializer.Serialize(new { dispositions = new[] { new { id, status = "blocked", impediment = "Need decision" } } }));
+            return await original(call, index, ct);
+        };
+        var run = await h.FailAsync(outcome == "replace" ? RunState.Succeeded : RunState.Failed);
+        var gates = (await h.Store.ListFeedbackAsync(run.Id, "implement", 2)).Where(f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason).Select(f => f.Feedback).ToArray();
+        Assert.Equal(2, gates.Length);
+        Assert.NotNull(gates[0].BlockedCandidateTree);
+        Assert.Equal(gates[0].ReviewExecutionId, gates[1].ReviewExecutionId);
+        Assert.Equal("changed", gates[1].BlockedComparison);
+        Assert.Contains("-blocked 1", gates[1].BlockedRepairDelta);
+        Assert.Contains("+blocked 2", gates[1].BlockedRepairDelta);
+        Assert.Equal(outcome == "churn" ? 4 : 2, repairs);
+        Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Task == 2);
+        Assert.Equal(outcome == "exhausted" ? 0 : 1, decisions);
+        Assert.Equal(decisions, (await h.Store.ListReplansAsync(run.Id)).Count);
+        if (decisions > 0) Assert.Equal(acceptedHead, (await h.Store.ListTasksAsync(run.Id)).Single(t => t.Number == 1).CommitSha);
+        if (outcome == "churn") Assert.Contains("already used", run.FailureReason);
+        if (outcome == "exhausted") Assert.Contains("budget exhausted", run.FailureReason);
+        if (outcome is "stop" or "exhausted") Assert.Equal(2, h.Commands.Requests.Count);
+        if (outcome == "replace")
+        {
+            Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task > 3 && r.Approved);
+            Assert.True(h.Commands.Requests.Count > 2);
+        }
+    }
+
+    [Theory]
     [InlineData("green", "replace", true)]
     [InlineData("final-failure", "replace", true)]
     [InlineData("last-check-failure", "replace", true)]
