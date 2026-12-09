@@ -46,7 +46,9 @@ internal static class TaskReviewHandoff
 
     internal static string Prompt(Review review) =>
         "\n\nFix each current blocker, and provide specific evidence or a reason for dispute for each current ID. " +
-        "Continue implementing that work with available file tools. A complete blocked handoff skips full verification and review. " +
+        "Continue implementing that work with available file tools, including any required regression tests. Lack of shell access is not a blocker to editing them. " +
+        "Once the edits address a finding, cite the code or test assertion as addressed; do not claim an unobserved pass. " +
+        "The factory runs configured checks on a reviewable handoff. A complete blocked handoff skips full verification and review. " +
         "If budget remains, implement the listed items on the next attempt. Two consecutive rejections with the same blocked IDs end retries for this task." + Contract(review);
 
     private static string Contract(Review review) =>

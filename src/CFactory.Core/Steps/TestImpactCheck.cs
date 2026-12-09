@@ -8,6 +8,8 @@ namespace CFactory.Core;
 public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider workspaces, ICommandRunner commands,
     ITestInputResolver? inputResolver = null) : IAttemptCheck
 {
+    internal string CommandName => command.Name;
+
     private sealed class IncompleteMatchException : Exception;
     private sealed record ProjectInvocation(string Target, string[] Classes, IReadOnlyList<SelectedTestActual> Results, string? Error);
 

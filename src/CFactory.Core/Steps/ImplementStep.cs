@@ -47,7 +47,7 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             "Before editing, identify the behavior this task owns, " +
             "which test or observation proves it, and what belongs to later tasks. Check your change against the same blocking rubric as review: " + ReviewPrompt.MustCases +
             nl + nl +
-            VerifySection(nl) + RunVerifySection(nl) +
+            VerifySection(nl) + TestImpactSection(nl) + RunVerifySection(nl) +
             RulesSection(rules, nl) +
             "<pbi>" + nl +
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
@@ -165,6 +165,15 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         ? ""
         : "After you finish, the factory runs these commands in this directory; the attempt is accepted only if all succeed:" +
           nl + string.Join(nl, Verify.Select(v => $"- {v.Name}: {string.Join(" ", [v.Command, .. v.Args])}")) + nl + nl;
+
+    private string TestImpactSection(string nl)
+    {
+        var names = Checks.OfType<TestImpactCheck>().Select(check => check.CommandName).ToArray();
+        return names.Length == 0 ? "" :
+            "Factory-run task checks using test-impact selection: " + string.Join(", ", names) + ". " +
+            "The factory selects tests or affected projects, or falls back to the configured scope. " +
+            "Only the recorded results show what ran. The full configured commands still run at the final gate." + nl + nl;
+    }
 
     private string CommandSentence(string nl) => selection.Offered.Count == 0
         ? "Do not run git or any other command. "

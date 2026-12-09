@@ -518,6 +518,31 @@ public class StepsTests
         Assert.Empty(gone.Verify);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Implement_prompt_describes_selected_checks_without_promising_the_full_suite_at_task_time(bool ordinaryCheck)
+    {
+        var repo = new RepoConfig
+        {
+            Path = @"C:\repos\r",
+            TestImpact = new() { Replaces = ["solution-tests"] },
+            Verify = [new() { Name = "solution-tests", Command = "dotnet", Args = ["test", "CFactory.slnx"] }]
+        };
+        if (ordinaryCheck)
+            repo.Verify.Add(new() { Name = "core-tests", Command = "dotnet", Args = ["test", "Core.Tests.csproj"] });
+        var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(),
+            new FactoryConfig { Repos = new() { ["r"] = repo } }, @"C:\wt", new FakeCommandRunner(), NoRules);
+        var run = NewRun(repo: "r");
+        var implement = Assert.Single(selector.For(run).OfType<TaskLoopStep>()).Implement;
+
+        var prompt = implement.BuildPrompt(Context(run), []);
+        Assert.Contains("Factory-run task checks using test-impact selection: solution-tests.", prompt);
+        Assert.DoesNotContain("- solution-tests: dotnet test", prompt);
+        Assert.Equal(ordinaryCheck, prompt.Contains("- core-tests: dotnet test Core.Tests.csproj", StringComparison.Ordinal));
+        Assert.Empty(implement.AllowedCommands);
+    }
+
     [Fact]
     public void The_implement_prompt_lists_the_verify_commands_only_when_there_are_some()
     {

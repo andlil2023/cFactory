@@ -147,6 +147,8 @@ public partial class RunSchedulerTests
         Assert.Contains("<task_review_checklist>", secondImplement);
         Assert.DoesNotContain("<task_review_checklist>", h.Runner.Requests[0].Prompt);
         Assert.Contains("provide specific evidence or a reason for dispute for each current ID", secondImplement);
+        Assert.Contains("Lack of shell access is not a blocker to editing", secondImplement);
+        Assert.Contains("do not claim an unobserved pass", secondImplement);
         Assert.DoesNotContain("Use the review blockers below as a repair checklist", secondImplement);
         Assert.Contains($"\"blockerId\": \"{blockerId}\"", repair);
         Assert.Contains("TestWidget asserts the saved value", repair);
