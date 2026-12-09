@@ -263,14 +263,29 @@ public sealed class EvaluatedTestInputResolverTests
             DateTimeOffset.UtcNow, null, null, Repo: "r", RepoPath: f.Root.FullName, FinalVerificationEnrolled: true), f.Root.FullName)
             { Workspace = new(f.Root.FullName, f.Root.FullName, "branch", f.Root.FullName, "gitdir: fake"), TaskNumber = 1 };
         var output = new FakeAttemptServices();
+        if (scenario == "success") runner.OnTest = () => Assert.Single(output.Lines, l => l.Kind == "test-impact-ownership-preparation");
         var check = new TestImpactCheck(command, new FakeWorkspaceProvider { ChangedFiles = [scenario == "success" ? ["lib/Product.cs"] : scenario == "fallback-failed" ? ["unowned.cs"] : ["ConsumerTests.cs"]] }, runner);
         if (scenario == "cancel")
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.CheckAsync(context, new(1, []), output, cancellation.Token));
             Assert.Empty(runner.Tests);
+            using var interrupted = JsonDocument.Parse(Assert.Single(output.Lines, l => l.Kind == "test-impact-ownership-preparation").Text);
+            Assert.Equal("interrupted", interrupted.RootElement.GetProperty("outcome").GetString());
+            Assert.Equal("cancelled", interrupted.RootElement.GetProperty("reason").GetString());
+            Assert.True(interrupted.RootElement.GetProperty("elapsedSeconds").GetDouble() > 0);
             return;
         }
         var feedback = await check.CheckAsync(context, new(1, []), output, default);
+        using var preparationOutput = JsonDocument.Parse(Assert.Single(output.Lines, l => l.Kind == "test-impact-ownership-preparation").Text);
+        var expectedOutcome = scenario is "success" or "fallback-failed" ? "successful" : scenario is "start" or "exit" or "timeout" ? "failed" : "inconclusive";
+        var expectedPreparationReason = scenario switch { "start" => "restore-unavailable", "exit" => "restore-failed", "timeout" => "restore-timeout", "success" or "fallback-failed" => "evaluated", _ => "unusable-evaluation" };
+        Assert.Equal(expectedOutcome, preparationOutput.RootElement.GetProperty("outcome").GetString());
+        Assert.Equal(expectedPreparationReason, preparationOutput.RootElement.GetProperty("reason").GetString());
+        Assert.True(preparationOutput.RootElement.GetProperty("elapsedSeconds").GetDouble() > 0);
+        if (scenario == "success") Assert.True(preparationOutput.RootElement.GetProperty("elapsedSeconds").GetDouble() >= 0.1);
+        using var evidence = JsonDocument.Parse(Assert.Single(output.Lines, l => l.Kind == "test-impact-evidence").Text);
+        Assert.Equal(scenario == "success" ? "projects" : "configured", evidence.RootElement.GetProperty("scope").GetString());
+        Assert.Equal(scenario == "fallback-failed", evidence.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String);
         Assert.Equal(scenario == "fallback-failed", feedback is not null);
         Assert.Equal(1, runner.Restores);
         var restore = Assert.Single(runner.Preparations);
@@ -292,6 +307,8 @@ public sealed class EvaluatedTestInputResolverTests
         Assert.DoesNotContain("--filter", test.Args);
         using var input = JsonDocument.Parse(Assert.Single(output.Lines, l => l.Kind == "test-impact-input").Text);
         var reason = input.RootElement.GetProperty("fallbackReason").GetString()!;
+        Assert.False(string.IsNullOrEmpty(reason));
+        Assert.Equal(reason, evidence.RootElement.GetProperty("fallbackReason").GetString());
         if (scenario == "success")
         {
             Assert.Equal("projects", input.RootElement.GetProperty("scope").GetString());
@@ -329,7 +346,15 @@ public sealed class EvaluatedTestInputResolverTests
         var runner = new ColdRunner(f, scenario);
         var check = new TestImpactCheck(command, new FakeWorkspaceProvider { ChangedFiles = [["unowned.cs"]] }, runner,
             scenario == "injected" ? new EvaluatedTestInputResolver(f) : null);
-        Assert.Null(await check.CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+        var output = new FakeAttemptServices();
+        Assert.Null(await check.CheckAsync(context, new(1, []), output, default));
+        using var preparation = JsonDocument.Parse(Assert.Single(output.Lines, l => l.Kind == "test-impact-ownership-preparation").Text);
+        Assert.Equal("not-attempted", preparation.RootElement.GetProperty("outcome").GetString());
+        Assert.Equal(scenario switch { "custom" => "custom-command", "injected" => "injected-resolver", "no-restore" => "unsupported-command", _ => "imports-available-or-unrecoverable" }, preparation.RootElement.GetProperty("reason").GetString());
+        Assert.Equal  (0d, preparation.RootElement.GetProperty("elapsedSeconds").GetDouble());
+        using var evidence = JsonDocument.Parse(Assert.Single(output.Lines, l => l.Kind == "test-impact-evidence").Text);
+        Assert.Equal("configured", evidence.RootElement.GetProperty("scope").GetString());
+        Assert.False(evidence.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String);
         Assert.Equal(0, runner.Restores);
         var request = Assert.Single(runner.Tests);
         Assert.Equal("App.slnx", request.Args[1]);
@@ -342,9 +367,19 @@ public sealed class EvaluatedTestInputResolverTests
         public int Restores { get; private set; }
         public List<CommandRequest> Preparations { get; } = [];
         public List<CommandRequest> Tests { get; } = [];
+        public Action? OnTest { get; set; }
+        private bool delayedEvaluation;
         public async Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct)
         {
-            if (request.Args[0] == "msbuild") return await fixture.RunAsync(request, onLine, ct);
+            if (request.Args[0] == "msbuild")
+            {
+                if (scenario == "success" && Restores > 0 && !delayedEvaluation)
+                {
+                    delayedEvaluation = true;
+                    await Task.Delay(150, ct);
+                }
+                return await fixture.RunAsync(request, onLine, ct);
+            }
             if (request.Args[0] == "restore")
             {
                 Restores++;
@@ -354,6 +389,7 @@ public sealed class EvaluatedTestInputResolverTests
                 fixture.Fault = scenario is "json" or "identity" or "unrestored-tests" or "null-compile" or "null-reference" or "ref-props" ? scenario : null;
                 return new(scenario == "exit" ? 1 : 0, scenario == "timeout", TimeSpan.FromSeconds(1));
             }
+            OnTest?.Invoke();
             Tests.Add(request);
             var args = request.Args.ToList();
             var failed = scenario == "fallback-failed";
