@@ -90,6 +90,7 @@ public sealed class EvaluatedTestInputResolverTests
         var resolver = new EvaluatedTestInputResolver(f);
         var first = await resolver.ResolveAsync(f.Root.FullName, command, default);
         Assert.Null(first.Limitation);
+        Assert.False(first.MissingTestImports);
         Assert.Contains("lib/Product.cs", first.ProductionFiles);
         Assert.Contains("src/Qa/FixtureCases.cs", first.TestFiles);
         Assert.DoesNotContain("src/Qa/FixtureCases.cs", first.ProductionFiles);
@@ -125,6 +126,8 @@ public sealed class EvaluatedTestInputResolverTests
         var command = new VerifyCommand { Name = "test", Command = "dotnet", Args = ["test", "App.Tests.csproj"] };
         var ownership = await new EvaluatedTestInputResolver(f).ResolveAsync(f.Root.FullName, command, default);
         Assert.NotNull(ownership.Limitation);
+        Assert.Equal(fault == "unrestored-tests", ownership.MissingTestImports);
+        Assert.Null(ownership.Projects);
         Assert.Empty(ownership.ProductionFiles);
         Assert.Empty(ownership.TestFiles);
         var decision = TaskTestSelection.Evaluate(f.Root.FullName, "App.Tests.csproj", ["lib/Product.cs", "ConsumerTests.cs"], ownership);

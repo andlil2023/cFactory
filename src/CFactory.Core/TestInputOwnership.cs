@@ -10,6 +10,9 @@ public sealed record TestInputOwnership(IReadOnlySet<string> TestFiles, IReadOnl
 {
     /// <summary>Complete evaluated graph, or null when project ownership is unavailable.</summary>
     public EvaluatedProjectGraph? Projects { get; init; }
+
+    /// <summary>A potential test project's imports were not evaluated; ownership remains unknown.</summary>
+    public bool MissingTestImports { get; init; }
 }
 
 /// <summary>Worktree-relative configured roots and evaluated projects, including referenced dependencies.</summary>
@@ -155,7 +158,7 @@ public sealed class EvaluatedTestInputResolver(ICommandRunner runner) : ITestInp
                 // Before restore an SDK test project can lack IsTestProject. Never call it production.
                 if (!isTest && testProperty.Length == 0 && items.GetProperty("PackageReference").EnumerateArray().Any(p =>
                     IsTestPackage(p.GetProperty("Identity").GetString() ?? "")))
-                    return Unknown("Potential test-project imports are not evaluated; restore/build before narrowing.");
+                    return Unknown("Potential test-project imports are not evaluated; restore/build before narrowing.") with { MissingTestImports = true };
                 var compileFiles = new HashSet<string>(Paths);
                 var references = new HashSet<string>(Paths);
                 foreach (var item in items.GetProperty("Compile").EnumerateArray())
