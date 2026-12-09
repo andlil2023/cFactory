@@ -604,7 +604,11 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             IReadOnlyList<string> notes, CancellationToken ct)
         {
             var model = owner.ModelFor(role);
-            var request = new AgentRequest(role, model, prompt, context.WorkingDirectory, tools);
+            var request = new AgentRequest(role, model, prompt, context.WorkingDirectory, tools)
+            {
+                ReadTestResults = role == "review" && tools == ToolProfile.WorktreeRead
+                    ? TestResultLookup.Bind(context.TaskTestEvidence) : null
+            };
             return owner.RunExecutionAsync(context.Run.Id, context.TaskNumber, stepName, role, model, attempt,
                 $"{stepName}, attempt {attempt} of {maxAttempts}", notes, () => Task.FromResult(request),
                 (execution, result, output) => Task.FromResult(

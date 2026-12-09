@@ -48,11 +48,15 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
         var check = request.RunQuickCheck;
         if (check is not null && (request.Role != "implement" || tools != "edit" || request.QuickCheckNames.Count == 0))
             return Failure("Quick checks require the implementation worktree.");
+        var lookup = request.ReadTestResults;
+        if (lookup is not null && (request.Role != "review" || tools != "read"))
+            return Failure("Test result lookup requires a read-only review request.");
         var result = await InvokeAsync(new
         {
             command = "run", agentDirectory = AgentDirectory, request.Model, request.Prompt,
             workingDirectory = Path.GetFullPath(request.WorkingDirectory), tools, checks = check is null ? Array.Empty<string>() : request.QuickCheckNames,
-        }, onOutput, ct, check, request.RunTrackedQuickCheck);
+            testResults = lookup is not null,
+        }, onOutput, ct, check, request.RunTrackedQuickCheck, lookup);
         return result.Success && string.IsNullOrWhiteSpace(result.FinalText)
             ? result with { Success = false, Error = "Pi stopped without a complete final answer." }
             : result;
@@ -95,7 +99,8 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
     }
 
     private async Task<AgentResult> InvokeAsync(object request, Func<AgentOutput, Task> onOutput, CancellationToken ct,
-        Func<string, string?, CancellationToken, Task<string>>? check = null, TrackedQuickCheck? trackedCheck = null)
+        Func<string, string?, CancellationToken, Task<string>>? check = null, TrackedQuickCheck? trackedCheck = null,
+        Func<string, int, CancellationToken, Task<string>>? lookup = null)
     {
         ct.ThrowIfCancellationRequested();
         var info = StartInfo(out var error);
@@ -109,14 +114,14 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
 
         // Never display SDK stderr: diagnostics can contain provider data. The worker emits safe error codes on stdout.
         var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
-        var stdout = PumpAsync(process, onOutput, check, ct, trackedCheck);
+        var stdout = PumpAsync(process, onOutput, check, ct, trackedCheck, lookup);
         try
         {
             try
             {
                 await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request, Json).AsMemory(), ct);
                 await process.StandardInput.FlushAsync(ct);
-                if (check is null) process.StandardInput.Close();
+                if (check is null && lookup is null) process.StandardInput.Close();
             }
             catch (IOException) { /* The worker stopped before reading the full request. */ }
 
@@ -138,11 +143,12 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
     }
 
     private static async Task<AgentResult?> PumpAsync(Process process, Func<AgentOutput, Task> onOutput,
-        Func<string, string?, CancellationToken, Task<string>>? check, CancellationToken ct, TrackedQuickCheck? trackedCheck = null)
+        Func<string, string?, CancellationToken, Task<string>>? check, CancellationToken ct, TrackedQuickCheck? trackedCheck = null,
+        Func<string, int, CancellationToken, Task<string>>? lookup = null)
     {
         try
         {
-            return await PumpMessagesAsync(process.StandardOutput, process.StandardInput, onOutput, check, ct, trackedCheck);
+            return await PumpMessagesAsync(process.StandardOutput, process.StandardInput, onOutput, check, ct, trackedCheck, lookup);
         }
         catch
         {
@@ -152,7 +158,8 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
     }
 
     internal static async Task<AgentResult?> PumpMessagesAsync(TextReader stdout, TextWriter stdin, Func<AgentOutput, Task> onOutput,
-        Func<string, string?, CancellationToken, Task<string>>? check, CancellationToken ct, TrackedQuickCheck? trackedCheck = null)
+        Func<string, string?, CancellationToken, Task<string>>? check, CancellationToken ct, TrackedQuickCheck? trackedCheck = null,
+        Func<string, int, CancellationToken, Task<string>>? lookup = null)
     {
         AgentResult? result = null;
         while (await stdout.ReadLineAsync(ct) is { } line)
@@ -160,11 +167,19 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
             if (result is not null) throw new JsonException();
             using var document = JsonDocument.Parse(line);
             var root = document.RootElement;
-            if (check is not null && IsQuickCheckMessage(root))
+            if (check is not null && IsMessage(root, "check"))
             {
                 var reply = await DispatchQuickCheckAsync(root, check, onOutput, ct, trackedCheck);
                 await stdin.WriteLineAsync(reply.AsMemory(), ct);
                 await stdin.FlushAsync(ct);
+                continue;
+            }
+            if (lookup is not null && IsMessage(root, "test-results"))
+            {
+                var reply = await DispatchTestResultsAsync(root, lookup, ct);
+                await stdin.WriteLineAsync(reply.AsMemory(), ct);
+                await stdin.FlushAsync(ct);
+                await onOutput(new AgentOutput("system", "authoritative test result lookup completed"));
                 continue;
             }
             var message = root.Deserialize<WorkerMessage>(Json);
@@ -177,18 +192,39 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
         return result;
     }
 
-    private static bool IsQuickCheckMessage(JsonElement message)
+    private static bool IsMessage(JsonElement message, string kind)
     {
         try
         {
             return message.ValueKind == JsonValueKind.Object && message.TryGetProperty("type", out var type) &&
-                type.ValueKind == JsonValueKind.String && type.GetString() == "check";
+                type.ValueKind == JsonValueKind.String && type.GetString() == kind;
         }
         catch (InvalidOperationException ex)
         {
             // JsonDocument defers decoding escaped strings, which may contain lone surrogates.
             throw new JsonException("Invalid worker message discriminator.", ex);
         }
+    }
+
+    internal static async Task<string> DispatchTestResultsAsync(JsonElement message,
+        Func<string, int, CancellationToken, Task<string>> lookup, CancellationToken ct)
+    {
+        string? identity = null;
+        var offset = 0;
+        try
+        {
+            var fields = message.EnumerateObject().Select(p => p.Name).ToArray();
+            if (fields.Length != fields.Distinct(StringComparer.Ordinal).Count() ||
+                fields.Any(f => f is not ("type" or "identity" or "offset")) ||
+                !message.TryGetProperty("identity", out var key) || key.ValueKind != JsonValueKind.String ||
+                key.GetString() is not { Length: > 0 and <= 1024 } text ||
+                message.TryGetProperty("offset", out var page) && (!page.TryGetInt32(out offset) || offset < 0))
+                return JsonSerializer.Serialize(new { evidence = "{\"status\":\"invalid-query\"}" }, Json);
+            identity = text;
+        }
+        catch (InvalidOperationException) { }
+        var reply = identity is null ? "{\"status\":\"invalid-query\"}" : await lookup(identity, offset, ct);
+        return JsonSerializer.Serialize(new { evidence = reply }, Json);
     }
 
     internal static async Task<string> DispatchQuickCheckAsync(JsonElement message,

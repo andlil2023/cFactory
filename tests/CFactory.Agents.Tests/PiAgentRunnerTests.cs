@@ -11,7 +11,7 @@ public sealed class NodeFactAttribute : FactAttribute
     }
 }
 
-public sealed class PiAgentRunnerTests : IDisposable
+public sealed partial class PiAgentRunnerTests : IDisposable
 {
     private readonly string _state = Path.Combine(Path.GetTempPath(), "cfactory pi " + Guid.NewGuid().ToString("N"));
 

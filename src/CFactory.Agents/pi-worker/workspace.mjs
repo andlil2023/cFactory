@@ -306,7 +306,7 @@ function tool(name, description, parameters, run) {
     };
 }
 
-export function workspaceTools(profile, cwd, workerArea, check) {
+export function workspaceTools(profile, cwd, workerArea, check, testResults) {
     if (profile === "none") return [];
     if (profile !== "read" && profile !== "edit") fail("Invalid tool profile.");
     const workspace = createWorkspace(cwd, workerArea);
@@ -345,6 +345,17 @@ export function workspaceTools(profile, cwd, workerArea, check) {
                 (typeof filter !== "string" || filter.length > 256 || !selector.test(filter)))
                 fail("Use FullyQualifiedName~Name or FullyQualifiedName=Name with only ASCII letters, digits, dots and underscores in Name.");
             return check(p.name, filter, workspace.changes());
+        }));
+    if (profile === "read" && testResults) tools.push(tool("factory_test_results",
+        "Read authoritative test outcomes omitted from this review's excerpt. Use an exact fully qualified runtime method or exact test name, then follow nextOffset. Runs no tests. not-observed/unavailable is unknown evidence, not a failure or proof no test exists.",
+        Type.Object({ identity: Type.String({ minLength: 1, maxLength: 1024 }),
+            offset: Type.Optional(Type.Integer({ minimum: 0 })) }, { additionalProperties: false }), p => {
+            if (!p || typeof p !== "object" || Array.isArray(p) ||
+                Object.keys(p).some(k => k !== "identity" && k !== "offset") ||
+                typeof p.identity !== "string" || p.identity.length < 1 || p.identity.length > 1024 ||
+                (Object.hasOwn(p, "offset") && (!Number.isSafeInteger(p.offset) || p.offset < 0)))
+                fail("Use an exact test identity and optional nonnegative offset only.");
+            return testResults(p.identity, p.offset ?? 0);
         }));
     return tools;
 }
