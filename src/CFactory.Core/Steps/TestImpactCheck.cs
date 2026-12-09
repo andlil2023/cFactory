@@ -84,6 +84,8 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
             Path.GetFileNameWithoutExtension(command.Command).Equals("dotnet", StringComparison.OrdinalIgnoreCase) &&
             !command.Args.Contains("--no-restore"))
         {
+            // Set before launching: even a failed or cancelled restore can leave generated imports.
+            context.MayContainPreparedOwnershipInputs = true;
             var preparationTimer = Stopwatch.StartNew();
             try
             {
@@ -159,6 +161,15 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
                 catch { }
                 throw;
             }
+        }
+        else if (inputResolver is null && context.MayContainPreparedOwnershipInputs && ownership.Projects is not null)
+        {
+            // Evaluation can succeed while reading yesterday's NuGet-generated imports. Do not use
+            // that graph for either a project list or a class filter: implicit restore on a narrowed
+            // test command cannot discover an affected project that was left out of the command.
+            preparationReason = "restore-input-freshness-unverified";
+            ownership = new(new HashSet<string>(), new HashSet<string>(),
+                "Cannot establish freshness of previously prepared restore inputs; retaining configured scope.");
         }
         await services.WriteAsync("test-impact-ownership-preparation", JsonSerializer.Serialize(new { outcome = preparationOutcome, reason = preparationReason, elapsedSeconds = preparationSeconds }));
         await services.WriteAsync("test-impact-inputs", JsonSerializer.Serialize(new

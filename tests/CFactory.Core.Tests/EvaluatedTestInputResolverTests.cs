@@ -362,6 +362,30 @@ public sealed class EvaluatedTestInputResolverTests
         if (scenario == "custom") Assert.Equal(args, request.Args);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Warm_dispatch_respects_worktree_provenance_without_preparation(bool reopened, bool fallbackFails)
+    {
+        using var f = new Fixture();
+        var run = new Run(1, "fixture", "warm", PbiSnapshot.Create("warm"), RunState.Running, null,
+            DateTimeOffset.UtcNow, null, null, Repo: "r", RepoPath: f.Root.FullName,
+            WorktreePath: reopened ? f.Root.FullName : null, FinalVerificationEnrolled: true);
+        var context = new RunContext(run, f.Root.FullName) { TaskNumber = 2,
+            Workspace = new(f.Root.FullName, f.Root.FullName, "branch", f.Root.FullName, "gitdir: fake") };
+        var runner = new ColdRunner(f, fallbackFails ? "fallback-failed" : "warm");
+        var command = new VerifyCommand { Name = "test", Command = "dotnet", Args = ["test", "App.slnx", "--no-restore"] };
+        var check = new TestImpactCheck(command, new FakeWorkspaceProvider { ChangedFiles = [["ConsumerTests.cs"]] }, runner);
+        var feedback = await check.CheckAsync(context, new(1, []), new FakeAttemptServices(), default);
+        Assert.Equal(fallbackFails, feedback is not null);
+        Assert.Equal(0, runner.Restores);
+        var dispatched = Assert.Single(runner.Tests);
+        Assert.Contains("--no-restore", dispatched.Args);
+        Assert.Equal(!reopened, dispatched.Args.Contains("--filter"));
+        if (reopened) Assert.Equal("App.slnx", dispatched.Args[1]);
+    }
+
     private sealed class ColdRunner(Fixture fixture, string scenario, CancellationTokenSource? cancellation = null) : ICommandRunner
     {
         public int Restores { get; private set; }

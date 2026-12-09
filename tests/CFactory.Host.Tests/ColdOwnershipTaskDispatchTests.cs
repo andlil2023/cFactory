@@ -131,7 +131,20 @@ public sealed class ColdOwnershipTaskDispatchTests
             context.TaskNumber = 2;
             context.TaskTestEvidence.Clear();
             commands.Requests.Clear();
-            Assert.Null(await check.CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            var services = new FakeAttemptServices();
+            Assert.Null(await check.CheckAsync(context, new(1, []), services, default));
+            Assert.DoesNotContain(commands.Requests, r => r.Args[0] == "restore");
+            if (viaPackageImport && !alreadyRestored)
+            {
+                var test = Assert.Single(commands.Requests, r => r.Args[0] == "test");
+                Assert.Equal("App.slnx", test.Args[1]);
+                Assert.DoesNotContain("--filter", test.Args);
+                var evidence = Assert.Single(context.TaskTestEvidence);
+                Assert.Contains("freshness", evidence.FallbackReason);
+                using var prep = JsonDocument.Parse(Assert.Single(services.Lines, l => l.Kind == "test-impact-ownership-preparation").Text);
+                Assert.Equal("not-attempted", prep.RootElement.GetProperty("outcome").GetString());
+                Assert.Equal("restore-input-freshness-unverified", prep.RootElement.GetProperty("reason").GetString());
+            }
             var observed = Assert.Single(context.TaskTestEvidence).Results.Where(r => r.Outcome == SelectedTestOutcome.Passed).Select(r => r.Method).ToArray();
             var dispatched = commands.Requests.Where(r => r.Args[0] == "test").Select(r => r.Args[1]).ToArray();
             Assert.Contains("A.ATests.Observed", observed);
