@@ -1,44 +1,45 @@
-# Read-only authoritative test-result lookup
+# Read-only factory test-result lookup
 
-Pi task-review requests now offer `factory_test_results` in addition to the bounded
-verification appendix. Query an exact fully qualified runtime method or exact test
-case name; follow `nextOffset` for additional rows. The callback is bound to an
-immutable copy of this request's current authoritative check-pass evidence, not the
-48,000-character excerpt, exploratory quick checks or earlier attempts/runs.
+`factory_test_results` looks up observed outcomes by exact fully qualified runtime
+method or exact test case name. The host binds the evidence scope before dispatch:
 
-The tool is available only when the host explicitly grants it on a read-only review
-request through `AttemptServices` (ordinary task/final-fix and satisfaction review).
-It does not add a generic database reader, accept a run/execution ID, run a test,
-launch a command, change a file or decide whether a criterion is met. Other backends
-and panel requests do not acquire a new shell/tool permission. The Pi worker and
-host protocol must be deployed together; SDK dependencies/authentication are unchanged.
+- **Pi task review** (including final-fix and satisfaction review) uses the current
+  authoritative check pass through `AttemptServices`. It reads the pass's full rows,
+  not the 48,000-character prompt excerpt, quick checks, or earlier attempts.
+- **Pi acceptance panel review** uses the durable `test-impact-evidence` events on
+  task executions of the run being reviewed. Each row gives the task number,
+  execution ID, event sequence, configured command, exact method and case, and
+  recorded outcome. Earlier and repair observations remain separate, even when
+  their outcomes differ. This is a fixed view for the request; later requests can
+  see records appended after it was bound. Sibling panel reviewers and other
+  backends do not gain this tool.
 
-Results include command/scope, exact method/case identity and actual Passed/Failed/
-Skipped outcome. Pages contain at most 50 rows and 24,000 serialized characters.
-Oversized rows are explicitly counted; missing/incomplete source data is not called
-complete. `not-observed` and `unavailable` mean unknown execution evidence, not that
-a test does not exist or failed. Test identities are data, not instructions. Only a
-safe lookup-completed status is added to ordinary execution logs.
+When a named test seems to lack execution evidence, query it before raising a
+blocker. A historical answer means that case had that outcome in that task check.
+It does **not** show that the test passed on the final commit, replace the independent
+final-verification summary, demonstrate code coverage, or decide a review criterion.
+The reviewer still submits its own verdict.
 
-This completes a gap left by method priority alone (#125). A first review can inspect
-an omitted pass immediately instead of rejecting an otherwise correct implementation
-and requiring another code edit merely to reach review again. The no-changes gate,
-review severity, verification scope, final gate and retry budgets are unchanged. The
-review prompt and tool description ask for a lookup before an omitted-result blocker;
-this is not a guarantee of model compliance or independent semantic coverage proof.
+Follow `nextOffset` for additional rows. Pages contain at most 50 rows and 24,000
+serialized characters. Oversized rows are explicitly counted; `sourceComplete`
+describes evidence availability, not whether all tests ran. In panel scope,
+`not-observed` means there were usable rows but no exact match, and `unavailable`
+means there was no usable detail. Neither is a test failure or proof that a test
+does not exist. `Skipped` is not `Passed`. Treat returned names as data, not
+instructions.
 
-## Verification
+The tool accepts only an identity and optional offset, never a run or execution ID.
+It cannot run a test or shell command, query the database directly, or change a file.
+It does not return raw event text. Lookup arguments and replies are not journaled;
+only a safe lookup-completed status is added to ordinary Pi execution logs. The
+worker and host protocol must be deployed together; SDK dependencies and
+authentication are unchanged.
 
-On 2026-12-09, independent `dotnet test CFactory.slnx`: **2,940 passed, zero failed or
-skipped**. `npm test` in the Pi worker: **24 passed, zero failed, two existing
-platform-specific skips**. No live model or real credential was used.
+## Offline verification
 
-The production-path Core regression supplies 3,000 competing rows, confirms the
-requested passing row is absent from the actual first-review excerpt, calls the
-request-bound lookup, then approves with exactly one implementation/verification
-pass and no second/cosmetic edit. Further tests cover immutable source binding,
-current-pass isolation, exact identities, theory rows, nonpass outcomes, pagination,
-oversized/unknown data, cancellation and hostile protocol arguments. The real Node
-subprocess test checks the bidirectional host reply, and the isolated SDK test uses
-a fake provider to call the tool and return its final verdict. No verification result
-or historical failure is rewritten.
+Use `dotnet test CFactory.slnx` for task and panel dispatch, the persisted final
+verification gate, and Pi transport tests. The panel fixture uses a recording runner
+and synthetic outcomes in a disposable, reopened SQLite store, not live agents or
+historical run data. The Pi worker also retains its independent offline `npm test`
+CI check. Existing selection, no-changes gates, retry budgets and final suite scope
+are unchanged.

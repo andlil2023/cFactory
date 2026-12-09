@@ -1,0 +1,251 @@
+using System.Text.Json;
+using CFactory.Core;
+using CFactory.Storage;
+
+namespace CFactory.Core.Tests;
+
+public sealed class AcceptanceTestResultLookupTests
+{
+    private const string Method = "Demo.ReplanTests.Replans";
+    private const string Command = "core-tests";
+    private const string PrivateText = "private-task-output-sentinel";
+    private static readonly SelectedTestActual FalseCase = new(Method, Method + "(timeout: False)", SelectedTestOutcome.Passed);
+    private static readonly SelectedTestActual TrueCase = new(Method, Method + "(timeout: True)", SelectedTestOutcome.Passed);
+    private static readonly AgentResult Unmet = new(true, null, 0, 0,
+        """{"summary":"Independent verdict","criteria":[{"id":"AC1","met":false,"reason":"Missing branch behavior"}],"findings":[]}""");
+    private static readonly AgentResult Pass = new(true, null, 0, 0,
+        """{"summary":"Fine","criteria":[{"id":"AC1","met":true,"reason":"Checked the branch"}],"findings":[]}""");
+
+    [Fact]
+    public async Task Pi_acceptance_reads_reopened_task_history_and_keeps_its_independent_verdict_and_request_cutoff()
+    {
+        var root = Directory.CreateTempSubdirectory("cf-acceptance-results-");
+        var database = Path.Combine(root.FullName, "runs.db");
+        try
+        {
+            Run run, other;
+            OutputEvent original;
+            await using (var seed = new SqliteRunStore(database, TimeProvider.System))
+            {
+                await seed.InitializeAsync();
+                run = await AddRunAsync(seed, AgentBackends.Pi);
+                other = await AddRunAsync(seed, AgentBackends.ClaudeCode);
+                original = await AddEvidenceAsync(seed, run, task: 3, attempt: 1,
+                    [FalseCase, TrueCase, new("Demo.Noise.Other", "Unrelated case", SelectedTestOutcome.Passed)]);
+                await AddEvidenceAsync(seed, other, task: 3, attempt: 1, [TrueCase]);
+            }
+
+            await using var store = new SqliteRunStore(database, TimeProvider.System);
+            await store.InitializeAsync();
+            var before = new[] { Row(original, 3, FalseCase), Row(original, 3, TrueCase) };
+            var siblingArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var runner = new FakeAgentRunner
+            {
+                Handler = async (call, _, ct) =>
+                {
+                    if (!call.Request.Prompt.Contains("You are the acceptance reviewer.", StringComparison.Ordinal))
+                    {
+                        AssertNoLookup(call.Request);
+                        siblingArrived.SetResult();
+                        return new(true, null, 0, 0, """{"summary":"Fine","findings":[]}""");
+                    }
+
+                    var lookup = AcceptanceLookup(call.Request);
+                    Assert.Equal(before, await QueryRowsAsync(lookup, Method, ct));
+                    Assert.Equal(before[1], Assert.Single(await QueryRowsAsync(lookup, TrueCase.TestName, ct)));
+                    // The sibling can enter while the acceptance execution is still running.
+                    await siblingArrived.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                    return Unmet;
+                },
+            };
+
+            var end = await RunPanelAsync(store, run, runner, "acceptance", "code-quality");
+            Assert.Equal(RunState.ReviewFailed, end!.State);
+            Assert.Equal(2, runner.Requests.Count);
+            var executions = await store.ListExecutionsAsync(run.Id);
+            Assert.Equal(new[] { "implement", "review:acceptance#1", "review:code-quality#1" }, executions.Select(e => e.Stage).Order());
+            var first = Assert.Single(executions, e => e.Stage == "review:acceptance#1");
+            var verdict = Assert.Single(await store.ListReviewsAsync(run.Id), r => r.Reviewer == "acceptance");
+            Assert.Equal((first.Id, ReviewStatus.Fail, 1, "Independent verdict"),
+                (verdict.ExecutionId, verdict.Status, verdict.Round!.Value, verdict.Summary));
+            Assert.False(Assert.Single(verdict.Criteria!).Met);
+            Assert.Empty(await store.ListReviewDecisionsAsync(run.Id));
+            foreach (var panel in executions.Where(e => e.Role == "review"))
+            {
+                Assert.All(await store.ListOutputAsync(panel.Id), output =>
+                {
+                    Assert.DoesNotContain(Method, output.Text);
+                    Assert.DoesNotContain("totalMatches", output.Text);
+                    Assert.DoesNotContain(PrivateText, output.Text);
+                });
+            }
+            var receipt = Assert.Single(await store.ListRequestPoliciesAsync(run.Id), p => p.ExecutionId == first.Id);
+            Assert.Equal("acceptance", receipt.Reviewer);
+            Assert.Equal(1, receipt.Round);
+            Assert.Equal(RequestDispatchEvidence.RunnerReturned, receipt.Dispatch);
+
+            var skipped = new SelectedTestActual(Method, Method + "(timeout: Unknown)", SelectedTestOutcome.Skipped);
+            var failed = TrueCase with { Outcome = SelectedTestOutcome.Failed };
+            var appended = await AppendEvidenceAsync(store, original.ExecutionId, task: 3, attempt: 1, [skipped]);
+            var repair = await AddEvidenceAsync(store, run, task: 3, attempt: 2, [failed]);
+            var oldLookup = AcceptanceLookup(Assert.Single(runner.Requests, r => r.ReadTestResults is not null));
+            Assert.Equal(before, await QueryRowsAsync(oldLookup, Method, default));
+
+            await store.AddReviewDecisionAsync(run.Id, new ReviewDecision(1, ReviewAction.SendBack, [$"{verdict.Id}:criterion:AC1"], [], null));
+            var roundTwo = new FakeAgentRunner
+            {
+                Handler = async (call, _, ct) =>
+                {
+                    var lookup = AcceptanceLookup(call.Request);
+                    Assert.Equal(before.Concat(new[] { Row(appended, 3, skipped), Row(repair, 3, failed) }),
+                        await QueryRowsAsync(lookup, Method, ct));
+                    Assert.Equal(new[] { before[1], Row(repair, 3, failed) }, await QueryRowsAsync(lookup, TrueCase.TestName, ct));
+                    return Pass;
+                },
+            };
+            Assert.Null(await RunPanelAsync(store, run, roundTwo, "acceptance", "code-quality"));
+            Assert.Single(roundTwo.Requests);
+            var later = Assert.Single(await store.ListExecutionsAsync(run.Id), e => e.Stage == "review:acceptance#2");
+            Assert.Equal(later.Id, Assert.Single(await store.ListReviewsAsync(run.Id), r => r.Round == 2).ExecutionId);
+            Assert.Equal(new[] { original, appended }, (await store.ListOutputAsync(original.ExecutionId))
+                .Where(e => e.Kind == "test-impact-evidence"));
+            Assert.Equal(repair, Assert.Single(await store.ListOutputAsync(repair.ExecutionId), e => e.Kind == "test-impact-evidence"));
+            Assert.Equal(5, (await store.ListExecutionsAsync(run.Id)).Count);
+
+            var nonPi = new FakeAgentRunner { Handler = (call, _, _) => { AssertNoLookup(call.Request); return Task.FromResult(Pass); } };
+            Assert.Null(await RunPanelAsync(store, other, nonPi, "acceptance"));
+            Assert.Single(nonPi.Requests);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task Acceptance_lookup_pages_attributed_rows_in_order_with_both_limits_and_oversized_accounting()
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, AgentBackends.Pi);
+        var small = Enumerable.Range(0, 60).Select(i => TrueCase with { TestName = $"case {i}" }).ToArray();
+        var escaped = Enumerable.Range(60, 32).Select(i => TrueCase with { TestName = $"case {i}: " + new string('<', 180) }).ToArray();
+        var huge = TrueCase with { TestName = new string('<', 50_000) };
+        var first = await AddEvidenceAsync(store, run, 3, 1, small);
+        var second = await AddEvidenceAsync(store, run, 4, 1, [huge, .. escaped]);
+        var runner = new FakeAgentRunner();
+        runner.Script(Pass);
+        Assert.Null(await RunPanelAsync(store, run, runner, "Acceptance"));
+        var lookup = AcceptanceLookup(Assert.Single(runner.Requests));
+        var actual = new List<ResultRow>();
+        var oversized = 0;
+        int? offset = 0;
+        while (offset is { } cursor)
+        {
+            var json = await lookup(Method, cursor, default);
+            Assert.True(json.Length <= 24_000);
+            using var page = JsonDocument.Parse(json);
+            var result = page.RootElement;
+            var rows = ReadRows(result);
+            Assert.InRange(rows.Length, 0, 50);
+            actual.AddRange(rows);
+            oversized += result.GetProperty("oversizedRows").GetInt32();
+            Assert.Equal(small.Length + escaped.Length + 1, result.GetProperty("totalMatches").GetInt32());
+            var next = result.GetProperty("nextOffset");
+            offset = next.ValueKind == JsonValueKind.Null ? null : next.GetInt32();
+            if (offset is { } value) Assert.InRange(value, cursor + 1, small.Length + escaped.Length);
+        }
+        Assert.Equal(small.Select(r => Row(first, 3, r)).Concat(escaped.Select(r => Row(second, 4, r))), actual);
+        Assert.Equal(1, oversized);
+
+        using var missing = JsonDocument.Parse(await lookup("Demo.ReplanTests", 0, default));
+        Assert.Equal("not-observed", missing.RootElement.GetProperty("status").GetString());
+        Assert.Empty(ReadRows(missing.RootElement));
+        Assert.Equal("{\"status\":\"invalid-query\"}", await lookup(Method, -1, default));
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => lookup(Method, 0, cts.Token));
+    }
+
+    private static Task<Run> AddRunAsync(IRunStore store, string backend) =>
+        store.AddRunAsync("text", "fixture", PbiSnapshot.Create("PBI"), "repo", Path.GetTempPath(), agentBackend: backend);
+
+    private static Task<StepEnd?> RunPanelAsync(IRunStore store, Run run, FakeAgentRunner runner, params string[] reviewers)
+    {
+        var directory = Path.GetTempPath();
+        var context = new RunContext(run, directory)
+        {
+            Workspace = new(directory, directory, "branch", directory, "gitdir: fake"),
+            Specification = new(1, SpecificationOutcome.Clear, "scope", [new("AC1", "criterion", null, CriterionCheck.Test, null)], [], []),
+        };
+        var config = new FactoryConfig
+        {
+            AgentBackend = run.AgentBackend,
+            Pi = new PiConfig { DefaultModel = "fixture/model" },
+            Reviewers = reviewers.Select(name => new ReviewerConfig { Name = name }).ToList(),
+        };
+        var workspace = new FakeWorkspaceProvider();
+        var steps = new StepRunner(store, runner, workspace, config, _ => Task.CompletedTask);
+        return steps.RunAsync(new ReviewPanelStep(store, workspace, config, new RepoConfig { Review = true }, ""), context, default);
+    }
+
+    private static async Task<OutputEvent> AddEvidenceAsync(IRunStore store, Run run, int task, int attempt, SelectedTestActual[] rows)
+    {
+        var execution = await store.AddExecutionAsync(run.Id, "implement", "implement", "fixture/model", attempt, task);
+        await store.AppendOutputAsync(execution.Id, "text", PrivateText);
+        var output = await AppendEvidenceAsync(store, execution.Id, task, attempt, rows);
+        var failed = rows.Any(r => r.Outcome == SelectedTestOutcome.Failed);
+        await store.FinishExecutionAsync(execution.Id, failed ? ExecutionState.Failed : ExecutionState.Succeeded, 0, 0, null);
+        return output;
+    }
+
+    private static Task<OutputEvent> AppendEvidenceAsync(IRunStore store, long execution, int task, int attempt, SelectedTestActual[] rows) =>
+        store.AppendOutputAsync(execution, "test-impact-evidence", JsonSerializer.Serialize(new
+        {
+            task, attempt, command = Command, resultRows = rows.Length, scope = "projects", results = rows,
+            invocations = new[] { new { target = "Demo.Tests.csproj", classes = Array.Empty<string>(), results = rows } },
+            fallbackReason = PrivateText,
+        }, TaskTestVerificationEvidence.Json));
+
+    private static Func<string, int, CancellationToken, Task<string>> AcceptanceLookup(AgentRequest request)
+    {
+        Assert.Contains("Before reporting missing execution evidence for a named task test, query `factory_test_results`", request.Prompt);
+        Assert.Contains("historical outcomes recorded during task checks in this run", request.Prompt);
+        Assert.Contains("not results on the final commit", request.Prompt);
+        Assert.Contains("do not prove a criterion is met", request.Prompt);
+        Assert.DoesNotContain(TrueCase.TestName, request.Prompt);
+        Assert.DoesNotContain(PrivateText, request.Prompt);
+        Assert.Equal(ToolProfile.WorktreeRead, request.Tools);
+        Assert.Empty(request.AllowedCommands);
+        Assert.Empty(request.QuickCheckNames);
+        Assert.Null(request.RunQuickCheck);
+        Assert.Null(request.RunTrackedQuickCheck);
+        return Assert.IsType<Func<string, int, CancellationToken, Task<string>>>(request.ReadTestResults);
+    }
+
+    private static void AssertNoLookup(AgentRequest request)
+    {
+        Assert.Null(request.ReadTestResults);
+        Assert.DoesNotContain("factory_test_results", request.Prompt);
+    }
+
+    private sealed record ResultRow(int Task, long ExecutionId, int EventSequence, string Command, string Method, string TestName, string Outcome);
+    private static ResultRow Row(OutputEvent output, int task, SelectedTestActual row) =>
+        new(task, output.ExecutionId, output.Seq, Command, row.Method, row.TestName, row.Outcome.ToString());
+
+    private static async Task<ResultRow[]> QueryRowsAsync(Func<string, int, CancellationToken, Task<string>> lookup, string identity, CancellationToken ct)
+    {
+        var json = await lookup(identity, 0, ct);
+        Assert.DoesNotContain(PrivateText, json);
+        using var document = JsonDocument.Parse(json);
+        var result = document.RootElement;
+        Assert.Equal("observed", result.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("nextOffset").ValueKind);
+        return ReadRows(result);
+    }
+
+    private static ResultRow[] ReadRows(JsonElement result) => result.GetProperty("results").EnumerateArray().Select(row =>
+    {
+        Assert.Equal(new[] { "command", "eventSequence", "executionId", "method", "outcome", "task", "testName" },
+            row.EnumerateObject().Select(p => p.Name).Order());
+        return new ResultRow(row.GetProperty("task").GetInt32(), row.GetProperty("executionId").GetInt64(),
+            row.GetProperty("eventSequence").GetInt32(), row.GetProperty("command").GetString()!, row.GetProperty("method").GetString()!,
+            row.GetProperty("testName").GetString()!, row.GetProperty("outcome").GetString()!);
+    }).ToArray();
+}
