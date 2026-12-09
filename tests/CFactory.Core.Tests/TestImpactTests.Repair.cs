@@ -27,10 +27,11 @@ public sealed partial class TestImpactTests
         public void Change(params string[] paths) => Workspace.ChangedFiles = [paths];
         public Task<AttemptFeedback?> Check(ICommandRunner runner, VerifyCommand? command = null) =>
             FixtureCheck(command ?? Command, Workspace, runner).CheckAsync(Context, new(1, []), Output, default);
-        public async Task<JsonDocument> Review()
+        public async Task<JsonDocument> Review(Review? previous = null)
         {
             var store = new InMemoryRunStore();
             await store.AddRunAsync("pbi:1", "title", PbiSnapshot.Create("AC1"), "r", Root.FullName);
+            if (previous is not null) await store.AddReviewAsync(1, previous);
             var services = new EvidenceReviewServices();
             Assert.Null(await new ReviewCheck(store, Workspace, []).CheckAsync(Context, new(1, []), services, default));
             var block = services.Prompt.Split("<test_impact_evidence>")[1].Split("</test_impact_evidence>")[0].Trim();
@@ -66,6 +67,50 @@ public sealed partial class TestImpactTests
     private static void AssertRow(JsonElement rows, SelectedTestActual row) => Assert.Contains(rows.EnumerateArray(), r =>
         r.GetProperty("method").GetString() == row.Method && r.GetProperty("testName").GetString() == row.TestName &&
         r.GetProperty("outcome").GetString() == row.Outcome.ToString());
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Repair_request_prioritizes_named_runtime_cases_in_broad_partial_fixture(bool fullyQualified)
+    {
+        using var f = new RepairFixture();
+        f.Change("tests/Core.Tests/RunSchedulerReplanTests.cs");
+        const string method = "App.Tests.RunSchedulerTests.Review_exhaustion_uses_post_verification_paths_for_replan";
+        var noise = Enumerable.Range(0, 3000).Select(i => new SelectedTestActual(
+            "App.Tests.RunSchedulerTests.Noise", $"Noise({i})", SelectedTestOutcome.Passed));
+        SelectedTestActual[] cases = [new(method, "Review_exhaustion(case: false)", SelectedTestOutcome.Passed),
+            new(method, "Review_exhaustion(case: true)", SelectedTestOutcome.Passed)];
+        var rows = noise.Concat(cases).ToArray();
+        f.Context.TaskTestEvidence.Add(new("test", "affected projects", [], rows)
+            { FallbackReason = "partial fixture", ReviewFixtures = ["RunSchedulerTests"] });
+        var reference = fullyQualified ? method : method[(method.LastIndexOf('.') + 1)..];
+        var previous = new Review(1, 41, false, "Missing evidence", [],
+            [new(RuleSeverity.Must, null, "tests/Core.Tests/RunSchedulerReplanTests.cs", 140,
+                $"Supply the outcome for {reference}.", "Do not add a duplicate test.")], Task: 1);
+        using var review = await f.Review(previous);
+        var command = review.RootElement[0];
+        var shown = command.GetProperty("results");
+        foreach (var row in cases) AssertRow(shown, row);
+        Assert.Equal(cases, shown.EnumerateArray().Take(2).Select(r =>
+            r.Deserialize<SelectedTestActual>(TaskTestVerificationEvidence.Json)!));
+        Assert.True(command.GetProperty("evidenceLimited").GetBoolean());
+        Assert.Equal(rows.Length - shown.GetArrayLength(), command.GetProperty("omittedPotentiallyRelevantResults").GetInt32());
+        Assert.Equal(rows.Length, f.Context.TaskTestEvidence.Single().Results.Count);
+    }
+
+    [Fact]
+    public void Referenced_outcomes_are_not_invented_and_nonpasses_keep_priority()
+    {
+        SelectedTestActual[] rows = [new("App.Tests.Fixture.Present", "Present", SelectedTestOutcome.Passed),
+            new("App.Tests.Fixture.Broken", "Broken", SelectedTestOutcome.Failed)];
+        var evidence = new TaskTestVerificationEvidence("test", "full", [], rows) { FallbackReason = "unknown" };
+        var json = TaskTestEvidenceFormatter.Format([evidence], [], ["Present MissingCase"]);
+        using var document = JsonDocument.Parse(json);
+        var results = document.RootElement[0].GetProperty("results");
+        Assert.Equal("Failed", results[0].GetProperty("outcome").GetString());
+        Assert.Equal(2, results.GetArrayLength());
+        Assert.DoesNotContain("MissingCase", json);
+    }
 
     public static IEnumerable<object[]> SourceBoundaryCases()
     {
