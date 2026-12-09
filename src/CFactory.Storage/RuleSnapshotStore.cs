@@ -26,7 +26,7 @@ public sealed partial class SqliteRunStore
         {
             cmd.Transaction = transaction;
             cmd.Parameters.AddWithValue("$run", runId);
-            cmd.Parameters.AddWithValue("$version", RuleSnapshot.FormatVersion);
+            cmd.Parameters.AddWithValue("$version", candidate.Version);
             cmd.Parameters.AddWithValue("$revision", candidate.Revision);
             cmd.Parameters.AddWithValue("$payload", candidate.Payload);
             cmd.Parameters.AddWithValue("$at", Now());
@@ -48,8 +48,9 @@ public sealed partial class SqliteRunStore
         cmd.Parameters.AddWithValue("$run", runId);
         await using var reader = await cmd.ExecuteReaderAsync();
         if (!await reader.ReadAsync()) return null;
-        if (reader.GetInt64(0) != RuleSnapshot.FormatVersion)
+        var snapshot = RuleSnapshot.Restore(reader.GetString(2), reader.GetString(1));
+        if (reader.GetInt64(0) != snapshot.Version)
             throw new InvalidDataException($"Unsupported rule snapshot version for run {runId}.");
-        return RuleSnapshot.Restore(reader.GetString(2), reader.GetString(1));
+        return snapshot;
     }
 }

@@ -16,6 +16,9 @@ public sealed class TaskRecoveryAlreadySatisfiedTests
     {
         await using var h = new TaskRecoveryHarness();
         h.Config.Repos["r"] = h.Config.Repos["r"] with { FinalVerification = true };
+        Directory.CreateDirectory(Path.Combine(h.Root, "rules"));
+        File.WriteAllText(Path.Combine(h.Root, "rules", "planning.md"), "---\nkind: review\nroles: [investigate, replan]\n---\nplanning-only-marker\n");
+        File.WriteAllText(Path.Combine(h.Root, "rules", "review.md"), "---\nkind: review\npaths: [unmatched/**]\n---\nreview-path-marker\n");
         var owner = proactive ? "First" : "unknown";
         var claim = """{"alreadySatisfied":true,"evidence":[{"criterion":"AC1","file":"evidence.txt","line":1,"observation":"the behavior exists","verification":"configured check","verificationFile":"existing.test","verificationLine":1,"command":"verify"}]}""";
         var approved = """{"independentlyVerified":true,"evidence":[{"criterion":"AC1","file":"evidence.txt","line":1,"observation":"independent inspection","verification":"configured check passed","verificationFile":"existing.test","verificationLine":1,"command":"verify"}]}""";
@@ -47,6 +50,8 @@ public sealed class TaskRecoveryAlreadySatisfiedTests
                 if (request.Prompt.StartsWith("Inspect the current committed repository", StringComparison.Ordinal)) answer = inconclusiveProbe ? "Not enough evidence." : claim;
                 else if (request.Prompt.StartsWith("Independently assess whether", StringComparison.Ordinal))
                 {
+                    Assert.DoesNotContain("planning-only-marker", request.Prompt);
+                    Assert.Contains("review-path-marker", request.Prompt);
                     var source = Path.Combine(request.WorkingDirectory, "evidence.txt");
                     var test = Path.Combine(request.WorkingDirectory, "existing.test");
                     var observed = File.Exists(source) && File.ReadAllText(source) == "behavior exists\n" &&

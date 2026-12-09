@@ -19,7 +19,7 @@ public static class RuleParser
             var colon = line.IndexOf(':');
             if (colon < 0) throw new RuleFormatException($"line '{line}' is not 'key: value'");
             var key = line[..colon].Trim();
-            if (key is not ("kind" or "severity" or "repos" or "paths"))
+            if (key is not ("kind" or "severity" or "repos" or "paths" or "roles"))
                 throw new RuleFormatException($"unknown key '{key}'");
             if (!values.TryAdd(key, line[(colon + 1)..].Trim()))
                 throw new RuleFormatException($"duplicate key '{key}'");
@@ -48,13 +48,24 @@ public static class RuleParser
 
         var text = string.Join("\n", lines[(end + 1)..]).Trim();
         if (text.Length == 0) throw new RuleFormatException("the rule text is empty");
-        return new Rule(id, kind, severity, repos, paths, text);
+        IReadOnlyList<RuleRole>? roles = values.TryGetValue("roles", out var targets)
+            ? ParseList("roles", targets).Select(ParseRole).ToArray() : null;
+        return new Rule(id, kind, severity, repos, paths, text) { Roles = roles };
     }
 
     /// <summary>
     /// A list <c>[a, "b", 'c']</c> or a single item. A typo is refused rather than read as a literal item, so a rule
     /// never silently stops applying.
     /// </summary>
+    internal static RuleRole ParseRole(string value) => value switch
+    {
+        "investigate" => RuleRole.Investigate,
+        "replan" => RuleRole.Replan,
+        "implement" => RuleRole.Implement,
+        "review" => RuleRole.Review,
+        _ => throw new RuleFormatException($"unknown role '{value}'"),
+    };
+
     private static List<string> ParseList(string key, string value)
     {
         var opens = value.StartsWith('[');

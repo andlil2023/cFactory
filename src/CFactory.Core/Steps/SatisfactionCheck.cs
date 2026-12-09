@@ -17,7 +17,7 @@ public sealed class SatisfactionCheck(IWorkspaceProvider workspaces, IReadOnlyLi
         var scope = context.Scope ?? throw new InvalidOperationException("No task scope to inspect.");
         var repo = context.Run.Repo ?? throw new InvalidOperationException("No repository to inspect.");
         // A no-change proposal may cite only part of the relevant code; do not filter rules by its untrusted paths.
-        var rules = context.Rules.Rules.Where(r => r.AppliesTo(repo)).OrderBy(r => r.Id, StringComparer.Ordinal).ToArray();
+        var rules = context.Rules.Rules.Where(r => r.Targets(RuleRole.Review) && r.AppliesTo(repo)).OrderBy(r => r.Id, StringComparer.Ordinal).ToArray();
         await validator.ValidateCandidateAsync(workspace, candidate, ct);
         if (context.VerifyResults.Count == 0 || context.VerifyResults.Any(v => !v.Passed) ||
             !AlreadySatisfiedClaim.VerificationExists(workspace.Path, proposal, context.Specification!, context.VerifyResults))

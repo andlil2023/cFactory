@@ -210,6 +210,36 @@ public sealed class RuleSnapshotRunTests
         await Assert.ThrowsAsync<InvalidDataException>(() => h.Store.GetRuleSnapshotAsync(run.Id));
     }
 
+    [Fact]
+    public async Task Original_v1_row_restores_legacy_selection_and_rejects_mismatched_version()
+    {
+        const string payload = """{"version":1,"rules":[{"id":"sub/accent","kind":"review","severity":"should","repos":["Zulu","alpha"],"paths":["tests/**","src/**"],"text":"Use \u0022caf\u00E9\u0022.\u000AKeep \u005C and \uD83D\uDCCC."}]}""";
+        const string revision = "0842F814E465ADE83FB2A419B7405416B5F95EBA8717F1AAB7108D50758BF32F";
+        await using var h = new Harness(review: false, investigate: false);
+        await h.Store.InitializeAsync();
+        var run = await h.Scheduler.SubmitAsync("text", "Run", "PBI", "r");
+        await h.Store.CaptureRuleSnapshotAsync(run.Id, RuleSnapshot.Capture(RuleSet.Empty));
+        await using (var conn = Connection(h))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE rule_snapshots SET format_version=1, revision=$revision, payload=$payload WHERE run_id=$id";
+            cmd.Parameters.AddWithValue("$revision", revision);
+            cmd.Parameters.AddWithValue("$payload", payload);
+            cmd.Parameters.AddWithValue("$id", run.Id);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        var snapshot = (await h.Store.GetRuleSnapshotAsync(run.Id))!;
+        Assert.Equal(payload, snapshot.Payload);
+        Assert.Equal(revision, snapshot.Revision);
+        Assert.Single(snapshot.Definitions.ForReview("alpha", ["src/a"]));
+        Assert.Empty(snapshot.Definitions.ForImplement("alpha"));
+        Assert.Empty(snapshot.Definitions.ForInvestigate("alpha", ["src/a"]));
+        Assert.Empty(snapshot.Definitions.ForReplan("alpha", ["src/a"]));
+        await ExecuteSqlAsync(h, "UPDATE rule_snapshots SET format_version=2");
+        await Assert.ThrowsAsync<InvalidDataException>(() => h.Store.GetRuleSnapshotAsync(run.Id));
+    }
+
     private static string WorktreeOf(Run? run) => Assert.IsType<string>(run?.WorktreePath);
 
     private static bool IsPanel(AgentRequest r) => r.Role == "review" && r.Prompt.StartsWith("## Your focus", StringComparison.Ordinal);

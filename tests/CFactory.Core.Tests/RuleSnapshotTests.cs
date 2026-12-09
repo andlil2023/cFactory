@@ -119,7 +119,8 @@ public sealed class RuleSnapshotTests
 
     [Theory]
     [InlineData("""{"version":1,"rules":[]}""", false)] // Different content under the original revision.
-    [InlineData("""{"version":2,"rules":[]}""", true)] // Unknown format even with a matching digest.
+    [InlineData("""{"version":99,"rules":[]}""", true)]
+    [InlineData("""{ "version":1,"rules":[]}""", true)] // Noncanonical JSON with a matching digest.
     [InlineData("""{"version":1}""", true)] // Missing definitions are not an empty capture.
     public void Restore_rejects_unusable_snapshot_data(string payload, bool matchingRevision)
     {

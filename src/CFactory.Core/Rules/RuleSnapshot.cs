@@ -19,6 +19,7 @@ public sealed class RuleSnapshot
 {
     public const int FormatVersion = 1;
 
+    public int Version { get; private init; }
     public string Payload { get; }
     public string Revision { get; }
     public RuleSet Definitions { get; }
@@ -39,14 +40,16 @@ public sealed class RuleSnapshot
             {
                 Repos = Array.AsReadOnly(rule.Repos.ToArray()),
                 Paths = Array.AsReadOnly(rule.Paths.ToArray()),
+                Roles = rule.Roles is null ? null : Array.AsReadOnly(rule.Roles.ToArray()),
             })
             .Select(rule => (Rule: rule, Encoded: EncodeRule(rule)))
             .OrderBy(entry => entry.Rule.Id, StringComparer.Ordinal)
             .ThenBy(entry => entry.Encoded, StringComparer.Ordinal)
             .ToArray();
-        var payload = "{\"version\":" + FormatVersion.ToString(CultureInfo.InvariantCulture) +
+        var version = ordered.Any(entry => entry.Rule.Roles is not null) ? 2 : 1;
+        var payload = "{\"version\":" + version.ToString(CultureInfo.InvariantCulture) +
             ",\"rules\":[" + string.Join(",", ordered.Select(entry => entry.Encoded)) + "]}";
-        return new RuleSnapshot(payload, new RuleSet(Array.AsReadOnly(ordered.Select(entry => entry.Rule).ToArray()), []));
+        return new RuleSnapshot(payload, new RuleSet(Array.AsReadOnly(ordered.Select(entry => entry.Rule).ToArray()), [])) { Version = version };
     }
 
     /// <summary>Restores definitions without reading Markdown or resolving paths. Invalid data fails closed.</summary>
@@ -56,7 +59,7 @@ public sealed class RuleSnapshot
         {
             using var document = JsonDocument.Parse(payload);
             var root = document.RootElement;
-            if (root.GetProperty("version").GetInt32() != FormatVersion)
+            if (root.GetProperty("version").GetInt32() is not (1 or 2))
                 throw new InvalidDataException("Unsupported rule snapshot version.");
 
             var rules = root.GetProperty("rules").EnumerateArray().Select(DecodeRule).ToArray();
@@ -94,6 +97,16 @@ public sealed class RuleSnapshot
         AppendList(result, rule.Repos);
         result.Append(",\"paths\":");
         AppendList(result, rule.Paths);
+        if (rule.Roles is not null)
+        {
+            result.Append(",\"roles\":");
+            AppendList(result, rule.Roles.Select(role => role switch
+            {
+                RuleRole.Investigate => "investigate", RuleRole.Replan => "replan",
+                RuleRole.Implement => "implement", RuleRole.Review => "review",
+                _ => throw new ArgumentOutOfRangeException(nameof(rule), "Unknown rule role."),
+            }).ToArray());
+        }
         result.Append(",\"text\":");
         AppendString(result, rule.Text);
         return result.Append('}').ToString();
@@ -137,7 +150,16 @@ public sealed class RuleSnapshot
         },
         element.GetProperty("repos").EnumerateArray().Select(RequiredString).ToArray(),
         element.GetProperty("paths").EnumerateArray().Select(RequiredString).ToArray(),
-        RequiredString(element.GetProperty("text")));
+        RequiredString(element.GetProperty("text")))
+    {
+        Roles = element.TryGetProperty("roles", out var roles)
+            ? roles.EnumerateArray().Select(value => RequiredString(value) switch
+            {
+                "investigate" => RuleRole.Investigate, "replan" => RuleRole.Replan,
+                "implement" => RuleRole.Implement, "review" => RuleRole.Review,
+                _ => throw new InvalidDataException("Unknown snapshot rule role."),
+            }).ToArray() : null,
+    };
 
     private static string RequiredString(JsonElement element)
     {

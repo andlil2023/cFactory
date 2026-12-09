@@ -500,14 +500,15 @@ Never change the number of a published proto field. Add a new field with a new n
 | `severity` | `must`, `should` | `must` | Whether breaking the rule rejects an attempt. |
 | `repos` | list of names | every repository | Matched against the repository's name in `config.json`, ignoring case. |
 | `paths` | list of globs | the whole repository | Matched against file paths relative to the repository root. |
+| `roles` | `investigate`, `replan`, `implement`, `review` (scalar or list) | legacy implement and review | Explicit recipient allowlist. Both kinds may target planning or review; only coding rules reach implement. Repository filters apply to all; paths apply to planning and review, but not implement. A path-restricted rule does not match when changed files are unknown. |
 
 - The rule's id is its path under the rules folder without `.md`, with forward slashes: `server/grpc-contract`. The reviewer cites it, and the dashboard shows it.
 - The text after the front matter is the rule. It is given to the agents as written.
 - The front matter is a small fixed format, not general YAML: one `key: value` per line, lists as `[a, b]`, values optionally in quotes.
 - Rules add up. Every rule that applies is given to the agent, and no rule overrides another.
 - A rule applies to a run when it has no `repos` tag, or the tag names the run's repository.
-- The implement agent gets every `coding` rule that applies to the run, whatever its `paths`. It gets no `review` rules.
-- The review agent gets every `coding` and `review` rule that applies to the run and either has no `paths` or has a glob that matches at least one changed file.
+- The implement agent gets eligible `coding` rules that apply to the run, whatever their `paths`. It gets no `review` rules. Without `roles`, legacy implement and review selection applies, not planning selection.
+- Review gets eligible `coding` and `review` rules that apply to the run and either have no `paths` or have a glob that matches at least one changed file. Investigation and replacement planning use the same path and repository filters for rules explicitly targeting their respective stages. Independent review of a no-change proposal applies eligible review rules for the repository regardless of paths, because the proposal's paths are untrusted.
 - Globs use forward slashes, ignore case and are anchored at the repository root: a glob must match the whole path. `*` and `?` do not cross a `/`. `**` does.
   So `*.proto` matches only `.proto` files in the root folder, and `**/*.proto` matches them at any depth. `src/Api/**` matches every file below `src/Api`.
 - The tag is the repository's name in `config.json`. A team that shares a rules folder must use the same configured repository aliases in each `config.json`.
