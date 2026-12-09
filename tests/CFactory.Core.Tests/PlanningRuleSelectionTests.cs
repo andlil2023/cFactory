@@ -33,6 +33,13 @@ public sealed class PlanningRuleSelectionTests
         Assert.Empty(rules.ForReplan("r", ["src/a"]));
     }
 
+    private static string[] Selections(RuleSet rules) =>
+        (from repo in new[] { "included", "excluded" }
+         from paths in new[] { Array.Empty<string>(), new[] { "src/a" }, new[] { "other/a" } }
+         from selection in new[] { rules.ForImplement(repo), rules.ForReview(repo, paths),
+             rules.ForInvestigate(repo, paths), rules.ForReplan(repo, paths) }
+         select string.Join(",", selection.Select(r => r.Id))).ToArray();
+
     [Fact]
     public void Selection_and_snapshot_preserve_stage_and_filter_boundaries()
     {
@@ -45,14 +52,19 @@ public sealed class PlanningRuleSelectionTests
             File.WriteAllText(Path.Combine(folder, "both.md"), "---\nkind: review\nrepos: included\nroles: [investigate, replan]\n---\nBoth");
             var tagged = Path.Combine(folder, "tagged.md");
             File.WriteAllText(tagged, "---\nkind: coding\nrepos: included\npaths: src/**\nroles: investigate\n---\nTagged");
-            var first = RuleSnapshot.Capture(RuleSet.Load(new RulesLocation(folder, true)));
+            var firstSource = RuleSet.Load(new RulesLocation(folder, true));
+            var firstSelections = Selections(firstSource);
+            var first = RuleSnapshot.Capture(firstSource);
             File.WriteAllText(tagged, "---\nkind: coding\nrepos: included\npaths: src/**\nroles: replan\n---\nTagged");
-            var second = RuleSnapshot.Capture(RuleSet.Load(new RulesLocation(folder, true)));
+            var secondSource = RuleSet.Load(new RulesLocation(folder, true));
+            var secondSelections = Selections(secondSource);
+            var second = RuleSnapshot.Capture(secondSource);
             Assert.NotEqual(first.Revision, second.Revision);
             Directory.Delete(folder, true);
             foreach (var snapshot in new[] { first, second })
             {
                 var rules = RuleSnapshot.Restore(snapshot.Payload, snapshot.Revision).Definitions;
+                Assert.Equal(snapshot == first ? firstSelections : secondSelections, Selections(rules));
                 Assert.Equal(new[] { "legacy" }, rules.ForImplement("included").Select(r => r.Id));
                 Assert.Empty(rules.ForReview("included", ["other/a"]));
                 Assert.Equal(new[] { "legacy", "review" }, rules.ForReview("included", ["src/a"]).Select(r => r.Id));

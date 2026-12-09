@@ -643,7 +643,7 @@ The request asks for coherent task ownership, scoped criteria and observable pro
 
 The run page has an Executions block, above the Specification block, with one row per execution: stage, attempt, role, model, state and input and output tokens. When the run has a Tasks block (see "Tasks"), the table also has a Task column. The investigation is the `investigate` row before `implement`, with its own model and token counts.
 
-- The investigator has the tools Read, Grep and Glob only, in the run's worktree. It cannot edit files or run commands. It is given the PBI snapshot and the repository's verify commands, and no rules.
+- The investigator has the tools Read, Grep and Glob only, in the run's worktree. It cannot edit files or run commands. It is given the PBI snapshot, the repository's verify commands, and matching `investigate` rules from the run's captured snapshot.
 - It lists every acceptance criterion. When the PBI states none, it derives them from the description.
 - It checks each criterion in one of three ways:
   - `test`: suitable automated verification run by the verify commands can prove it at the appropriate level. Existing suitable tests may suffice, including integration tests without a redundant new unit test; missing required verification remains a blocker. Explicit PBI test levels and applicable safety and regulatory requirements must be preserved. Reviews consider the protected behavior, reachability, realistic defect and incremental value, not coverage or implementation details alone. Existing tests must not be removed or weakened unless their purpose remains satisfied.

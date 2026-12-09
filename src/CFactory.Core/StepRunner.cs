@@ -23,7 +23,8 @@ public sealed class UsageLimitException(long executionId, DateTimeOffset? resets
 /// step failed for another reason (an agent error, say), which is never a rejection.
 /// </summary>
 internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = null, int Attempt = 0, bool Final = false,
-    long? ExecutionId = null, bool ProviderFailure = false, string FailureKind = "unknown failure");
+    long? ExecutionId = null, bool ProviderFailure = false, string FailureKind = "unknown failure",
+    IReadOnlyList<string>? ChangedFiles = null);
 
 /// <summary>
 /// Executes one step of a run and records its executions and output. Run state belongs to the scheduler:
@@ -244,6 +245,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var retried = step.Checks.Count > 0;
         var maxAttempts = retried ? Math.Max(1, config.MaxAttempts) : 1;
 
+        IReadOnlyList<string>? rejectedPaths = null;
         string? precedingPass = step is ImplementStep && context.RejectedPassHistory is { } saved && saved.Task == context.TaskNumber
             ? saved.History : null;
         if (step is ImplementStep && context.RejectedPassHistory is { } old && old.Task != context.TaskNumber)
@@ -362,6 +364,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         }
                         ct.ThrowIfCancellationRequested();
 
+                        rejectedPaths = context.PassChangedFiles?.ToArray();
                         if (rejection is null)
                         {
                             if (step is ImplementStep)
@@ -397,9 +400,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
             if (feedback is null) return null;
             // A final rejection is not retried, however many attempts are left.
-            if (final) return new AgentStepEnd($"Step '{step.Name}' stopped after attempt {attempt}: {feedback.Summary}", feedback, attempt, true);
+            if (final) return new AgentStepEnd($"Step '{step.Name}' stopped after attempt {attempt}: {feedback.Summary}", feedback, attempt, true, ChangedFiles: rejectedPaths);
             if (attempt >= maxAttempts)
-                return new AgentStepEnd($"Step '{step.Name}' did not succeed after {attempt} attempts: {feedback.Summary}", feedback, attempt);
+                return new AgentStepEnd($"Step '{step.Name}' did not succeed after {attempt} attempts: {feedback.Summary}", feedback, attempt, ChangedFiles: rejectedPaths);
         }
     }
 
