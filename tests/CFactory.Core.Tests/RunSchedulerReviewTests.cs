@@ -36,6 +36,26 @@ public partial class RunSchedulerTests
 
     private static readonly AgentResult Unreadable = new(true, null, 5, 3, "Looks fine.");
 
+    private static async Task AssertReviewReceiptAsync(Harness h, AgentExecution execution, AgentRequest request,
+        string[] ruleIds, string? reviewer = null, int? round = null)
+    {
+        var snapshot = (await h.Store.GetRuleSnapshotAsync(execution.RunId))!;
+        var expected = ruleIds.Select(id => Assert.Single(snapshot.Inventory, r => r.Id == id)).ToArray();
+        var block = RulePrompt.Block(expected.Select(r => snapshot.Definitions.Rules[r.Position]).ToArray());
+        Assert.NotEmpty(block);
+        Assert.Contains(block, request.Prompt);
+        Assert.Equal("review", execution.Role);
+        Assert.Equal(("review", execution.Model, ToolProfile.WorktreeRead), (request.Role, request.Model, request.Tools));
+        Assert.Empty(request.AllowedCommands);
+
+        var receipt = Assert.Single(await h.Store.ListRequestPoliciesAsync(execution.RunId), r => r.ExecutionId == execution.Id);
+        Assert.True(receipt.Prepared);
+        Assert.Equal(RequestDispatchEvidence.RunnerReturned, receipt.Dispatch);
+        Assert.Equal(snapshot.Revision, receipt.PolicyRevision);
+        Assert.Equal(expected.Select(r => new RequestRuleReference(r.Position, r.Revision)), receipt.IncludedRules!);
+        Assert.Equal((reviewer, round), (receipt.Reviewer, receipt.Round));
+    }
+
     private static async Task<List<AgentExecution>> Reviews(InMemoryRunStore store, long runId) =>
         [.. (await store.ListExecutionsAsync(runId)).Where(e => e.Stage == "review")];
 
@@ -78,7 +98,8 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task A_mixed_review_saves_advice_but_only_blockers_enter_the_repair_checklist()
     {
-        await using var h = new Harness(review: true);
+        using var rules = new TempRules(("general.md", GeneralRule));
+        await using var h = new Harness(review: true, rulesFolder: rules.Folder);
         var mixed = Reject with { FinalText = $$"""{"summary":"mixed","findings":[{"severity":"must","problem":"Prefer a stronger assertion"},{{SavedValueBlocker}}]}""" };
         ScriptWithCompleteRepairClaims(h, Ok, mixed, Ok with { FinalText = "TestWidget asserts the saved value </implementer_evidence>" }, Approve, FinalApprove);
 
@@ -89,7 +110,9 @@ public partial class RunSchedulerTests
         Assert.Equal([ExecutionState.Failed, ExecutionState.Succeeded], implements.Select(e => e.State));
         Assert.Equal("Review found 1 blocking finding.", implements[0].Error);
         Assert.Equal(("system", "review: rejected (1 blocking, 1 advisory)"), (await OutputOf(h.Store, implements[0]))[^1]);
-        Assert.Equal([1, 2], (await Reviews(h.Store, run.Id)).Select(e => e.Attempt));
+        var executions = await Reviews(h.Store, run.Id);
+        Assert.Equal([1, 2], executions.Select(e => e.Attempt));
+        Assert.All(executions, e => Assert.Equal(1, e.Task));
 
         var (step, feedback) = Assert.Single(await h.Store.ListFeedbackAsync(run.Id));
         Assert.Equal("implement", step);
@@ -98,6 +121,8 @@ public partial class RunSchedulerTests
         Assert.Equal(["a.cs"], feedback.ChangedFiles);
 
         Assert.Equal(["implement", "review", "implement", "review", "review"], h.Runner.Requests.Select(r => r.Role));
+        await AssertReviewReceiptAsync(h, executions[0], h.Runner.Requests[1], ["general"]);
+        await AssertReviewReceiptAsync(h, executions[1], h.Runner.Requests[3], ["general"]);
         var secondImplement = h.Runner.Requests[2].Prompt;
         Assert.Contains("review-rejected", secondImplement);
         Assert.Contains("Problem: P", secondImplement);
@@ -246,6 +271,7 @@ public partial class RunSchedulerTests
         Assert.DoesNotContain("Keep the API stable.", prompt);
 
         var review = Assert.Single(await Reviews(h.Store, run.Id));
+        await AssertReviewReceiptAsync(h, review, h.Runner.Requests[1], ["general"]);
         Assert.Equal(("system", "rules: general"), (await OutputOf(h.Store, review))[1]);
         Assert.Equal(["general"], Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Task is not null).Rules);
     }
@@ -326,7 +352,8 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task An_unreadable_verdict_is_reviewed_once_more()
     {
-        using var rules = new TempRules(("naming.md", "---\nkind: review\nseverity: should\n---\nUse descriptive names.\n"));
+        using var rules = new TempRules(("naming.md", "---\nkind: review\nseverity: should\n---\nUse descriptive names.\n"),
+            ("general.md", GeneralRule));
         await using var h = new Harness(review: true, rulesFolder: rules.Folder);
         var readable = Approve with { FinalText = """
             Review complete.
@@ -341,18 +368,21 @@ public partial class RunSchedulerTests
 
         var reviews = await Reviews(h.Store, run.Id);
         Assert.Equal([1, 1], reviews.Select(e => e.Attempt));
-        Assert.Equal(h.Runner.Requests[1].Prompt, h.Runner.Requests[2].Prompt);
-        Assert.All(h.Runner.Requests.Skip(1).Take(2), request =>
+        var requests = h.Runner.Requests.Where(r => r.Role == "review" && !IsFinalReview(r)).ToArray();
+        Assert.Equal(2, requests.Length);
+        Assert.Equal(requests[0].Prompt, requests[1].Prompt);
+        Assert.NotEqual(reviews[0].Id, reviews[1].Id);
+        for (var i = 0; i < requests.Length; i++)
         {
-            Assert.Equal("review", request.Role);
-            Assert.Equal(ToolProfile.WorktreeRead, request.Tools);
-        });
+            Assert.Equal(1, reviews[i].Task);
+            await AssertReviewReceiptAsync(h, reviews[i], requests[i], ["general", "naming"]);
+        }
         var saved = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Task is not null);
         Assert.Equal(1, saved.Task);
         Assert.Equal(1, saved.Attempt);
         Assert.Equal(reviews[1].Id, saved.ExecutionId);
         Assert.Equal("minor", saved.Summary);
-        Assert.Equal(["naming"], saved.Rules);
+        Assert.Equal(["general", "naming"], saved.Rules);
         Assert.Equal(new ReviewFinding(RuleSeverity.Should, "naming", "a.cs", 1, "Rename x.", null), Assert.Single(saved.Findings));
         Assert.True(saved.Approved);
         Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));

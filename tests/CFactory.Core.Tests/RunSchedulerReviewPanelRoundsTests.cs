@@ -21,7 +21,8 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task Two_reviewers_run_in_parallel_with_their_own_models()
     {
-        await using var h = new Harness(review: true, reviewModel: "sonnet",
+        using var rules = new TempRules(("general.md", GeneralRule));
+        await using var h = new Harness(review: true, reviewModel: "sonnet", rulesFolder: rules.Folder,
             reviewers: Panel(("acceptance", null), ("code-quality", "opus")));
         var arrived = 0;
         var both = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -39,9 +40,15 @@ public partial class RunSchedulerTests
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
         var executions = await h.Store.ListExecutionsAsync(run.Id);
-        Assert.Equal("sonnet", Assert.Single(executions, e => e.Stage == "review:acceptance#1").Model);
-        Assert.Equal("opus", Assert.Single(executions, e => e.Stage == "review:code-quality#1").Model);
-        Assert.Equal("opus", Assert.Single(h.Runner.Requests, r => IsPanelReviewer(r, "code-quality")).Model);
+        foreach (var (reviewer, model) in new[] { ("acceptance", "sonnet"), ("code-quality", "opus") })
+        {
+            var row = Assert.Single(executions, e => e.Stage == $"review:{reviewer}#1");
+            Assert.Null(row.Task);
+            Assert.Equal(1, row.Attempt);
+            Assert.Equal(model, row.Model);
+            var request = Assert.Single(h.Runner.Requests, r => IsPanelReviewer(r, reviewer));
+            await AssertReviewReceiptAsync(h, row, request, ["general"], reviewer, round: 1);
+        }
         Assert.Equal(["acceptance", "code-quality"],
             (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Reviewer is not null).Select(r => r.Reviewer!).Order());
     }

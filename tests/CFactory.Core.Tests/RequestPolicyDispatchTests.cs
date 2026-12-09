@@ -256,6 +256,58 @@ public sealed class RequestPolicyDispatchTests
     }
 
     [Fact]
+    public async Task Reopening_sqlite_preserves_both_task_review_receipts_at_the_same_attempt()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "cfactory-policy-" + Guid.NewGuid().ToString("N"));
+        var database = Path.Combine(root, "runs.db");
+        try
+        {
+            long runId;
+            var capture = RuleSnapshot.Capture(new RuleSet([
+                new Rule("names", RuleKind.Review, RuleSeverity.Should, [], [], "Use descriptive names."),
+            ], []));
+            await using (var store = new SqliteRunStore(database, TimeProvider.System))
+            {
+                await store.InitializeAsync();
+                var run = await store.AddRunAsync("text", "fixture", PbiSnapshot.Create("PBI"), "repo");
+                runId = run.Id;
+                await store.AddTasksAsync(runId, 1, [new TaskDraft("Task", "Implement it.", [], [])]);
+                await store.CaptureRuleSnapshotAsync(runId, capture);
+                var context = new RunContext(run, root)
+                {
+                    Workspace = new Workspace("repo", root, "branch", "gitdir", "gitfile"), TaskNumber = 1,
+                };
+                Assert.True((await new LoadRulesStep(new RulesLocation("unused", Explicit: true), store)
+                    .ExecuteAsync(context, (_, _) => Task.CompletedTask, default)).Success);
+                var workspace = new FakeWorkspaceProvider();
+                var runner = new FakeAgentRunner();
+                runner.Script(new AgentResult(true, null, 0, 0), new AgentResult(true, null, 0, 0, "not a verdict"),
+                    new AgentResult(true, null, 0, 0, """{"summary":"ok","findings":[]}"""));
+                var steps = new StepRunner(store, runner, workspace, new FactoryConfig(), _ => Task.CompletedTask);
+                Assert.Null(await steps.RunAsync(new ImplementStep([new ReviewCheck(store, workspace, [])]), context, default));
+                Assert.Equal(new[] { "implement", "review", "review" }, runner.Requests.Select(r => r.Role));
+            }
+
+            await using var reopened = new SqliteRunStore(database, TimeProvider.System);
+            await reopened.InitializeAsync();
+            var rows = (await reopened.ListExecutionsAsync(runId)).Where(e => e.Stage == "review").ToArray();
+            Assert.Equal(new[] { 1, 1 }, rows.Select(e => e.Attempt));
+            var receipts = (await reopened.ListRequestPoliciesAsync(runId)).Where(r => rows.Any(e => e.Id == r.ExecutionId)).ToArray();
+            Assert.Equal(rows.Select(e => e.Id), receipts.Select(r => r.ExecutionId));
+            Assert.All(receipts, r =>
+            {
+                Assert.Equal(RequestDispatchEvidence.RunnerReturned, r.Dispatch);
+                Assert.Equal(capture.Revision, r.PolicyRevision);
+                Assert.Equal(new RequestRuleReference(0, capture.Inventory[0].Revision), Assert.Single(r.IncludedRules!));
+            });
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Prepared_nested_request_preserves_the_string_only_attempt_service_contract()
     {
         var services = new StringOnlyAttemptServices();

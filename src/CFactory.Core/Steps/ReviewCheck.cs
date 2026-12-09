@@ -222,5 +222,6 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
 
     private static Task<CheckAgentRun> ReviewAsync(IAttemptServices services, string prompt, IReadOnlyList<Rule> rules,
         CancellationToken ct) =>
-        services.RunAgentAsync(StepName, Role, ToolProfile.WorktreeRead, prompt, [RulePrompt.Note(rules)], ct);
+        services.RunPreparedAgentAsync(StepName, Role, ToolProfile.WorktreeRead,
+            new PreparedPrompt(prompt, new PromptPolicy(rules)), [RulePrompt.Note(rules)], ct);
 }
