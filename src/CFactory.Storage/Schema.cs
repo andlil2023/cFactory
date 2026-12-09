@@ -134,6 +134,19 @@ internal static class Schema
             ON external_completion_revisions(run_id, id);
         """;
 
+    public const string RequestPolicies = """
+        CREATE TABLE IF NOT EXISTS request_policy_receipts (
+            execution_id INTEGER PRIMARY KEY REFERENCES executions(id),
+            format_version INTEGER NOT NULL,
+            prepared INTEGER NOT NULL CHECK (prepared IN (0, 1)),
+            dispatch TEXT NOT NULL,
+            policy_revision TEXT NULL,
+            included_rules TEXT NULL,
+            reviewer TEXT NULL,
+            review_round INTEGER NULL
+        );
+        """;
+
     public const string RuleSnapshots = """
         CREATE TABLE IF NOT EXISTS rule_snapshots (
             run_id INTEGER PRIMARY KEY REFERENCES runs(id),

@@ -192,8 +192,15 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             try
             {
                 result = await RunExecutionAsync<StepResult?>(runId, context.TaskNumber, step.Name, step.Role, model, attempt, step.Name, step.Notes(context),
-                    () => Task.FromResult(new AgentRequest(step.Role, model, step.BuildPrompt(context),
-                        context.WorkingDirectory, step.Tools)),
+                    context.CapturedPolicy,
+                    () =>
+                    {
+                        var role = step.Role;
+                        var prepared = step is IPreparesJudgedPrompt builder
+                            ? builder.PreparePrompt(context) : new PreparedPrompt(step.BuildPrompt(context));
+                        return Task.FromResult(new PreparedAgentRequest(
+                            new AgentRequest(role, model, prepared.Text, context.WorkingDirectory, step.Tools), prepared.Policy));
+                    },
                     async (execution, agent, _) =>
                     {
                         var judged = await step.JudgeAsync(context, execution.Id, agent.FinalText,
@@ -275,7 +282,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             try
             {
                 (feedback, final) = await RunExecutionAsync<(AttemptFeedback?, bool)>(runId, context.TaskNumber, step.Name, step.Role, model,
-                    attempt, header, step.Notes(context),
+                    attempt, header, step.Notes(context), context.CapturedPolicy,
                     async () =>
                     {
                         // An earlier attempt may have tampered with the worktree in a way its check did not judge (a
@@ -295,9 +302,11 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         }
                         if (source?.Review is { } review) reviewHandoff = TaskReviewHandoff.Prompt(review);
                         var checks = (step as ImplementStep)?.QuickChecks;
-                        var prompt = step is ImplementStep implement
-                            ? implement.BuildPrompt(context, previous, reviewHandoff.Length > 0) + reviewHandoff
-                            : step.BuildPrompt(context, previous);
+                        var prepared = step is ImplementStep implement
+                            ? new PreparedPrompt(implement.BuildPrompt(context, previous, reviewHandoff.Length > 0) + reviewHandoff)
+                            : step is IPreparesAgentPrompt builder ? builder.PreparePrompt(context, previous)
+                            : new PreparedPrompt(step.BuildPrompt(context, previous));
+                        var prompt = prepared.Text;
                         if (step is ImplementStep && context.TaskNumber is { } task && store is ITaskRecoveryFinalizationStore recovery
                             && await recovery.GetTaskRecoveryHandoffAsync(runId, task) is { } handoff
                             && (await store.ListExecutionsAsync(runId)).Count(e => e.Task == task && e.Stage == step.Name) == 1)
@@ -316,13 +325,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         if (step is ImplementStep && precedingPass is not null)
                             prompt += precedingPass;
                         var trackedCheck = checks?.BindTracked(context.Workspace ?? throw new InvalidOperationException("No implementation worktree."));
-                        return new AgentRequest(step.Role, model, prompt,
+                        return new PreparedAgentRequest(new AgentRequest(step.Role, model, prompt,
                             context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes)
                         {
                             QuickCheckNames = checks?.Names ?? [],
                             RunQuickCheck = trackedCheck is null ? null : (name, filter, token) => trackedCheck(name, filter, null, token),
                             RunTrackedQuickCheck = trackedCheck,
-                        };
+                        }, prepared.Policy);
                     },
                     async (execution, agent, output) =>
                     {
@@ -451,7 +460,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     /// The row carries <paramref name="task"/>, the number of the task it belongs to, or null.
     /// </summary>
     private async Task<T> RunExecutionAsync<T>(long runId, int? task, string stage, string role, string model, int attempt,
-        string header, IReadOnlyList<string> notes, Func<Task<AgentRequest>> prepare,
+        string header, IReadOnlyList<string> notes, RuleSnapshot? snapshot, Func<Task<PreparedAgentRequest>> prepare,
         Func<AgentExecution, AgentResult, IReadOnlyList<AgentOutput>, Task<(T Value, ExecutionState State, string? Error)>> judge,
         CancellationToken ct)
     {
@@ -465,17 +474,46 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         // Every failure after the execution row exists finishes it: it is never left Running.
         try
         {
-            await WriteAsync(runId, execution.Id, "system", header);
-            foreach (var note in notes) await WriteAsync(runId, execution.Id, "system", note);
+            var journal = store as IRequestPolicyStore;
+            var receipt = new RequestPolicyReceipt(execution.Id, Prepared: false, RequestDispatchEvidence.NotDispatched,
+                snapshot?.Revision, IncludedRules: null);
+            PreparedAgentRequest prepared;
+            try
+            {
+                await WriteAsync(runId, execution.Id, "system", header);
+                foreach (var note in notes) await WriteAsync(runId, execution.Id, "system", note);
 
-            var request = await prepare();
+                prepared = await prepare();
+                if (journal is not null)
+                {
+                    receipt = receipt with
+                    {
+                        Prepared = true,
+                        IncludedRules = IdentifySelection(snapshot, prepared.Policy?.IncludedRules),
+                        Reviewer = prepared.Policy?.Reviewer,
+                        Round = prepared.Policy?.Round,
+                    };
+                }
+                ct.ThrowIfCancellationRequested();
+                await SavePolicyAsync(journal, receipt with { Dispatch = RequestDispatchEvidence.IntentRecorded });
+                // Stop may have landed during the journal write. No runner call has happened yet.
+                ct.ThrowIfCancellationRequested();
+            }
+            catch
+            {
+                await SavePolicyAsync(journal, receipt);
+                throw;
+            }
+
             var output = new List<AgentOutput>();
             var agentClock = System.Diagnostics.Stopwatch.StartNew();
-            var result = await runner.RunAsync(request, async line =>
+            var result = await runner.RunAsync(prepared.Request, async line =>
             {
                 await WriteAsync(runId, execution.Id, line.Kind, line.Text);
                 output.Add(line);
             }, ct);
+            agentClock.Stop();
+            await SavePolicyAsync(journal, receipt with { Dispatch = RequestDispatchEvidence.RunnerReturned });
             if (stage is "implement" or "implement-repair")
                 await WriteAsync(runId, execution.Id, "agent-work-ms", agentClock.ElapsedMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
             (inputTokens, outputTokens) = (result.InputTokens, result.OutputTokens);
@@ -532,6 +570,37 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
         await FinishOrRetryAsync(execution.Id, ExecutionState.Failed, inputTokens, outputTokens, error, usage);
         throw new StepFailedException(stage, error ?? "", execution.Id, providerFailure && stage == "implement", failureKind);
+    }
+
+    private static IReadOnlyList<RequestRuleReference>? IdentifySelection(RuleSnapshot? snapshot, IReadOnlyList<Rule>? rules)
+    {
+        if (rules is null) return null;
+        try
+        {
+            if (rules.Count == 0) return [];
+            return snapshot?.ReferenceSelection(rules).Select(r => new RequestRuleReference(r.Position, r.Revision)).ToArray();
+        }
+        catch (Exception)
+        {
+            // An unresolvable selection says nothing about inclusion. Do not change the prepared request.
+            return null;
+        }
+    }
+
+    private static async Task SavePolicyAsync(IRequestPolicyStore? journal, RequestPolicyReceipt receipt)
+    {
+        if (journal is null) return;
+        // Bound each observation independently. Even a store that has not responded to cancellation
+        // must not hold up the runner or the handling of its result.
+        using var budget = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+        try { await ObserveWriteAsync(journal, receipt, budget.Token).WaitAsync(budget.Token); }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested) { }
+
+        static async Task ObserveWriteAsync(IRequestPolicyStore journal, RequestPolicyReceipt receipt, CancellationToken ct)
+        {
+            try { await journal.SaveRequestPolicyAsync(receipt, ct); }
+            catch (Exception) { /* Observe faults even if the caller has stopped waiting. */ }
+        }
     }
 
     /// <summary>
@@ -610,7 +679,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     ? TestResultLookup.Bind(context.TaskTestEvidence) : null
             };
             return owner.RunExecutionAsync(context.Run.Id, context.TaskNumber, stepName, role, model, attempt,
-                $"{stepName}, attempt {attempt} of {maxAttempts}", notes, () => Task.FromResult(request),
+                $"{stepName}, attempt {attempt} of {maxAttempts}", notes, context.CapturedPolicy,
+                () => Task.FromResult(new PreparedAgentRequest(request)),
                 (execution, result, output) => Task.FromResult(
                     (new CheckAgentRun(execution.Id, result.FinalText, output), ExecutionState.Succeeded, (string?)null)),
                 ct);

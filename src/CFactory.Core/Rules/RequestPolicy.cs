@@ -6,3 +6,33 @@ namespace CFactory.Core;
 /// Revision is the content revision of this definition, not the aggregate revision.
 /// </summary>
 public sealed record RuleDefinitionReference(int Position, string Id, string Revision);
+
+/// <summary>Resolves to a definition occurrence in the receipt's snapshot. The ID lives in the inventory.</summary>
+public sealed record RequestRuleReference(int Position, string Revision);
+
+public enum RequestDispatchEvidence
+{
+    NotDispatched,
+    IntentRecorded,
+    RunnerReturned,
+}
+
+/// <summary>
+/// Local factory evidence only. Null IncludedRules means unknown, not an empty selection. Stage, role,
+/// task and attempt belong to the linked execution; panel attribution can be supplied before judging.
+/// </summary>
+public sealed record RequestPolicyReceipt(long ExecutionId, bool Prepared, RequestDispatchEvidence Dispatch,
+    string? PolicyRevision, IReadOnlyList<RequestRuleReference>? IncludedRules, string? Reviewer = null, int? Round = null);
+
+/// <summary>Optional run-store capability. No receipt is inferred from execution state.</summary>
+public interface IRequestPolicyStore
+{
+    /// <summary>Attempts an optional write. Return promptly with a task and check the budget before issuing the write.</summary>
+    Task SaveRequestPolicyAsync(RequestPolicyReceipt receipt, CancellationToken ct = default);
+    Task<IReadOnlyList<RequestPolicyReceipt>> ListRequestPoliciesAsync(long runId);
+}
+
+// In-memory only. A builder supplies the exact instances it rendered, or leaves Policy null for unknown.
+internal sealed record PromptPolicy(IReadOnlyList<Rule> IncludedRules, string? Reviewer = null, int? Round = null);
+internal sealed record PreparedPrompt(string Text, PromptPolicy? Policy = null);
+internal sealed record PreparedAgentRequest(AgentRequest Request, PromptPolicy? Policy = null);
