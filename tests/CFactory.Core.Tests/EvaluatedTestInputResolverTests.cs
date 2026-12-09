@@ -257,12 +257,13 @@ public sealed class EvaluatedTestInputResolverTests
         using var f = new Fixture { Fault = "unrestored-tests" };
         using var cancellation = new CancellationTokenSource();
         var runner = new ColdRunner(f, scenario, cancellation);
-        var command = new VerifyCommand { Name = "test", Command = "dotnet", Args = ["test", "App.slnx", "-c", "Release"] };
+        var command = new VerifyCommand { Name = "test", Command = "dotnet", Args = ["test", "App.slnx", "-c", "Release", "-f", "net10.0"],
+            Env = new() { ["CF_CONTEXT"] = "%PATH%" } };
         var context = new RunContext(new Run(1, "pbi:1", "title", PbiSnapshot.Create("AC3"), RunState.Running, null,
             DateTimeOffset.UtcNow, null, null, Repo: "r", RepoPath: f.Root.FullName, FinalVerificationEnrolled: true), f.Root.FullName)
             { Workspace = new(f.Root.FullName, f.Root.FullName, "branch", f.Root.FullName, "gitdir: fake"), TaskNumber = 1 };
         var output = new FakeAttemptServices();
-        var check = new TestImpactCheck(command, new FakeWorkspaceProvider { ChangedFiles = [["ConsumerTests.cs"]] }, runner);
+        var check = new TestImpactCheck(command, new FakeWorkspaceProvider { ChangedFiles = [scenario == "success" ? ["lib/Product.cs"] : scenario == "fallback-failed" ? ["unowned.cs"] : ["ConsumerTests.cs"]] }, runner);
         if (scenario == "cancel")
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.CheckAsync(context, new(1, []), output, cancellation.Token));
@@ -272,17 +273,37 @@ public sealed class EvaluatedTestInputResolverTests
         var feedback = await check.CheckAsync(context, new(1, []), output, default);
         Assert.Equal(scenario == "fallback-failed", feedback is not null);
         Assert.Equal(1, runner.Restores);
+        var restore = Assert.Single(runner.Preparations);
+        Assert.Equal(command.Command, restore.FileName);
+        Assert.Equal(f.Root.FullName, restore.WorkingDirectory);
+        Assert.Equal(Environment.ExpandEnvironmentVariables("%PATH%"), restore.Env!["CF_CONTEXT"]);
+        Assert.Equal(new[] { "restore", "App.slnx", "-p:Configuration=Release", "-p:TargetFramework=net10.0" }, restore.Args);
+        Assert.All(f.Calls, request =>
+        {
+            Assert.Equal(command.Command, request.FileName);
+            Assert.Equal(f.Root.FullName, request.WorkingDirectory);
+            Assert.Equal(Environment.ExpandEnvironmentVariables("%PATH%"), request.Env!["CF_CONTEXT"]);
+            Assert.Contains("-p:Configuration=Release", request.Args);
+            Assert.Contains("-p:TargetFramework=net10.0", request.Args);
+        });
+        if (scenario is "success" or "fallback-failed") Assert.True(f.Calls.Count >= 3);
         var test = Assert.Single(runner.Tests);
-        Assert.Equal("App.slnx", test.Args[1]);
+        Assert.Equal(scenario == "success" ? "App.Tests.csproj" : "App.slnx", test.Args[1]);
         Assert.DoesNotContain("--filter", test.Args);
         using var input = JsonDocument.Parse(Assert.Single(output.Lines, l => l.Kind == "test-impact-input").Text);
         var reason = input.RootElement.GetProperty("fallbackReason").GetString()!;
+        if (scenario == "success")
+        {
+            Assert.Equal("projects", input.RootElement.GetProperty("scope").GetString());
+            Assert.Single(context.TaskTestEvidence);
+            return;
+        }
         var expectedReason = scenario switch
         {
             "start" => "could not start",
             "exit" => "failed",
             "timeout" => "timed out",
-            "success" or "fallback-failed" => "completed",
+            "fallback-failed" => "unknown",
             _ => "inconclusive"
         };
         Assert.Contains(expectedReason, reason, StringComparison.OrdinalIgnoreCase);
@@ -319,6 +340,7 @@ public sealed class EvaluatedTestInputResolverTests
     private sealed class ColdRunner(Fixture fixture, string scenario, CancellationTokenSource? cancellation = null) : ICommandRunner
     {
         public int Restores { get; private set; }
+        public List<CommandRequest> Preparations { get; } = [];
         public List<CommandRequest> Tests { get; } = [];
         public async Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct)
         {
@@ -326,6 +348,7 @@ public sealed class EvaluatedTestInputResolverTests
             if (request.Args[0] == "restore")
             {
                 Restores++;
+                Preparations.Add(request);
                 if (scenario == "start") throw new CommandStartException("unavailable");
                 if (scenario == "cancel") { cancellation!.Cancel(); ct.ThrowIfCancellationRequested(); }
                 fixture.Fault = scenario is "json" or "identity" or "unrestored-tests" or "null-compile" or "null-reference" or "ref-props" ? scenario : null;

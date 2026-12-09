@@ -116,11 +116,17 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
             {
                 var refreshed = await resolver.ResolveAsync(context.WorkingDirectory, command, ct);
                 await VerifyCandidateAsync();
-                if (refreshed.Limitation is not null || refreshed.Projects is null)
-                    reason = "Ownership preparation was inconclusive: " + (refreshed.Limitation ?? "evaluated graph unavailable.");
+                // A solution evaluated as standalone projects may omit solution-dependent inputs.
+                // That limitation applies to fixture filters as well as project dispatch.
+                if (refreshed.Limitation is null && refreshed.Projects is { CanDispatchProjects: true })
+                    ownership = refreshed;
+                else
+                {
+                    reason = "Ownership preparation was inconclusive: " + (refreshed.Limitation ?? "evaluated graph unavailable or solution context cannot be reproduced.");
+                    ownership = new(new HashSet<string>(), new HashSet<string>(), reason);
+                }
             }
-            // Until the refreshed graph is independently authorized, never use partial or recovered inputs.
-            ownership = new(new HashSet<string>(), new HashSet<string>(), reason);
+            else ownership = new(new HashSet<string>(), new HashSet<string>(), reason);
         }
         await services.WriteAsync("test-impact-inputs", JsonSerializer.Serialize(new
         {
