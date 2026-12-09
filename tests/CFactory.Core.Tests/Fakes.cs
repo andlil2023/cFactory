@@ -64,9 +64,24 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore
+public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore, IRuleSnapshotStore
 {
     private readonly object _lock = new();
+    private readonly Dictionary<long, RuleSnapshot> _ruleSnapshots = [];
+
+    public Task<RuleSnapshot?> GetRuleSnapshotAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult(_ruleSnapshots.GetValueOrDefault(runId));
+    }
+
+    public Task<RuleSnapshot> CaptureRuleSnapshotAsync(long runId, RuleSnapshot candidate)
+    {
+        lock (_lock)
+        {
+            _ruleSnapshots.TryAdd(runId, candidate);
+            return Task.FromResult(_ruleSnapshots[runId]);
+        }
+    }
     private readonly Dictionary<(long, int?), string> _passHistory = [];
     public Task<string?> GetPassHistoryAsync(long runId, int? task)
     {
@@ -271,9 +286,12 @@ public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryS
         return _runs[index] = change(_runs[index]);
     }
 
-    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath)
+    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath, string? baseCommit = null)
     {
-        lock (_lock) return Task.FromResult(UpdateRun(id, r => r with { Branch = branch, WorktreePath = worktreePath }));
+        lock (_lock) return Task.FromResult(UpdateRun(id, r => r with
+        {
+            Branch = branch, WorktreePath = worktreePath, BaseCommit = baseCommit ?? r.BaseCommit,
+        }));
     }
 
     public Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles)
@@ -717,9 +735,151 @@ public sealed class FakeAgentRunner : IAgentRunner
 }
 
 /// <summary>
-/// Scriptable workspace provider. Method keys: "create", "verify", "changed", "commit", "diff", "reset", "remove".
-/// ChangedFilesAsync returns ChangedFiles[i] on call i, repeating the last entry.
+/// Git-free recovery workspace; keep the instance across scheduler restarts.
+/// Uses actual files and retains an accepted baseline and recorded commits.
 /// </summary>
+public sealed class RecoveryWorkspaceProvider : IWorkspaceProvider, IWorkspaceCheckpointProvider, IWorkspaceCandidateValidator, IWorkspaceCommittedSnapshot
+{
+    private Dictionary<string, byte[]> baseline = [];
+    private Dictionary<string, byte[]> initial = [];
+    private readonly Dictionary<string, Dictionary<string, byte[]>> snapshots = [];
+    private int generation;
+    private Workspace? registered;
+    public int UnsafeInspectionCount { get; private set; }
+    public List<string> OpenedBases { get; } = [];
+    public string Head { get; set; } = "base";
+    public bool Unsafe { get; set; }
+    public bool CheckpointUnavailable { get; set; }
+    public Exception? ResetError { get; set; }
+    public Dictionary<string, byte[]> SeedFiles { get; } = [];
+    public List<(string Sha, string Message, IReadOnlyList<string> Paths)> Commits { get; } = [];
+    private static void Write(string root, string path, byte[] bytes)
+    {
+        var full = Path.Combine(root, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllBytes(full, bytes);
+    }
+    private static Dictionary<string, byte[]> Read(Workspace w) => Directory.GetFiles(w.Path, "*", SearchOption.AllDirectories)
+        .ToDictionary(p => Path.GetRelativePath(w.Path, p).Replace('\\', '/'), File.ReadAllBytes);
+    private static string[] Changes(Dictionary<string, byte[]> a, Dictionary<string, byte[]> b) =>
+        a.Keys.Union(b.Keys).Where(p => !a.TryGetValue(p, out var x) || !b.TryGetValue(p, out var y) || !x.SequenceEqual(y)).Order().ToArray();
+    private static string Identity(Dictionary<string, byte[]> files)
+    {
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        foreach (var (path, bytes) in files.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            var name = System.Text.Encoding.UTF8.GetBytes(path);
+            hash.AppendData(BitConverter.GetBytes(name.Length)); hash.AppendData(name);
+            hash.AppendData(BitConverter.GetBytes(bytes.Length)); hash.AppendData(bytes);
+        }
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+    public Task<Workspace> CreateAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(worktreePath);
+        foreach (var (path, bytes) in SeedFiles) Write(worktreePath, path, bytes);
+        var w = new Workspace(repoPath, worktreePath, branch, "fake-git-dir", "fake", Head);
+        var tree = Read(w);
+        baseline = tree;
+        initial = tree;
+        snapshots[Head] = tree;
+        registered = w;
+        return Task.FromResult(w);
+    }
+    public Task<Workspace> OpenAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (registered is null || registered.RepoPath != repoPath || registered.Path != worktreePath || registered.Branch != branch || !Directory.Exists(worktreePath))
+            throw new WorkspaceException("workspace unavailable");
+        OpenedBases.Add(baseBranch);
+        return Task.FromResult(registered);
+    }
+    public Task VerifyAsync(Workspace workspace, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (Unsafe) throw new WorkspaceException("workspace tampered: unsafe workspace");
+        return Task.CompletedTask;
+    }
+    public async Task<WorkspaceCheckpoint> ProbeCheckpointAsync(Workspace workspace, CancellationToken ct)
+    {
+        await VerifyAsync(workspace, ct);
+        if (CheckpointUnavailable) throw new WorkspaceException("checkpoint unavailable");
+        var id = Identity(Read(workspace));
+        return new(workspace.RepoPath, workspace.Path, workspace.GitDir, workspace.Branch, Head, id, id);
+    }
+    public async Task ValidateCheckpointAsync(Workspace workspace, WorkspaceCheckpoint checkpoint, CancellationToken ct)
+    {
+        if (await ProbeCheckpointAsync(workspace, ct) != checkpoint) throw new WorkspaceException("checkpoint is stale: workspace identity or contents changed.");
+    }
+    public async Task ValidateCandidateAsync(Workspace workspace, string commit, CancellationToken ct)
+    {
+        await VerifyAsync(workspace, ct);
+        if (commit != Head || !snapshots.TryGetValue(commit, out var snapshot) || Changes(snapshot, Read(workspace)).Length != 0)
+            throw new WorkspaceException("committed candidate is stale or dirty");
+    }
+    public async Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace workspace, CancellationToken ct)
+    {
+        if (Unsafe) UnsafeInspectionCount++;
+        await VerifyAsync(workspace, ct);
+        return Changes(baseline, Read(workspace));
+    }
+    public async Task<string> CommitAllAsync(Workspace workspace, string message, CancellationToken ct)
+    {
+        await VerifyAsync(workspace, ct);
+        var snapshot = Read(workspace);
+        var paths = Changes(baseline, snapshot);
+        var next = generation;
+        string head;
+        do { head = $"commit-{++next}"; } while (snapshots.ContainsKey(head));
+        snapshots[head] = snapshot;
+        Commits.Add((head, message, paths));
+        baseline = snapshot;
+        Head = head;
+        generation = next;
+        return Head;
+    }
+    public async Task<IReadOnlyList<string>> ChangedFilesAtCommitAsync(Workspace workspace, string commit, CancellationToken ct)
+    {
+        await VerifyAsync(workspace, ct);
+        if (!snapshots.TryGetValue(commit, out var snapshot)) throw new WorkspaceException("unknown committed candidate");
+        return Changes(initial, snapshot);
+    }
+    public async Task<string> DiffAtCommitAsync(Workspace workspace, string commit, CancellationToken ct) =>
+        string.Join("\n", await ChangedFilesAtCommitAsync(workspace, commit, ct));
+    public async Task<string> DiffAsync(Workspace workspace, CancellationToken ct) => string.Join("\n", await ChangedFilesAsync(workspace, ct));
+    public async Task<ReviewDiff> ReviewDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
+        new(await DiffAsync(workspace, ct), await SnapshotAsync(workspace, ct));
+    public async Task<string> DiffFromBaseAsync(Workspace workspace, CancellationToken ct)
+    {
+        await VerifyAsync(workspace, ct);
+        return string.Join("\n", Changes(initial, Read(workspace)));
+    }
+    public async Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct)
+    {
+        await VerifyAsync(workspace, ct);
+        return Identity(Read(workspace));
+    }
+    public async Task ResetAsync(Workspace workspace, CancellationToken ct)
+    {
+        await VerifyAsync(workspace, ct);
+        if (ResetError is not null) throw ResetError;
+        foreach (var path in Directory.GetFiles(workspace.Path, "*", SearchOption.AllDirectories)) File.Delete(path);
+        foreach (var directory in Directory.GetDirectories(workspace.Path)) Directory.Delete(directory, true);
+        foreach (var (path, bytes) in baseline) Write(workspace.Path, path, bytes);
+    }
+    public Task RemoveAsync(string repoPath, string worktreePath, string? branch, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (registered?.Path != worktreePath || registered.RepoPath != repoPath || (branch is not null && registered.Branch != branch))
+            throw new WorkspaceException("workspace unavailable");
+        if (Directory.Exists(worktreePath)) Directory.Delete(worktreePath, true);
+        registered = null;
+        return Task.CompletedTask;
+    }
+}
+
+/// <summary>Scriptable workspace provider. ChangedFiles entries are returned in order, repeating the last.</summary>
 public sealed class FakeWorkspaceProvider : IWorkspaceProvider
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
@@ -1049,8 +1209,15 @@ public sealed class RecordingNotifier : IRunNotifier
 }
 
 /// <summary>Delegating store that can be told to throw, to exercise scheduler error paths.</summary>
-public sealed class FlakyRunStore(IRunStore inner) : IRunStore
+public sealed class FlakyRunStore(IRunStore inner) : IRunStore, IRuleSnapshotStore
 {
+    private IRuleSnapshotStore RuleSnapshots => inner as IRuleSnapshotStore
+        ?? throw new InvalidOperationException("The wrapped store does not support repository rule snapshots.");
+
+    public Task<RuleSnapshot?> GetRuleSnapshotAsync(long runId) => RuleSnapshots.GetRuleSnapshotAsync(runId);
+    public Task<RuleSnapshot> CaptureRuleSnapshotAsync(long runId, RuleSnapshot candidate) =>
+        RuleSnapshots.CaptureRuleSnapshotAsync(runId, candidate);
+
     private int _listFailures;
     private int _appendFailures;
     public void FailListRunsTimes(int count) => _listFailures = count;
@@ -1133,7 +1300,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore
 
     public Task<IReadOnlyList<AgentExecution>> ListExecutionsAsync(long runId) => inner.ListExecutionsAsync(runId);
     public Task<IReadOnlyList<OutputEvent>> ListOutputAsync(long executionId) => inner.ListOutputAsync(executionId);
-    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath) => inner.SetRunWorkspaceAsync(id, branch, worktreePath);
+    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath, string? baseCommit = null) => inner.SetRunWorkspaceAsync(id, branch, worktreePath, baseCommit);
     public Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetRunCommitAsync(id, commitSha, changedFiles);
     public Task<Run> ClearRunWorktreeAsync(long id) => inner.ClearRunWorktreeAsync(id);
     public Task<Run> SetRunPullRequestAsync(long id, long pullRequestId, string pullRequestUrl) => inner.SetRunPullRequestAsync(id, pullRequestId, pullRequestUrl);

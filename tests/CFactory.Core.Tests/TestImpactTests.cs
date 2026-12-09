@@ -2,6 +2,32 @@ using CFactory.Core;
 
 namespace CFactory.Core.Tests;
 
+// xUnit v2 reports a thrown dynamic skip as a failure. Set Skip during discovery instead.
+public sealed class FileSymbolicLinkFactAttribute : FactAttribute
+{
+    private const int PrivilegeNotHeld = unchecked((int)0x80070522); // HRESULT_FROM_WIN32(ERROR_PRIVILEGE_NOT_HELD)
+
+    public FileSymbolicLinkFactAttribute()
+    {
+        var probe = Directory.CreateTempSubdirectory();
+        try
+        {
+            var target = Path.Combine(probe.FullName, "target");
+            File.WriteAllText(target, "probe");
+            try
+            {
+                File.CreateSymbolicLink(Path.Combine(probe.FullName, "link"), target);
+            }
+            catch (Exception ex) when (ex is PlatformNotSupportedException ||
+                (OperatingSystem.IsWindows() && ex.HResult == PrivilegeNotHeld))
+            {
+                Skip = $"File symbolic links unavailable: {ex.Message}";
+            }
+        }
+        finally { probe.Delete(true); }
+    }
+}
+
 public sealed partial class TestImpactTests
 {
     private static readonly VerifyCommand Command = new() { Name = "tests", Command = "dotnet", Args = ["test", "tests/App.Tests/App.Tests.csproj"] };
@@ -231,28 +257,41 @@ public sealed partial class TestImpactTests
     [InlineData("namespace App.Tests; class ConsumerTests : Base<int> {}")]
     [InlineData("namespace App.Tests; class @ConsumerTests {}")]
     [InlineData("namespace App.Tests; public partial class ConsumerTests;")]
-    public async Task Unsupported_syntax_dispatches_original_scope_first(string source) => await AssertDispatch(source, false);
+    public async Task Unsafe_fixture_syntax_dispatches_original_scope_first(string source) => await AssertDispatch(source, false);
 
-    private static async Task AssertDispatch(string source, bool selected)
+    [Theory]
+    [InlineData("OuterTests", true)]
+    [InlineData("OuterChecks", false)]
+    public async Task Private_sealed_primary_constructor_helper_preserves_the_filename_gate(string fixture, bool selected) =>
+        await AssertDispatch($$"""
+            namespace App.Tests;
+            public class {{fixture}}
+            {
+                [Xunit.Fact] public void Dependency() => Xunit.Assert.Equal(42, new Helper(42).Value);
+                private sealed class Helper(int value) { public int Value => value; }
+            }
+            """, selected, fixture);
+
+    private static async Task AssertDispatch(string source, bool selected, string fixture = "ConsumerTests")
     {
         var root = Directory.CreateTempSubdirectory();
         try
         {
             var dir = root.CreateSubdirectory("tests/App.Tests");
-            File.WriteAllText(Path.Combine(dir.FullName, "ConsumerTests.cs"), source);
+            File.WriteAllText(Path.Combine(dir.FullName, fixture + ".cs"), source);
             var context = new RunContext(new Run(1, "pbi:1", "title", PbiSnapshot.Create("AC1"), RunState.Running, null,
                 DateTimeOffset.UtcNow, null, null, Repo: "r", RepoPath: root.FullName, FinalVerificationEnrolled: true), root.FullName)
                 { Workspace = new(root.FullName, root.FullName, "branch", root.FullName, "gitdir: fake"), TaskNumber = 1 };
-            var commands = new Commands(_ => (0, Trx()));
-            var workspace = new FakeWorkspaceProvider { ChangedFiles = [["tests/App.Tests/ConsumerTests.cs"]] };
+            var commands = new Commands(_ => (0, Trx($"App.Tests.{fixture}.Dependency")));
+            var workspace = new FakeWorkspaceProvider { ChangedFiles = [[$"tests/App.Tests/{fixture}.cs"]] };
             Assert.Null(await FixtureCheck(Command, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
             var args = Assert.Single(commands.Calls).Args;
             if (selected)
             {
-                Assert.Contains("FullyQualifiedName~.ConsumerTests.", args);
+                Assert.Equal(Command.Args.Concat(new[] { "--filter", $"FullyQualifiedName~.{fixture}." }), args.Take(Command.Args.Count + 2));
                 var evidence = Assert.Single(context.TaskTestEvidence);
                 Assert.Equal("selected classes", evidence.Scope);
-                Assert.Equal(new[] { "ConsumerTests" }, evidence.Classes);
+                Assert.Equal(new[] { fixture }, evidence.Classes);
             }
             else Assert.DoesNotContain("--filter", args);
         }
@@ -301,30 +340,55 @@ public sealed partial class TestImpactTests
         finally { root.Delete(true); }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Fixture_file_and_ancestor_links_are_guarded(bool ancestor)
+    [Fact]
+    public void Fixture_file_reparse_attribute_is_guarded_without_symlink_privileges()
     {
         var root = Directory.CreateTempSubdirectory();
-        var outside = Directory.CreateTempSubdirectory();
         try
         {
-            var target = Path.Combine(outside.FullName, "ConsumerTests.cs");
-            File.WriteAllText(target, "class ConsumerTests {}");
-            try
-            {
-                if (ancestor) Directory.CreateSymbolicLink(Path.Combine(root.FullName, "linkdir"), outside.FullName);
-                else File.CreateSymbolicLink(Path.Combine(root.FullName, "ConsumerTests.cs"), target);
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
-            {
-                throw Xunit.Sdk.SkipException.ForSkip($"Symbolic links unavailable: {ex.Message}");
-            }
-            var path = ancestor ? "linkdir/ConsumerTests.cs" : "ConsumerTests.cs";
-            Assert.Equal(FixtureIdentificationKind.Unknown, FixtureFileIdentification.Identify(root.FullName, path).Kind);
+            const string path = "ConsumerTests.cs";
+            var fixture = Path.Combine(root.FullName, path);
+            File.WriteAllText(fixture, "class ConsumerTests {}");
+            Assert.Equal(FixtureIdentificationKind.Matching, FixtureFileIdentification.Identify(root.FullName, path).Kind);
+            var result = FixtureFileIdentification.Identify(root.FullName, path, candidate =>
+                File.GetAttributes(candidate) | (candidate == fixture ? FileAttributes.ReparsePoint : 0));
+            Assert.Equal(FixtureIdentificationKind.Unknown, result.Kind);
         }
-        finally { root.Delete(true); outside.Delete(true); }
+        finally { root.Delete(true); }
+    }
+
+    [FileSymbolicLinkFact]
+    public void Fixture_file_link_is_guarded() => AssertFixtureLinkIsGuarded(ancestor: false);
+
+    [JunctionFact]
+    public void Fixture_ancestor_link_is_guarded() => AssertFixtureLinkIsGuarded(ancestor: true);
+
+    private static void AssertFixtureLinkIsGuarded(bool ancestor)
+    {
+        var sandbox = Directory.CreateTempSubdirectory();
+        var root = Path.Combine(sandbox.FullName, "workspace");
+        var outside = Path.Combine(sandbox.FullName, "outside");
+        var link = Path.Combine(root, ancestor ? "linkdir" : "ConsumerTests.cs");
+        try
+        {
+            Directory.CreateDirectory(root);
+            Directory.CreateDirectory(outside);
+            const string source = "class ConsumerTests {}";
+            var target = Path.Combine(outside, "ConsumerTests.cs");
+            File.WriteAllText(target, source);
+            if (ancestor) Assert.True(Junctions.TryCreate(link, outside), "could not create the ancestor link");
+            else File.CreateSymbolicLink(link, target);
+
+            var path = ancestor ? "linkdir/ConsumerTests.cs" : "ConsumerTests.cs";
+            Assert.Equal(source, File.ReadAllText(Path.Combine(root, path)));
+            Assert.Equal(FixtureIdentificationKind.Unknown, FixtureFileIdentification.Identify(root, path).Kind);
+        }
+        finally
+        {
+            // Delete a directory link explicitly before recursively removing the sandbox.
+            if (ancestor && Directory.Exists(link)) Directory.Delete(link);
+            sandbox.Delete(true);
+        }
     }
 
     [Fact]
@@ -635,14 +699,18 @@ public sealed partial class TestImpactTests
     [Theory]
     [InlineData("tests/App.Tests/App.Tests.csproj")]
     [InlineData("App.slnx")]
-    public async Task Partial_file_dispatches_selected_scope(string target)
+    public async Task Partial_file_dispatches_unfiltered_configured_scope(string target)
     {
         var commands = new Commands(_ => (0, Trx()));
         var context = Context();
         var workspace = new FakeWorkspaceProvider { ChangedFiles = [["tests/App.Tests/ConsumerTests.More.cs"]] };
         Assert.Null(await FixtureCheck(Command with { Args = ["test", target] }, workspace, commands).CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
-        Assert.Contains("FullyQualifiedName~.ConsumerTests.", Assert.Single(commands.Calls).Args);
-        Assert.Equal("selected classes", Assert.Single(context.TaskTestEvidence).Scope);
+        var request = Assert.Single(commands.Calls);
+        Assert.Equal(target, request.Args[1]);
+        Assert.DoesNotContain("--filter", request.Args);
+        var evidence = Assert.Single(context.TaskTestEvidence);
+        Assert.Equal("full configured scope", evidence.Scope);
+        Assert.Contains("unchecked partial parts", evidence.FallbackReason);
     }
 
     [Theory]

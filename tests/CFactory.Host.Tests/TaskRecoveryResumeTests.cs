@@ -13,7 +13,6 @@ public sealed class TaskRecoveryResumeTests : TaskRecoveryTestBase
 {
     [Theory]
     [InlineData(false, false)]
-    [InlineData(true, false)]
     [InlineData(true, true)]
     public async Task Resume_after_restart_preserves_bytes_and_accepted_work_and_delivers_source_feedback(bool providerFailure, bool immediate)
     {

@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAlreadySatisfiedStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IExternalCompletionStore, IRunDetailReviewReader, IAsyncDisposable
+public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAlreadySatisfiedStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IExternalCompletionStore, IRunDetailReviewReader, IRuleSnapshotStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
@@ -99,6 +99,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             if (current < 27) await ExecAsync(conn, Schema.UpgradeToV27 + "\nPRAGMA user_version = 27;");
             if (current < 28) await ExecAsync(conn, Schema.UpgradeToV28 + "\nPRAGMA user_version = 28;");
 
+            // Install the snapshot table and record its run boundary in the same write transaction.
+            await ExecAsync(conn, Schema.RuleSnapshots);
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -399,8 +401,9 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         });
     }
 
-    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath) =>
-        UpdateRunAsync(id, "branch = $a, worktree_path = $b", branch, worktreePath);
+    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath, string? baseCommit = null) =>
+        UpdateRunAsync(id, baseCommit is null ? "branch = $a, worktree_path = $b"
+            : "branch = $a, worktree_path = $b, base_commit = $base", branch, worktreePath, baseCommit);
 
     public Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles) =>
         UpdateRunAsync(id, "commit_sha = $a, changed_files = $b", commitSha, JsonSerializer.Serialize(changedFiles));
@@ -423,13 +426,14 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         });
     }
 
-    private async Task<Run> UpdateRunAsync(long id, string assignments, string? a, string? b)
+    private async Task<Run> UpdateRunAsync(long id, string assignments, string? a, string? b, string? baseCommit = null)
     {
         return await WriteAsync(async conn =>
         {
             await using var cmd = Cmd(conn, $"UPDATE runs SET {assignments} WHERE id = $id");
             cmd.Parameters.AddWithValue("$a", (object?)a ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$b", (object?)b ?? DBNull.Value);
+            if (baseCommit is not null) cmd.Parameters.AddWithValue("$base", baseCommit);
             cmd.Parameters.AddWithValue("$id", id);
             if (await cmd.ExecuteNonQueryAsync() == 0) throw new KeyNotFoundException($"Run {id} not found.");
             return (await GetRunAsync(conn, id))!;

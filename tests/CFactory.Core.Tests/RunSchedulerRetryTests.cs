@@ -149,15 +149,18 @@ public partial class RunSchedulerTests
         Assert.Equal(["fe1b92d"], h.Workspaces.Bases);
     }
 
-    [Fact]
-    public async Task Retry_of_a_plain_run_opens_the_worktree_from_the_base_branch()
+    [Theory]
+    [InlineData(null, "main")]
+    [InlineData("fedcba9876543210fedcba9876543210fedcba98", "fedcba9876543210fedcba9876543210fedcba98")]
+    public async Task Retry_opens_from_the_saved_base_or_falls_back_to_the_local_branch(string? savedBase, string expected)
     {
         await using var h = new Harness(startLoop: false);
         var run = await SeedEndedRunAsync(h, RunState.Failed, "x", TaskState.Done);
+        await h.Store.SetRunWorkspaceAsync(run.Id, run.Branch!, run.WorktreePath!, savedBase);
 
         await h.Scheduler.RetryAsync(run.Id, null);
 
-        Assert.Equal(["main"], h.Workspaces.Bases);
+        Assert.Equal([expected], h.Workspaces.Bases);
     }
 
     [Fact]

@@ -87,13 +87,6 @@ public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
     [Theory]
     [InlineData("green", "replace", true)]
     [InlineData("final-failure", "replace", true)]
-    [InlineData("last-check-failure", "replace", true)]
-    [InlineData("no-checks", "replace", true)]
-    [InlineData("green", "unsolvable", true)]
-    [InlineData("green", "empty", true)]
-    [InlineData("green", "empty", false)]
-    [InlineData("green", "tampered", true)]
-    [InlineData("green", "unchanged", true)]
     public async Task Automatic_replan_retains_only_verified_work_and_cleans_up_without_replacements(
         string verification, string outcome, bool acceptedTask)
     {

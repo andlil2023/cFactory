@@ -293,12 +293,9 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
 
             if (run.WorktreePath is not null)
             {
-                var repoPath = string.IsNullOrEmpty(run.RepoPath) ? repo.Path : run.RepoPath;
                 try
                 {
-                    var workspace = await workspaces.OpenAsync(repoPath,
-                        string.IsNullOrEmpty(run.BaseCommit) ? repo.BaseBranch : run.BaseCommit, run.WorktreePath,
-                        run.Branch ?? $"cfactory/run-{run.Id}", CancellationToken.None);
+                    var workspace = await workspaces.OpenRunWorkspaceAsync(run, repo, CancellationToken.None);
                     await workspaces.ResetAsync(workspace, CancellationToken.None);
                 }
                 catch (WorkspaceException ex)
@@ -391,8 +388,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 ?? throw new ProceedRefusedException("The failed attempt is already claimed or handled.");
             try
             {
-                var workspace = await workspaces.OpenAsync(string.IsNullOrEmpty(run.RepoPath) ? repo.Path : run.RepoPath,
-                    string.IsNullOrEmpty(run.BaseCommit) ? repo.BaseBranch : run.BaseCommit, run.WorktreePath, run.Branch, CancellationToken.None);
+                var workspace = await workspaces.OpenRunWorkspaceAsync(run, repo, CancellationToken.None);
                 if (request.Mode == TaskRecoveryMode.Resume)
                 {
                     if (workspaces is not IWorkspaceCheckpointProvider provider || store is not ITaskRecoveryStore checkpoints)
@@ -442,7 +438,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 {
                     if (run.Repo is null || run.WorktreePath is null || run.Branch is null || !config.TryGetRepo(run.Repo, out _, out var configured))
                         throw new WorkspaceException("Candidate workspace unavailable.");
-                    var workspace = await workspaces.OpenAsync(run.RepoPath!, configured.BaseBranch, run.WorktreePath, run.Branch, CancellationToken.None);
+                    var workspace = await workspaces.OpenRunWorkspaceAsync(run, configured, CancellationToken.None);
                     await FinalVerificationGate.RequirePassAsync(store, workspaces, run, workspace, CancellationToken.None);
                 }
                 catch (WorkspaceException ex) { throw new ProceedRefusedException(ex.Message); }

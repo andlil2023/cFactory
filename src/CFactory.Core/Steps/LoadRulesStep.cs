@@ -1,21 +1,32 @@
 namespace CFactory.Core;
 
 /// <summary>
-/// Reads the rules folder at the start of a repository run. A rule file that cannot be used fails the run: it is never
-/// skipped. Otherwise the rules go to the context and every rule that applies to the run's repository is listed.
+/// Restores a repository run's rule inputs, or validates and commits them before any agent can use them.
+/// Every rule that applies to the run's repository is listed.
 /// </summary>
-public sealed class LoadRulesStep(RulesLocation location) : IFactoryStep
+public sealed class LoadRulesStep(RulesLocation location, IRuleSnapshotStore? snapshots) : IFactoryStep
 {
     public string Name => "load-rules";
 
     public async Task<StepResult> ExecuteAsync(RunContext context, Func<string, string, Task> write, CancellationToken ct)
     {
-        var rules = RuleSet.Load(location);
-        if (rules.Problems.Count > 0)
-            return StepResult.Fail($"{rules.Problems.Count} rule file(s) cannot be used: " +
-                string.Join("; ", rules.Problems.Select(p => $"{p.File}: {p.Reason}")));
+        if (snapshots is null) return StepResult.Fail("The run store does not support repository rule snapshots.");
 
-        context.Rules = rules;
+        var snapshot = await snapshots.GetRuleSnapshotAsync(context.Run.Id);
+        if (snapshot is null)
+        {
+            ct.ThrowIfCancellationRequested();
+            var loaded = RuleSet.Load(location);
+            if (loaded.Problems.Count > 0)
+                return StepResult.Fail($"{loaded.Problems.Count} rule file(s) cannot be used: " +
+                    string.Join("; ", loaded.Problems.Select(p => $"{p.File}: {p.Reason}")));
+
+            ct.ThrowIfCancellationRequested();
+            snapshot = await snapshots.CaptureRuleSnapshotAsync(context.Run.Id, RuleSnapshot.Capture(loaded));
+        }
+
+        ct.ThrowIfCancellationRequested();
+        var rules = context.Rules = snapshot.Definitions;
         var repo = context.Run.Repo ?? "";
         var applying = rules.Rules.Where(r => r.AppliesTo(repo)).OrderBy(r => r.Id, StringComparer.Ordinal).ToList();
         if (applying.Count == 0) await write("system", $"no rules apply to {repo}");

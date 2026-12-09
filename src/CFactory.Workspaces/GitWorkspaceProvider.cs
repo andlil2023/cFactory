@@ -52,7 +52,8 @@ namespace CFactory.Workspaces;
 /// the repository-level <c>worktree add</c>, sets <c>core.hooksPath</c> to an empty folder in a git dir.</item>
 /// </list>
 /// </remarks>
-public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspaceProvider, IWorkspaceCheckpointProvider, IWorkspaceCandidateValidator, IWorkspaceCommittedSnapshot
+public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspaceProvider, IFreshOriginWorkspaceProvider,
+    IWorkspaceCheckpointProvider, IWorkspaceCandidateValidator, IWorkspaceCommittedSnapshot
 {
     /// <summary>An empty folder used as <c>core.hooksPath</c>, so no hook from anywhere runs.</summary>
     private const string NoHooksFolder = "cfactory-no-hooks";
@@ -84,6 +85,72 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         if (baseCommit.ExitCode != 0)
             throw new WorkspaceException($"Base branch '{baseBranch}' was not found in '{repoPath}'.");
 
+        return await AddWorktreeAsync(repoPath, repoOptions, worktreePath, branch, baseBranch, baseCommit.Stdout.Trim(), ct);
+    }
+
+    public async Task<Workspace> CreateFromOriginAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
+    {
+        repoPath = Path.GetFullPath(repoPath);
+        worktreePath = Path.GetFullPath(worktreePath);
+
+        using var _ = await LockRepoAsync(repoPath, ct);
+
+        var (repoGitDir, _) = await ProbeRepositoryAsync(repoPath, ct);
+        string[] repoOptions = [.. RepoOptions(repoPath, repoGitDir), "--no-replace-objects"];
+        var baseCommit = await FetchOriginCommitAsync(repoOptions, baseBranch, ct);
+        return await AddWorktreeAsync(repoPath, repoOptions, worktreePath, branch, baseCommit, baseCommit, ct);
+    }
+
+    private async Task<string> FetchOriginCommitAsync(string[] repoOptions, string baseBranch, CancellationToken ct)
+    {
+        var name = await git.RunAsync(null, repoOptions, ["check-ref-format", "--branch", baseBranch], ct);
+        // Reject revision syntax such as @{-1}, which --branch can expand to a valid local branch name.
+        if (name.ExitCode != 0 || name.Stdout.TrimEnd('\r', '\n') != baseBranch)
+            throw new WorkspaceException($"Cannot fetch branch '{baseBranch}' from origin: check the configured baseBranch name.");
+
+        // A bare fetch argument `origin` also works as a filesystem path; require a named remote with a URL.
+        var origin = await git.RunAsync(null, repoOptions, ["config", "--get-all", "remote.origin.url"], ct);
+        if (origin.ExitCode != 0 || string.IsNullOrWhiteSpace(origin.Stdout.Split('\n', 2)[0]))
+            throw new WorkspaceException($"Cannot fetch branch '{baseBranch}': configure the target repository's origin remote with a fetch URL.");
+
+        // Do not share FETCH_HEAD or rely on a remote-tracking ref: another process can fetch in this clone.
+        // An empty refmap disables even configured mappings that target local branches.
+        var fetchedRef = "refs/cfactory/fetch/" + Guid.NewGuid().ToString("N");
+        var remoteHead = "refs/heads/" + baseBranch;
+        try
+        {
+            // Even a fully qualified source can be expanded by Git if the exact ref is missing.
+            // Exclude the prefixed refname expansions and the special refs/remotes/<name>/HEAD expansion
+            // in this fetch, so only the exact advertised head can populate the temporary ref.
+            await git.RunCheckedAsync(null, repoOptions,
+                ["fetch", "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", "--no-auto-maintenance",
+                 "--no-write-fetch-head", "--refmap=", "origin", $"{remoteHead}:{fetchedRef}",
+                 $"^refs/*{remoteHead}", $"^refs/remotes/{remoteHead}/HEAD"], ct);
+            return (await git.RunCheckedAsync(null, repoOptions,
+                ["rev-parse", "--verify", "--end-of-options", fetchedRef + "^{commit}"], ct)).Trim();
+        }
+        catch (WorkspaceException)
+        {
+            // Transport diagnostics may contain a credential-bearing URL. Do not propagate them.
+            throw new WorkspaceException($"Cannot fetch branch '{baseBranch}' from origin. Check that the branch exists and that the target repository's origin URL, connectivity, and credentials are valid.");
+        }
+        finally
+        {
+            // A cancelled or failed fetch may already have written the ref. Clean it before creating any workspace.
+            try
+            {
+                await git.RunCheckedAsync(null, repoOptions, ["update-ref", "--no-deref", "-d", fetchedRef], CancellationToken.None);
+            }
+            catch (WorkspaceException)
+            {
+                throw new WorkspaceException($"Cannot prepare branch '{baseBranch}' from origin: could not remove temporary ref '{fetchedRef}'. Check repository permissions and ref locks.");
+            }
+        }
+    }
+
+    private async Task<Workspace> AddWorktreeAsync(string repoPath, string[] repoOptions, string worktreePath,
+        string branch, string startPoint, string baseCommit, CancellationToken ct)
+    {
         if (Directory.Exists(worktreePath) || File.Exists(worktreePath))
             throw new WorkspaceException($"Worktree folder '{worktreePath}' already exists.");
 
@@ -95,7 +162,7 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         // Locked, so that no prune (the developer's, or git gc's) drops the registration of a run whose .git file
         // the agent deleted.
         await git.RunCheckedAsync(null, repoOptions,
-            ["worktree", "add", "--lock", "--reason", "cfactory run", "-b", branch, "--end-of-options", worktreePath, baseBranch], ct);
+            ["worktree", "add", "--lock", "--reason", "cfactory run", "-b", branch, "--end-of-options", worktreePath, startPoint], ct);
 
         // The .git file was written by git a moment ago and nothing else has run in the folder yet: this is the
         // only time it is followed. Its content is kept so that a later change to it can be detected.
@@ -104,10 +171,17 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         var gitFileContent = await File.ReadAllTextAsync(GitFilePath(worktreePath), ct);
         Directory.CreateDirectory(Path.Combine(gitDir, NoHooksFolder));
 
-        return new Workspace(repoPath, worktreePath, branch, gitDir, gitFileContent, baseCommit.Stdout.Trim());
+        return new Workspace(repoPath, worktreePath, branch, gitDir, gitFileContent, baseCommit);
     }
 
-    public async Task<Workspace> OpenAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
+    public Task<Workspace> OpenAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct) =>
+        OpenCoreAsync(repoPath, baseBranch, worktreePath, branch, useRecordedBase: false, ct);
+
+    public Task<Workspace> OpenAtBaseAsync(string repoPath, string baseCommit, string worktreePath, string branch, CancellationToken ct) =>
+        OpenCoreAsync(repoPath, baseCommit, worktreePath, branch, useRecordedBase: true, ct);
+
+    private async Task<Workspace> OpenCoreAsync(string repoPath, string baseRef, string worktreePath, string branch,
+        bool useRecordedBase, CancellationToken ct)
     {
         repoPath = Path.GetFullPath(repoPath);
         worktreePath = Path.GetFullPath(worktreePath);
@@ -124,11 +198,15 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             throw new WorkspaceException($"workspace tampered: the .git file of '{worktreePath}' does not name its registration.");
 
         var gitFileContent = await File.ReadAllTextAsync(GitFilePath(worktreePath), ct);
-        var baseCommit = await git.RunAsync(null, repoOptions,
-            ["merge-base", "--end-of-options", baseBranch, "refs/heads/" + branch], ct);
+        var baseCommit = baseRef;
+        if (!useRecordedBase)
+        {
+            var mergeBase = await git.RunAsync(null, repoOptions,
+                ["merge-base", "--end-of-options", baseRef, "refs/heads/" + branch], ct);
+            baseCommit = mergeBase.ExitCode == 0 ? mergeBase.Stdout.Trim() : "";
+        }
         Directory.CreateDirectory(Path.Combine(registration, NoHooksFolder));
-        return new Workspace(repoPath, worktreePath, branch, registration, gitFileContent,
-            baseCommit.ExitCode == 0 ? baseCommit.Stdout.Trim() : "");
+        return new Workspace(repoPath, worktreePath, branch, registration, gitFileContent, baseCommit);
     }
 
     public async Task<bool> CommitExistsAsync(string repoPath, string commit, CancellationToken ct)

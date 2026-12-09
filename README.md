@@ -322,8 +322,10 @@ The `investigate` step is left out when the repository has `"investigate": false
 `load-rules` reads the rules folder first (see "Rules"), so a rule file that cannot be used fails the run before any worktree exists.
 
 - The worktree is `<worktreeRoot>\run-<id>` and the branch is `cfactory/run-<id>`.
-- The branch is cut from `baseBranch` as it is in your local clone. The factory does not fetch, and it pushes and opens a pull request only when you run `cfactory pr` (see "Pull request").
-  Your own checkout is not touched.
+- For a new branch-based run, workspace preparation fetches the configured `baseBranch` from the target clone's `origin` and starts the worktree at the exact commit returned by that fetch. The factory logs and saves the full base SHA. You do not need to pull the target clone first: its checked-out branch, index, and working files are left unchanged.
+- If `origin` is missing, the branch does not exist on `origin`, or the fetch fails (for example, because the remote is unreachable or authentication fails), preparation stops before creating a run branch or worktree or starting implementation. It reports `origin` and the branch to check without exposing credentials. It does not fall back to a stale local ref.
+- Resuming with a retained worktree does not fetch or move the run. The workspace keeps its recorded base even if `origin` has advanced or is unreachable. A benchmark or replay explicitly pinned to a commit uses that local commit instead of fetching the latest branch tip.
+- The base is current as of the preparation fetch, not necessarily when you open a pull request. The factory does not automatically rebase or resolve conflicts if the base branch advances. It pushes and opens a pull request only when you run `cfactory pr` (see "Pull request").
 - By default Claude Code's implement agent may run the offered verify commands with Bash (see "Self-verify"). Pi has worktree file tools and, when explicitly configured, named factory checks; it never gets a shell.
   It is given the coding rules that apply to the repository (see "Rules").
 - The factory makes one commit per task on the branch, with your git identity. A run with one task has one commit. The run page on the dashboard shows the repository, attempts and changed files.
@@ -469,8 +471,11 @@ Rules are Markdown files that tell the agents how your team writes code. The imp
 The review agent judges each attempt against them.
 
 The rules folder is `rules` in the state folder (`%LOCALAPPDATA%\cFactory\rules`). `install.ps1` creates it on every install if it is missing.
-Set `rulesPath` in `config.json` to use another folder, for example a folder in a shared repository. A `rulesPath` that does not exist fails every repository run at `load-rules`.
-A default rules folder that does not exist simply means no rules.
+Set `rulesPath` in `config.json` to use another folder, for example a folder in a shared repository. Restart the host after changing that setting; edits to Markdown in the configured folder do not require a restart.
+
+At the first successful `load-rules` step of a repository run, the factory saves the validated rule definitions and their content revision before dispatching agents. If there is no snapshot yet, a missing explicit `rulesPath` fails the step; a missing default folder captures an empty rule set. Once saved, the capture is reused on resume and retry, including after a restart or an interruption immediately after the save. Edits and deletions only affect runs that have not captured rules yet. The capture pins policy inputs only: it does not freeze other inputs or guarantee identical agent output.
+
+Upgrading leaves the configured rules folder and its files untouched. A run that already existed before the upgrade and has no snapshot captures the current folder the next time it successfully loads rules. The factory records this as a post-upgrade baseline for that run, not as evidence of which rule definitions any earlier execution used.
 
 **Use the versioned testing policy.** This checkout includes two [testing rules](rules/testing): one preserves required verification (`must`); the other guides test selection and review (`should`). To activate them on each computer, set `rulesPath` in the factory's state-folder `config.json` to the absolute path of this checkout's `rules` folder, for example `"rulesPath": "C:/src/cFactory/rules"`. Restart a running factory after changing its configuration. Run `cfactory rules` to confirm that `testing/preserve-verification` and `testing/minimum-sufficient-tests` are listed. Both apply to all configured repositories and leave verification commands unchanged.
 
@@ -506,7 +511,7 @@ Never change the number of a published proto field. Add a new field with a new n
 - Globs use forward slashes, ignore case and are anchored at the repository root: a glob must match the whole path. `*` and `?` do not cross a `/`. `**` does.
   So `*.proto` matches only `.proto` files in the root folder, and `**/*.proto` matches them at any depth. `src/Api/**` matches every file below `src/Api`.
 - The tag is the repository's name in `config.json`. A team that shares a rules folder must use the same configured repository aliases in each `config.json`.
-- A malformed file is never skipped. It fails every repository run at `load-rules`, and the failure names each file and the reason, for example `no front matter`, `kind is required`, `unknown key 'x'`, `unknown severity 'x'`, or `the rule text is empty`. Fix the file and submit again.
+- When capturing a new snapshot, a malformed file is never skipped. It fails the run at `load-rules`, and the failure names each file and the reason, for example `no front matter`, `kind is required`, `unknown key 'x'`, `unknown severity 'x'`, or `the rule text is empty`. Fix the file and retry the failed run or submit a new one.
 
 Check the rules before a run with `cfactory rules [--repo <name>]`. It needs no running factory. It lists each rule (id, kind, severity, repos, paths), and with `--repo` only the rules that apply to that repository.
 It also notes a `repos` name that matches no configured repository, and a glob without `/` or `**`, which matches only in the repository root. A malformed file is printed as `Malformed: <file>: <reason>` and the exit code is not 0.
