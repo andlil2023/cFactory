@@ -48,7 +48,15 @@ public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role
 }
 
 /// <summary>Position is zero-based in the captured inventory; Revision identifies this definition's content.</summary>
-public sealed record PolicyDefinitionDto(int Position, string Id, string Revision);
+public sealed record PolicyDefinitionDto(int Position, string Id, string Revision)
+{
+    /// <summary>
+    /// Null for ordinary text. "utf16-hex" means Id contains four uppercase hex digits per UTF-16
+    /// code unit (in string order), so even an unpaired surrogate can be recovered without replacement.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? IdEncoding { get; init; }
+}
 
 /// <summary>All available captured occurrences, in canonical order. An empty inventory is a known capture.</summary>
 public sealed record CapturedPolicyDto(string Revision, IReadOnlyList<PolicyDefinitionDto> Definitions);

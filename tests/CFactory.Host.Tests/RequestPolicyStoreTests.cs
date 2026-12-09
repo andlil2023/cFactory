@@ -225,6 +225,98 @@ public sealed class RequestPolicyStoreTests
         Assert.Empty(policy.IncludedRules!);
     }
 
+    [Fact]
+    public async Task Overlapping_panel_returns_keep_both_sqlite_policy_receipts_after_reopen()
+    {
+        await using var h = new AutomaticFinalReviewRepairTests.Harness(enabled: false,
+            reviewers: [new() { Name = "acceptance" }, new() { Name = "code-quality" }]);
+        const string markdown = "---\nkind: review\nroles: [review]\n---\nPanel policy marker.\n";
+        await h.WriteRuleAsync("panel", markdown);
+        h.PanelResponse = (name, _) => name == "acceptance"
+            ? """{"summary":"fine","criteria":[{"id":"AC2","met":true,"reason":"proved"}],"findings":[]}"""
+            : """{"summary":"fine","findings":[]}""";
+        await h.Store.InitializeAsync();
+        await using var competingWriter = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = h.DatabasePath }.ToString());
+        await competingWriter.OpenAsync();
+        SqliteTransaction? heldWrite = null;
+        var bothMayReturn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var contentionObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var contended = new HashSet<long>();
+        var entered = 0;
+        var answer = h.Runner.Handler!;
+        h.Runner.Handler = async (call, index, ct) =>
+        {
+            var result = await answer(call, index, ct);
+            if (!call.Request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal)) return result;
+            if (Interlocked.Increment(ref entered) == 2)
+            {
+                lock (contended)
+                {
+                    // Both agents entered after preparation. Hold an independent writer across both
+                    // first return writes, then release on observed contention, not on a timer.
+                    if (!bothMayReturn.Task.IsCanceled)
+                    {
+                        heldWrite = competingWriter.BeginTransaction(deferred: false);
+                        bothMayReturn.SetResult();
+                    }
+                }
+            }
+            await bothMayReturn.Task.WaitAsync(ct);
+            return result;
+        };
+        h.Store.OnRequestPolicyWriteContention = receipt =>
+        {
+            if (receipt is not { Dispatch: RequestDispatchEvidence.RunnerReturned, Round: 1 }) return;
+            lock (contended)
+            {
+                if (contended.Add(receipt.ExecutionId) && contended.Count == 2 && heldWrite is not null)
+                {
+                    heldWrite.Rollback();
+                    contentionObserved.SetResult();
+                }
+            }
+        };
+
+        Run run;
+        try
+        {
+            run = await h.BeginAsync();
+            await contentionObserved.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        }
+        finally
+        {
+            lock (contended)
+            {
+                bothMayReturn.TrySetCanceled();
+                heldWrite?.Dispose();
+                heldWrite = null;
+            }
+        }
+
+        await h.ReopenAsync();
+        var capture = (await h.Store.GetRuleSnapshotAsync(run.Id))!;
+        var definition = Assert.Single(capture.Inventory);
+        var rows = (await h.Store.ListExecutionsAsync(run.Id)).Where(e => ReviewPanelStep.IsReviewerExecution(e, 1)).ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.Equal(rows.Select(e => e.Id).Order(), contended.Order());
+        var receipts = await h.Store.ListRequestPoliciesAsync(run.Id);
+        var requests = h.Runner.Requests.Where(r => r.Prompt.StartsWith("## Your focus", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, requests.Length);
+        foreach (var reviewer in new[] { "acceptance", "code-quality" })
+        {
+            var request = Assert.Single(requests, r => r.Prompt.Contains($"You are the {reviewer} reviewer", StringComparison.Ordinal));
+            Assert.Contains(RulePrompt.Block([RuleParser.Parse("panel", markdown)]), request.Prompt);
+            var row = Assert.Single(rows, e => e.Stage == $"review:{reviewer}#1");
+            Assert.Equal(ExecutionState.Succeeded, row.State);
+            var receipt = Assert.Single(receipts, r => r.ExecutionId == row.Id);
+            Assert.True(receipt.Prepared);
+            Assert.Equal(RequestDispatchEvidence.RunnerReturned, receipt.Dispatch);
+            Assert.Equal((reviewer, (int?)1, capture.Revision), (receipt.Reviewer, receipt.Round, receipt.PolicyRevision));
+            Assert.Equal(new RequestRuleReference(definition.Position, definition.Revision), Assert.Single(receipt.IncludedRules!));
+        }
+    }
+
     private static RequestRuleReference Ref(RuleSnapshot snapshot, int position) => new(position, snapshot.Inventory[position].Revision);
 
     private static async Task<long> RecordAsync(SqliteRunStore store, long run, string revision, IReadOnlyList<RequestRuleReference>? rules,

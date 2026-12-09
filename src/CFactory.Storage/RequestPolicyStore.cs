@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CFactory.Core;
@@ -16,11 +17,36 @@ public sealed partial class SqliteRunStore
         [property: JsonRequired] int Position,
         [property: JsonRequired] string Revision);
 
-    public Task SaveRequestPolicyAsync(RequestPolicyReceipt receipt, CancellationToken ct = default) => Task.Run(() =>
+    // Test synchronization runs after the failed attempt has released SQLite resources.
+    internal Action<RequestPolicyReceipt>? OnRequestPolicyWriteContention { get; set; }
+
+    public async Task SaveRequestPolicyAsync(RequestPolicyReceipt receipt, CancellationToken ct = default)
     {
-        // Use a separate pool and never wait for the main store's writer lock. Microsoft.Data.Sqlite
-        // retries BUSY/LOCKED in managed commands (a CommandTimeout of zero means unbounded).
-        // The journal uses one native statement with no busy wait or retry instead.
+        var clock = Stopwatch.StartNew();
+        var retryWindow = TimeSpan.FromMilliseconds(200);
+        while (true)
+        {
+            try
+            {
+                await Task.Run(() => WriteRequestPolicy(receipt, ct), ct).ConfigureAwait(false);
+                return;
+            }
+            catch (SqliteException e) when ((e.SqliteErrorCode & 0xFF) is raw.SQLITE_BUSY or raw.SQLITE_LOCKED)
+            {
+                OnRequestPolicyWriteContention?.Invoke(receipt);
+                // Release the statement and connection between attempts. Never queue behind the main
+                // store's writer or wait indefinitely for a lock the runner itself might release.
+                if (clock.Elapsed >= retryWindow) throw;
+                await Task.Delay(TimeSpan.FromMilliseconds(10), ct).ConfigureAwait(false);
+                if (clock.Elapsed >= retryWindow) throw;
+            }
+        }
+    }
+
+    private void WriteRequestPolicy(RequestPolicyReceipt receipt, CancellationToken ct)
+    {
+        // A separate pool and a native non-waiting statement avoid the managed SQLite command
+        // retry loop (a CommandTimeout of zero would make that loop unbounded).
         using var conn = new SqliteConnection(new SqliteConnectionStringBuilder(_connectionString)
         {
             DefaultTimeout = 1,
@@ -69,7 +95,7 @@ public sealed partial class SqliteRunStore
         {
             if (actual != expected) throw new SqliteException("Could not record request policy evidence.", actual);
         }
-    }, ct);
+    }
 
     public async Task<IReadOnlyList<RequestPolicyReceipt>> ListRequestPoliciesAsync(long runId)
     {

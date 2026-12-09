@@ -84,6 +84,10 @@
     private CapturedPolicyDto? Inventory => Projection is { } projection ? projection.CapturedPolicy : Detail.CapturedPolicy;
 
     private static RenderFragment Definition(PolicyDefinitionDto definition) => @<text>
+        @if (definition.IdEncoding == "utf16-hex")
+        {
+            <text>ID (UTF-16 code units, hex): </text>
+        }
         <span class="policy-rule-id">@definition.Id</span> · position @definition.Position · <code class="policy-rule-revision">@definition.Revision</code>
     </text>;
 

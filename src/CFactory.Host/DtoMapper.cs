@@ -1,3 +1,4 @@
+using System.Globalization;
 using CFactory.Contracts;
 using CFactory.Core;
 using Microsoft.Data.Sqlite;
@@ -166,7 +167,7 @@ public sealed class DtoMapper
                 var snapshot = await snapshots.GetRuleSnapshotAsync(run.Id);
                 snapshotAbsent = snapshot is null;
                 if (snapshot is not null)
-                    inventory = new(snapshot.Revision, [.. snapshot.Inventory.Select(r => new PolicyDefinitionDto(r.Position, r.Id, r.Revision))]);
+                    inventory = new(snapshot.Revision, [.. snapshot.Inventory.Select(ProjectDefinition)]);
             }
             catch (Exception e) when (e is InvalidDataException or SqliteException)
             {
@@ -177,6 +178,22 @@ public sealed class DtoMapper
         var byExecution = receipts.ToDictionary(r => r.ExecutionId);
         return new(run.Id, inventory, executions.ToDictionary(e => e.Id, e =>
             ProjectRequestPolicy(e, byExecution.GetValueOrDefault(e.Id), inventory, snapshotAbsent && run.Repo is null)));
+    }
+
+    private static PolicyDefinitionDto ProjectDefinition(RuleDefinitionReference definition)
+    {
+        var id = definition.Id;
+        for (var i = 0; i < id.Length; i++)
+        {
+            if (!char.IsSurrogate(id[i])) continue;
+            if (i + 1 < id.Length && char.IsSurrogatePair(id[i], id[i + 1])) { i++; continue; }
+
+            // JSON string transport replaces isolated surrogates. Encode code units directly,
+            // not via a Unicode encoder that would replace them before producing bytes.
+            var hex = string.Concat(id.Select(c => ((int)c).ToString("X4", CultureInfo.InvariantCulture)));
+            return new(definition.Position, hex, definition.Revision) { IdEncoding = "utf16-hex" };
+        }
+        return new(definition.Position, id, definition.Revision);
     }
 
     private static RequestPolicyDto ProjectRequestPolicy(AgentExecution execution, RequestPolicyReceipt? receipt,
