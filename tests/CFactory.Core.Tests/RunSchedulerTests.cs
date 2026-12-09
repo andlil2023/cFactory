@@ -544,7 +544,16 @@ public partial class RunSchedulerTests
         var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id));
         Assert.Equal("summarise", execution.Stage);
         var request = Assert.Single(h.Runner.Requests);
+        Assert.Equal("summarise", request.Role);
         Assert.Equal(ToolProfile.None, request.Tools);
+        Assert.DoesNotContain("<rules>", request.Prompt);
+        Assert.Null(await h.Store.GetRuleSnapshotAsync(run.Id));
+        var receipt = Assert.Single(await h.Store.ListRequestPoliciesAsync(run.Id));
+        Assert.Equal(execution.Id, receipt.ExecutionId);
+        Assert.True(receipt.Prepared);
+        Assert.Equal(RequestDispatchEvidence.RunnerReturned, receipt.Dispatch);
+        Assert.Null(receipt.PolicyRevision);
+        Assert.Empty(receipt.IncludedRules!);
         Assert.Empty(h.Workspaces.Calls);
         var stored = (await h.Store.GetRunAsync(run.Id))!;
         Assert.Null(stored.Repo);

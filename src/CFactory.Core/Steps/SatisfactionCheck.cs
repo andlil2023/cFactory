@@ -37,7 +37,8 @@ public sealed class SatisfactionCheck(IWorkspaceProvider workspaces, IReadOnlyLi
             "<proposal>" + JsonSerializer.Serialize(proposal) + "</proposal>" + nl +
             "<verification_commands>" + JsonSerializer.Serialize(commands.Select(c => new { c.Name, c.Command, c.Args })) + "</verification_commands>" + nl +
             "<factory_verification>" + JsonSerializer.Serialize(context.VerifyResults) + "</factory_verification>";
-        var review = await services.RunAgentAsync("already-satisfied-review", "review", ToolProfile.WorktreeRead, prompt, [RulePrompt.Note(rules)], ct);
+        var review = await services.RunPreparedAgentAsync("already-satisfied-review", "review", ToolProfile.WorktreeRead,
+            new PreparedPrompt(prompt, new PromptPolicy(rules)), [RulePrompt.Note(rules)], ct);
         if (review.Output.Any(o => o.Kind == "error")) return Reject(attempt, "Independent evidence review had a tool or provider error.");
         var evidence = AlreadySatisfiedClaim.Parse(review.FinalText, scope.Task.Criteria.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), review: true);
         await validator.ValidateCandidateAsync(workspace, candidate, ct);
