@@ -18,7 +18,7 @@ public sealed class TaskRecoveryAlreadySatisfiedTests
         h.Config.Repos["r"] = h.Config.Repos["r"] with { FinalVerification = true };
         Directory.CreateDirectory(Path.Combine(h.Root, "rules"));
         File.WriteAllText(Path.Combine(h.Root, "rules", "planning.md"), "---\nkind: review\nroles: [investigate, replan]\n---\nplanning-only-marker\n");
-        File.WriteAllText(Path.Combine(h.Root, "rules", "review.md"), "---\nkind: review\npaths: [unmatched/**]\n---\nreview-path-marker\n");
+        File.WriteAllText(Path.Combine(h.Root, "rules", "review.md"), "---\nkind: review\nrepos: [r]\npaths: [unmatched/**]\n---\nreview-path-marker\n");
         var owner = proactive ? "First" : "unknown";
         var claim = """{"alreadySatisfied":true,"evidence":[{"criterion":"AC1","file":"evidence.txt","line":1,"observation":"the behavior exists","verification":"configured check","verificationFile":"existing.test","verificationLine":1,"command":"verify"}]}""";
         var approved = """{"independentlyVerified":true,"evidence":[{"criterion":"AC1","file":"evidence.txt","line":1,"observation":"independent inspection","verification":"configured check passed","verificationFile":"existing.test","verificationLine":1,"command":"verify"}]}""";
@@ -68,15 +68,61 @@ public sealed class TaskRecoveryAlreadySatisfiedTests
         var tasks = await h.Store.ListTasksAsync(run.Id);
         Assert.Equal(TaskState.Done, tasks[0].State);
         var second = tasks[1];
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        var receipts = (await h.Store.ListRequestPoliciesAsync(run.Id)).ToDictionary(r => r.ExecutionId);
+        var snapshot = await h.Store.GetRuleSnapshotAsync(run.Id);
+        Assert.NotNull(snapshot);
+        var reviewDefinition = Assert.Single(snapshot.Inventory, r => r.Id == "review");
+        var independent = Assert.Single(executions, e => e.Stage == "already-satisfied-review");
+        Assert.Equal(("review", second.Number, 1), (independent.Role, independent.Task!.Value, independent.Attempt));
+        var reviewRequest = Assert.Single(h.Runner.Requests, r => r.Prompt.StartsWith("Independently assess whether", StringComparison.Ordinal));
+        Assert.Equal((independent.Role, independent.Model, ToolProfile.WorktreeRead), (reviewRequest.Role, reviewRequest.Model, reviewRequest.Tools));
+        Assert.NotNull(reviewRequest.ReadTestResults);
+        Assert.Empty(reviewRequest.AllowedCommands);
+        Assert.Contains(RulePrompt.Block([snapshot.Definitions.Rules[reviewDefinition.Position]]), reviewRequest.Prompt);
+        var independentReceipt = receipts[independent.Id];
+        Assert.True(independentReceipt.Prepared);
+        Assert.Equal(snapshot.Revision, independentReceipt.PolicyRevision);
+        Assert.Equal(RequestDispatchEvidence.RunnerReturned, independentReceipt.Dispatch);
+        Assert.Equal(new RequestRuleReference(reviewDefinition.Position, reviewDefinition.Revision), Assert.Single(independentReceipt.IncludedRules!));
+
+        if (proactive)
+        {
+            var probe = Assert.Single(executions, e => e.Stage == "already-satisfied-probe");
+            Assert.Equal(("review", second.Number, 1), (probe.Role, probe.Task!.Value, probe.Attempt));
+            var probeRequest = Assert.Single(h.Runner.Requests, r => r.Prompt.StartsWith("Inspect the current committed repository", StringComparison.Ordinal));
+            Assert.Equal((probe.Role, probe.Model, ToolProfile.WorktreeRead), (probeRequest.Role, probeRequest.Model, probeRequest.Tools));
+            Assert.DoesNotContain("<rules>", probeRequest.Prompt);
+            var probeReceipt = receipts[probe.Id];
+            Assert.True(probeReceipt.Prepared);
+            Assert.Equal(snapshot.Revision, probeReceipt.PolicyRevision);
+            Assert.Equal(RequestDispatchEvidence.RunnerReturned, probeReceipt.Dispatch);
+            Assert.Empty(probeReceipt.IncludedRules!);
+        }
+        else
+        {
+            Assert.DoesNotContain(executions, e => e.Stage == "already-satisfied-probe");
+        }
+
+        var factoryExecutions = executions.Where(e => e.Role == "factory").ToArray();
+        Assert.Contains(factoryExecutions, e => e.Stage == "commit");
+        Assert.All(factoryExecutions, e => Assert.False(receipts.ContainsKey(e.Id)));
+        Assert.DoesNotContain(h.Runner.Requests, r => r.Role == "factory");
+
         if (validReview)
         {
             Assert.Equal(TaskState.Done, second.State);
             Assert.Null(second.CommitSha);
             Assert.NotNull(second.AlreadySatisfied);
-            Assert.Equal("evidence.txt", Assert.Single(second.AlreadySatisfied!.IndependentEvidence).File);
+            Assert.Equal(independent.Id, second.AlreadySatisfied!.ReviewExecutionId);
+            Assert.Equal("evidence.txt", Assert.Single(second.AlreadySatisfied.IndependentEvidence).File);
             Assert.Single(await h.Store.ListFinalVerificationsAsync(run.Id));
-            Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task is null && r.Approved);
-            var impls = (await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Stage == "implement" && e.Task == second.Number).ToArray();
+            Assert.Contains(factoryExecutions, e => e.Stage == "final-verification");
+            var reviews = await h.Store.ListReviewsAsync(run.Id);
+            Assert.Contains(reviews, r => r.Task is null && r.Approved);
+            Assert.Contains(reviews, r => r.Task == second.Number && r.Approved && r.ExecutionId > independent.Id &&
+                executions.Any(e => e.Id == r.ExecutionId && e.Stage == "review"));
+            var impls = executions.Where(e => e.Stage == "implement" && e.Task == second.Number).ToArray();
             Assert.Equal(proactive && !inconclusiveProbe ? 0 : 1, impls.Length);
         }
         else

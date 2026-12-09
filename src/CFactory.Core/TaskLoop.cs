@@ -388,7 +388,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
     /// </summary>
     private sealed class ReplanStep(IRunStore store, IWorkspaceProvider workspaces, IReadOnlyList<PlanTask> tasks,
         PlanTask failed, IReadOnlyList<AttemptFeedback> feedback, int limit, int plan,
-        IReadOnlyList<ExternalDependency>? dependencies, TaskRecoveryDecision decision, string? handoff, WorkspaceCheckpoint? checkpoint, IReadOnlyList<string> changedFiles) : IJudgedAgentStep
+        IReadOnlyList<ExternalDependency>? dependencies, TaskRecoveryDecision decision, string? handoff, WorkspaceCheckpoint? checkpoint, IReadOnlyList<string> changedFiles) : IJudgedAgentStep, IPreparesJudgedPrompt
     {
         private int _unreadable;
         private volatile string? _rejection;
@@ -407,13 +407,18 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         /// <summary>The new plan is in place: the answer is solvable, and its plan is not empty or a task is Done.</summary>
         public bool GoesOn { get; private set; }
 
-        public string BuildPrompt(RunContext context) =>
-            ReplanPrompt.Build(context.Run, context.Specification, tasks, failed, feedback, limit, dependencies, _rejection, handoff,
+        public string BuildPrompt(RunContext context) => PreparePrompt(context).Text;
+
+        public PreparedPrompt PreparePrompt(RunContext context)
+        {
+            var rules = context.Run.Repo is { } repo ? context.Rules.ForReplan(repo, changedFiles) : [];
+            var text = ReplanPrompt.Build(context.Run, context.Specification, tasks, failed, feedback, limit, dependencies, _rejection, handoff,
                 decision.Instructions(context.VerifyResults) + (decision.Trigger == RecoveryTrigger.ReviewExhaustion
                     ? context.RejectedPassHistory is { } history && history.Task == failed.Number ? history.History
                         : "\nImplementation pass history unavailable."
-                    : ""),
-                context.Run.Repo is { } repo ? context.Rules.ForReplan(repo, changedFiles) : []);
+                    : ""), rules);
+            return new PreparedPrompt(text, new PromptPolicy(rules));
+        }
 
         public IReadOnlyList<string> Notes(RunContext context)
         {

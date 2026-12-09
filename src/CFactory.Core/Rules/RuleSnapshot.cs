@@ -24,12 +24,56 @@ public sealed class RuleSnapshot
     public string Revision { get; }
     public RuleSet Definitions { get; }
 
+    /// <summary>All captured occurrences, in the same canonical order as Definitions.Rules.</summary>
+    public IReadOnlyList<RuleDefinitionReference> Inventory => _identities.Value.Inventory;
+
+    private readonly Lazy<(IReadOnlyList<RuleDefinitionReference> Inventory, Dictionary<Rule, int> Positions)> _identities;
+
     private RuleSnapshot(string payload, RuleSet definitions)
     {
         Payload = payload;
-        Revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+        Revision = Hash(payload);
         Definitions = definitions;
+        _identities = new(BuildIdentities);
     }
+
+    private (IReadOnlyList<RuleDefinitionReference>, Dictionary<Rule, int>) BuildIdentities()
+    {
+        var rules = Definitions.Rules;
+        var inventory = new RuleDefinitionReference[rules.Count];
+        var positions = new Dictionary<Rule, int>(rules.Count, ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < rules.Count; i++)
+        {
+            var rule = rules[i];
+            // Hash the canonical singleton capture, not a slice of the enclosing snapshot.
+            var revision = Hash(EncodeSnapshot(rule.Roles is null ? 1 : 2, [EncodeRule(rule)]));
+            inventory[i] = new RuleDefinitionReference(i, rule.Id, revision);
+            positions.Add(rule, i);
+        }
+        return (Array.AsReadOnly(inventory), positions);
+    }
+
+    /// <summary>
+    /// Maps the exact captured instances used for a request without changing order or multiplicity.
+    /// A rule from outside this snapshot cannot identify an occurrence, even if its content matches.
+    /// </summary>
+    public IReadOnlyList<RuleDefinitionReference> ReferenceSelection(IReadOnlyList<Rule> selected)
+    {
+        if (selected.Count == 0) return [];
+
+        var (inventory, positions) = _identities.Value;
+        var references = new RuleDefinitionReference[selected.Count];
+        for (var i = 0; i < selected.Count; i++)
+        {
+            if (!positions.TryGetValue(selected[i], out var position))
+                throw new ArgumentException("Selection contains a rule instance outside the captured snapshot.", nameof(selected));
+            references[i] = inventory[position];
+        }
+        return Array.AsReadOnly(references);
+    }
+
+    private static string Hash(string payload) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
 
     public static RuleSnapshot Capture(RuleSet definitions)
     {
@@ -47,10 +91,13 @@ public sealed class RuleSnapshot
             .ThenBy(entry => entry.Encoded, StringComparer.Ordinal)
             .ToArray();
         var version = ordered.Any(entry => entry.Rule.Roles is not null) ? 2 : 1;
-        var payload = "{\"version\":" + version.ToString(CultureInfo.InvariantCulture) +
-            ",\"rules\":[" + string.Join(",", ordered.Select(entry => entry.Encoded)) + "]}";
+        var payload = EncodeSnapshot(version, ordered.Select(entry => entry.Encoded));
         return new RuleSnapshot(payload, new RuleSet(Array.AsReadOnly(ordered.Select(entry => entry.Rule).ToArray()), [])) { Version = version };
     }
+
+    private static string EncodeSnapshot(int version, IEnumerable<string> encodedRules) =>
+        "{\"version\":" + version.ToString(CultureInfo.InvariantCulture) +
+        ",\"rules\":[" + string.Join(",", encodedRules) + "]}";
 
     /// <summary>Restores definitions without reading Markdown or resolving paths. Invalid data fails closed.</summary>
     public static RuleSnapshot Restore(string payload, string revision)

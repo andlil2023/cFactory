@@ -60,6 +60,34 @@ public partial class RunSchedulerTests
 
     private static async Task<string?> ReasonOf(Harness h, long runId) => (await h.Store.GetRunAsync(runId))!.FailureReason;
 
+    private static async Task AssertPlannerReceiptAsync(Harness h, long runId, AgentExecution execution,
+        AgentRequest request, params string[] includedIds)
+    {
+        Assert.Equal(("investigate", h.Config.ModelFor("investigate"), ToolProfile.WorktreeRead),
+            (request.Role, request.Model, request.Tools));
+        Assert.Equal((request.Role, request.Model), (execution.Role, execution.Model));
+
+        var snapshot = (await h.Store.GetRuleSnapshotAsync(runId))!;
+        var receipt = Assert.Single(await h.Store.ListRequestPoliciesAsync(runId), p => p.ExecutionId == execution.Id);
+        Assert.True(receipt.Prepared);
+        Assert.Equal(RequestDispatchEvidence.RunnerReturned, receipt.Dispatch);
+        Assert.Equal(snapshot.Revision, receipt.PolicyRevision);
+        Assert.NotNull(receipt.IncludedRules);
+        var definitions = includedIds.Select(id => Assert.Single(snapshot.Inventory, r => r.Id == id)).ToArray();
+        Assert.Equal(definitions.Select(r => new RequestRuleReference(r.Position, r.Revision)), receipt.IncludedRules);
+
+        if (definitions.Length == 0)
+            Assert.DoesNotContain("<rules>", request.Prompt);
+        else
+        {
+            var policy = Assert.Single(request.Prompt.Split("<rules>", StringSplitOptions.None).Skip(1));
+            var end = policy.IndexOf("</rules>", StringComparison.Ordinal);
+            Assert.True(end >= 0);
+            Assert.Equal(RulePrompt.Block(definitions.Select(r => snapshot.Definitions.Rules[r.Position]).ToArray()),
+                "<rules>" + policy[..end] + "</rules>");
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -68,7 +96,11 @@ public partial class RunSchedulerTests
         using var rules = new TempRules(
             ("src.md", "---\nkind: coding\nroles: replan\npaths: src/**\n---\nsrc-marker"),
             ("earlier.md", "---\nkind: coding\nroles: replan\npaths: earlier/**\n---\nearlier-marker"),
-            ("docs.md", "---\nkind: coding\nroles: replan\npaths: docs/**\n---\ndocs-marker"));
+            ("docs.md", "---\nkind: coding\nroles: [investigate, replan]\npaths: docs/**\n---\ndocs-marker"),
+            ("both.md", "---\nkind: coding\nroles: [investigate, replan]\n---\nboth-marker"),
+            ("initial.md", "---\nkind: coding\nroles: investigate\n---\ninitial-marker"),
+            ("foreign.md", "---\nkind: coding\nrepos: other\nroles: [investigate, replan]\n---\nforeign-marker"),
+            ("legacy.md", "---\nkind: coding\n---\nlegacy-marker"));
         await using var h = new Harness(verify: BuildAndTest, maxReplans: 1, rulesFolder: rules.Folder);
         h.Workspaces.ChangedFiles = [["earlier/a.cs"]];
         var implements = 0;
@@ -100,6 +132,15 @@ public partial class RunSchedulerTests
         Assert.Equal((2, "investigate", 1, ExecutionState.Succeeded), (replan.Task, replan.Role, replan.Attempt, replan.State));
         var request = Assert.Single(h.Runner.Requests, IsReplan);
         Assert.Equal(ToolProfile.WorktreeRead, request.Tools);
+        await AssertPlannerReceiptAsync(h, run.Id, replan, request, "both", "src");
+        var initial = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "investigate");
+        Assert.Null(initial.Task);
+        Assert.Equal(1, initial.Attempt);
+        var initialRequest = Assert.Single(h.Runner.Requests, r => r.Role == "investigate" && !IsReplan(r));
+        await AssertPlannerReceiptAsync(h, run.Id, initial, initialRequest, "both", "initial");
+        var snapshot = (await h.Store.GetRuleSnapshotAsync(run.Id))!;
+        Assert.Equal(new[] { "both", "docs", "earlier", "foreign", "initial", "legacy", "src" },
+            snapshot.Inventory.Select(r => r.Id));
         Assert.Contains("src-marker", request.Prompt);
         Assert.DoesNotContain("docs-marker", request.Prompt);
         Assert.DoesNotContain("earlier-marker", request.Prompt);
@@ -153,6 +194,47 @@ public partial class RunSchedulerTests
         var request = Assert.Single(h.Runner.Requests, IsReplan);
         Assert.Contains("generated-marker", request.Prompt);
         Assert.DoesNotContain("before-marker", request.Prompt);
+        var replan = Assert.Single(await ReplanExecutions(h.Store, run.Id));
+        Assert.Equal((2, 1), (replan.Task, replan.Attempt));
+        await AssertPlannerReceiptAsync(h, run.Id, replan, request, "generated");
+
+        // This run has captured rules, but none apply to the initial request.
+        var initial = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "investigate");
+        var initialRequest = Assert.Single(h.Runner.Requests, r => r.Role == "investigate" && !IsReplan(r));
+        await AssertPlannerReceiptAsync(h, run.Id, initial, initialRequest);
+    }
+
+    [Fact]
+    public async Task Changed_blocked_pair_receipt_uses_the_second_repair_paths_and_its_own_stage()
+    {
+        using var rules = new TempRules(
+            ("first.md", "---\nkind: coding\nroles: replan\npaths: first/**\n---\nfirst-repair-marker"),
+            ("second.md", "---\nkind: coding\nroles: replan\npaths: second/**\n---\nsecond-repair-marker"));
+        await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest,
+            maxAttempts: 4, maxReplans: 1, rulesFolder: rules.Folder);
+        h.Runner.AnswersInvestigation = false;
+        h.Runner.Handler = async (call, index, _) =>
+        {
+            if (IsReplan(call.Request)) return Replanned("""{"solvable":false,"reason":"Needs a decision."}""");
+            if (index == 0) return Ok;
+            if (index == 1) return Reject;
+            Assert.InRange(index, 2, 3);
+            var repair = index == 2 ? "first" : "second";
+            h.Workspaces.BlockedTree = repair;
+            h.Workspaces.ChangedFiles = [[$"{repair}/a.cs"]];
+            var review = Assert.Single(await h.Store.ListReviewsAsync(1));
+            return Ok with { FinalText = Claim($"R{review.ExecutionId}-B1", "blocked") };
+        };
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+
+        Assert.Equal(new[] { "implement", "review", "implement", "implement", "investigate" }, h.Runner.Requests.Select(r => r.Role));
+        Assert.Equal(2, h.Commands.Requests.Count); // Only the first implementation was verified.
+        var request = Assert.Single(h.Runner.Requests, IsReplan);
+        var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Role == "investigate");
+        Assert.Equal(("replan-blocked-pair", 1, 1), (execution.Stage, execution.Task, execution.Attempt));
+        Assert.Equal(execution.Id, Assert.Single(await h.Store.ListReplansAsync(run.Id)).ExecutionId);
+        await AssertPlannerReceiptAsync(h, run.Id, execution, request, "second");
     }
 
     [Fact]

@@ -64,9 +64,28 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore, IRuleSnapshotStore
+public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore, IRuleSnapshotStore, IRequestPolicyStore
 {
     private readonly object _lock = new();
+    private readonly Dictionary<long, RequestPolicyReceipt> _requestPolicies = [];
+
+    public Func<RequestPolicyReceipt, Task>? BeforeSavingRequestPolicy { get; set; }
+
+    public async Task SaveRequestPolicyAsync(RequestPolicyReceipt receipt, CancellationToken ct = default)
+    {
+        if (BeforeSavingRequestPolicy is { } before) await before(receipt);
+        lock (_lock)
+        {
+            ct.ThrowIfCancellationRequested();
+            _requestPolicies[receipt.ExecutionId] = receipt;
+        }
+    }
+
+    public Task<IReadOnlyList<RequestPolicyReceipt>> ListRequestPoliciesAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<RequestPolicyReceipt>>(
+            [.. _executions.Where(e => e.RunId == runId && _requestPolicies.ContainsKey(e.Id)).Select(e => _requestPolicies[e.Id])]);
+    }
     private readonly Dictionary<long, RuleSnapshot> _ruleSnapshots = [];
 
     public Task<RuleSnapshot?> GetRuleSnapshotAsync(long runId)

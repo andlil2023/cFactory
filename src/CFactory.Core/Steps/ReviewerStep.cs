@@ -7,7 +7,7 @@ namespace CFactory.Core;
 /// </summary>
 internal sealed class ReviewerStep(IRunStore store, ReviewerConfig reviewer, string model, int round, string prompt,
     IReadOnlyList<Rule> rules, IReadOnlySet<string> dismissedCriteria, IReadOnlyList<string>? replanMet = null,
-    IReadOnlyList<Review>? history = null) : IJudgedAgentStep
+    IReadOnlyList<Review>? history = null) : IJudgedAgentStep, IPreparesJudgedPrompt
 {
     private int _unreadable;
 
@@ -18,6 +18,9 @@ internal sealed class ReviewerStep(IRunStore store, ReviewerConfig reviewer, str
     public string Unreadable => $"reviewer {reviewer.Name} produced no verdict";
 
     public string BuildPrompt(RunContext context) => prompt;
+
+    public PreparedPrompt PreparePrompt(RunContext context) =>
+        new(BuildPrompt(context), new PromptPolicy(rules, reviewer.Name, round));
 
     public IReadOnlyList<string> Notes(RunContext context) => [RulePrompt.Note(rules)];
 

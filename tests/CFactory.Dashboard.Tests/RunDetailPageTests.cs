@@ -2651,7 +2651,7 @@ public class RunDetailPageTests : BunitContext
         // periodic refresh cannot interleave with a disclosure interaction.
         await cut.InvokeAsync(() =>
         {
-        var sections = new[] { "snapshot", "attempts", "unblocks", "executions", "scorecard", "specification", "evidence", "review-panel", "reviews", "changed-files" };
+        var sections = new[] { "snapshot", "attempts", "unblocks", "executions", "request-policy", "scorecard", "specification", "evidence", "review-panel", "reviews", "changed-files" };
         Assert.Equal(sections.Length, cut.FindAll(".detail-section-toggle").Count);
         foreach (var id in sections)
         {
@@ -2924,6 +2924,106 @@ public class RunDetailPageTests : BunitContext
         Assert.DoesNotContain("data-section=\"scorecard\"", cut.Markup);
     }
 
+    [Fact]
+    public void Markdown_policy_distinguishes_inclusion_from_local_handoff_and_escapes_definition_ids()
+    {
+        var run = Run(7, "Failed");
+        var revision = new string('A', 64);
+        var first = new PolicyDefinitionDto(0, "<em>policy</em>", new string('B', 64));
+        var second = new PolicyDefinitionDto(1, first.Id, new string('C', 64));
+        ExecutionDto Row(long id, string stage = "review", string role = "review") =>
+            new(id, run.Id, stage, role, "fixture", "Failed", T0, T0, 0, 0, null);
+        _source.Detail = Detail(run) with { Executions = [Row(1, "review:quality#2"), Row(2), Row(3), Row(4), Row(5, "verify", "factory"), Row(6)] };
+        _source.Policy = new(run.Id, new(revision, [first, second]), new Dictionary<long, RequestPolicyDto>
+        {
+            [1] = new(true, "intent-recorded", revision, [second, first, second], Reviewer: "quality", Round: 2),
+            [2] = new(true, "runner-returned", revision, []),
+            [4] = new(false, "not-dispatched", revision, null),
+            [5] = new(null, "not-applicable", null, null),
+            [6] = new(true, "unknown", revision, [first])
+        });
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        var cut = RenderDetail(7);
+        Assert.Empty(cut.FindAll(".policy-evidence"));
+        cut.Find("[data-detail-section='request-policy'] button").Click();
+        cut.WaitForAssertion(() => Assert.Equal(revision, cut.Find(".captured-policy-revision").TextContent));
+
+        string Text(int id) => cut.Find($"[data-execution-id='{id}']").TextContent;
+        Assert.Equal(new[] { first.Revision, second.Revision }, cut.FindAll(".policy-inventory .policy-rule-revision").Select(e => e.TextContent));
+        Assert.Equal(revision, cut.Find("[data-execution-id='1'] .request-policy-revision").TextContent);
+        Assert.Equal(new[] { second.Revision, first.Revision, second.Revision },
+            cut.FindAll("[data-execution-id='1'] .included-policy-rules .policy-rule-revision").Select(e => e.TextContent));
+        Assert.Contains("Request prepared.", Text(1));
+        Assert.Contains("Reviewer: quality · Round 2", Text(1));
+        Assert.Contains("Handoff intent recorded; local invocation unconfirmed", Text(1));
+        Assert.Contains("Local runner returned", Text(2));
+        Assert.Contains("No Markdown rule definitions included. Other instructions may still be present.", Text(2));
+        Assert.Contains("Handoff unknown", Text(3));
+        Assert.Contains("Markdown rule inclusion unknown", Text(3));
+        Assert.Contains("Not dispatched", Text(4));
+        Assert.Contains("Preparation failed or was cancelled before handoff", Text(4));
+        Assert.Contains("Not applicable: factory execution, not an agent request", Text(5));
+        Assert.Empty(cut.FindAll("[data-execution-id='5'] .policy-inclusion"));
+        Assert.Contains("Handoff unknown", Text(6));
+        Assert.Contains(first.Revision, Text(6));
+        Assert.Contains(first.Id, Text(1));
+        Assert.Empty(cut.FindAll(".policy-evidence em"));
+        Assert.Contains("do not establish provider or model receipt", cut.Find(".policy-evidence").TextContent);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Markdown_policy_keeps_known_empty_inventory_distinct_from_an_older_detail_without_policy(bool captured)
+    {
+        var run = Run(7, "Succeeded");
+        _source.Detail = Detail(run, "original PBI") with { CapturedPolicy = captured ? new("empty-revision", []) : null };
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        var cut = RenderDetail(7);
+        cut.Find("[data-detail-section='request-policy'] button").Click();
+        Assert.Contains(captured ? "captured inventory is empty" : "Captured policy unknown or unavailable",
+            cut.Find(".policy-evidence").TextContent);
+        Assert.Equal("original PBI", cut.Find("pre.snapshot").TextContent);
+    }
+
+    [Fact]
+    public async Task Navigating_away_cancels_the_optional_policy_read_without_delaying_other_detail()
+    {
+        var a = Run(7, "Succeeded");
+        var b = Run(8, "Succeeded");
+        _source.Details[7] = Detail(a, "PBI A");
+        _source.Details[8] = Detail(b, "PBI B");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [a, b]));
+        var readStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<RunPolicyDetailDto?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _source.PolicyReader = (id, ct) =>
+        {
+            if (id == 8) return Task.FromException<RunPolicyDetailDto?>(new IOException("optional read failed"));
+            readStarted.SetResult(ct);
+            return release.Task; // Even a source that completes after cancellation must not paint the next page.
+        };
+        var cut = RenderDetail(7);
+        const string toggle = "[data-detail-section='request-policy'] button";
+        var click = cut.Find(toggle).ClickAsync(new Microsoft.AspNetCore.Components.Web.MouseEventArgs());
+        try
+        {
+            var token = await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("PBI A", cut.Find("pre.snapshot").TextContent);
+            cut.Render(p => p.Add(c => c.Id, 8));
+            Assert.True(token.IsCancellationRequested);
+            cut.WaitForAssertion(() => Assert.Equal("PBI B", cut.Find("pre.snapshot").TextContent));
+        }
+        finally
+        {
+            release.TrySetResult(new(7, new("old-run-revision", []), new Dictionary<long, RequestPolicyDto>()));
+            await click;
+        }
+        cut.Find(toggle).Click();
+        Assert.DoesNotContain("old-run-revision", cut.Markup);
+        Assert.Contains("Captured policy unknown or unavailable", cut.Find(".policy-evidence").TextContent);
+        Assert.Empty(cut.FindAll("[data-detail-section='request-policy'] [role='status']"));
+    }
+
     private sealed class FakeActionSource : IRunActionSource
     {
         public List<string> Calls { get; } = [];
@@ -2955,6 +3055,10 @@ public class RunDetailPageTests : BunitContext
     private sealed class FakeDetailSource : IRunDetailSource
     {
         public RunDetailDto? Detail { get; set; }
+        public RunPolicyDetailDto? Policy { get; set; }
+        public Func<long, CancellationToken, Task<RunPolicyDetailDto?>>? PolicyReader { get; set; }
+        public Task<RunPolicyDetailDto?> GetRunPolicyAsync(long runId, CancellationToken cancellationToken) =>
+            PolicyReader?.Invoke(runId, cancellationToken) ?? Task.FromResult(Policy);
         public Dictionary<long, RunDetailDto> Details { get; } = [];
         public Task? Gate { get; set; }
 

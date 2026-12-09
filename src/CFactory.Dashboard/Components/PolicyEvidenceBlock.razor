@@ -1,0 +1,110 @@
+<div class="policy-evidence">
+    <h3>Captured Markdown policy</h3>
+    @if (Inventory is { } capture)
+    {
+        <p>Policy revision: <code class="captured-policy-revision">@capture.Revision</code></p>
+        <h4>Definitions available to this run</h4>
+        @if (capture.Definitions.Count == 0)
+        {
+            <p>The captured inventory is empty.</p>
+        }
+        else
+        {
+            <ul class="policy-inventory">
+                @foreach (var definition in capture.Definitions)
+                {
+                    <li>@Definition(definition)</li>
+                }
+            </ul>
+        }
+    }
+    else
+    {
+        <p>Captured policy unknown or unavailable.</p>
+    }
+
+    <h3>Policy by execution</h3>
+    <p>These are factory observations about request preparation and local runner handoff. They do not establish provider or model receipt, reading, or compliance.</p>
+    @if (Detail.Executions.Count == 0)
+    {
+        <p>No executions recorded.</p>
+    }
+    @foreach (var execution in Detail.Executions)
+    {
+        var receipt = Projection?.Executions.GetValueOrDefault(execution.Id) ?? execution.RequestPolicy;
+        <details class="execution-policy" data-execution-id="@execution.Id" @key="execution.Id">
+            <summary>
+                #@execution.Id · @execution.Stage (@execution.Role) ·
+                @if (execution.Task is { } task)
+                {
+                    <text>Task @task · </text>
+                }
+                Attempt @execution.Attempt · @Dispatch(execution, receipt)
+            </summary>
+            @if (execution.Role == "factory" || receipt?.Dispatch == "not-applicable")
+            {
+                <p>Not applicable: factory execution, not an agent request.</p>
+            }
+            else
+            {
+                <p class="policy-preparation">@Preparation(receipt?.Prepared)</p>
+                @if (receipt?.Reviewer is { } reviewer && receipt.Round is { } round)
+                {
+                    <p>Reviewer: @reviewer · Round @round</p>
+                }
+                <p>Request policy revision: @if (receipt?.PolicyRevision is { } revision) { <code class="request-policy-revision">@revision</code> } else { <text>No matched capture</text> }</p>
+                @if (receipt?.IncludedRules is not { } rules)
+                {
+                    <p class="policy-inclusion">Markdown rule inclusion unknown.</p>
+                }
+                else if (rules.Count == 0)
+                {
+                    <p class="policy-inclusion">No Markdown rule definitions included. Other instructions may still be present.</p>
+                }
+                else
+                {
+                    <p class="policy-inclusion">Markdown rule definitions included in the prepared request (in request order):</p>
+                    <ol class="included-policy-rules">
+                        @foreach (var definition in rules)
+                        {
+                            <li>@Definition(definition)</li>
+                        }
+                    </ol>
+                }
+            }
+        </details>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public RunDetailDto Detail { get; set; } = null!;
+    [Parameter] public RunPolicyDetailDto? Policy { get; set; }
+
+    private RunPolicyDetailDto? Projection => Policy?.RunId == Detail.Run.Id ? Policy : null;
+    private CapturedPolicyDto? Inventory => Projection is { } projection ? projection.CapturedPolicy : Detail.CapturedPolicy;
+
+    private static RenderFragment Definition(PolicyDefinitionDto definition) => @<text>
+        @if (definition.IdEncoding == "utf16-hex")
+        {
+            <text>ID (UTF-16 code units, hex): </text>
+        }
+        <span class="policy-rule-id">@definition.Id</span> · position @definition.Position · <code class="policy-rule-revision">@definition.Revision</code>
+    </text>;
+
+    private static string Preparation(bool? prepared) => prepared switch
+    {
+        true => "Request prepared.",
+        false => "Preparation failed or was cancelled before handoff.",
+        null => "Preparation unknown."
+    };
+
+    private static string Dispatch(ExecutionDto execution, RequestPolicyDto? receipt) =>
+        execution.Role == "factory" ? "Not applicable" : receipt?.Dispatch switch
+        {
+            "not-applicable" => "Not applicable",
+            "not-dispatched" => "Not dispatched",
+            "intent-recorded" => "Handoff intent recorded; local invocation unconfirmed",
+            "runner-returned" => "Local runner returned",
+            _ => "Handoff unknown"
+        };
+}

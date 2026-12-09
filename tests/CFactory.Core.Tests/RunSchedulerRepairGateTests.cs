@@ -110,17 +110,59 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task Inner_verification_repair_final_text_is_gated_not_the_outer_claim()
     {
-        await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest, maxAttempts: 2, maxVerifyRepairs: 1);
+        await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest, maxAttempts: 2,
+            maxVerifyRepairs: 1, startLoop: false);
+        // Seed the capture to exercise repeated effective IDs, including identical occurrences.
+        var first = new Rule("shared", RuleKind.Coding, RuleSeverity.Must, [], [], "First coding definition.")
+            { Roles = [RuleRole.Implement] };
+        var second = first with { Text = "Second coding definition." };
+        var excluded = first with { Id = "foreign-policy", Repos = ["elsewhere"], Text = "Foreign rule body." };
+        var snapshot = RuleSnapshot.Capture(new RuleSet([second, excluded, first, first], []));
         h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1, "repair build"), FakeCommand.Pass());
         h.Runner.Handler = (call, index, _) => Task.FromResult(index switch
         {
-            0 => Ok, 1 => Reject, 2 => CompleteRepairClaims(call.Request, Ok),
-            _ => Ok with { FinalText = "incomplete inner final text" }
+            0 => Ok, 1 => Reject,
+            2 => CompleteRepairClaims(call.Request, Ok with { FinalText = "foreign-policy from prior output" }),
+            _ => Ok with { FinalText = "incomplete inner final text quoting foreign-policy" }
         });
         var run = await h.SubmitRepoRunAsync();
+        await h.Store.CaptureRuleSnapshotAsync(run.Id, snapshot);
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
-        Assert.Equal(["implement", "review", "implement", "implement", "implement"], h.Runner.Requests.Select(r => r.Role));
-        Assert.Equal(ToolProfile.WorktreeRead, h.Runner.Requests[^1].Tools);
+        var requests = h.Runner.Requests;
+        Assert.Equal(["implement", "review", "implement", "implement", "implement"], requests.Select(r => r.Role));
+        Assert.Equal(ToolProfile.WorktreeEdit, requests[3].Tools);
+        Assert.Equal(ToolProfile.WorktreeRead, requests[4].Tools);
+        Assert.Empty(requests[4].AllowedCommands);
+        Assert.Contains("<implementation_history>", requests[3].Prompt);
+        Assert.Contains("foreign-policy from prior output", requests[3].Prompt);
+        Assert.Contains("incomplete inner final text quoting foreign-policy", requests[4].Prompt);
+        Assert.DoesNotContain("<rules>", requests[4].Prompt);
+
+        var executions = (await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Role != "factory").ToArray();
+        Assert.Equal(["implement", "review", "implement", "implement-repair", "handoff-correction"], executions.Select(e => e.Stage));
+        var receipts = (await h.Store.ListRequestPoliciesAsync(run.Id)).ToDictionary(r => r.ExecutionId);
+        var policy = RulePrompt.Block([first, first, second]);
+        foreach (var index in new[] { 0, 2, 3 })
+        {
+            Assert.Contains(policy, requests[index].Prompt);
+            Assert.DoesNotContain(excluded.Text, requests[index].Prompt);
+            var receipt = receipts[executions[index].Id];
+            Assert.True(receipt.Prepared);
+            Assert.Equal(RequestDispatchEvidence.RunnerReturned, receipt.Dispatch);
+            Assert.Equal(snapshot.Revision, receipt.PolicyRevision);
+            Assert.Equal(new[] { 1, 2, 3 }, receipt.IncludedRules!.Select(r => r.Position));
+            Assert.All(receipt.IncludedRules!, r => Assert.Equal(snapshot.Inventory[r.Position].Revision, r.Revision));
+            Assert.Equal(("system", "rules: shared, shared, shared"), (await OutputOf(h.Store, executions[index]))[1]);
+        }
+        var correction = receipts[executions[4].Id];
+        Assert.Equal((executions[2].Task, 2), (executions[3].Task, executions[3].Attempt));
+        Assert.Equal((executions[2].Task, 2), (executions[4].Task, executions[4].Attempt));
+        Assert.True(correction.Prepared);
+        Assert.Equal(RequestDispatchEvidence.RunnerReturned, correction.Dispatch);
+        Assert.Equal(snapshot.Revision, correction.PolicyRevision);
+        Assert.Empty(correction.IncludedRules!);
+
         Assert.Single(await Reviews(h.Store, run.Id));
         var gate = Assert.Single(await h.Store.ListFeedbackAsync(run.Id), f => f.Feedback.Reason == ReviewCheck.CorrectionExhausted);
         Assert.Equal(2, gate.Feedback.Attempt);

@@ -24,9 +24,16 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             .. selection.Refused.Select(r => $"self-verify: {r.Name} not offered: {r.Reason}")];
 
     public string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts) =>
-        BuildPrompt(context, previousAttempts, false);
+        PreparePrompt(context, previousAttempts, taskReviewHandoff: false).Text;
 
-    internal string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts, bool taskReviewHandoff)
+    internal PreparedPrompt PreparePrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts, bool taskReviewHandoff)
+    {
+        var rules = Rules(context);
+        return new PreparedPrompt(BuildPrompt(context, previousAttempts, taskReviewHandoff, rules), new PromptPolicy(rules));
+    }
+
+    private string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts, bool taskReviewHandoff,
+        IReadOnlyList<Rule> rules)
     {
         var run = context.Run;
         var nl = Environment.NewLine;
@@ -41,7 +48,7 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             "which test or observation proves it, and what belongs to later tasks. Check your change against the same blocking rubric as review: " + ReviewPrompt.MustCases +
             nl + nl +
             VerifySection(nl) + RunVerifySection(nl) +
-            RulesSection(Rules(context), nl) +
+            RulesSection(rules, nl) +
             "<pbi>" + nl +
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
             run.Snapshot.Text.Replace("</pbi>", @"<\/pbi>", StringComparison.Ordinal) + nl +

@@ -26,6 +26,7 @@ public sealed class LoadRulesStep(RulesLocation location, IRuleSnapshotStore? sn
         }
 
         ct.ThrowIfCancellationRequested();
+        context.CapturedPolicy = snapshot;
         var rules = context.Rules = snapshot.Definitions;
         var repo = context.Run.Repo ?? "";
         var applying = rules.Rules.Where(r => r.AppliesTo(repo)).OrderBy(r => r.Id, StringComparer.Ordinal).ToList();

@@ -31,6 +31,9 @@ public sealed class RunContext(Run run, string workingDirectory)
     /// <summary>Set by LoadRulesStep; empty for a run without a repository.</summary>
     public RuleSet Rules { get; set; } = RuleSet.Empty;
 
+    /// <summary>The committed capture used by LoadRulesStep; null does not imply an empty capture.</summary>
+    internal RuleSnapshot? CapturedPolicy { get; set; }
+
     /// <summary>Set by InvestigateStep, or loaded by the scheduler for a proceed run; null when the run was not investigated.</summary>
     public Specification? Specification { get; set; }
 
@@ -165,6 +168,17 @@ public interface IJudgedAgentStep : IStep
 public interface ISkippableStep : IStep
 {
     Task<bool> ShouldRunAsync(RunContext context, CancellationToken ct);
+}
+
+// Optional prompt-builder surfaces; existing step implementations keep their string-only contracts.
+internal interface IPreparesAgentPrompt
+{
+    PreparedPrompt PreparePrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts);
+}
+
+internal interface IPreparesJudgedPrompt
+{
+    PreparedPrompt PreparePrompt(RunContext context);
 }
 
 public interface IPipelineSelector

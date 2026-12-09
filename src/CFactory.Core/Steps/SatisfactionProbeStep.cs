@@ -1,13 +1,17 @@
 namespace CFactory.Core;
 
 /// <summary>One read-only opportunity to establish overlap before dispatching an implementer.</summary>
-internal sealed class SatisfactionProbeStep(IReadOnlyList<IAttemptCheck> checks) : IAgentStep
+internal sealed class SatisfactionProbeStep(IReadOnlyList<IAttemptCheck> checks) : IAgentStep, IPreparesAgentPrompt
 {
     public string Name => "already-satisfied-probe";
     public string Role => "review";
     public ToolProfile Tools => ToolProfile.WorktreeRead;
     public IReadOnlyList<IAttemptCheck> Checks { get; } = [.. checks.Select(c => new Once(c))];
     public IReadOnlyList<string> Notes(RunContext context) => [];
+
+    PreparedPrompt IPreparesAgentPrompt.PreparePrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts) =>
+        new(BuildPrompt(context, previousAttempts), new PromptPolicy([]));
+
     public string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts) =>
         "Inspect the current committed repository to determine whether the current task is already completely satisfied by earlier work. " +
         "The earlier task and verification plan are hints, not proof. Read the actual source and tests; do not infer success from matching criteria. " +

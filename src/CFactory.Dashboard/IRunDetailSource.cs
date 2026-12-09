@@ -6,6 +6,10 @@ namespace CFactory.Dashboard;
 public interface IRunDetailSource
 {
     Task<RunDetailDto?> GetRunDetailAsync(long runId);
+
+    /// <summary>Optional policy-only read, independent of the legacy detail's log transport.</summary>
+    Task<RunPolicyDetailDto?> GetRunPolicyAsync(long runId, CancellationToken cancellationToken) =>
+        Task.FromResult<RunPolicyDetailDto?>(null);
 }
 
 /// <summary>Where the run page and the Metrics page get scorecards and metrics from; the store asks the connected factory. Null when unavailable.</summary>

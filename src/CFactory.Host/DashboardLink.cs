@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Threading.Channels;
 using CFactory.Contracts;
 using CFactory.Core;
@@ -140,7 +142,9 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         connection.KeepAliveInterval = HubContract.KeepAliveInterval;
         connection.ServerTimeout = HubContract.ClientTimeoutInterval;
 
-        connection.On<long, RunDetailDto?>(HubContract.GetRunDetail, runId => _mapper.BuildDetailAsync(store, runId));
+        // Keep the existing completion's wire size unchanged; it can already be close to the hub limit.
+        connection.On<long, RunDetailDto?>(HubContract.GetRunDetail, runId => _mapper.BuildDetailAsync(store, runId, includePolicy: false));
+        connection.On<RunPolicyChunkQuery, RunPolicyChunkDto?>(HubContract.GetRunPolicyChunk, ReadRunPolicyChunkAsync);
         connection.On<long, ExternalCompletionMarkerDto?>(HubContract.GetExternalCompletion, id =>
             store is IExternalCompletionStore reports ? DtoMapper.GetExternalCompletionMarkerAsync(reports, id)
                 : Task.FromResult<ExternalCompletionMarkerDto?>(null));
@@ -194,6 +198,21 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
             return Task.CompletedTask;
         };
         return connection;
+    }
+
+    private async Task<RunPolicyChunkDto?> ReadRunPolicyChunkAsync(RunPolicyChunkQuery? query)
+    {
+        if (query is null || query.Offset < 0 || query.Offset > 0 && query.Revision is null) return null;
+        var detail = await DtoMapper.BuildPolicyDetailAsync(store, query.RunId);
+        if (detail is null) return null;
+
+        // The dashboard may page without a server-side transfer cache. Reject a continuation if the
+        // evidence changed rather than splicing different versions into one response.
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(detail);
+        var revision = Convert.ToHexString(SHA256.HashData(bytes));
+        if (query.Offset >= bytes.Length || query.Revision is not null && query.Revision != revision) return null;
+        var length = Math.Min(RunPolicyChunkDto.MaxBytes, bytes.Length - query.Offset);
+        return new(revision, bytes.AsSpan(query.Offset, length).ToArray(), query.Offset + length == bytes.Length);
     }
 
     /// <summary>

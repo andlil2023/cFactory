@@ -8,6 +8,7 @@ using CFactory.Core.Tests;
 using CFactory.Dashboard;
 using CFactory.Dashboard.Components.Pages;
 using CFactory.Host;
+using CFactory.Storage;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.SignalR;
@@ -244,6 +245,90 @@ public class DashboardLinkTests
         {
             await link.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public async Task Linked_detail_near_receive_limit_keeps_logs_and_pages_policy_separately()
+    {
+        // Scale down the production limit to exercise the real hub boundary without a 64 MiB fixture.
+        const int limit = 64 * 1024;
+        await using var rig = await ActionRig.StartAsync(startScheduler: false, maxReceiveMessageSize: limit);
+        var store = (SqliteRunStore)rig.Factory.Store;
+        var run = await rig.Factory.SeedRunAsync(RunState.Failed, repo: "cfactory");
+        var execution = await store.AddExecutionAsync(run.Id, "implement", "implement", "fixture");
+        var log = new string('x', limit - 4096);
+        await store.AppendOutputAsync(execution.Id, "text", log);
+        var definitions = Enumerable.Range(0, 700).Select(i =>
+            new Rule($"fixture-{i:D4}", RuleKind.Coding, RuleSeverity.Must, [], [], "body")).ToArray();
+        var capture = await store.CaptureRuleSnapshotAsync(run.Id, RuleSnapshot.Capture(new RuleSet(definitions, [])));
+        var selected = capture.Inventory[^1];
+        var receipt = new RequestPolicyReceipt(execution.Id, true, RequestDispatchEvidence.IntentRecorded,
+            capture.Revision, [new RequestRuleReference(selected.Position, selected.Revision)]);
+        await store.SaveRequestPolicyAsync(receipt);
+
+        var detail = await rig.Hub.Store.GetRunDetailAsync(run.Id);
+        Assert.NotNull(detail);
+        Assert.Equal(log, Assert.Single(detail.Output).Text);
+        Assert.Null(detail.CapturedPolicy);
+        Assert.Null(Assert.Single(detail.Executions).RequestPolicy);
+
+        var first = await rig.Hub.InvokeQueryAsync<RunPolicyChunkDto>(HubContract.GetRunPolicyChunk, new RunPolicyChunkQuery(run.Id));
+        Assert.False(first.IsLast);
+        Assert.Equal(RunPolicyChunkDto.MaxBytes, first.Bytes.Length);
+        var policy = await rig.Hub.Store.GetRunPolicyAsync(run.Id, CancellationToken.None);
+        Assert.NotNull(policy);
+        var inventory = Assert.IsType<CapturedPolicyDto>(policy.CapturedPolicy);
+        Assert.Equal(capture.Revision, inventory.Revision);
+        Assert.Equal(capture.Inventory.Select(r => new PolicyDefinitionDto(r.Position, r.Id, r.Revision)), inventory.Definitions);
+        Assert.Equal(inventory.Definitions[^1], Assert.Single(policy.Executions[execution.Id].IncludedRules!));
+        Assert.Equal("intent-recorded", policy.Executions[execution.Id].Dispatch);
+
+        await store.SaveRequestPolicyAsync(receipt with { Dispatch = RequestDispatchEvidence.RunnerReturned });
+        Assert.Null(await rig.Hub.InvokeQueryAsync<RunPolicyChunkDto?>(HubContract.GetRunPolicyChunk,
+            new RunPolicyChunkQuery(run.Id, first.Bytes.Length, first.Revision)));
+    }
+
+    [Fact]
+    public async Task Captured_unpaired_surrogate_and_literal_replacement_ids_stay_distinct_in_http_and_dashboard()
+    {
+        await using var rig = await ActionRig.StartAsync(startScheduler: false);
+        var store = (SqliteRunStore)rig.Factory.Store;
+        var run = await rig.Factory.SeedRunAsync(RunState.Failed, repo: "cfactory");
+        var execution = await store.AddExecutionAsync(run.Id, "implement", "implement", "fixture");
+        string[] ids = ["policy\uD800", "policy\uFFFD"];
+        var capture = await store.CaptureRuleSnapshotAsync(run.Id, RuleSnapshot.Capture(new RuleSet(
+            ids.Select(id => RuleParser.Parse(id, "---\nkind: coding\n---\nFollow policy.\n")).ToArray(), [])));
+        await store.SaveRequestPolicyAsync(new(execution.Id, true, RequestDispatchEvidence.RunnerReturned, capture.Revision,
+            capture.Inventory.Select(r => new RequestRuleReference(r.Position, r.Revision)).ToArray()));
+
+        var detail = (await rig.Factory.Http.GetFromJsonAsync<RunDetailDto>($"/api/runs/{run.Id}"))!;
+        var linkedPolicy = await rig.Hub.Store.GetRunPolicyAsync(run.Id, CancellationToken.None);
+        Assert.NotNull(linkedPolicy);
+        foreach (var definitions in new[] { detail.CapturedPolicy!.Definitions,
+                     Assert.Single(detail.Executions).RequestPolicy!.IncludedRules!, linkedPolicy.CapturedPolicy!.Definitions,
+                     linkedPolicy.Executions[execution.Id].IncludedRules! })
+        {
+            Assert.Equal("utf16-hex", definitions[0].IdEncoding);
+            Assert.Null(definitions[1].IdEncoding);
+            Assert.Equal(ids, definitions.Select(d => d.IdEncoding is null ? d.Id : DecodeCodeUnits(d.Id)));
+        }
+
+        using var ui = new BunitContext();
+        var rendered = ui.Render<CFactory.Dashboard.Components.PolicyEvidenceBlock>(p =>
+            p.Add(c => c.Detail, detail).Add(c => c.Policy, linkedPolicy));
+        foreach (var list in new[] { ".policy-inventory", ".included-policy-rules" })
+        {
+            var rows = rendered.FindAll($"{list} li");
+            Assert.Equal(2, rows.Count);
+            Assert.Contains("ID (UTF-16 code units, hex):", rows[0].TextContent);
+            Assert.DoesNotContain("ID (UTF-16 code units, hex):", rows[1].TextContent);
+            var displayedIds = rendered.FindAll($"{list} .policy-rule-id");
+            Assert.Equal(ids[0], DecodeCodeUnits(displayedIds[0].TextContent));
+            Assert.Equal(ids[1], displayedIds[1].TextContent);
+        }
+
+        static string DecodeCodeUnits(string hex) => new(Enumerable.Range(0, hex.Length / 4)
+            .Select(i => (char)Convert.ToUInt16(hex.Substring(i * 4, 4), 16)).ToArray());
     }
 
     [Fact]

@@ -201,7 +201,8 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task An_unreadable_final_verdict_is_asked_for_once_more()
     {
-        await using var h = new Harness(review: true);
+        using var rules = new TempRules(("general.md", GeneralRule));
+        await using var h = new Harness(review: true, rulesFolder: rules.Folder);
         AnswerFinal(h, Investigation("First", "Second"), Unreadable, FinalApprove);
 
         var run = await h.SubmitRepoRunAsync();
@@ -210,8 +211,13 @@ public partial class RunSchedulerTests
         var executions = await FinalReviews(h.Store, run.Id);
         Assert.Equal([1, 2], executions.Select(e => e.Attempt));
         Assert.Equal([ExecutionState.Failed, ExecutionState.Succeeded], executions.Select(e => e.State));
+        var requests = h.Runner.Requests.Where(IsFinalReview).ToArray();
+        Assert.Equal(2, requests.Length);
+        for (var i = 0; i < requests.Length; i++)
+            await AssertReviewReceiptAsync(h, executions[i], requests[i], ["general"], "acceptance", round: 1);
         var final = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Task is null);
         Assert.Equal(2, final.Attempt);
+        Assert.Equal(executions[1].Id, final.ExecutionId);
     }
 
     [Fact]

@@ -1,5 +1,7 @@
+using System.Globalization;
 using CFactory.Contracts;
 using CFactory.Core;
+using Microsoft.Data.Sqlite;
 
 namespace CFactory.Host;
 
@@ -66,7 +68,7 @@ public sealed class DtoMapper
     }
 
     /// <summary>Run, snapshot text, executions and their published output; null when the run does not exist.</summary>
-    public async Task<RunDetailDto?> BuildDetailAsync(IRunStore store, long runId)
+    public async Task<RunDetailDto?> BuildDetailAsync(IRunStore store, long runId, bool includePolicy = true)
     {
         var run = await store.GetRunAsync(runId);
         if (run is null) return null;
@@ -122,7 +124,9 @@ public sealed class DtoMapper
             recovery = new RecoveryCandidateDto(new(source.Plan, source.TaskNumber, source.ExecutionId), checkpoint is not null);
         }
 
-        return new RunDetailDto(ToDto(run, executions, tasks), run.Snapshot.Text, [.. executions.Select(e => ToDto(e))], output,
+        var policy = includePolicy ? await BuildPolicyDetailAsync(store, run, executions) : null;
+        return new RunDetailDto(ToDto(run, executions, tasks), run.Snapshot.Text,
+            [.. executions.Select(e => ToDto(e) with { RequestPolicy = policy?.Executions.GetValueOrDefault(e.Id) })], output,
             run.WorktreePath, run.ChangedFiles ?? [], feedback, reviews,
             specification is null ? null : ToDto(specification, Proposal.For(run, specification).Proposal is not null),
             [.. tasks.Select(t => ToDto(t, executions))], [.. replans.Select(r => ToDto(r))],
@@ -130,7 +134,106 @@ public sealed class DtoMapper
         {
             Unblocks = [.. (await store.ListUnblocksAsync(runId)).OrderBy(u => u.At).Select(u => new UnblockDto(u.Note, u.At))],
             Recovery = recovery,
+            CapturedPolicy = policy?.CapturedPolicy,
         };
+    }
+
+    public static async Task<RunPolicyDetailDto?> BuildPolicyDetailAsync(IRunStore store, long runId)
+    {
+        var run = await store.GetRunAsync(runId);
+        return run is null ? null : await BuildPolicyDetailAsync(store, run, await store.ListExecutionsAsync(runId));
+    }
+
+    private static async Task<RunPolicyDetailDto> BuildPolicyDetailAsync(
+        IRunStore store, Run run, IReadOnlyList<AgentExecution> executions)
+    {
+        // Read receipts first so a recently committed receipt can see its already committed snapshot.
+        IReadOnlyList<RequestPolicyReceipt> receipts = [];
+        if (store is IRequestPolicyStore journal)
+        {
+            try { receipts = await journal.ListRequestPoliciesAsync(run.Id); }
+            catch (Exception e) when (e is InvalidDataException or SqliteException)
+            {
+                // Optional evidence must not break unrelated detail reads.
+            }
+        }
+
+        CapturedPolicyDto? inventory = null;
+        var snapshotAbsent = false;
+        if (store is IRuleSnapshotStore snapshots)
+        {
+            try
+            {
+                var snapshot = await snapshots.GetRuleSnapshotAsync(run.Id);
+                snapshotAbsent = snapshot is null;
+                if (snapshot is not null)
+                    inventory = new(snapshot.Revision, [.. snapshot.Inventory.Select(ProjectDefinition)]);
+            }
+            catch (Exception e) when (e is InvalidDataException or SqliteException)
+            {
+                // A damaged capture is unavailable, not an empty or absent capture. Execution loading still fails closed.
+            }
+        }
+
+        var byExecution = receipts.ToDictionary(r => r.ExecutionId);
+        return new(run.Id, inventory, executions.ToDictionary(e => e.Id, e =>
+            ProjectRequestPolicy(e, byExecution.GetValueOrDefault(e.Id), inventory, snapshotAbsent && run.Repo is null)));
+    }
+
+    private static PolicyDefinitionDto ProjectDefinition(RuleDefinitionReference definition)
+    {
+        var id = definition.Id;
+        for (var i = 0; i < id.Length; i++)
+        {
+            if (!char.IsSurrogate(id[i])) continue;
+            if (i + 1 < id.Length && char.IsSurrogatePair(id[i], id[i + 1])) { i++; continue; }
+
+            // JSON string transport replaces isolated surrogates. Encode code units directly,
+            // not via a Unicode encoder that would replace them before producing bytes.
+            var hex = string.Concat(id.Select(c => ((int)c).ToString("X4", CultureInfo.InvariantCulture)));
+            return new(definition.Position, hex, definition.Revision) { IdEncoding = "utf16-hex" };
+        }
+        return new(definition.Position, id, definition.Revision);
+    }
+
+    private static RequestPolicyDto ProjectRequestPolicy(AgentExecution execution, RequestPolicyReceipt? receipt,
+        CapturedPolicyDto? inventory, bool noRepositorySnapshot)
+    {
+        if (execution.Role == "factory") return new(null, "not-applicable", null, null);
+        if (receipt is null) return new(null, "unknown", null, null);
+
+        var revision = inventory is not null && receipt.PolicyRevision == inventory.Revision ? inventory.Revision : null;
+        IReadOnlyList<PolicyDefinitionDto>? included = null;
+        if (receipt.Prepared == true && receipt.IncludedRules is { } references)
+        {
+            if (inventory is not null && revision is not null && references.All(r => r.Position >= 0 &&
+                    r.Position < inventory.Definitions.Count && inventory.Definitions[r.Position].Revision == r.Revision))
+            {
+                included = [.. references.Select(r => inventory.Definitions[r.Position])];
+            }
+            else if (noRepositorySnapshot && execution is { Stage: "summarise", Role: "summarise" } &&
+                     receipt.PolicyRevision is null && references.Count == 0)
+            {
+                included = [];
+            }
+        }
+
+        // The execution-keyed handoff fact is independent of whether the selection resolves to this inventory.
+        var dispatch = receipt.Dispatch switch
+        {
+            RequestDispatchEvidence.NotDispatched => "not-dispatched",
+            RequestDispatchEvidence.IntentRecorded => "intent-recorded",
+            RequestDispatchEvidence.RunnerReturned => "runner-returned",
+            _ => "unknown",
+        };
+        // Panel stages embed the configured reviewer and round. Do not trust free-text receipt attribution
+        // or require a verdict (an unreadable review can have a valid request receipt).
+        var validPanel = receipt is { Round: > 0, Reviewer: { } reviewer } && !string.IsNullOrWhiteSpace(reviewer)
+            && !reviewer.Any(c => char.IsControl(c) || c is '/' or '\\')
+            && execution is { Role: "review", Task: null }
+            && execution.Stage == $"review:{reviewer}#{receipt.Round}";
+        return new(receipt.Prepared, dispatch, revision, included, validPanel ? receipt.Reviewer : null,
+            validPanel ? receipt.Round : null);
     }
 
     /// <summary>The display order for reviewers and the maxReviewRounds setting.</summary>

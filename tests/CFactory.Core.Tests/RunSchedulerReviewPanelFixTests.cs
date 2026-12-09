@@ -196,7 +196,9 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task Fix_round_runs_only_the_fix_task_then_round_2_with_failed_reviewers_and_acceptance()
     {
-        await using var h = new Harness(review: true, reviewers: Panel(("acceptance", null), ("code-quality", null)));
+        using var rules = new TempRules(("general.md", GeneralRule));
+        await using var h = new Harness(review: true, rulesFolder: rules.Folder,
+            reviewers: Panel(("acceptance", null), ("code-quality", null)));
         var cqCalls = 0;
         string? fixPrompt = null;
         Answer(h, Investigation("Only task"), (call, _, _) =>
@@ -225,6 +227,20 @@ public partial class RunSchedulerTests
         var tasks = await h.Store.ListTasksAsync(run.Id);
         Assert.Equal([TaskState.Done, TaskState.Done], tasks.Select(t => t.State));
         Assert.Equal(1, tasks[1].FixRound);
+        var taskRequests = h.Runner.Requests.Where(r => r.Role == "review"
+            && !r.Prompt.StartsWith("## Your focus", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, taskRequests.Length);
+        var fixReview = Assert.Single(executions, e => e.Stage == "review" && e.Task == tasks[1].Number);
+        Assert.Equal(1, fixReview.Attempt);
+        await AssertReviewReceiptAsync(h, fixReview, taskRequests[1], ["general"]);
+        Assert.True(Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.ExecutionId == fixReview.Id).Approved);
+        foreach (var reviewer in new[] { "acceptance", "code-quality" })
+        {
+            var requests = h.Runner.Requests.Where(r => IsPanelReviewer(r, reviewer)).ToArray();
+            Assert.Equal(2, requests.Length);
+            var row = Assert.Single(executions, e => e.Stage == $"review:{reviewer}#2");
+            await AssertReviewReceiptAsync(h, row, requests[1], ["general"], reviewer, round: 2);
+        }
         Assert.NotNull(fixPrompt);
         Assert.Contains("Repair checklist", fixPrompt);
         Assert.Contains($"{id}:0", fixPrompt);

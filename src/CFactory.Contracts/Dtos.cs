@@ -40,7 +40,47 @@ public sealed record UnblockDto(string? Note, DateTimeOffset At);
 
 public sealed record ExecutionDto(long Id, long RunId, string Stage, string Role, string Model, string State,
     DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int InputTokens, int OutputTokens, string? Error, int Attempt = 1,
-    int? Task = null, string? AgentBackend = null, string? Provider = null);
+    int? Task = null, string? AgentBackend = null, string? Provider = null)
+{
+    /// <summary>Null on responses from hosts that do not publish request policy evidence.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RequestPolicyDto? RequestPolicy { get; init; }
+}
+
+/// <summary>Position is zero-based in the captured inventory; Revision identifies this definition's content.</summary>
+public sealed record PolicyDefinitionDto(int Position, string Id, string Revision)
+{
+    /// <summary>
+    /// Null for ordinary text. "utf16-hex" means Id contains four uppercase hex digits per UTF-16
+    /// code unit (in string order), so even an unpaired surrogate can be recovered without replacement.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? IdEncoding { get; init; }
+}
+
+/// <summary>All available captured occurrences, in canonical order. An empty inventory is a known capture.</summary>
+public sealed record CapturedPolicyDto(string Revision, IReadOnlyList<PolicyDefinitionDto> Definitions);
+
+/// <summary>
+/// Prepared is null when preparation is unconfirmed or not applicable. IncludedRules is null when inclusion
+/// is unknown or not applicable, empty when a prepared request included no Markdown rule definitions.
+/// PolicyRevision identifies the matched capture, or is null when there is no verified match.
+/// Dispatch is "unknown", "not-applicable", "not-dispatched", "intent-recorded", or "runner-returned".
+/// Intent does not establish runner entry. Runner return is local evidence only, not remote delivery or compliance.
+/// </summary>
+public sealed record RequestPolicyDto(bool? Prepared, string Dispatch, string? PolicyRevision,
+    IReadOnlyList<PolicyDefinitionDto>? IncludedRules, string? Reviewer = null, int? Round = null);
+
+/// <summary>Policy-only run detail. The execution keys refer to the normal detail response.</summary>
+public sealed record RunPolicyDetailDto(long RunId, CapturedPolicyDto? CapturedPolicy,
+    IReadOnlyDictionary<long, RequestPolicyDto> Executions);
+
+/// <summary>Fetch policy separately from log output. Continuations must identify the same serialized view.</summary>
+public sealed record RunPolicyChunkQuery(long RunId, int Offset = 0, string? Revision = null);
+public sealed record RunPolicyChunkDto(string Revision, byte[] Bytes, bool IsLast)
+{
+    public const int MaxBytes = 32 * 1024;
+}
 
 /// <summary>State is the task state's name. Attempts is the highest implement attempt, 0 when none.</summary>
 public sealed record TaskDto(int Number, int Plan, string Title, string Description, IReadOnlyList<string> Criteria,
@@ -148,6 +188,9 @@ public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList
     /// <summary>The run's unblocks, oldest first.</summary>
     public IReadOnlyList<UnblockDto> Unblocks { get; init; } = [];
     public RecoveryCandidateDto? Recovery { get; init; }
+    /// <summary>Null when no captured inventory is available; never reconstructed from live files or reviews.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CapturedPolicyDto? CapturedPolicy { get; init; }
 }
 
 public sealed record SubmitRequest(string Source, string Title, string SnapshotText, string? Repo = null);
