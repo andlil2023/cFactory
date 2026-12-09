@@ -410,7 +410,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                 decision.Instructions(context.VerifyResults) + (decision.Trigger == RecoveryTrigger.ReviewExhaustion
                     ? context.RejectedPassHistory is { } history && history.Task == failed.Number ? history.History
                         : "\nImplementation pass history unavailable."
-                    : ""));
+                    : ""),
+                context.Run.Repo is { } repo ? context.Rules.ForReplan(repo, feedback.LastOrDefault()?.ChangedFiles ?? []) : []);
 
         public IReadOnlyList<string> Notes(RunContext context)
         {

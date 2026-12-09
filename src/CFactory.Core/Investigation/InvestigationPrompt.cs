@@ -4,7 +4,7 @@ namespace CFactory.Core;
 
 /// <summary>
 /// The investigator's prompt: the instructions with the task limit, the PBI and the verify commands (or a sentence saying
-/// there are none). The investigator only reads; it gets no rules.
+/// there are none). The investigator only reads.
 /// </summary>
 public static class InvestigationPrompt
 {
@@ -118,7 +118,7 @@ public static class InvestigationPrompt
 
     /// <summary>As above; with external dependencies the prompt lists them and explains blockedOn and blockedReason.</summary>
     public static string Build(Run run, IReadOnlyList<VerifyCommand> verify, int maxTasks,
-        IReadOnlyList<ExternalDependency>? dependencies, IReadOnlyList<string>? narrowedChecks = null)
+        IReadOnlyList<ExternalDependency>? dependencies, IReadOnlyList<string>? narrowedChecks = null, IReadOnlyList<Rule>? rules = null)
     {
         var nl = Environment.NewLine;
         var parts = new List<string>
@@ -140,6 +140,7 @@ public static class InvestigationPrompt
             parts.Add(Block("external_dependencies",
                 string.Join(nl, dependencies.Select(d => $"- {d.Name}: {d.Description}")), nl));
         }
+        if (rules is { Count: > 0 }) parts.Add(RulePrompt.Block(rules));
         // Repeated after the blocks: a format instruction only above the PBI is the one most easily lost.
         parts.Add(EndSentence);
         return string.Join(nl + nl, parts);
