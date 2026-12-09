@@ -74,6 +74,9 @@ public abstract class TaskRecoveryTestBase
             File.WriteAllText(Path.Combine(Repo, ".gitignore"), "ignored.txt\n");
             Git(Repo, "add", "-A");
             Git(Repo, "commit", "--quiet", "-m", "base");
+            var origin = Path.Combine(Root, "origin.git");
+            Git(Root, "clone", "--quiet", "--bare", Repo, origin);
+            Git(Repo, "remote", "add", "origin", origin);
             Config = new FactoryConfig { MaxAttempts = maxAttempts, MaxReplans = maxReplans, MaxVerifyRepairs = 0,
                 Repos = new() { ["r"] = new RepoConfig { Path = Repo, BaseBranch = "main", Verify = verify ? [new() { Name = "verify", Command = "check" }] : [] } },
                 Reviewers = [new() { Name = "acceptance" }] };

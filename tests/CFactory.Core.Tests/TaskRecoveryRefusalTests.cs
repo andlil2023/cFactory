@@ -39,8 +39,11 @@ public sealed class TaskRecoveryRefusalTests
         var provider = new FakeWorkspaceProvider();
         provider.Throws["reset"] = new WorkspaceException("reset unavailable");
         h.UseWorkspaces(provider);
+        const string savedBase = "fedcba9876543210fedcba9876543210fedcba98";
+        await h.Store.SetRunWorkspaceAsync(failed.Id, failed.Branch!, failed.WorktreePath!, savedBase);
         var error = await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.RetryAsync(failed.Id, null, request));
         Assert.Contains("reset unavailable", error.Message);
+        Assert.Equal([savedBase], provider.Bases);
         Assert.Contains("reset", provider.Calls);
         Assert.Equal(3, (await h.Store.ListTasksAsync(failed.Id)).Count);
         Assert.Equal(RunState.Failed, (await h.Store.GetRunAsync(failed.Id))!.State);

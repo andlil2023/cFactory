@@ -286,9 +286,12 @@ public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryS
         return _runs[index] = change(_runs[index]);
     }
 
-    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath)
+    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath, string? baseCommit = null)
     {
-        lock (_lock) return Task.FromResult(UpdateRun(id, r => r with { Branch = branch, WorktreePath = worktreePath }));
+        lock (_lock) return Task.FromResult(UpdateRun(id, r => r with
+        {
+            Branch = branch, WorktreePath = worktreePath, BaseCommit = baseCommit ?? r.BaseCommit,
+        }));
     }
 
     public Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles)
@@ -743,6 +746,7 @@ public sealed class RecoveryWorkspaceProvider : IWorkspaceProvider, IWorkspaceCh
     private int generation;
     private Workspace? registered;
     public int UnsafeInspectionCount { get; private set; }
+    public List<string> OpenedBases { get; } = [];
     public string Head { get; set; } = "base";
     public bool Unsafe { get; set; }
     public bool CheckpointUnavailable { get; set; }
@@ -788,6 +792,7 @@ public sealed class RecoveryWorkspaceProvider : IWorkspaceProvider, IWorkspaceCh
         ct.ThrowIfCancellationRequested();
         if (registered is null || registered.RepoPath != repoPath || registered.Path != worktreePath || registered.Branch != branch || !Directory.Exists(worktreePath))
             throw new WorkspaceException("workspace unavailable");
+        OpenedBases.Add(baseBranch);
         return Task.FromResult(registered);
     }
     public Task VerifyAsync(Workspace workspace, CancellationToken ct)
@@ -1295,7 +1300,7 @@ public sealed class FlakyRunStore(IRunStore inner) : IRunStore, IRuleSnapshotSto
 
     public Task<IReadOnlyList<AgentExecution>> ListExecutionsAsync(long runId) => inner.ListExecutionsAsync(runId);
     public Task<IReadOnlyList<OutputEvent>> ListOutputAsync(long executionId) => inner.ListOutputAsync(executionId);
-    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath) => inner.SetRunWorkspaceAsync(id, branch, worktreePath);
+    public Task<Run> SetRunWorkspaceAsync(long id, string branch, string worktreePath, string? baseCommit = null) => inner.SetRunWorkspaceAsync(id, branch, worktreePath, baseCommit);
     public Task<Run> SetRunCommitAsync(long id, string commitSha, IReadOnlyList<string> changedFiles) => inner.SetRunCommitAsync(id, commitSha, changedFiles);
     public Task<Run> ClearRunWorktreeAsync(long id) => inner.ClearRunWorktreeAsync(id);
     public Task<Run> SetRunPullRequestAsync(long id, long pullRequestId, string pullRequestUrl) => inner.SetRunPullRequestAsync(id, pullRequestId, pullRequestUrl);

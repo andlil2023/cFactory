@@ -13,6 +13,8 @@ public sealed class TaskRecoveryAlreadySatisfiedTests : TaskRecoveryTestBase
         File.WriteAllText(Path.Combine(h.Repo, "existing.test"), "test behavior\n");
         Harness.Git(h.Repo, "add", "evidence.txt", "existing.test");
         Harness.Git(h.Repo, "commit", "--quiet", "-m", "existing behavior");
+        // Fresh runs start from origin/main, so publish the evidence before submitting the run.
+        Harness.Git(h.Repo, "push", "--quiet", "origin", "refs/heads/main:refs/heads/main");
         var baseline = Harness.Git(h.Repo, "rev-parse", "HEAD");
         h.Runner.Handler = (call, _, _) =>
         {
