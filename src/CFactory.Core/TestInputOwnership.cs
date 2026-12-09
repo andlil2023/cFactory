@@ -163,7 +163,9 @@ public sealed class EvaluatedTestInputResolver(ICommandRunner runner) : ITestInp
                 var references = new HashSet<string>(Paths);
                 foreach (var item in items.GetProperty("Compile").EnumerateArray())
                 {
-                    var full = Contained(item.GetProperty("FullPath").GetString()!, Path.GetDirectoryName(project)!);
+                    var path = item.GetProperty("FullPath").GetString();
+                    if (string.IsNullOrWhiteSpace(path)) return Unknown("Evaluated compile input path is missing.");
+                    var full = Contained(path, Path.GetDirectoryName(project)!);
                     var file = Relative(full);
                     compileFiles.Add(file);
                     (isTest ? tests : production).Add(file);
@@ -175,7 +177,8 @@ public sealed class EvaluatedTestInputResolver(ICommandRunner runner) : ITestInp
                         (reference.TryGetProperty("GlobalPropertiesToRemove", out var removed) &&
                          (removed.GetString() ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries).Any(p => p != "WebPublishProfileFile")))
                         return Unknown("Reference-specific evaluation properties are unsupported for input ownership.");
-                    var path = reference.GetProperty("FullPath").GetString()!;
+                    var path = reference.GetProperty("FullPath").GetString();
+                    if (string.IsNullOrWhiteSpace(path)) return Unknown("Evaluated project reference path is missing.");
                     if (!path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) return Unknown("Unsupported referenced project type.");
                     var referencedProject = Contained(path, Path.GetDirectoryName(project)!);
                     references.Add(Relative(referencedProject));
