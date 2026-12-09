@@ -62,6 +62,84 @@ public sealed class ColdOwnershipTaskDispatchTests
         finally { root.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Later_source_only_task_covers_new_consumer_after_project_edit(bool viaPackageImport, bool alreadyRestored)
+    {
+        var root = Directory.CreateTempSubdirectory("cf-later-task-");
+        try
+        {
+            void Write(string name, string text)
+            {
+                var path = Path.Combine(root.FullName, name);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, text);
+            }
+            const string sdk = "<PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>";
+            const string tests = """
+                <ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+                <PackageReference Include="xunit" Version="2.9.3" />
+                <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" /></ItemGroup>
+                """;
+            const string reference = "<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>";
+            void Project(string name, string items) => Write($"{name}/{name}.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\">{sdk}{items}</Project>");
+            Write("App.slnx", "<Solution><Project Path=\"Lib/Lib.csproj\"/><Project Path=\"A/A.csproj\"/><Project Path=\"B/B.csproj\"/></Solution>");
+            Project("Lib", "");
+            Write("Lib/Product.cs", "namespace Lib; public class Product { public const int Value = 1; }");
+            Project("A", tests + reference);
+            Project("B", tests);
+            foreach (var name in new[] { "A", "B" })
+                Write($"{name}/{name}Tests.cs", $"namespace {name}; public class {name}Tests {{ [Xunit.Fact] public void Observed() {{ }} }}");
+
+            // Use an isolated package folder; the outer test build has already restored the fixture's test SDK and adapter.
+            var cache = Environment.GetEnvironmentVariable("NUGET_PACKAGES") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+            Directory.CreateDirectory(Path.Combine(root.FullName, "feed"));
+            Write("NuGet.Config", new System.Xml.Linq.XElement("configuration", new System.Xml.Linq.XElement("packageSources",
+                new System.Xml.Linq.XElement("clear"), new System.Xml.Linq.XElement("add", new System.Xml.Linq.XAttribute("key", "fixture"), new System.Xml.Linq.XAttribute("value", "feed")),
+                new System.Xml.Linq.XElement("add", new System.Xml.Linq.XAttribute("key", "cached"), new System.Xml.Linq.XAttribute("value", cache)))).ToString());
+            using (var zip = System.IO.Compression.ZipFile.Open(Path.Combine(root.FullName, "feed/ExtraConsumer.1.0.0.nupkg"), System.IO.Compression.ZipArchiveMode.Create))
+            {
+                void Entry(string path, string content) { using var writer = new StreamWriter(zip.CreateEntry(path).Open()); writer.Write(content); }
+                Entry("ExtraConsumer.nuspec", "<package><metadata><id>ExtraConsumer</id><version>1.0.0</version><authors>fixture</authors><description>Test dependency</description></metadata></package>");
+                Entry("build/ExtraConsumer.targets", "<Project>" + reference + "</Project>");
+            }
+            var commands = new RecordingCommands();
+            var run = new Run(1, "fixture", "Successive tasks", PbiSnapshot.Create("ownership"), RunState.Running, null,
+                DateTimeOffset.UtcNow, null, null, Repo: "repo", RepoPath: root.FullName, FinalVerificationEnrolled: true);
+            var context = new RunContext(run, root.FullName) { Workspace = new(root.FullName, root.FullName, "branch", "git", "gitfile"), TaskNumber = 1 };
+            var check = new TestImpactCheck(new VerifyCommand { Name = "tests", Command = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
+                Args = ["test", "App.slnx", "--nologo", "-nodeReuse:false", "-p:UseSharedCompilation=false"],
+                Env = new() { ["NUGET_PACKAGES"] = Path.Combine(root.FullName, "packages") } },
+                new FakeWorkspaceProvider { ChangedFiles = [["Lib/Product.cs"]] }, commands);
+            Assert.Null(await check.CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            var restore = Assert.Single(commands.Requests, r => r.Args[0] == "restore");
+            Assert.Equal("A/A.csproj", Assert.Single(commands.Requests, r => r.Args[0] == "test").Args[1].Replace('\\', '/'));
+
+            // The project edit belongs to an intervening commit. Only the source edit is in the next task's diff.
+            Project("B", tests + (viaPackageImport ? "<ItemGroup><PackageReference Include=\"ExtraConsumer\" Version=\"1.0.0\" /></ItemGroup>" : reference));
+            Write("B/BTests.cs", "namespace B; public class BTests { [Xunit.Fact] public void Observed() => Xunit.Assert.True(Lib.Product.Value > 0); }");
+            Write("Lib/Product.cs", "namespace Lib; public class Product { public const int Value = 2; }");
+            // Positive control: same package and project bytes, but a real solution restore already regenerated the import.
+            if (alreadyRestored)
+            {
+                var refreshed = await commands.RunAsync(restore, _ => Task.CompletedTask, default);
+                Assert.False(refreshed.TimedOut);
+                Assert.Equal(0, refreshed.ExitCode);
+            }
+            context.TaskNumber = 2;
+            context.TaskTestEvidence.Clear();
+            commands.Requests.Clear();
+            Assert.Null(await check.CheckAsync(context, new(1, []), new FakeAttemptServices(), default));
+            var observed = Assert.Single(context.TaskTestEvidence).Results.Where(r => r.Outcome == SelectedTestOutcome.Passed).Select(r => r.Method).ToArray();
+            var dispatched = commands.Requests.Where(r => r.Args[0] == "test").Select(r => r.Args[1]).ToArray();
+            Assert.Contains("A.ATests.Observed", observed);
+            Assert.True(observed.Contains("B.BTests.Observed"), $"Later task dispatched [{string.Join(", ", dispatched)}]; no passing result for newly affected B.BTests.Observed.");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task Cold_solution_context_dependent_inputs_keep_configured_scope_unfiltered()
     {
