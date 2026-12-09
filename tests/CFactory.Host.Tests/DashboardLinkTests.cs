@@ -8,6 +8,7 @@ using CFactory.Core.Tests;
 using CFactory.Dashboard;
 using CFactory.Dashboard.Components.Pages;
 using CFactory.Host;
+using CFactory.Storage;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.SignalR;
@@ -244,6 +245,47 @@ public class DashboardLinkTests
         {
             await link.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public async Task Linked_detail_near_receive_limit_keeps_logs_and_pages_policy_separately()
+    {
+        // Scale down the production limit to exercise the real hub boundary without a 64 MiB fixture.
+        const int limit = 64 * 1024;
+        await using var rig = await ActionRig.StartAsync(startScheduler: false, maxReceiveMessageSize: limit);
+        var store = (SqliteRunStore)rig.Factory.Store;
+        var run = await rig.Factory.SeedRunAsync(RunState.Failed, repo: "cfactory");
+        var execution = await store.AddExecutionAsync(run.Id, "implement", "implement", "fixture");
+        var log = new string('x', limit - 4096);
+        await store.AppendOutputAsync(execution.Id, "text", log);
+        var definitions = Enumerable.Range(0, 700).Select(i =>
+            new Rule($"fixture-{i:D4}", RuleKind.Coding, RuleSeverity.Must, [], [], "body")).ToArray();
+        var capture = await store.CaptureRuleSnapshotAsync(run.Id, RuleSnapshot.Capture(new RuleSet(definitions, [])));
+        var selected = capture.Inventory[^1];
+        var receipt = new RequestPolicyReceipt(execution.Id, true, RequestDispatchEvidence.IntentRecorded,
+            capture.Revision, [new RequestRuleReference(selected.Position, selected.Revision)]);
+        await store.SaveRequestPolicyAsync(receipt);
+
+        var detail = await rig.Hub.Store.GetRunDetailAsync(run.Id);
+        Assert.NotNull(detail);
+        Assert.Equal(log, Assert.Single(detail.Output).Text);
+        Assert.Null(detail.CapturedPolicy);
+        Assert.Null(Assert.Single(detail.Executions).RequestPolicy);
+
+        var first = await rig.Hub.InvokeQueryAsync<RunPolicyChunkDto>(HubContract.GetRunPolicyChunk, new RunPolicyChunkQuery(run.Id));
+        Assert.False(first.IsLast);
+        Assert.Equal(RunPolicyChunkDto.MaxBytes, first.Bytes.Length);
+        var policy = await rig.Hub.Store.GetRunPolicyAsync(run.Id, CancellationToken.None);
+        Assert.NotNull(policy);
+        var inventory = Assert.IsType<CapturedPolicyDto>(policy.CapturedPolicy);
+        Assert.Equal(capture.Revision, inventory.Revision);
+        Assert.Equal(capture.Inventory.Select(r => new PolicyDefinitionDto(r.Position, r.Id, r.Revision)), inventory.Definitions);
+        Assert.Equal(inventory.Definitions[^1], Assert.Single(policy.Executions[execution.Id].IncludedRules!));
+        Assert.Equal("intent-recorded", policy.Executions[execution.Id].Dispatch);
+
+        await store.SaveRequestPolicyAsync(receipt with { Dispatch = RequestDispatchEvidence.RunnerReturned });
+        Assert.Null(await rig.Hub.InvokeQueryAsync<RunPolicyChunkDto?>(HubContract.GetRunPolicyChunk,
+            new RunPolicyChunkQuery(run.Id, first.Bytes.Length, first.Revision)));
     }
 
     [Fact]

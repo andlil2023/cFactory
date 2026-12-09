@@ -9,6 +9,7 @@ namespace CFactory.Storage;
 public sealed partial class SqliteRunStore
 {
     private const int RequestPolicyVersion = 1;
+    private static readonly JsonSerializerOptions SelectionReadOptions = new() { AllowDuplicateProperties = false };
 
     // Only the occurrence coordinates are stored here. The private snapshot remains the authority for IDs and definitions.
     private sealed record StoredRequestRule(
@@ -46,7 +47,12 @@ public sealed partial class SqliteRunStore
             Check(code, raw.SQLITE_OK);
             Check(raw.sqlite3_bind_int64(statement, 1, receipt.ExecutionId), raw.SQLITE_OK);
             Check(raw.sqlite3_bind_int(statement, 2, RequestPolicyVersion), raw.SQLITE_OK);
-            Check(raw.sqlite3_bind_int(statement, 3, receipt.Prepared ? 1 : 0), raw.SQLITE_OK);
+            Check(raw.sqlite3_bind_int(statement, 3, receipt.Prepared switch
+            {
+                true => 1,
+                false => 0,
+                null => throw new ArgumentException("Writes require a known preparation state.", nameof(receipt)),
+            }), raw.SQLITE_OK);
             BindText(4, receipt.Dispatch.ToString());
             BindText(5, receipt.PolicyRevision);
             BindText(6, receipt.IncludedRules is null ? null :
@@ -85,13 +91,19 @@ public sealed partial class SqliteRunStore
                 nameof(RequestDispatchEvidence.NotDispatched) => RequestDispatchEvidence.NotDispatched,
                 nameof(RequestDispatchEvidence.IntentRecorded) => RequestDispatchEvidence.IntentRecorded,
                 nameof(RequestDispatchEvidence.RunnerReturned) => RequestDispatchEvidence.RunnerReturned,
-                _ => (RequestDispatchEvidence?)null,
+                _ => RequestDispatchEvidence.Unknown,
             };
-            if (dispatch is null || reader.GetValue(1) is not long prepared || prepared is not (0 or 1) ||
-                (prepared == 0 && dispatch != RequestDispatchEvidence.NotDispatched)) continue;
+            bool? prepared = reader.GetValue(1) switch { 0L => false, 1L => true, _ => null };
+            // An unreadable field need not discredit the other axis. Explicit disagreement discredits both.
+            if (prepared == false && dispatch is (RequestDispatchEvidence.IntentRecorded or RequestDispatchEvidence.RunnerReturned))
+            {
+                prepared = null;
+                dispatch = RequestDispatchEvidence.Unknown;
+            }
+            var revision = reader.GetValue(3);
             int? reviewRound = reader.GetValue(6) is long round && round > 0 && round <= int.MaxValue ? (int)round : null;
-            receipts.Add(new RequestPolicyReceipt(reader.GetInt64(0), prepared == 1, dispatch.Value,
-                reader.GetValue(3) as string, prepared == 1 ? ReadSelection(reader.GetValue(4) as string) : null,
+            receipts.Add(new RequestPolicyReceipt(reader.GetInt64(0), prepared, dispatch,
+                revision as string, prepared == true && (revision is string or DBNull) ? ReadSelection(reader.GetValue(4) as string) : null,
                 reader.GetValue(5) as string, reviewRound));
         }
         return receipts;
@@ -102,7 +114,7 @@ public sealed partial class SqliteRunStore
         if (json is null) return null;
         try
         {
-            var rules = JsonSerializer.Deserialize<StoredRequestRule[]>(json);
+            var rules = JsonSerializer.Deserialize<StoredRequestRule[]>(json, SelectionReadOptions);
             if (rules is null || rules.Any(r => r is null || r.Position < 0 || string.IsNullOrEmpty(r.Revision))) return null;
             return rules.Select(r => new RequestRuleReference(r.Position, r.Revision)).ToArray();
         }

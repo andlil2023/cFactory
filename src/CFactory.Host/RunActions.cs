@@ -203,7 +203,7 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         {
             var run = await pullRequests.OpenAsync(id, async () =>
             {
-                var detail = await mapper.BuildDetailAsync(store, id);
+                var detail = await mapper.BuildDetailAsync(store, id, includePolicy: false);
                 return PullRequestDescription.Build(detail!, $"http://localhost:{config.DashboardPort}/runs/{id}");
             });
             if (run is null) return NotFound(id);

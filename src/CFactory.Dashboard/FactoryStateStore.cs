@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using CFactory.Contracts;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
@@ -147,6 +148,49 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
             return null;
         }
     }
+
+    // Decode the optional policy projection off the UI dispatcher. A failed or unsupported policy read
+    // cannot affect the separate detail response, and chunks never span factory connections.
+    public Task<RunPolicyDetailDto?> GetRunPolicyAsync(long runId, CancellationToken cancellationToken) => Task.Run(async () =>
+    {
+        string? connectionId;
+        long generation;
+        lock (_lock) (connectionId, generation) = (_connectionId, _generation);
+        if (connectionId is null || hub is null) return null;
+
+        bool IsSameConnection()
+        {
+            lock (_lock) return _connectionId == connectionId && _generation == generation;
+        }
+
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(DetailTimeout);
+            using var bytes = new MemoryStream();
+            string? revision = null;
+            while (IsSameConnection())
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                var chunk = await hub.Clients.Client(connectionId).InvokeAsync<RunPolicyChunkDto?>(HubContract.GetRunPolicyChunk,
+                    new RunPolicyChunkQuery(runId, (int)bytes.Length, revision), timeout.Token);
+                if (chunk is not { Bytes.Length: > 0 and <= RunPolicyChunkDto.MaxBytes } || string.IsNullOrEmpty(chunk.Revision)
+                    || (revision is not null && revision != chunk.Revision) || bytes.Length + chunk.Bytes.Length > int.MaxValue)
+                    return null;
+                revision = chunk.Revision;
+                bytes.Write(chunk.Bytes);
+                if (!chunk.IsLast) continue;
+
+                var detail = JsonSerializer.Deserialize<RunPolicyDetailDto>(bytes.GetBuffer().AsSpan(0, (int)bytes.Length));
+                return detail?.RunId == runId && !timeout.IsCancellationRequested && IsSameConnection() ? detail : null;
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or HubException or IOException or JsonException)
+        {
+            // Missing policy evidence is not an empty inclusion or a delivery claim.
+        }
+        return null;
+    });
 
     public Task<ScorecardDto?> GetScorecardAsync(long runId) => InvokeQueryAsync<ScorecardDto?>(HubContract.GetScorecard, runId);
 

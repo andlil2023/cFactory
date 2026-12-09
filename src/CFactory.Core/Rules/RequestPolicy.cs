@@ -15,13 +15,15 @@ public enum RequestDispatchEvidence
     NotDispatched,
     IntentRecorded,
     RunnerReturned,
+    Unknown, // A readable receipt with unavailable dispatch evidence.
 }
 
 /// <summary>
-/// Local factory evidence only. Null IncludedRules means unknown, not an empty selection. Stage, role,
-/// task and attempt belong to the linked execution; panel attribution can be supplied before judging.
+/// Local factory evidence only. Null Prepared means unreadable preparation evidence on read; writes
+/// record a known preparation state. Null IncludedRules means unknown, not an empty selection. Stage,
+/// role, task and attempt belong to the linked execution; panel attribution can be supplied before judging.
 /// </summary>
-public sealed record RequestPolicyReceipt(long ExecutionId, bool Prepared, RequestDispatchEvidence Dispatch,
+public sealed record RequestPolicyReceipt(long ExecutionId, bool? Prepared, RequestDispatchEvidence Dispatch,
     string? PolicyRevision, IReadOnlyList<RequestRuleReference>? IncludedRules, string? Reviewer = null, int? Round = null);
 
 /// <summary>Optional run-store capability. No receipt is inferred from execution state.</summary>
