@@ -44,30 +44,35 @@ internal static class RecordedTaskResultLookup
         try
         {
             using var document = JsonDocument.Parse(output.Text);
-            var root = document.RootElement;
-            if (Text(root, "command") is not { } command ||
-                !root.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
-                return false;
+            var fields = ReadFields(document.RootElement, ct, out var fieldsComplete);
+            if (Text(fields.GetValueOrDefault("command")) is not { } command) return false;
 
-            // The aggregate contains the per-invocation observations. Never flatten both copies.
-            var complete = results.GetArrayLength() > 0 && Text(root, "error") is null;
-            if (root.TryGetProperty("resultRows", out var count) && count.ValueKind != JsonValueKind.Null &&
-                (count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out var expected) || expected != results.GetArrayLength()))
-                complete = false;
-            foreach (var row in results.EnumerateArray())
+            var aggregate = new List<SelectedTestActual>();
+            var aggregateComplete = ReadRows(fields.GetValueOrDefault("results"), aggregate, ct);
+            var count = fields.GetValueOrDefault("resultRows");
+            if (HasValue(count) && (count.ValueKind != JsonValueKind.Number ||
+                !count.TryGetInt32(out var expected) || expected != aggregate.Count))
+                aggregateComplete = false;
+
+            var chosen = aggregate;
+            var complete = fieldsComplete && aggregateComplete && !HasValue(fields.GetValueOrDefault("error"));
+            var invocations = fields.GetValueOrDefault("invocations");
+            if (HasValue(invocations))
+            {
+                var detail = new List<SelectedTestActual>();
+                var detailComplete = ReadInvocations(invocations, detail, ct);
+                complete = complete && detailComplete && aggregate.SequenceEqual(detail);
+
+                // These are two representations of one event, not two checks. A strict ordered
+                // superset can recover omitted rows even when no aggregate count was recorded.
+                if (detail.Count > aggregate.Count && ContainsInOrder(detail, aggregate, ct))
+                    chosen = detail;
+            }
+
+            foreach (var row in chosen)
             {
                 ct.ThrowIfCancellationRequested();
-                SelectedTestOutcome? outcome = Text(row, "outcome") switch
-                {
-                    nameof(SelectedTestOutcome.Passed) => SelectedTestOutcome.Passed,
-                    nameof(SelectedTestOutcome.Failed) => SelectedTestOutcome.Failed,
-                    nameof(SelectedTestOutcome.Skipped) => SelectedTestOutcome.Skipped,
-                    _ => null,
-                };
-                if (Text(row, "method") is { } method && Text(row, "testName") is { } name && outcome is { } recorded)
-                    rows.Add(new(task, output.ExecutionId, output.Seq, command, method, name, recorded));
-                else
-                    complete = false;
+                rows.Add(new(task, output.ExecutionId, output.Seq, command, row.Method, row.TestName, row.Outcome));
             }
             return complete;
         }
@@ -77,10 +82,96 @@ internal static class RecordedTaskResultLookup
         }
     }
 
-    private static string? Text(JsonElement element, string property)
+    private static bool ReadInvocations(JsonElement invocations, List<SelectedTestActual> rows, CancellationToken ct)
     {
-        if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(property, out var value) ||
-            value.ValueKind != JsonValueKind.String) return null;
+        if (invocations.ValueKind != JsonValueKind.Array || invocations.GetArrayLength() == 0) return false;
+        var complete = true;
+        foreach (var invocation in invocations.EnumerateArray())
+        {
+            ct.ThrowIfCancellationRequested();
+            var fields = ReadFields(invocation, ct, out var fieldsComplete);
+            if (!ReadRows(fields.GetValueOrDefault("results"), rows, ct) || !fieldsComplete ||
+                HasValue(fields.GetValueOrDefault("error"))) complete = false;
+        }
+        return complete;
+    }
+
+    private static bool ReadRows(JsonElement results, List<SelectedTestActual> rows, CancellationToken ct)
+    {
+        if (results.ValueKind != JsonValueKind.Array || results.GetArrayLength() == 0) return false;
+        var complete = true;
+        foreach (var row in results.EnumerateArray())
+        {
+            ct.ThrowIfCancellationRequested();
+            var fields = ReadFields(row, ct, out var fieldsComplete);
+            SelectedTestOutcome? outcome = Text(fields.GetValueOrDefault("outcome")) switch
+            {
+                nameof(SelectedTestOutcome.Passed) => SelectedTestOutcome.Passed,
+                nameof(SelectedTestOutcome.Failed) => SelectedTestOutcome.Failed,
+                nameof(SelectedTestOutcome.Skipped) => SelectedTestOutcome.Skipped,
+                _ => null,
+            };
+            if (Text(fields.GetValueOrDefault("method")) is { } method &&
+                Text(fields.GetValueOrDefault("testName")) is { } name && outcome is { } recorded)
+                rows.Add(new(method, name, recorded));
+            else
+                complete = false;
+            if (!fieldsComplete) complete = false;
+        }
+        return complete;
+    }
+
+    private static bool ContainsInOrder(List<SelectedTestActual> detail, List<SelectedTestActual> aggregate, CancellationToken ct)
+    {
+        var next = 0;
+        foreach (var row in detail)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (next == aggregate.Count) return true;
+            if (row == aggregate[next]) next++;
+        }
+        return next == aggregate.Count;
+    }
+
+    private static Dictionary<string, JsonElement> ReadFields(JsonElement element, CancellationToken ct, out bool complete)
+    {
+        var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        complete = element.ValueKind == JsonValueKind.Object;
+        if (!complete) return fields;
+
+        using var properties = element.EnumerateObject();
+        while (properties.MoveNext())
+        {
+            ct.ThrowIfCancellationRequested();
+            string name;
+            JsonElement value;
+            try
+            {
+                var property = properties.Current;
+                name = property.Name;
+                value = property.Value;
+            }
+            catch (InvalidOperationException) // An invalid encoded name must not hide independent fields.
+            {
+                complete = false;
+                continue;
+            }
+
+            // Never let a later spelling of the same decoded key supply an attributed value.
+            if (!fields.TryAdd(name, value))
+            {
+                complete = false;
+                fields[name] = default;
+            }
+        }
+        return fields;
+    }
+
+    private static bool HasValue(JsonElement value) => value.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null);
+
+    private static string? Text(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.String) return null;
         try
         {
             var text = value.GetString();

@@ -163,6 +163,168 @@ public sealed class AcceptanceTestResultLookupTests
         await Assert.ThrowsAsync<OperationCanceledException>(() => lookup(Method, 0, cts.Token));
     }
 
+    [Theory]
+    [InlineData("legacy")]
+    [InlineData("command-only")]
+    public async Task Acceptance_lookup_is_unavailable_without_detailed_task_rows(string history)
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, AgentBackends.Pi);
+        if (history == "legacy")
+        {
+            var task = await store.AddExecutionAsync(run.Id, "implement", "implement", "fixture/model", 1, 3);
+            await store.AppendOutputAsync(task.Id, "test-impact-evidence", """{"command":"core-tests","resultRows":null,"results":null}""");
+        }
+        else
+        {
+            var final = await store.AddExecutionAsync(run.Id, "final-verification", "factory", "");
+            await store.AppendOutputAsync(final.Id, "verify", """{"command":"core-tests","exitCode":0}""");
+        }
+
+        var runner = new FakeAgentRunner
+        {
+            Handler = async (call, _, ct) =>
+            {
+                Assert.Empty(await QueryRowsAsync(AcceptanceLookup(call.Request), Method, ct, "unavailable", false));
+                return Pass;
+            },
+        };
+        Assert.Null(await RunPanelAsync(store, run, runner, "acceptance"));
+        Assert.Equal(ReviewStatus.Pass, Assert.Single(await store.ListReviewsAsync(run.Id)).Status);
+    }
+
+    [Fact]
+    public async Task Acceptance_lookup_marks_malformed_property_names_incomplete_without_aborting_review()
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, AgentBackends.Pi);
+        var task = await store.AddExecutionAsync(run.Id, "implement", "implement", "fixture/model", 1, 3);
+        var malformed = await store.AppendOutputAsync(task.Id, "test-impact-evidence", $$"""
+            {"\uD800nvocations":null,"command":"{{Command}}","resultRows":1,"results":[
+                {"method":"{{Method}}","testName":"{{FalseCase.TestName}}","outcome":"Passed"}
+            ],"error":null}
+            """);
+        var valid = await AppendEvidenceAsync(store, task.Id, 3, 1, [TrueCase]);
+        var runner = new FakeAgentRunner
+        {
+            Handler = async (call, _, ct) =>
+            {
+                var lookup = AcceptanceLookup(call.Request);
+                Assert.Equal(new[] { Row(malformed, 3, FalseCase), Row(valid, 3, TrueCase) },
+                    await QueryRowsAsync(lookup, Method, ct, "observed", false));
+                return Pass;
+            },
+        };
+        Assert.Null(await RunPanelAsync(store, run, runner, "acceptance"));
+        Assert.Equal(ReviewStatus.Pass, Assert.Single(await store.ListReviewsAsync(run.Id)).Status);
+    }
+
+    [Fact]
+    public async Task Acceptance_lookup_ignores_claims_and_recovers_only_valid_rows_from_partial_history()
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, AgentBackends.Pi);
+        var task = await store.AddExecutionAsync(run.Id, "implement", "implement", "fixture/model", 1, 3);
+        var review = await store.AddExecutionAsync(run.Id, "review", "review", "fixture/model", 1, 3);
+        var claim = $"{TrueCase.TestName} Passed";
+        await store.AddReviewAsync(run.Id, new Review(1, review.Id, true, claim, [], [], Task: 3));
+        await store.AppendOutputAsync(task.Id, "text", claim);
+        var lookalike = JsonSerializer.Serialize(new { command = Command, results = new[] { TrueCase } }, TaskTestVerificationEvidence.Json);
+        await store.AppendOutputAsync(task.Id, "quick-check", lookalike);
+        await store.AppendOutputAsync(task.Id, "verify", lookalike);
+        var nonTask = await store.AddExecutionAsync(run.Id, "final-verification", "factory", "");
+        await store.AppendOutputAsync(nonTask.Id, "test-impact-evidence", lookalike);
+        await store.AppendOutputAsync(task.Id, "test-impact-evidence", "{ truncated JSON");
+
+        var first = new FakeAgentRunner
+        {
+            Handler = async (call, _, ct) =>
+            {
+                Assert.Empty(await QueryRowsAsync(AcceptanceLookup(call.Request), TrueCase.TestName, ct, "unavailable", false));
+                return Unmet;
+            },
+        };
+        Assert.Equal(RunState.ReviewFailed, (await RunPanelAsync(store, run, first, "acceptance"))!.State);
+        var verdict = Assert.Single(await store.ListReviewsAsync(run.Id), r => r.Round == 1);
+        Assert.Equal(ReviewStatus.Fail, verdict.Status);
+        await store.AddReviewDecisionAsync(run.Id, new ReviewDecision(1, ReviewAction.SendBack, [$"{verdict.Id}:criterion:AC1"], [], null));
+
+        var skipped = FalseCase with { Outcome = SelectedTestOutcome.Skipped };
+        var partial = await store.AppendOutputAsync(task.Id, "test-impact-evidence", $$"""
+            {"command":"{{Command}}","resultRows":10,"results":[
+                {"method":"{{Method}}","testName":"{{skipped.TestName}}","outcome":"Skipped"},
+                {"method":"{{Method}}","testName":"{{skipped.TestName}}"},
+                {"method":"{{Method}}","testName":"{{skipped.TestName}}","outcome":0},
+                {"method":"{{Method}}","testName":"{{skipped.TestName}}","outcome":"Unknown"},
+                {"testName":"{{skipped.TestName}}","outcome":"Passed"},
+                {"method":"{{Method}}","testName":" ","outcome":"Passed"},
+                {"method":"{{Method}}","testName":"{{TrueCase.TestName}}","outcome":"Failed","out\u0063ome":"Passed"},
+                {"method":"Demo.Other.Check","method":"{{Method}}","testName":"{{TrueCase.TestName}}","outcome":"Passed"},
+                {"method":"{{Method}}","testName":"{{FalseCase.TestName}}","testName":"{{TrueCase.TestName}}","outcome":"Passed"},
+                null
+            ]}
+            """);
+        await store.AppendOutputAsync(task.Id, "test-impact-evidence", JsonSerializer.Serialize(
+            new { command = " ", results = new[] { TrueCase } }, TaskTestVerificationEvidence.Json));
+        await store.AppendOutputAsync(task.Id, "test-impact-evidence", $$"""
+            {"command":"other-tests","command":"{{Command}}","resultRows":1,"results":[
+                {"method":"{{Method}}","testName":"{{TrueCase.TestName}}","outcome":"Passed"}
+            ]}
+            """);
+
+        var second = new FakeAgentRunner
+        {
+            Handler = async (call, _, ct) =>
+            {
+                var lookup = AcceptanceLookup(call.Request);
+                Assert.Equal(Row(partial, 3, skipped), Assert.Single(await QueryRowsAsync(lookup, Method, ct, "observed", false)));
+                Assert.Equal(Row(partial, 3, skipped), Assert.Single(await QueryRowsAsync(lookup, skipped.TestName, ct, "observed", false)));
+                Assert.Empty(await QueryRowsAsync(lookup, TrueCase.TestName, ct, "not-observed", false));
+                return Pass;
+            },
+        };
+        Assert.Null(await RunPanelAsync(store, run, second, "acceptance"));
+        Assert.Equal(ReviewStatus.Pass, Assert.Single(await store.ListReviewsAsync(run.Id), r => r.Round == 2).Status);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("partial")]
+    [InlineData("ordered-subset")]
+    [InlineData("conflicting")]
+    public async Task Acceptance_lookup_recovers_invocation_detail_without_counting_aggregate_copies(string aggregateShape)
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, AgentBackends.Pi);
+        var task = await store.AddExecutionAsync(run.Id, "implement", "implement", "fixture/model", 1, 3);
+        var failed = FalseCase with { Outcome = SelectedTestOutcome.Failed };
+        object[]? aggregate = aggregateShape switch
+        {
+            "partial" => [FalseCase, new { TrueCase.Method, TrueCase.TestName }],
+            "ordered-subset" => [FalseCase],
+            "conflicting" => [failed, TrueCase],
+            _ => null,
+        };
+        var invocations = new[] { new { target = "Demo.Tests.csproj", results = new[] { FalseCase, TrueCase } } };
+        object payload = aggregateShape == "ordered-subset"
+            ? new { command = Command, results = aggregate, invocations }
+            : new { command = Command, resultRows = 2, results = aggregate, invocations };
+        var output = await store.AppendOutputAsync(task.Id, "test-impact-evidence",
+            JsonSerializer.Serialize(payload, TaskTestVerificationEvidence.Json));
+        var expected = new[] { Row(output, 3, aggregateShape == "conflicting" ? failed : FalseCase), Row(output, 3, TrueCase) };
+        var runner = new FakeAgentRunner
+        {
+            Handler = async (call, _, ct) =>
+            {
+                var lookup = AcceptanceLookup(call.Request);
+                Assert.Equal(expected, await QueryRowsAsync(lookup, Method, ct, "observed", false));
+                Assert.Equal(expected[1], Assert.Single(await QueryRowsAsync(lookup, TrueCase.TestName, ct, "observed", false)));
+                return Pass;
+            },
+        };
+        Assert.Null(await RunPanelAsync(store, run, runner, "acceptance"));
+    }
+
     private static Task<Run> AddRunAsync(IRunStore store, string backend) =>
         store.AddRunAsync("text", "fixture", PbiSnapshot.Create("PBI"), "repo", Path.GetTempPath(), agentBackend: backend);
 
@@ -229,13 +391,15 @@ public sealed class AcceptanceTestResultLookupTests
     private static ResultRow Row(OutputEvent output, int task, SelectedTestActual row) =>
         new(task, output.ExecutionId, output.Seq, Command, row.Method, row.TestName, row.Outcome.ToString());
 
-    private static async Task<ResultRow[]> QueryRowsAsync(Func<string, int, CancellationToken, Task<string>> lookup, string identity, CancellationToken ct)
+    private static async Task<ResultRow[]> QueryRowsAsync(Func<string, int, CancellationToken, Task<string>> lookup,
+        string identity, CancellationToken ct, string status = "observed", bool sourceComplete = true)
     {
         var json = await lookup(identity, 0, ct);
         Assert.DoesNotContain(PrivateText, json);
         using var document = JsonDocument.Parse(json);
         var result = document.RootElement;
-        Assert.Equal("observed", result.GetProperty("status").GetString());
+        Assert.Equal(status, result.GetProperty("status").GetString());
+        Assert.Equal(sourceComplete, result.GetProperty("sourceComplete").GetBoolean());
         Assert.Equal(JsonValueKind.Null, result.GetProperty("nextOffset").ValueKind);
         return ReadRows(result);
     }

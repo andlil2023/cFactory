@@ -32,7 +32,7 @@ internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = 
 /// was requested.
 /// </summary>
 internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspaceProvider workspaces, FactoryConfig config,
-    Func<Func<IRunNotifier, Task>, Task> notify)
+    Func<Func<IRunNotifier, Task>, Task> notify, TimeProvider? policyWriteTimeProvider = null)
 {
     private const string FactoryRole = "factory";
 
@@ -596,12 +596,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         }
     }
 
-    private static async Task SavePolicyAsync(IRequestPolicyStore? journal, RequestPolicyReceipt receipt)
+    private async Task SavePolicyAsync(IRequestPolicyStore? journal, RequestPolicyReceipt receipt)
     {
         if (journal is null) return;
         // Bound each observation independently. Even a store that has not responded to cancellation
         // must not hold up the runner or the handling of its result.
-        using var budget = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+        using var budget = new CancellationTokenSource(TimeSpan.FromMilliseconds(250), policyWriteTimeProvider ?? TimeProvider.System);
         try { await ObserveWriteAsync(journal, receipt, budget.Token).WaitAsync(budget.Token); }
         catch (OperationCanceledException) when (budget.IsCancellationRequested) { }
 

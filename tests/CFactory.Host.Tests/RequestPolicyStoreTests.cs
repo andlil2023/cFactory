@@ -6,6 +6,7 @@ using CFactory.Core;
 using CFactory.Core.Tests;
 using CFactory.Storage;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Time.Testing;
 using RecordingRunner = CFactory.Core.Tests.FakeAgentRunner;
 
 namespace CFactory.Host.Tests;
@@ -230,6 +231,11 @@ public sealed class RequestPolicyStoreTests
     {
         await using var h = new AutomaticFinalReviewRepairTests.Harness(enabled: false,
             reviewers: [new() { Name = "acceptance" }, new() { Name = "code-quality" }]);
+        // The lock is released by both writers reaching SQLite, not by elapsed time. Keep that
+        // sequence independent of CI scheduling and use the real-time waits below as watchdogs.
+        var policyTime = new FakeTimeProvider();
+        h.Scheduler.PolicyWriteTimeProvider = policyTime;
+        h.Store.PolicyWriteTimeProvider = policyTime;
         const string markdown = "---\nkind: review\nroles: [review]\n---\nPanel policy marker.\n";
         await h.WriteRuleAsync("panel", markdown);
         h.PanelResponse = (name, _) => name == "acceptance"
@@ -292,6 +298,8 @@ public sealed class RequestPolicyStoreTests
                 heldWrite?.Dispose();
                 heldWrite = null;
             }
+            // Also expire outstanding journal budgets if a watchdog fired before the writers completed.
+            policyTime.Advance(TimeSpan.FromSeconds(1));
         }
 
         await h.ReopenAsync();
