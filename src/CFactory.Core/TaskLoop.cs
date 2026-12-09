@@ -169,7 +169,9 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             {
                 try
                 {
-                    var end = await ReplanAsync(step, context, running, rejection, feedback, decision, ct);
+                    var paths = rejection.Source == ReviewFeedback.Source && rejection.Reason == ReviewFeedback.Reason
+                        ? rejection.ChangedFiles : implemented.ChangedFiles ?? [];
+                    var end = await ReplanAsync(step, context, running, rejection, feedback, decision, paths, ct);
                     if (end?.State == RunState.Failed)
                         await CaptureCheckpointAsync(context, running, implemented, ct);
                     return end is { State: RunState.Failed } && decision.Outstanding.Length > 0
@@ -264,7 +266,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
     /// the run.
     /// </summary>
     private async Task<StepEnd?> ReplanAsync(TaskLoopStep step, RunContext context, PlanTask failedTask,
-        AttemptFeedback rejection, IReadOnlyList<AttemptFeedback> feedback, TaskRecoveryDecision decision, CancellationToken ct)
+        AttemptFeedback rejection, IReadOnlyList<AttemptFeedback> feedback, TaskRecoveryDecision decision, IReadOnlyList<string> changedFiles, CancellationToken ct)
     {
         var runId = context.Run.Id;
         var tasks = await store.ListTasksAsync(runId);
@@ -292,7 +294,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                     .Replace("</", "<\\/", StringComparison.Ordinal) + "\n</replan_handoff>";
         }
         var replanner = new ReplanStep(store, workspaces, tasks, failed, feedback,
-            Math.Max(1, config.EffectiveMaxTasks - done), tasks.Max(t => t.Plan) + 1, dependencies, decision, handoff, checkpoint);
+            Math.Max(1, config.EffectiveMaxTasks - done), tasks.Max(t => t.Plan) + 1, dependencies, decision, handoff, checkpoint, changedFiles);
 
         StepEnd? end;
         context.TaskNumber = failed.Number;
@@ -386,7 +388,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
     /// </summary>
     private sealed class ReplanStep(IRunStore store, IWorkspaceProvider workspaces, IReadOnlyList<PlanTask> tasks,
         PlanTask failed, IReadOnlyList<AttemptFeedback> feedback, int limit, int plan,
-        IReadOnlyList<ExternalDependency>? dependencies, TaskRecoveryDecision decision, string? handoff, WorkspaceCheckpoint? checkpoint) : IJudgedAgentStep
+        IReadOnlyList<ExternalDependency>? dependencies, TaskRecoveryDecision decision, string? handoff, WorkspaceCheckpoint? checkpoint, IReadOnlyList<string> changedFiles) : IJudgedAgentStep
     {
         private int _unreadable;
         private volatile string? _rejection;
@@ -410,7 +412,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                 decision.Instructions(context.VerifyResults) + (decision.Trigger == RecoveryTrigger.ReviewExhaustion
                     ? context.RejectedPassHistory is { } history && history.Task == failed.Number ? history.History
                         : "\nImplementation pass history unavailable."
-                    : ""));
+                    : ""),
+                context.Run.Repo is { } repo ? context.Rules.ForReplan(repo, changedFiles) : []);
 
         public IReadOnlyList<string> Notes(RunContext context)
         {

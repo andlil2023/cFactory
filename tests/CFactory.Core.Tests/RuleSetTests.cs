@@ -109,6 +109,45 @@ public sealed class RuleSetTests : IDisposable
     }
 
     [Fact]
+    public void Planning_example_can_be_added_and_refreshed_without_disturbing_operator_rules()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "CFactory.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var example = Path.Combine(root.FullName, "rules", "planning", "redundant-test-deletion.md");
+        var operatorPath = Write("operator.md", Rule("coding") + " Operator guidance.");
+        var originalBytes = File.ReadAllBytes(operatorPath);
+        var location = new RulesLocation(_dir, true);
+
+        void AssertOperator(RuleSet set)
+        {
+            Assert.Empty(set.Problems);
+            Assert.Equal(originalBytes, File.ReadAllBytes(operatorPath));
+            var rule = Assert.Single(set.Rules, r => r.Id == "operator");
+            Assert.Equal("Text. Operator guidance.", rule.Text.Trim());
+        }
+
+        AssertOperator(RuleSet.Load(location));
+        var destination = Path.Combine(_dir, "planning", "redundant-test-deletion.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        File.Copy(example, destination);
+        void AssertExampleAndOperator()
+        {
+            var set = RuleSet.Load(location);
+            AssertOperator(set);
+            Assert.Contains(set.ForInvestigate("repo", []), r => r.Id == "planning/redundant-test-deletion");
+            Assert.Contains(set.ForReplan("repo", []), r => r.Id == "planning/redundant-test-deletion");
+            Assert.DoesNotContain(set.ForImplement("repo"), r => r.Id == "planning/redundant-test-deletion");
+            Assert.DoesNotContain(set.ForReview("repo", ["file.cs"]), r => r.Id == "planning/redundant-test-deletion");
+        }
+        AssertExampleAndOperator();
+        File.WriteAllText(destination, "outdated copy");
+        File.Copy(example, destination, overwrite: true);
+        AssertExampleAndOperator();
+        Assert.Equal(File.ReadAllBytes(example), File.ReadAllBytes(destination));
+    }
+
+    [Fact]
     public void Readme_files_and_dot_folders_are_not_rules()
     {
         Write("README.md", "no front matter");

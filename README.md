@@ -481,6 +481,8 @@ Upgrading leaves the configured rules folder and its files untouched. A run that
 
 The factory reads one rules folder; it does not merge this checkout with local rules. If you already maintain other rules, keep your current `rulesPath` and copy the two files into a `testing` subfolder there instead. With the checkout path, pulling policy updates is enough for new runs; with copies, refresh them after an update.
 
+**Optional planning guidance.** The versioned [redundant-test deletion example](rules/planning/redundant-test-deletion.md) targets investigation and replanning only. To activate it without disturbing other rules, locate the authoritative folder: use the absolute `rulesPath` in the state-folder `config.json` if configured, otherwise use the default state-folder `rules` directory above. Do not change `rulesPath` or replace the folder. Check whether `planning/redundant-test-deletion.md` already exists there; if it does, inspect it and do not overwrite an unrelated operator rule. Create the `planning` subfolder if needed and copy only this example to that destination. To update it later, review the changes and refresh only that same file, preserving any local edits you want to keep. If the authoritative folder is this checkout's `rules` folder, the file is already present; update the checkout instead of copying it onto itself. Run `cfactory rules` to confirm `planning/redundant-test-deletion` is loaded. Markdown edits need no host restart: subsequent runs that have not yet captured rules see the updated file, while existing snapshots remain unchanged.
+
 Every `.md` file under the rules folder, at any depth, is one rule. These are not rules: files named `README.md`, and everything under a folder whose name starts with a dot (so a `.git` folder is ignored).
 A rule file looks like this:
 
@@ -500,14 +502,15 @@ Never change the number of a published proto field. Add a new field with a new n
 | `severity` | `must`, `should` | `must` | Whether breaking the rule rejects an attempt. |
 | `repos` | list of names | every repository | Matched against the repository's name in `config.json`, ignoring case. |
 | `paths` | list of globs | the whole repository | Matched against file paths relative to the repository root. |
+| `roles` | `investigate`, `replan`, `implement`, `review` (scalar or list) | legacy implement and review | Explicit recipient allowlist. Both kinds may target planning or review; only coding rules reach implement. Repository filters apply to all; paths apply to planning and review, but not implement. A path-restricted rule does not match when changed files are unknown. |
 
 - The rule's id is its path under the rules folder without `.md`, with forward slashes: `server/grpc-contract`. The reviewer cites it, and the dashboard shows it.
 - The text after the front matter is the rule. It is given to the agents as written.
 - The front matter is a small fixed format, not general YAML: one `key: value` per line, lists as `[a, b]`, values optionally in quotes.
 - Rules add up. Every rule that applies is given to the agent, and no rule overrides another.
 - A rule applies to a run when it has no `repos` tag, or the tag names the run's repository.
-- The implement agent gets every `coding` rule that applies to the run, whatever its `paths`. It gets no `review` rules.
-- The review agent gets every `coding` and `review` rule that applies to the run and either has no `paths` or has a glob that matches at least one changed file.
+- The implement agent gets eligible `coding` rules that apply to the run, whatever their `paths`. It gets no `review` rules. Without `roles`, legacy implement and review selection applies, not planning selection.
+- Review gets eligible `coding` and `review` rules that apply to the run and either have no `paths` or have a glob that matches at least one changed file. Investigation and replacement planning use the same path and repository filters for rules explicitly targeting their respective stages. Independent review of a no-change proposal applies eligible review rules for the repository regardless of paths, because the proposal's paths are untrusted.
 - Globs use forward slashes, ignore case and are anchored at the repository root: a glob must match the whole path. `*` and `?` do not cross a `/`. `**` does.
   So `*.proto` matches only `.proto` files in the root folder, and `**/*.proto` matches them at any depth. `src/Api/**` matches every file below `src/Api`.
 - The tag is the repository's name in `config.json`. A team that shares a rules folder must use the same configured repository aliases in each `config.json`.
@@ -640,7 +643,7 @@ The request asks for coherent task ownership, scoped criteria and observable pro
 
 The run page has an Executions block, above the Specification block, with one row per execution: stage, attempt, role, model, state and input and output tokens. When the run has a Tasks block (see "Tasks"), the table also has a Task column. The investigation is the `investigate` row before `implement`, with its own model and token counts.
 
-- The investigator has the tools Read, Grep and Glob only, in the run's worktree. It cannot edit files or run commands. It is given the PBI snapshot and the repository's verify commands, and no rules.
+- The investigator has the tools Read, Grep and Glob only, in the run's worktree. It cannot edit files or run commands. It is given the PBI snapshot, the repository's verify commands, and matching `investigate` rules from the run's captured snapshot.
 - It lists every acceptance criterion. When the PBI states none, it derives them from the description.
 - It checks each criterion in one of three ways:
   - `test`: suitable automated verification run by the verify commands can prove it at the appropriate level. Existing suitable tests may suffice, including integration tests without a redundant new unit test; missing required verification remains a blocker. Explicit PBI test levels and applicable safety and regulatory requirements must be preserved. Reviews consider the protected behavior, reachability, realistic defect and incremental value, not coverage or implementation details alone. Existing tests must not be removed or weakened unless their purpose remains satisfied.

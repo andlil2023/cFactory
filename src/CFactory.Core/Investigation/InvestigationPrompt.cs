@@ -4,7 +4,7 @@ namespace CFactory.Core;
 
 /// <summary>
 /// The investigator's prompt: the instructions with the task limit, the PBI and the verify commands (or a sentence saying
-/// there are none). The investigator only reads; it gets no rules.
+/// there are none). The investigator only reads.
 /// </summary>
 public static class InvestigationPrompt
 {
@@ -12,7 +12,7 @@ public static class InvestigationPrompt
 
     private const string NoVerifySentence = "This repository has no verify commands. Do not claim automated tests passed; preserve explicitly required tests and identify how they must be run or escalated.";
 
-    internal const string EvidenceExample = "Describe each behavior, its tests and any applicable fallback cases and their tests in the same owning task, rather than deferring them as separate work. Split independent behaviors into separate tasks. For a boundary, exception or existing behavior at risk, optionally give that task an evidence object: its criterion id, a distinguishing condition and expected observation grounded in the PBI or repository. Contrast a plausible wrong interpretation; do not invent requirements. For documentation, comparison with a named implementation is valid. Simple tasks need no case. The case illustrates, but does not replace or extend, the criterion. For required execution, assign one owning task/gate for the whole retained set rather than making every migration task prove it. In the description name the configured check and the observable outcomes it must expose, including individual cases or theory rows when needed. A deletion task owns the deleted cases and their replacement coverage. When unchanged fixtures must run, include their repository-relative paths in evidence.fixtureFiles (an array, slash separators). These are additional selection inputs, not evidence of passing. If the configured checks cannot produce the required outcomes before the owning review, record the missing capability; do not rely on a later final suite or on a build pass.";
+    internal const string EvidenceExample = "Describe each behavior, its tests and any applicable fallback cases and their tests in the same owning task, rather than deferring them as separate work. Split independent behaviors into separate tasks. For a boundary, exception or existing behavior at risk, optionally give that task an evidence object: its criterion id, a distinguishing condition and expected observation grounded in the PBI or repository. Contrast a plausible wrong interpretation; do not invent requirements. For documentation, comparison with a named implementation is valid. Simple tasks need no case. The case illustrates, but does not replace or extend, the criterion. For required execution, name the configured check and the observable outcomes it must expose, including individual cases or theory rows when needed. When unchanged fixtures must run, include their repository-relative paths in evidence.fixtureFiles (an array, slash separators). These are additional selection inputs, not evidence of passing. If the configured checks cannot produce the required outcomes before the owning review, record the missing capability; do not rely on a later final suite or on a build pass.";
 
     private static readonly string[] InstructionLines =
     [
@@ -118,7 +118,7 @@ public static class InvestigationPrompt
 
     /// <summary>As above; with external dependencies the prompt lists them and explains blockedOn and blockedReason.</summary>
     public static string Build(Run run, IReadOnlyList<VerifyCommand> verify, int maxTasks,
-        IReadOnlyList<ExternalDependency>? dependencies, IReadOnlyList<string>? narrowedChecks = null)
+        IReadOnlyList<ExternalDependency>? dependencies, IReadOnlyList<string>? narrowedChecks = null, IReadOnlyList<Rule>? rules = null)
     {
         var nl = Environment.NewLine;
         var parts = new List<string>
@@ -140,6 +140,7 @@ public static class InvestigationPrompt
             parts.Add(Block("external_dependencies",
                 string.Join(nl, dependencies.Select(d => $"- {d.Name}: {d.Description}")), nl));
         }
+        if (rules is { Count: > 0 }) parts.Add(RulePrompt.Block(rules));
         // Repeated after the blocks: a format instruction only above the PBI is the one most easily lost.
         parts.Add(EndSentence);
         return string.Join(nl + nl, parts);

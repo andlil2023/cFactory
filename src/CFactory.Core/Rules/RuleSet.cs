@@ -39,11 +39,17 @@ public sealed record RuleSet(IReadOnlyList<Rule> Rules, IReadOnlyList<RuleProble
 
     /// <summary>Coding rules that apply to the repository, by id.</summary>
     public IReadOnlyList<Rule> ForImplement(string repo) =>
-        Rules.Where(r => r.Kind == RuleKind.Coding && r.AppliesTo(repo)).OrderBy(r => r.Id, StringComparer.Ordinal).ToList();
+        Rules.Where(r => r.Kind == RuleKind.Coding && r.Targets(RuleRole.Implement) && r.AppliesTo(repo)).OrderBy(r => r.Id, StringComparer.Ordinal).ToList();
 
     /// <summary>Coding and review rules that apply to the repository and touch a changed file, by id.</summary>
     public IReadOnlyList<Rule> ForReview(string repo, IReadOnlyList<string> changedFiles) =>
-        Rules.Where(r => r.AppliesTo(repo) && r.MatchesAny(changedFiles)).OrderBy(r => r.Id, StringComparer.Ordinal).ToList();
+        Rules.Where(r => r.Targets(RuleRole.Review) && r.AppliesTo(repo) && r.MatchesAny(changedFiles)).OrderBy(r => r.Id, StringComparer.Ordinal).ToList();
+
+    public IReadOnlyList<Rule> ForInvestigate(string repo, IReadOnlyList<string> changedFiles) => ForPlanning(RuleRole.Investigate, repo, changedFiles);
+    public IReadOnlyList<Rule> ForReplan(string repo, IReadOnlyList<string> changedFiles) => ForPlanning(RuleRole.Replan, repo, changedFiles);
+
+    private IReadOnlyList<Rule> ForPlanning(RuleRole role, string repo, IReadOnlyList<string> changedFiles) =>
+        Rules.Where(r => r.Targets(role) && r.AppliesTo(repo) && r.MatchesAny(changedFiles)).OrderBy(r => r.Id, StringComparer.Ordinal).ToList();
 
     /// <summary>
     /// The rule files of the folder, then of each subfolder. A folder that cannot be read is a problem and the others

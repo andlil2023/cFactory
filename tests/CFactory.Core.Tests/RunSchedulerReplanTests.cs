@@ -60,10 +60,18 @@ public partial class RunSchedulerTests
 
     private static async Task<string?> ReasonOf(Harness h, long runId) => (await h.Store.GetRunAsync(runId))!.FailureReason;
 
-    [Fact]
-    public async Task Replan_consolidates_overlapping_scope_and_the_run_goes_on()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Replan_consolidates_overlapping_scope_and_the_run_goes_on(bool timeout)
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
+        using var rules = new TempRules(
+            ("src.md", "---\nkind: coding\nroles: replan\npaths: src/**\n---\nsrc-marker"),
+            ("earlier.md", "---\nkind: coding\nroles: replan\npaths: earlier/**\n---\nearlier-marker"),
+            ("docs.md", "---\nkind: coding\nroles: replan\npaths: docs/**\n---\ndocs-marker"));
+        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1, rulesFolder: rules.Folder);
+        h.Workspaces.ChangedFiles = [["earlier/a.cs"]];
+        var implements = 0;
         // The resets the workspace had seen when each agent call started.
         var seen = new List<(bool Replan, string Role, int Resets)>();
         AnswerReplan(h, ThreeTasks, (_, _) =>
@@ -73,9 +81,12 @@ public partial class RunSchedulerTests
         }, (call, _) =>
         {
             lock (seen) seen.Add((false, call.Request.Role, h.Workspaces.Calls.Count(c => c == "reset")));
+            if (call.Request.Role == "implement" && Interlocked.Increment(ref implements) >= 4)
+                h.Workspaces.ChangedFiles = [["src/a.cs"]];
             return Task.FromResult(Ok);
         });
-        FailTaskTwo(h);
+        var failure = timeout ? FakeCommand.Timeout() : FakeCommand.Fail(1);
+        h.Commands.On(Build, FakeCommand.Pass(), failure, failure, failure, FakeCommand.Pass());
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -89,6 +100,9 @@ public partial class RunSchedulerTests
         Assert.Equal((2, "investigate", 1, ExecutionState.Succeeded), (replan.Task, replan.Role, replan.Attempt, replan.State));
         var request = Assert.Single(h.Runner.Requests, IsReplan);
         Assert.Equal(ToolProfile.WorktreeRead, request.Tools);
+        Assert.Contains("src-marker", request.Prompt);
+        Assert.DoesNotContain("docs-marker", request.Prompt);
+        Assert.DoesNotContain("earlier-marker", request.Prompt);
         Assert.Contains("resets the worktree to its last committed task", request.Prompt);
         Assert.Contains("new files you can inspect now will not survive that reset", request.Prompt);
         Assert.Contains("explicitly assign recreation", request.Prompt);
@@ -115,6 +129,30 @@ public partial class RunSchedulerTests
         Assert.Equal("Too large; split in two.", stored.Reason);
         Assert.Equal((2, 2, replan.Id), (stored.FailedTask, stored.Plan, stored.ExecutionId));
         Assert.Empty(stored.Met);
+    }
+
+    [Fact]
+    public async Task Review_exhaustion_uses_post_verification_paths_for_replan()
+    {
+        using var rules = new TempRules(
+            ("generated.md", "---\nkind: coding\nroles: replan\npaths: generated/**\n---\ngenerated-marker"),
+            ("before.md", "---\nkind: coding\nroles: replan\npaths: before/**\n---\nbefore-marker"));
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1, rulesFolder: rules.Folder);
+        h.Workspaces.ChangedFiles = [["before/a.cs"]];
+        h.Commands.OnRun = _ => h.Workspaces.ChangedFiles = [["generated/a.cs"]];
+        var reviews = 0;
+        AnswerReplan(h, ThreeTasks, (_, _) => Task.FromResult(Replanned("{\"solvable\":false,\"reason\":\"Needs operator.\"}")), async (call, _) =>
+        {
+            if (call.Request.Role == "implement") h.Workspaces.ChangedFiles = [["before/a.cs"]];
+            if (call.Request.Role != "review") return CompleteRepairClaims(call.Request, Ok);
+            var number = Interlocked.Increment(ref reviews);
+            return number == 1 ? Approve : number == 2 ? Reject : StillFails((await h.Store.ListReviewsAsync(1)).Last().ExecutionId);
+        });
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        var request = Assert.Single(h.Runner.Requests, IsReplan);
+        Assert.Contains("generated-marker", request.Prompt);
+        Assert.DoesNotContain("before-marker", request.Prompt);
     }
 
     [Fact]

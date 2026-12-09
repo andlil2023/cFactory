@@ -44,7 +44,8 @@ public class InvestigationPromptTests
         var narrowed = InvestigationPrompt.Build(NewRun(), [Build], 8, null, ["suite"]);
         Assert.Contains("not necessarily the full suite: suite", narrowed);
         Assert.Contains("evidence.fixtureFiles", narrowed);
-        Assert.Contains("one owning task/gate for the whole retained set", narrowed);
+        Assert.Contains("Only actual test outcomes establish execution", narrowed);
+        Assert.Contains("name the configured check and the observable outcomes it must expose", narrowed);
         Assert.DoesNotContain("not necessarily the full suite:", InvestigationPrompt.Build(NewRun(), [Build], 8));
     }
 

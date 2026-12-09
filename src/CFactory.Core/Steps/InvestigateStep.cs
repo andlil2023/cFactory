@@ -20,7 +20,8 @@ public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspac
     public ToolProfile Tools => ToolProfile.WorktreeRead;
     public string Unreadable => "investigation produced no result";
 
-    public string BuildPrompt(RunContext context) => InvestigationPrompt.Build(context.Run, verify, maxTasks, dependencies, narrowedChecks);
+    public string BuildPrompt(RunContext context) => InvestigationPrompt.Build(context.Run, verify, maxTasks, dependencies, narrowedChecks,
+        context.Run.Repo is { } repo ? context.Rules.ForInvestigate(repo, []) : []);
 
     public async Task<StepResult?> JudgeAsync(RunContext context, long executionId, string? finalText,
         Func<string, string, Task> write, CancellationToken ct)

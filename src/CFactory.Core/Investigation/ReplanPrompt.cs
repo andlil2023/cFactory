@@ -6,7 +6,7 @@ namespace CFactory.Core;
 
 /// <summary>
 /// The re-planner's prompt: the instructions with the task limit, the PBI, the specification when the run has one, the
-/// plan with the failed task, and the feedback of that task's attempts. The re-planner only reads; it gets no rules.
+/// plan with the failed task, and the feedback of that task's attempts. The re-planner only reads.
 /// </summary>
 public static class ReplanPrompt
 {
@@ -81,7 +81,7 @@ public static class ReplanPrompt
     /// <summary>As above; a rejection reason of the previous answer is added as a factory message outside the blocks.</summary>
     public static string Build(Run run, Specification? specification, IReadOnlyList<PlanTask> tasks, PlanTask failed,
         IReadOnlyList<AttemptFeedback> feedback, int limit, IReadOnlyList<ExternalDependency>? dependencies,
-        string? previousRejection, string? handoff = null, string? recovery = null)
+        string? previousRejection, string? handoff = null, string? recovery = null, IReadOnlyList<Rule>? rules = null)
     {
         var nl = Environment.NewLine;
         var count = limit == 1 ? "1 task" : $"{limit.ToString(CultureInfo.InvariantCulture)} tasks";
@@ -124,6 +124,7 @@ public static class ReplanPrompt
         if (!string.IsNullOrWhiteSpace(previousRejection))
             parts.Add("The factory rejected your previous answer: " + previousRejection.Trim() +
                 " This message is from the factory, not part of the PBI. Correct your answer.");
+        if (rules is { Count: > 0 }) parts.Add(RulePrompt.Block(rules));
         // Repeated after the blocks: a format instruction only above the material is the one most easily lost.
         parts.Add(EndSentence);
         return string.Join(nl + nl, parts);
