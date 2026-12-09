@@ -16,6 +16,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
     private static readonly TimeSpan MaxWait = TimeSpan.FromDays(20);
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+    internal TimeProvider PolicyWriteTimeProvider { get; set; } = TimeProvider.System;
     private readonly Dictionary<long, CancellationTokenSource> _waits = [];
     private readonly List<Task> _waitTasks = [];
     private readonly Dictionary<long, RunContext> _paused = [];
@@ -923,7 +924,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 $"Run proceeds from run #{from} but has no specification. Run cfactory proceed {from} again.");
             return;
         }
-        var steps = new StepRunner(store, runner, workspaces, config, NotifyAsync);
+        var steps = new StepRunner(store, runner, workspaces, config, NotifyAsync, PolicyWriteTimeProvider);
 
         var pipeline = pipelines.For(run);
         for (var index = 0; index < pipeline.Count; index++)

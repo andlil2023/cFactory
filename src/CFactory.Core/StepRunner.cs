@@ -32,7 +32,7 @@ internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = 
 /// was requested.
 /// </summary>
 internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspaceProvider workspaces, FactoryConfig config,
-    Func<Func<IRunNotifier, Task>, Task> notify)
+    Func<Func<IRunNotifier, Task>, Task> notify, TimeProvider? policyWriteTimeProvider = null)
 {
     private const string FactoryRole = "factory";
 
@@ -193,13 +193,21 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             {
                 result = await RunExecutionAsync<StepResult?>(runId, context.TaskNumber, step.Name, step.Role, model, attempt, step.Name, step.Notes(context),
                     context.CapturedPolicy,
-                    () =>
+                    async () =>
                     {
-                        var role = step.Role;
                         var prepared = step is IPreparesJudgedPrompt builder
                             ? builder.PreparePrompt(context) : new PreparedPrompt(step.BuildPrompt(context));
-                        return Task.FromResult(new PreparedAgentRequest(
-                            new AgentRequest(role, model, prepared.Text, context.WorkingDirectory, step.Tools), prepared.Policy));
+                        var request = new AgentRequest(step.Role, model, prepared.Text, context.WorkingDirectory, step.Tools);
+                        if (step is ReviewerStep && config.AgentBackend == AgentBackends.Pi &&
+                            string.Equals(prepared.Policy?.Reviewer, Reviewers.Acceptance, StringComparison.OrdinalIgnoreCase))
+                        {
+                            request = request with
+                            {
+                                Prompt = request.Prompt + RecordedTaskResultLookup.Prompt,
+                                ReadTestResults = await RecordedTaskResultLookup.BindAsync(store, runId, ct),
+                            };
+                        }
+                        return new PreparedAgentRequest(request, prepared.Policy);
                     },
                     async (execution, agent, _) =>
                     {
@@ -588,12 +596,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         }
     }
 
-    private static async Task SavePolicyAsync(IRequestPolicyStore? journal, RequestPolicyReceipt receipt)
+    private async Task SavePolicyAsync(IRequestPolicyStore? journal, RequestPolicyReceipt receipt)
     {
         if (journal is null) return;
         // Bound each observation independently. Even a store that has not responded to cancellation
         // must not hold up the runner or the handling of its result.
-        using var budget = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+        using var budget = new CancellationTokenSource(TimeSpan.FromMilliseconds(250), policyWriteTimeProvider ?? TimeProvider.System);
         try { await ObserveWriteAsync(journal, receipt, budget.Token).WaitAsync(budget.Token); }
         catch (OperationCanceledException) when (budget.IsCancellationRequested) { }
 

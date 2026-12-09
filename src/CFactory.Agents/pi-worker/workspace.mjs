@@ -347,7 +347,7 @@ export function workspaceTools(profile, cwd, workerArea, check, testResults) {
             return check(p.name, filter, workspace.changes());
         }));
     if (profile === "read" && testResults) tools.push(tool("factory_test_results",
-        "Read authoritative test outcomes omitted from this review's excerpt. Use an exact fully qualified runtime method or exact test name, then follow nextOffset. Runs no tests. not-observed/unavailable is unknown evidence, not a failure or proof no test exists.",
+        "Read recorded test outcomes in this review's evidence scope. Use an exact fully qualified runtime method or exact test name, then follow nextOffset. Runs no tests. not-observed/unavailable is unknown evidence, not a failure or proof no test exists.",
         Type.Object({ identity: Type.String({ minLength: 1, maxLength: 1024 }),
             offset: Type.Optional(Type.Integer({ minimum: 0 })) }, { additionalProperties: false }), p => {
             if (!p || typeof p !== "object" || Array.isArray(p) ||
