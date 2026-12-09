@@ -19,9 +19,10 @@ public sealed class RuleSnapshotTests
         Assert.Equal(expectedBytes, Encoding.UTF8.GetBytes(snapshot.Payload));
         Assert.Equal(expectedRevision, snapshot.Revision);
 
-        var restored = RuleSnapshot.Restore(snapshot.Payload, snapshot.Revision).Definitions;
-        Assert.Empty(restored.Problems);
-        var actual = Assert.Single(restored.Rules);
+        var restored = RuleSnapshot.Restore(snapshot.Payload, snapshot.Revision);
+        Assert.Equal(expectedRevision, Assert.Single(restored.Inventory).Revision);
+        Assert.Empty(restored.Definitions.Problems);
+        var actual = Assert.Single(restored.Definitions.Rules);
         Assert.Equal(rule.Id, actual.Id);
         Assert.Equal(rule.Kind, actual.Kind);
         Assert.Equal(rule.Severity, actual.Severity);
@@ -66,6 +67,8 @@ public sealed class RuleSnapshotTests
             Assert.Equal(first.Revision, second.Revision);
             Assert.Equal(first.Payload, reordered.Payload);
             Assert.Equal(first.Revision, reordered.Revision);
+            Assert.Equal(first.Inventory.AsEnumerable(), second.Inventory.AsEnumerable());
+            Assert.Equal(first.Inventory.AsEnumerable(), reordered.Inventory.AsEnumerable());
         }
         finally
         {
@@ -80,9 +83,10 @@ public sealed class RuleSnapshotTests
     [InlineData("paths")]
     [InlineData("kind")]
     [InlineData("severity")]
+    [InlineData("role-target")]
     public void Every_definition_field_contributes_to_the_revision(string field)
     {
-        var rule = Sample;
+        var rule = field == "role-target" ? Sample with { Roles = [RuleRole.Investigate] } : Sample;
         var changed = field switch
         {
             "id" => rule with { Id = "another" },
@@ -91,6 +95,7 @@ public sealed class RuleSnapshotTests
             "paths" => rule with { Paths = ["docs/**"] },
             "kind" => rule with { Kind = RuleKind.Coding },
             "severity" => rule with { Severity = RuleSeverity.Must },
+            "role-target" => rule with { Roles = [RuleRole.Replan] },
             _ => throw new ArgumentOutOfRangeException(nameof(field)),
         };
 
@@ -98,6 +103,63 @@ public sealed class RuleSnapshotTests
         var modified = RuleSnapshot.Capture(new RuleSet([changed], []));
 
         Assert.NotEqual(original.Revision, modified.Revision);
+        Assert.NotEqual(Assert.Single(original.Inventory).Revision, Assert.Single(modified.Inventory).Revision);
+    }
+
+    [Fact]
+    public void Adding_and_editing_a_tied_tagged_rule_does_not_change_the_legacy_definition_revision()
+    {
+        var legacy = new Rule("same", RuleKind.Coding, RuleSeverity.Must, [], [], "Shared guidance.");
+        var tagged = legacy with { Roles = [RuleRole.Investigate] };
+        var original = RuleSnapshot.Capture(new RuleSet([legacy], []));
+        var mixed = RuleSnapshot.Capture(new RuleSet([tagged, legacy], []));
+        var edited = RuleSnapshot.Capture(new RuleSet([tagged with { Text = "New guidance." }, legacy], []));
+        const string expectedV2 = """{"version":2,"rules":[{"id":"same","kind":"coding","severity":"must","repos":[],"paths":[],"roles":["investigate"],"text":"Shared guidance."},{"id":"same","kind":"coding","severity":"must","repos":[],"paths":[],"text":"Shared guidance."}]}""";
+        var v2Revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(expectedV2)));
+
+        Assert.Equal(expectedV2, mixed.Payload);
+        Assert.Equal(v2Revision, mixed.Revision);
+        Assert.NotEqual(original.Revision, mixed.Revision);
+        Assert.NotEqual(mixed.Revision, edited.Revision);
+
+        var restored = RuleSnapshot.Restore(expectedV2, v2Revision);
+        var taggedRef = Assert.Single(restored.ReferenceSelection(restored.Definitions.ForInvestigate("r", [])));
+        var legacyRef = Assert.Single(restored.ReferenceSelection(restored.Definitions.ForImplement("r")));
+        Assert.Equal(restored.Inventory.AsEnumerable(), mixed.Inventory.AsEnumerable());
+        Assert.Equal(new[] { taggedRef, legacyRef }.AsEnumerable(), restored.Inventory.AsEnumerable());
+        Assert.Equal(legacyRef.Id, taggedRef.Id);
+        Assert.Equal(original.Revision, legacyRef.Revision);
+        Assert.Equal(RuleSnapshot.Capture(new RuleSet([tagged], [])).Revision, taggedRef.Revision);
+        Assert.NotEqual(legacyRef.Revision, taggedRef.Revision);
+        Assert.Equal(legacyRef.Revision, Assert.Single(edited.ReferenceSelection(edited.Definitions.ForImplement("r"))).Revision);
+        Assert.NotEqual(taggedRef.Revision, Assert.Single(edited.ReferenceSelection(edited.Definitions.ForInvestigate("r", []))).Revision);
+    }
+
+    [Fact]
+    public void Selection_references_keep_identical_occurrences_and_the_supplied_order()
+    {
+        var rule = Sample;
+        var other = rule with { Text = "Different guidance." };
+        var excluded = rule with { Repos = ["A-foreign"] };
+        var captured = RuleSnapshot.Capture(new RuleSet([rule, excluded, other, rule], []));
+        var restored = RuleSnapshot.Restore(captured.Payload, captured.Revision);
+        Assert.Equal(captured.Inventory.AsEnumerable(), restored.Inventory.AsEnumerable());
+
+        var review = restored.Definitions.ForReview("alpha", ["src/a"]);
+        Assert.Equal(3, review.Count);
+        Assert.Equal(4, restored.Inventory.Count);
+        var selection = new[] { review[2], review[0], review[1], review[0] };
+        var references = restored.ReferenceSelection(selection);
+        Assert.Equal(new[] { 3, 1, 2, 1 }, references.Select(reference => reference.Position));
+        for (var i = 0; i < references.Count; i++)
+        {
+            Assert.Same(selection[i], restored.Definitions.Rules[references[i].Position]);
+            Assert.Equal(restored.Inventory[references[i].Position], references[i]);
+        }
+        Assert.Equal(references[0].Revision, references[2].Revision);
+        Assert.NotEqual(references[0].Revision, references[1].Revision);
+        Assert.All(restored.Inventory, reference => Assert.Equal(rule.Id, reference.Id));
+        Assert.Throws<ArgumentException>(() => restored.ReferenceSelection([review[0] with { }]));
     }
 
     [Fact]
@@ -106,7 +168,10 @@ public sealed class RuleSnapshotTests
         var snapshot = RuleSnapshot.Capture(RuleSet.Empty);
 
         Assert.Equal("""{"version":1,"rules":[]}""", snapshot.Payload);
-        Assert.Empty(RuleSnapshot.Restore(snapshot.Payload, snapshot.Revision).Definitions.Rules);
+        var restored = RuleSnapshot.Restore(snapshot.Payload, snapshot.Revision);
+        Assert.Empty(restored.Definitions.Rules);
+        Assert.Empty(restored.Inventory);
+        Assert.Empty(restored.ReferenceSelection([]));
     }
 
     [Fact]
