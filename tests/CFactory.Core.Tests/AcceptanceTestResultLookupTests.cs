@@ -288,11 +288,13 @@ public sealed class AcceptanceTestResultLookupTests
     }
 
     [Theory]
-    [InlineData("projects", false, false)]
-    [InlineData("projects", true, false)]
-    [InlineData("configured", true, true)]
-    public async Task Acceptance_lookup_requires_invocation_detail_for_project_aggregates_only(
-        string scope, bool includeNullInvocations, bool sourceComplete)
+    [InlineData("projects", true, false, false)]
+    [InlineData("projects", true, true, false)]
+    [InlineData("projects", false, true, false)]
+    [InlineData(null, true, false, false)]
+    [InlineData("configured", false, true, true)]
+    public async Task Acceptance_lookup_requires_invocation_detail_when_project_execution_is_recorded(
+        string? scope, bool hasExecutedTarget, bool includeNullInvocations, bool sourceComplete)
     {
         var store = new InMemoryRunStore();
         var run = await AddRunAsync(store, AgentBackends.Pi);
@@ -301,7 +303,7 @@ public sealed class AcceptanceTestResultLookupTests
         {
             ["command"] = Command,
             ["scope"] = scope,
-            ["executedTargets"] = scope == "projects" ? new[] { "Demo.Tests.csproj" } : null,
+            ["executedTargets"] = hasExecutedTarget ? new[] { "Demo.Tests.csproj" } : null,
             ["resultRows"] = 1,
             ["results"] = new[] { TrueCase },
         };
@@ -320,6 +322,36 @@ public sealed class AcceptanceTestResultLookupTests
         };
         Assert.Null(await RunPanelAsync(store, run, runner, "acceptance"));
         Assert.Equal(ReviewStatus.Pass, Assert.Single(await store.ListReviewsAsync(run.Id)).Status);
+    }
+
+    [Theory]
+    [InlineData("Demo.Tests.csproj", null, true)]
+    [InlineData("Demo.Tests.csproj", "Other.Tests.csproj", false)]
+    [InlineData("Other.Tests.csproj", null, false)]
+    public async Task Acceptance_lookup_checks_executed_targets_even_when_aggregate_rows_match(
+        string firstTarget, string? secondTarget, bool sourceComplete)
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, AgentBackends.Pi);
+        var task = await store.AddExecutionAsync(run.Id, "implement", "implement", "fixture/model", 1, 3);
+        var payload = new
+        {
+            command = Command,
+            scope = "projects",
+            executedTargets = secondTarget is null ? new[] { firstTarget } : new[] { firstTarget, secondTarget },
+            resultRows = 1,
+            results = new[] { TrueCase },
+            invocations = new[] { new { target = "Demo.Tests.csproj", results = new[] { TrueCase } } },
+        };
+        var output = await store.AppendOutputAsync(task.Id, "test-impact-evidence",
+            JsonSerializer.Serialize(payload, TaskTestVerificationEvidence.Json));
+
+        var runner = new FakeAgentRunner();
+        runner.Script(Pass);
+        Assert.Null(await RunPanelAsync(store, run, runner, "acceptance"));
+        var lookup = AcceptanceLookup(Assert.Single(runner.Requests));
+        var rows = await QueryRowsAsync(lookup, Method, default, sourceComplete: sourceComplete);
+        Assert.Equal(Row(output, 3, TrueCase), Assert.Single(rows));
     }
 
     [Theory]

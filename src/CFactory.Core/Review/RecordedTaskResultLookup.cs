@@ -57,10 +57,11 @@ internal static class RecordedTaskResultLookup
             var chosen = aggregate;
             var complete = fieldsComplete && aggregateComplete && !HasValue(fields.GetValueOrDefault("error"));
             var invocations = fields.GetValueOrDefault("invocations");
+            var executedTargets = fields.GetValueOrDefault("executedTargets");
             if (HasValue(invocations))
             {
                 var detail = new List<SelectedTestActual>();
-                var detailComplete = ReadInvocations(invocations, detail, ct);
+                var detailComplete = ReadInvocations(invocations, executedTargets, detail, ct);
                 complete = complete && detailComplete && aggregate.SequenceEqual(detail);
 
                 // These are two representations of one event, not two checks. A strict ordered
@@ -68,9 +69,10 @@ internal static class RecordedTaskResultLookup
                 if (detail.Count > aggregate.Count && ContainsInOrder(detail, aggregate, ct))
                     chosen = detail;
             }
-            else if (Text(fields.GetValueOrDefault("scope")) == "projects")
+            else if (Text(fields.GetValueOrDefault("scope")) == "projects" ||
+                (HasValue(executedTargets) && (executedTargets.ValueKind != JsonValueKind.Array || executedTargets.GetArrayLength() > 0)))
             {
-                // Project checks record their invocations as well as the aggregate rows.
+                // Project checks and nonempty target lists imply invocation details.
                 complete = false;
             }
 
@@ -87,18 +89,24 @@ internal static class RecordedTaskResultLookup
         }
     }
 
-    private static bool ReadInvocations(JsonElement invocations, List<SelectedTestActual> rows, CancellationToken ct)
+    private static bool ReadInvocations(JsonElement invocations, JsonElement executedTargets,
+        List<SelectedTestActual> rows, CancellationToken ct)
     {
         if (invocations.ValueKind != JsonValueKind.Array || invocations.GetArrayLength() == 0) return false;
-        var complete = true;
+        var hasTargetList = executedTargets.ValueKind == JsonValueKind.Array;
+        var targets = hasTargetList ? executedTargets.EnumerateArray() : default;
+        var complete = hasTargetList || !HasValue(executedTargets);
         foreach (var invocation in invocations.EnumerateArray())
         {
             ct.ThrowIfCancellationRequested();
             var fields = ReadFields(invocation, ct, out var fieldsComplete);
+            // The writer records one target per invocation in order, even if it contributed no rows.
+            if (hasTargetList && (!targets.MoveNext() || Text(targets.Current) is not { } target ||
+                target != Text(fields.GetValueOrDefault("target")))) complete = false;
             if (!ReadRows(fields.GetValueOrDefault("results"), rows, ct) || !fieldsComplete ||
                 HasValue(fields.GetValueOrDefault("error"))) complete = false;
         }
-        return complete;
+        return complete && (!hasTargetList || !targets.MoveNext());
     }
 
     private static bool ReadRows(JsonElement results, List<SelectedTestActual> rows, CancellationToken ct)
