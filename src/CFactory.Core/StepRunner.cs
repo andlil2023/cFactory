@@ -303,10 +303,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         if (source?.Review is { } review) reviewHandoff = TaskReviewHandoff.Prompt(review);
                         var checks = (step as ImplementStep)?.QuickChecks;
                         var prepared = step is ImplementStep implement
-                            ? new PreparedPrompt(implement.BuildPrompt(context, previous, reviewHandoff.Length > 0) + reviewHandoff)
+                            ? implement.PreparePrompt(context, previous, reviewHandoff.Length > 0)
                             : step is IPreparesAgentPrompt builder ? builder.PreparePrompt(context, previous)
                             : new PreparedPrompt(step.BuildPrompt(context, previous));
-                        var prompt = prepared.Text;
+                        var prompt = reviewHandoff.Length > 0 ? prepared.Text + reviewHandoff : prepared.Text;
                         if (step is ImplementStep && context.TaskNumber is { } task && store is ITaskRecoveryFinalizationStore recovery
                             && await recovery.GetTaskRecoveryHandoffAsync(runId, task) is { } handoff
                             && (await store.ListExecutionsAsync(runId)).Count(e => e.Task == task && e.Stage == step.Name) == 1)
@@ -354,7 +354,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
                             // Repairs use file tools only on both backends. The factory owns the verification loop.
                             var repairStep = new ImplementStep([], ((ImplementStep)step).Verify);
-                            var prompt = repairStep.BuildPrompt(context, previous, reviewHandoff.Length > 0) + Environment.NewLine + Environment.NewLine +
+                            var prepared = repairStep.PreparePrompt(context, previous, reviewHandoff.Length > 0);
+                            var prompt = prepared.Text + Environment.NewLine + Environment.NewLine +
                                 "This is a verification repair pass, not a new task. Fix the reported compiler, build or test failures " +
                                 "in the existing changes. Do not weaken tests or verification to make them pass. " +
                                 "The factory will rerun every verification command after your edits. " +
@@ -362,8 +363,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             prompt += reviewHandoff;
                             if (context.Workspace is not null)
                                 prompt += precedingPass;
-                            var repaired = await services.RunAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
-                                prompt, repairStep.Notes(context), ct);
+                            var repaired = await services.RunPreparedAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
+                                prepared with { Text = prompt }, repairStep.Notes(context), ct);
                             if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);
                             context.VerifyResults.Clear();
                             context.TaskTestEvidence.Clear();
@@ -665,22 +666,26 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
     /// <summary>What the checks of one attempt can do: write to its execution, run an agent as an execution of its own.</summary>
     private sealed class AttemptServices(StepRunner owner, RunContext context, long executionId, int attempt, int maxAttempts)
-        : IAttemptServices
+        : IAttemptServices, IPreparedAttemptServices
     {
         public Task WriteAsync(string kind, string text) => owner.WriteAsync(context.Run.Id, executionId, kind, text);
 
         public Task<CheckAgentRun> RunAgentAsync(string stepName, string role, ToolProfile tools, string prompt,
+            IReadOnlyList<string> notes, CancellationToken ct) =>
+            RunPreparedAgentAsync(stepName, role, tools, new PreparedPrompt(prompt), notes, ct);
+
+        public Task<CheckAgentRun> RunPreparedAgentAsync(string stepName, string role, ToolProfile tools, PreparedPrompt prompt,
             IReadOnlyList<string> notes, CancellationToken ct)
         {
             var model = owner.ModelFor(role);
-            var request = new AgentRequest(role, model, prompt, context.WorkingDirectory, tools)
+            var request = new AgentRequest(role, model, prompt.Text, context.WorkingDirectory, tools)
             {
                 ReadTestResults = role == "review" && tools == ToolProfile.WorktreeRead
                     ? TestResultLookup.Bind(context.TaskTestEvidence) : null
             };
             return owner.RunExecutionAsync(context.Run.Id, context.TaskNumber, stepName, role, model, attempt,
                 $"{stepName}, attempt {attempt} of {maxAttempts}", notes, context.CapturedPolicy,
-                () => Task.FromResult(new PreparedAgentRequest(request)),
+                () => Task.FromResult(new PreparedAgentRequest(request, prompt.Policy)),
                 (execution, result, output) => Task.FromResult(
                     (new CheckAgentRun(execution.Id, result.FinalText, output), ExecutionState.Succeeded, (string?)null)),
                 ct);

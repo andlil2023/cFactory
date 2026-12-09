@@ -45,7 +45,8 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 await store.AddFeedbackAsync(context.Run.Id, "implement", request, context.TaskNumber);
                 context.RejectedPassHistory = (context.TaskNumber, StepRunner.PassHistory(attempt.FinalText, changed));
                 var prompt = TaskReviewHandoff.CorrectionPrompt(review, [.. previous, request], attempt.FinalText, claims);
-                var corrected = await services.RunAgentAsync("handoff-correction", "implement", ToolProfile.WorktreeRead, prompt, [], ct);
+                var corrected = await services.RunPreparedAgentAsync("handoff-correction", "implement", ToolProfile.WorktreeRead,
+                    new PreparedPrompt(prompt, new PromptPolicy([])), [], ct);
                 await workspaces.VerifyAsync(workspace, ct);
                 attempt = attempt with { FinalText = corrected.FinalText };
                 claims = TaskReviewDispositions.Parse(corrected.FinalText, handoff.Ids);

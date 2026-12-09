@@ -252,7 +252,38 @@ public sealed class RequestPolicyDispatchTests
         var receipt = Assert.Single(await store.ListRequestPoliciesAsync(context.Run.Id));
         Assert.Equal(parent.Id, receipt.ExecutionId);
         Assert.Equal(RequestDispatchEvidence.RunnerReturned, receipt.Dispatch);
-        Assert.Null(receipt.IncludedRules); // Existing string-only steps don't assert that no rules were supplied.
+        Assert.Empty(receipt.IncludedRules!); // The implementation was prepared with no Markdown rules.
+    }
+
+    [Fact]
+    public async Task Prepared_nested_request_preserves_the_string_only_attempt_service_contract()
+    {
+        var services = new StringOnlyAttemptServices();
+        var notes = new[] { "note" };
+        using var cts = new CancellationTokenSource();
+        var result = await services.RunPreparedAgentAsync("handoff-correction", "implement", ToolProfile.WorktreeRead,
+            new PreparedPrompt("correct only the handoff", new PromptPolicy([])), notes, cts.Token);
+
+        var call = Assert.Single(services.Calls);
+        Assert.Equal(("handoff-correction", "implement", ToolProfile.WorktreeRead, "correct only the handoff", cts.Token),
+            (call.Stage, call.Role, call.Tools, call.Text, call.Token));
+        Assert.Equal(notes.AsEnumerable(), call.Notes);
+        Assert.Same(services.Result, result);
+    }
+
+    private sealed class StringOnlyAttemptServices : IAttemptServices
+    {
+        public CheckAgentRun Result { get; } = new(7, "corrected handoff", []);
+        public List<(string Stage, string Role, ToolProfile Tools, string Text, IReadOnlyList<string> Notes, CancellationToken Token)> Calls { get; } = [];
+
+        public Task WriteAsync(string kind, string text) => Task.CompletedTask;
+
+        public Task<CheckAgentRun> RunAgentAsync(string stepName, string role, ToolProfile tools, string prompt,
+            IReadOnlyList<string> notes, CancellationToken ct)
+        {
+            Calls.Add((stepName, role, tools, prompt, notes, ct));
+            return Task.FromResult(Result);
+        }
     }
 
     private static async Task<RunContext> ContextAsync(InMemoryRunStore store) =>

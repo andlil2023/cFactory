@@ -36,3 +36,19 @@ public interface IRequestPolicyStore
 internal sealed record PromptPolicy(IReadOnlyList<Rule> IncludedRules, string? Reviewer = null, int? Round = null);
 internal sealed record PreparedPrompt(string Text, PromptPolicy? Policy = null);
 internal sealed record PreparedAgentRequest(AgentRequest Request, PromptPolicy? Policy = null);
+
+internal interface IPreparedAttemptServices
+{
+    Task<CheckAgentRun> RunPreparedAgentAsync(string stepName, string role, ToolProfile tools, PreparedPrompt prompt,
+        IReadOnlyList<string> notes, CancellationToken ct);
+}
+
+internal static class AttemptPolicyExtensions
+{
+    // Alternate attempt services still receive the same prompt and notes via their string-only contract.
+    public static Task<CheckAgentRun> RunPreparedAgentAsync(this IAttemptServices services, string stepName, string role,
+        ToolProfile tools, PreparedPrompt prompt, IReadOnlyList<string> notes, CancellationToken ct) =>
+        services is IPreparedAttemptServices prepared
+            ? prepared.RunPreparedAgentAsync(stepName, role, tools, prompt, notes, ct)
+            : services.RunAgentAsync(stepName, role, tools, prompt.Text, notes, ct);
+}
