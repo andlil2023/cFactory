@@ -144,6 +144,24 @@
                 </RunDetailSection>
             }
 
+            <RunDetailSection SectionId="request-policy" Title="Markdown policy" Expanded="_policyExpanded" ExpandedChanged="SetPolicyExpandedAsync">
+                @if (_policyExpanded)
+                {
+                    @if (_loadedVersion.Epoch != Store.ConnectionVersion.Epoch)
+                    {
+                        <p>Policy evidence unavailable for the current connection.</p>
+                    }
+                    else
+                    {
+                        @if (_policyRead is not null)
+                        {
+                            <p role="status">Loading policy evidence…</p>
+                        }
+                        <PolicyEvidenceBlock Detail="_detail" Policy="_policy" />
+                    }
+                }
+            </RunDetailSection>
+
             @if (_scorecard is { } scorecard && _run.Repo is not null)
             {
                 <RunDetailSection SectionId="scorecard" Title="Scorecard · tokens and cost" @bind-Expanded='Sections["scorecard"]'>
@@ -352,6 +370,55 @@
 
     private RunDto? _run;
     private RunDetailDto? _detail;
+    private bool _policyExpanded;
+    private RunPolicyDetailDto? _policy;
+    private CancellationTokenSource? _policyRead;
+
+    private Task SetPolicyExpandedAsync(bool expanded)
+    {
+        _policyExpanded = expanded;
+        if (expanded) return LoadPolicyAsync();
+        CancelPolicyRead();
+        return Task.CompletedTask;
+    }
+
+    private void CancelPolicyRead()
+    {
+        var read = _policyRead;
+        _policyRead = null;
+        read?.Cancel();
+    }
+
+    // Keep the optional, separately chunked policy projection off the detail load's critical path.
+    private async Task LoadPolicyAsync()
+    {
+        CancelPolicyRead();
+        var version = _loadedVersion;
+        if (_detail is null || version != Store.ConnectionVersion) return;
+        var id = Id;
+        using var read = new CancellationTokenSource();
+        _policyRead = read;
+        try
+        {
+            var policy = await Source.GetRunPolicyAsync(id, read.Token);
+            if (!_disposed && !read.IsCancellationRequested && id == Id && version == Store.ConnectionVersion
+                && policy?.RunId == id)
+                _policy = policy;
+        }
+        catch (Exception)
+        {
+            // Optional evidence: keep the detail and any already loaded evidence for this connection.
+        }
+        finally
+        {
+            if (ReferenceEquals(_policyRead, read))
+            {
+                _policyRead = null;
+                if (!_disposed) StateHasChanged();
+            }
+        }
+    }
+
     private List<(ReviewDto Review, string? Anchor)> _reviewArticles = [];
     private Dictionary<(int Task, int Attempt), List<(long ExecutionId, string Anchor, bool Rejected)>> _reviewTargets = [];
     private Dictionary<AttemptFeedbackDto, string?> _feedbackTargets = new(ReferenceEqualityComparer.Instance);
@@ -501,6 +568,9 @@
             return;
         }
         _currentId = Id;
+        CancelPolicyRead();
+        _policy = null;
+        _policyExpanded = false;
         Sections = NewSections();
         _selectedFeedback = null;
         _feedbackFocus = default;
@@ -652,7 +722,9 @@
                         ? x.ExecutionId.CompareTo(y.ExecutionId)
                         : x.Seq.CompareTo(y.Seq));
                     Trim();
+                    if (_loadedVersion.Epoch != version.Epoch) _policy = null;
                     _loadedVersion = version;
+                    if (_policyExpanded) _ = LoadPolicyAsync();
                     _scorecard = await LoadScorecardAsync(id);
                     if (_disposed) return;
                 }
@@ -778,6 +850,7 @@
     public void Dispose()
     {
         _disposed = true;
+        CancelPolicyRead();
         Store.Changed -= OnStoreChanged;
         Store.OutputAppended -= OnOutputAppended;
         Navigation.LocationChanged -= OnLocationChanged;
