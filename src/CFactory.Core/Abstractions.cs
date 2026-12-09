@@ -15,6 +15,9 @@ public sealed record AgentRequest(string Role, string Model, string Prompt, stri
     public Func<string, string?, CancellationToken, Task<string>>? RunQuickCheck { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public TrackedQuickCheck? RunTrackedQuickCheck { get; init; }
+    /// <summary>Read-only lookup bound to this review's current authoritative check pass; never a test runner.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Func<string, int, CancellationToken, Task<string>>? ReadTestResults { get; init; }
     public IReadOnlyList<string> AllowedCommands { get; init; } = AllowedCommands ?? [];
 }
 public sealed record AgentOutput(string Kind, string Text);

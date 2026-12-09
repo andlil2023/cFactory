@@ -442,7 +442,7 @@ test("missing OAuth and stored API keys are rejected even if an API key is in th
     }
 });
 
-test("a session executes its worktree tool then returns the final model message", async t => {
+test("a session executes worktree reads and authoritative result lookups before its final verdict", async t => {
     const { cwd, agentDirectory } = fixture(t);
     fs.writeFileSync(path.join(agentDirectory, "auth.json"), JSON.stringify({
         openai: { type: "oauth", access: "inert", refresh: "inert", expires: Date.now() + 3600_000 },
@@ -451,13 +451,14 @@ test("a session executes its worktree tool then returns the final model message"
     const modelRuntime = await openModels(agentDirectory);
     const model = modelRuntime.getModels("openai")[0];
     modelRuntime.checkAuth = async () => ({ type: "oauth" });
+    for (const toolName of ["workspace_read", "factory_test_results"]) {
     let calls = 0;
     // Stub the provider stream at the SDK boundary. No network or real credential is needed.
     modelRuntime.streamSimple = (_model, context) => {
         ++calls;
         if (calls === 2) {
             const toolResult = context.messages.findLast(message => message.role === "toolResult");
-            assert.match(toolResult?.content[0].text, /status=ready/);
+            assert.match(toolResult?.content[0].text, toolName === "workspace_read" ? /status=ready/ : /"outcome":"Passed"/);
         }
         const message = {
             role: "assistant", api: model.api, provider: model.provider, model: model.id,
@@ -465,7 +466,8 @@ test("a session executes its worktree tool then returns the final model message"
             stopReason: calls === 1 ? "toolUse" : "stop",
             usage: { input: 4, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 6,
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-            content: calls === 1 ? [{ type: "toolCall", id: "first", name: "workspace_read", arguments: { path: "status.txt" } }]
+            content: calls === 1 ? [{ type: "toolCall", id: "first", name: toolName,
+                arguments: toolName === "workspace_read" ? { path: "status.txt" } : { identity: "App.Tests.Case" } }]
                 : [{ type: "text", text: '{"ready":true}' }],
         };
         return {
@@ -479,7 +481,11 @@ test("a session executes its worktree tool then returns the final model message"
         };
     };
 
-    const session = await createFactorySession({ modelRuntime, model, cwd, agentDirectory, profile: "read" });
+    const session = await createFactorySession({ modelRuntime, model, cwd, agentDirectory, profile: "read",
+        testResults: toolName === "factory_test_results" ? async identity => {
+            assert.equal(identity, "App.Tests.Case");
+            return '{"status":"observed","results":[{"outcome":"Passed"}]}';
+        } : undefined });
     const output = [];
     const observer = observeSession(ev => output.push(ev));
     const unsubscribe = session.subscribe(observer.event);
@@ -489,10 +495,11 @@ test("a session executes its worktree tool then returns the final model message"
         assert.equal(calls, 2, JSON.stringify(session.messages));
         assert.equal(observer.result(session.messages).finalText, '{"ready":true}');
         assert.equal(observer.result(session.messages).turns, 2);
-        assert.ok(output.some(e => e.kind === "tool" && e.text === "workspace_read"));
+        assert.ok(output.some(e => e.kind === "tool" && e.text === toolName));
     } finally {
         unsubscribe();
         session.dispose();
+    }
     }
 });
 

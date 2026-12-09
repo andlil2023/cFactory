@@ -44,11 +44,19 @@ async function main() {
             return JSON.parse((await lines.next()).value).diagnostic;
         } finally { busy = false; }
     } : undefined;
+    const testResults = request.tools === "read" && request.testResults === true ? async (identity, offset) => {
+        if (busy) return '{"status":"busy"}';
+        busy = true;
+        try {
+            emit({ type: "test-results", identity, offset });
+            return JSON.parse((await lines.next()).value).evidence;
+        } finally { busy = false; }
+    } : undefined;
     let session;
     try {
         session = await createFactorySession({
             modelRuntime, model: modelRuntime.getModel(provider, request.model), cwd: request.workingDirectory,
-            agentDirectory: request.agentDirectory, profile: request.tools, check,
+            agentDirectory: request.agentDirectory, profile: request.tools, check, testResults,
         });
     } catch { return reject("workspace"); }
     const observer = observeSession(emit);
