@@ -68,6 +68,11 @@ internal static class RecordedTaskResultLookup
                 if (detail.Count > aggregate.Count && ContainsInOrder(detail, aggregate, ct))
                     chosen = detail;
             }
+            else if (Text(fields.GetValueOrDefault("scope")) == "projects")
+            {
+                // Project checks record their invocations as well as the aggregate rows.
+                complete = false;
+            }
 
             foreach (var row in chosen)
             {
