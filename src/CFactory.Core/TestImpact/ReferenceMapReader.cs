@@ -4,6 +4,7 @@ using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using System.Text.RegularExpressions;
 
 namespace CFactory.Core.TestImpact;
 
@@ -23,6 +24,9 @@ public static class ReferenceMapReader
     };
 
     static readonly HashSet<string> FixtureMembers = new(StringComparer.Ordinal) { ".ctor", "InitializeAsync", "Dispose", "DisposeAsync" };
+
+    /// <summary>Roslyn's metadata name for a file-local type: "&lt;FileName&gt;F" + checksum hex + "__" + declared name.</summary>
+    static readonly Regex FileLocalName = new(@"^<[^>]*>F[0-9A-Fa-f]+__", RegexOptions.CultureInvariant);
 
     static readonly OpCode[] OneByte = new OpCode[256], TwoByte = new OpCode[256];
 
@@ -378,7 +382,7 @@ public static class ReferenceMapReader
             var name = md.GetString(definition.Name);
             string? method = null;
             var generated = false;
-            while (name.StartsWith('<'))
+            while (IsGenerated(name))
             {
                 if (definition.GetDeclaringType().IsNil) return userTypes[handle] = new UserType("", null, true);
                 generated = true;
@@ -393,10 +397,13 @@ public static class ReferenceMapReader
                 definition = md.GetTypeDefinition(definition.GetDeclaringType());
                 parts.Insert(0, md.GetString(definition.Name));
             }
-            // Types inside a compiler-generated top-level type (<>z__ReadOnlyArray, file-local mangled names) are not user code.
-            if (parts[0].StartsWith('<')) return userTypes[handle] = new UserType("", null, true);
+            // Types inside a compiler-generated top-level type (<PrivateImplementationDetails>, <>z__ReadOnlyArray) are not user code.
+            if (IsGenerated(parts[0])) return userTypes[handle] = new UserType("", null, true);
             return userTypes[handle] = new UserType(Qualify(md.GetString(definition.Namespace), parts), method, generated);
         }
+
+        /// <summary>True for compiler-generated type names; a file-local type ("&lt;File&gt;F1A2B__Helper") is user code.</summary>
+        static bool IsGenerated(string name) => name.StartsWith('<') && !FileLocalName.IsMatch(name);
 
         string ReferenceName(TypeReferenceHandle handle)
         {

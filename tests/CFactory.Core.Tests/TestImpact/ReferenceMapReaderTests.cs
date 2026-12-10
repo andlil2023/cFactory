@@ -194,6 +194,26 @@ public sealed class ReferenceMapReaderTests
     }
 
     [Fact]
+    public void File_local_helper_keeps_the_chain_to_production_code()
+    {
+        var m = Map(
+            "namespace N { public static class P { public static void Foo() {} } }",
+            """
+            namespace N
+            {
+                file static class Helper { public static void Run() => P.Foo(); }
+                public class T { [Xunit.Fact] public void A() => Helper.Run(); }
+            }
+            """);
+
+        var helper = Assert.Single(m.Nodes, n => n.Type.EndsWith("__Helper", StringComparison.Ordinal) && n.Member == "Run");
+        Assert.Equal("Prod.Tests", helper.Assembly);
+        Assert.True(helper.InTestAssembly);
+        Assert.True(Refs(m, "N.T", "A", helper.Type, "Run"));
+        Assert.True(Refs(m, helper.Type, "Run", "N.P", "Foo"));
+    }
+
+    [Fact]
     public void Inherited_test_is_listed_under_each_concrete_fixture()
     {
         var m = Map("namespace N { public class P {} }", """
