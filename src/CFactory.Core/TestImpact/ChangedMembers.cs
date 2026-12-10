@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -151,6 +152,24 @@ public static partial class ChangedMembers
 
     static (string? Old, string? New) ParseGitHeader(string rest)
     {
+        var quotedSecond = rest.IndexOf(" \"b/", StringComparison.Ordinal);
+        if (rest.StartsWith('"') || quotedSecond >= 0)
+        {
+            string first, second;
+            if (rest[0] == '"')
+            {
+                var end = QuoteEnd(rest);
+                first = Unquote(rest[..(end + 1)]);
+                second = Unquote(rest[(end + 1)..].TrimStart());
+            }
+            else
+            {
+                first = rest[..quotedSecond];
+                second = Unquote(rest[(quotedSecond + 1)..]);
+            }
+            return (StripPrefix(first, "a/"), StripPrefix(second, "b/"));
+        }
+
         if (rest.StartsWith("a/", StringComparison.Ordinal))
         {
             var from = 0;
@@ -177,11 +196,72 @@ public static partial class ChangedMembers
         raw = Unquote(raw);
         if (raw == "/dev/null")
             return null;
-        return raw.StartsWith(prefix, StringComparison.Ordinal) ? raw[prefix.Length..] : raw;
+        return StripPrefix(raw, prefix);
     }
 
-    static string Unquote(string path) =>
-        path.Length >= 2 && path[0] == '"' && path[^1] == '"' ? path[1..^1] : path;
+    static string StripPrefix(string raw, string prefix) =>
+        raw.StartsWith(prefix, StringComparison.Ordinal) ? raw[prefix.Length..] : raw;
+
+    static int QuoteEnd(string text)
+    {
+        for (var i = 1; i < text.Length; i++)
+        {
+            if (text[i] == '\\')
+                i++;
+            else if (text[i] == '"')
+                return i;
+        }
+        return text.Length - 1;
+    }
+
+    /// <summary>Undoes git's path quoting: backslash escapes (\\, \", \t, \n and similar) and octal escapes that are UTF-8 bytes.</summary>
+    static string Unquote(string path)
+    {
+        if (path.Length < 2 || path[0] != '"' || path[^1] != '"')
+            return path;
+
+        var bytes = new List<byte>();
+        var inner = path[1..^1];
+        for (var i = 0; i < inner.Length; i++)
+        {
+            if (inner[i] != '\\' || i + 1 >= inner.Length)
+            {
+                var width = char.IsHighSurrogate(inner[i]) && i + 1 < inner.Length ? 2 : 1;
+                bytes.AddRange(Encoding.UTF8.GetBytes(inner.Substring(i, width)));
+                i += width - 1;
+                continue;
+            }
+
+            var next = inner[++i];
+            if (next is >= '0' and <= '7')
+            {
+                var value = 0;
+                var digits = 0;
+                while (digits < 3 && i < inner.Length && inner[i] is >= '0' and <= '7')
+                {
+                    value = value * 8 + (inner[i] - '0');
+                    i++;
+                    digits++;
+                }
+                i--;
+                bytes.Add((byte)value);
+                continue;
+            }
+
+            bytes.Add(next switch
+            {
+                't' => (byte)'\t',
+                'n' => (byte)'\n',
+                'r' => (byte)'\r',
+                'a' => 7,
+                'b' => 8,
+                'f' => 12,
+                'v' => 11,
+                _ => (byte)next,
+            });
+        }
+        return Encoding.UTF8.GetString([.. bytes]);
+    }
 
     enum Kind { CSharp, Markdown, Other }
 
@@ -199,17 +279,54 @@ public static partial class ChangedMembers
             if (path is not null && (file.IsBinary || Classify(path) == Kind.Other))
                 others.Add(path);
 
-        var csPath = newPath ?? oldPath;
-        if (file.IsBinary || file.Hunks.Count == 0 || csPath is null || Classify(csPath) != Kind.CSharp)
+        if (file.IsBinary)
+            return;
+
+        var oldIsCs = oldPath is not null && Classify(oldPath) == Kind.CSharp;
+        var newIsCs = newPath is not null && Classify(newPath) == Kind.CSharp;
+        var renamedAwayFromCs = oldIsCs && newPath is not null && !newIsCs;
+        if (!oldIsCs && !newIsCs)
+            return;
+        if (file.Hunks.Count == 0 && !renamedAwayFromCs)
             return;
 
         var current = newPath is null ? null : readCurrent(newPath);
+        if (newPath is not null && current is null)
+        {
+            // The diff does not delete this file, so a missing current text cannot be attributed: report the path instead.
+            if (newIsCs)
+                others.Add(newPath);
+            return;
+        }
+
+        if (renamedAwayFromCs)
+        {
+            // The C# types of the old file are gone; the text now at the new path holds the old content.
+            MarkAllTypes(file.Hunks.Count > 0 ? Reconstruct(file.Hunks, current).BaseText : current!, members);
+            return;
+        }
+
         var (baseText, oldChanged, newChanged) = Reconstruct(file.Hunks, current);
 
-        // A current text with syntax errors already marks every type whole, which subsumes the base text's members.
-        if (current is not null && Attribute(current, newChanged, members))
+        var fromCurrent = new HashSet<ChangedMember>();
+        var currentHasErrors = current is not null && Attribute(current, newChanged, fromCurrent);
+        members.UnionWith(fromCurrent);
+        if (!oldIsCs)
             return;
-        Attribute(baseText, oldChanged, members);
+
+        var fromBase = new HashSet<ChangedMember>();
+        Attribute(baseText, oldChanged, fromBase);
+        // A current text with syntax errors marks its types whole, which subsumes base members of those same types.
+        if (currentHasErrors)
+            fromBase.RemoveWhere(m => fromCurrent.Any(c => c.Type == m.Type));
+        members.UnionWith(fromBase);
+    }
+
+    static void MarkAllTypes(string text, HashSet<ChangedMember> into)
+    {
+        var root = CSharpSyntaxTree.ParseText(text, new CSharpParseOptions(LanguageVersion.Preview)).GetRoot();
+        foreach (var type in root.DescendantNodes().Where(IsType))
+            into.Add(new ChangedMember(TypeKey(type), WholeType));
     }
 
     /// <summary>
@@ -288,6 +405,7 @@ public static partial class ChangedMembers
             .OfType<MemberDeclarationSyntax>()
             .Where(m => !IsType(m) && m.Parent is BaseTypeDeclarationSyntax)
             .ToList();
+        var typeNodes = root.DescendantNodes().Where(IsType).ToList();
         var globalStatements = root.DescendantNodes().OfType<GlobalStatementSyntax>().ToList();
         var sourceText = tree.GetText();
 
@@ -319,10 +437,24 @@ public static partial class ChangedMembers
                 if (type is not null)
                     into.Add(new ChangedMember(TypeKey(type), WholeType));
             }
+
+            // Code under an inactive #if parses as disabled text, so no member or token covers it: the type is the finest attribution.
+            foreach (var trivia in root.DescendantTrivia(span).Where(t => IsPreprocessorTrivia(t) && t.Span.Start < span.End && t.Span.End > span.Start))
+            {
+                if (memberNodes.Any(m => m.Span.Contains(trivia.SpanStart)))
+                    continue;
+                var owner = typeNodes.Where(t => t.Span.Contains(trivia.SpanStart)).OrderByDescending(t => t.SpanStart).FirstOrDefault();
+                if (owner is not null)
+                    into.Add(new ChangedMember(TypeKey(owner), WholeType));
+            }
         }
 
         return false;
     }
+
+    static bool IsPreprocessorTrivia(SyntaxTrivia t) =>
+        t.Kind() is SyntaxKind.DisabledTextTrivia or SyntaxKind.IfDirectiveTrivia or SyntaxKind.ElifDirectiveTrivia
+            or SyntaxKind.ElseDirectiveTrivia or SyntaxKind.EndIfDirectiveTrivia;
 
     static bool IsType(SyntaxNode n) => n is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax;
 

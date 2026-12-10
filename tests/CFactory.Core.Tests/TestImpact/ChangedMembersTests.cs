@@ -488,7 +488,6 @@ public sealed class ChangedMembersTests
                 public void Five() { }
                 public void Six() { }
                 public void Seven() { }
-                public void Eight() { int b; }
             }
             """;
         var diff = """
@@ -505,12 +504,11 @@ public sealed class ChangedMembersTests
                  public void Two() { }
                  public void Three() { }
                  public void Four() { }
-            @@ -8,5 +9,5 @@
+            @@ -8,5 +9,4 @@
                  public void Five() { }
                  public void Six() { }
                  public void Seven() { }
             -    public void Eight() { }
-            +    public void Eight() { int b; }
              }
 
             """.Replace("\r\n", "\n")
@@ -522,6 +520,145 @@ public sealed class ChangedMembersTests
             ? "namespace N;\npublic class B\n{\n    public int M() { return 2; }\n}" : null);
 
         Assert.Equal(["N.A::Eight", "N.A::Extra", "N.A::One", "N.B::M"], Keys(set));
+    }
+
+    [Fact]
+    public void Change_inside_inactive_preprocessor_block_marks_whole_type()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N;
+            public class P
+            {
+            #if DEBUG
+                public void Foo() { int a; }
+            #endif
+                public void Bar() { }
+            }
+            """,
+            """
+            namespace N;
+            public class P
+            {
+            #if DEBUG
+                public void Foo() { int b; }
+            #endif
+                public void Bar() { }
+            }
+            """);
+
+        Assert.Equal(["N.P::*"], Keys(set));
+    }
+
+    [Fact]
+    public void Syntax_error_file_still_reports_types_only_in_base()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N;
+            public class P
+            {
+                public void M() { }
+            }
+            """,
+            """
+            namespace N;
+            public class Q
+            {
+                public void M() { int x = ; }
+            }
+            """);
+
+        Assert.Equal(["N.P::*", "N.P::M", "N.Q::*"], Keys(set));
+    }
+
+    [Fact]
+    public void Cs_renamed_to_other_extension_reports_old_types()
+    {
+        var diff = Diff("src/A.cs",
+            "namespace N;\npublic class P\n{\n    public void M() { }\n}",
+            "namespace N;\npublic class P\n{\n    public void M() { int a; }\n}")
+            .Replace("diff --git a/src/A.cs b/src/A.cs", "diff --git a/src/A.cs b/src/A.txt\nrename from src/A.cs\nrename to src/A.txt")
+            .Replace("+++ b/src/A.cs", "+++ b/src/A.txt");
+
+        var set = ChangedMembers.From(diff, p => p == "src/A.txt" ? "namespace N;\npublic class P\n{\n    public void M() { int a; }\n}" : null);
+
+        Assert.Equal(["N.P::*"], Keys(set));
+        Assert.Equal(["src/A.txt"], set.OtherFiles);
+    }
+
+    [Fact]
+    public void Hunkless_rename_away_from_cs_reports_old_types()
+    {
+        const string diff = "diff --git a/src/A.cs b/src/A.txt\nsimilarity index 100%\nrename from src/A.cs\nrename to src/A.txt\n";
+
+        var set = ChangedMembers.From(diff, p => p == "src/A.txt" ? "namespace N;\npublic class P { }\npublic class Q { }" : null);
+        var csToCs = ChangedMembers.From(diff.Replace("A.txt", "B.cs"), _ => "namespace N;\npublic class P { }");
+
+        Assert.Equal(["N.P::*", "N.Q::*"], Keys(set));
+        Assert.Equal(["src/A.txt"], set.OtherFiles);
+        Assert.Empty(csToCs.Members);
+        Assert.Empty(csToCs.OtherFiles);
+    }
+
+    [Fact]
+    public void Missing_current_text_lists_the_path_instead_of_guessing()
+    {
+        var diff = Diff("src/P.cs", "namespace N;\npublic class P { }", "namespace N;\npublic class P { int a; }");
+
+        var set = ChangedMembers.From(diff, _ => null);
+
+        Assert.Empty(set.Members);
+        Assert.Equal(["src/P.cs"], set.OtherFiles);
+    }
+
+    [Fact]
+    public void Quoted_git_paths_are_unescaped()
+    {
+        const string diff = "diff --git \"a/src/caf\\303\\251 \\\"x\\\".json\" \"b/src/caf\\303\\251 \\\"x\\\".json\"\n"
+            + "Binary files \"a/src/caf\\303\\251 \\\"x\\\".json\" and \"b/src/caf\\303\\251 \\\"x\\\".json\" differ\n"
+            + "diff --git \"a/tab\\there.txt\" \"b/tab\\there.txt\"\n"
+            + "--- \"a/tab\\there.txt\"\n+++ \"b/tab\\there.txt\"\n@@ -1 +1 @@\n-a\n+b\n";
+
+        var set = ChangedMembers.From(diff, _ => null);
+
+        Assert.Equal(["src/café \"x\".json", "tab\there.txt"], set.OtherFiles);
+    }
+
+    [Fact]
+    public void Crlf_diff_and_current_text_attribute_correctly()
+    {
+        const string before = "namespace N;\npublic class P\n{\n    public int Foo() { return 1; }\n    public int Bar() { return 2; }\n}\n";
+        const string after = "namespace N;\npublic class P\n{\n    public int Foo() { return 3; }\n    public int Bar() { return 2; }\n}\n";
+
+        var set = ChangedMembers.From(
+            Diff("src/P.cs", before, after).Replace("\n", "\r\n"),
+            _ => after.Replace("\n", "\r\n"));
+
+        Assert.Equal(["N.P::Foo"], Keys(set));
+    }
+
+    [Fact]
+    public void No_newline_marker_between_removed_and_added_line_is_skipped()
+    {
+        const string diff = """
+            diff --git a/src/P.cs b/src/P.cs
+            --- a/src/P.cs
+            +++ b/src/P.cs
+            @@ -1,3 +1,3 @@
+             namespace N;
+             public class P
+            -{ public void Foo() { return; } }
+            \ No newline at end of file
+            +{ public void Foo() { } }
+            \ No newline at end of file
+
+            """;
+
+        var set = ChangedMembers.From(diff.Replace("\r\n", "\n") + Diff("src/Q.cs", "namespace N;\nclass Q { }", "namespace N;\nclass Q { int a; }"),
+            p => p == "src/P.cs" ? "namespace N;\npublic class P\n{ public void Foo() { } }" : p == "src/Q.cs" ? "namespace N;\nclass Q { int a; }" : null);
+
+        Assert.Equal(["N.P::*", "N.P::Foo", "N.Q::*", "N.Q::.cctor", "N.Q::.ctor", "N.Q::a"], Keys(set));
     }
 
     [Fact]
