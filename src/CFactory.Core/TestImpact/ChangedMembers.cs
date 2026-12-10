@@ -32,6 +32,11 @@ public static partial class ChangedMembers
             [.. others.Order(StringComparer.Ordinal)]);
     }
 
+    /// <summary>Metadata keys of every type, top-level and nested, that the C# text declares.</summary>
+    internal static IReadOnlyList<string> DeclaredTypes(string text) =>
+        [.. CSharpSyntaxTree.ParseText(text, new CSharpParseOptions(LanguageVersion.Preview)).GetRoot()
+            .DescendantNodes().Where(IsType).Select(TypeKey).Distinct(StringComparer.Ordinal)];
+
     sealed class FileDiff
     {
         public string? OldPath;
