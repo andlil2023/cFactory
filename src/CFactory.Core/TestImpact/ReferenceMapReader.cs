@@ -17,6 +17,18 @@ public static class ReferenceMapReader
         "TestMethodAttribute", "DataTestMethodAttribute",
     };
 
+    /// <summary>Name endings that mark a test attribute whose base chain leaves the read images unresolved.</summary>
+    static readonly string[] TestAttributeSuffixes =
+    [
+        "FactAttribute", "TheoryAttribute", "TestAttribute", "TestCaseAttribute", "TestMethodAttribute", "DataTestMethodAttribute",
+    ];
+
+    /// <summary>Attributes whose string argument names a data member (property, field or method) feeding the test.</summary>
+    static readonly HashSet<string> DataAttributes = new(StringComparer.Ordinal)
+    {
+        "MemberDataAttribute", "ClassDataAttribute", "TestCaseSourceAttribute", "ValueSourceAttribute", "DynamicDataAttribute",
+    };
+
     static readonly HashSet<string> SetupAttributes = new(StringComparer.Ordinal)
     {
         "SetUpAttribute", "TearDownAttribute", "OneTimeSetUpAttribute", "OneTimeTearDownAttribute",
@@ -42,6 +54,7 @@ public static class ReferenceMapReader
         var map = new ReferenceMap();
         var types = new List<TypeFacts>();
         var typeofs = new List<(MemberNode From, string Type)>();
+        var dataMembers = new List<(MemberNode From, string Type, string Member)>();
         var enums = new Dictionary<string, PrimitiveTypeCode>(StringComparer.Ordinal);
         var readers = new List<PEReader>();
         try
@@ -52,7 +65,7 @@ public static class ReferenceMapReader
                 if (image.Image.CanSeek) image.Image.Position = 0;
                 var pe = new PEReader(image.Image, PEStreamOptions.LeaveOpen | PEStreamOptions.PrefetchEntireImage);
                 readers.Add(pe);
-                if (pe.HasMetadata) scanners.Add(new ImageScanner(image, pe, map, types, typeofs, enums));
+                if (pe.HasMetadata) scanners.Add(new ImageScanner(image, pe, map, types, typeofs, dataMembers, enums));
             }
             // Enum underlying types first, so attribute arguments of enums from any read image decode correctly.
             foreach (var scanner in scanners) scanner.CollectEnums();
@@ -65,12 +78,46 @@ public static class ReferenceMapReader
         foreach (var (from, type) in typeofs)
             foreach (var member in map.MembersOf(type))
                 from.AddReference(member.Id);
+        foreach (var (from, type, member) in dataMembers)
+            foreach (var name in new[] { member, "get_" + member })
+                if (map.TryGet(type, name, out var target))
+                    from.AddReference(target.Id);
         var byName = new Dictionary<string, TypeFacts>(StringComparer.Ordinal);
         foreach (var facts in types) byName.TryAdd(facts.Name, facts);
+        foreach (var facts in types)
+            foreach (var (node, attributes) in facts.Candidates)
+                if (attributes.Any(a => IsTestAttribute(a, byName)) && !facts.Tests.Contains(node))
+                    facts.Tests.Add(node);
         AddDispatch(map, types, byName);
         AddTests(map, types, byName);
         return map;
     }
+
+    /// <summary>True when the attribute type, or a base class the read images define, has a known test attribute name.
+    /// When the chain leaves the read images before System.Attribute, the name ending decides.</summary>
+    static bool IsTestAttribute(string attributeType, Dictionary<string, TypeFacts> byName)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var type = attributeType; seen.Add(type);)
+        {
+            if (TestAttributes.Contains(SimpleName(type))) return true;
+            if (!byName.TryGetValue(type, out var facts) || facts.BaseType is not { } baseType)
+            {
+                if (type == "System.Attribute") return false;
+                return HasTestSuffix(type) || HasTestSuffix(attributeType);
+            }
+            type = baseType;
+        }
+        return false;
+    }
+
+    static bool HasTestSuffix(string type)
+    {
+        var name = SimpleName(type);
+        return TestAttributeSuffixes.Any(s => name.EndsWith(s, StringComparison.Ordinal));
+    }
+
+    static string SimpleName(string type) => type[(type.LastIndexOfAny(['.', '+']) + 1)..];
 
     /// <summary>Links S::M to T::M for every repository-defined transitive super S of T; framework supers get no edge.
     /// A member that overrides or implements a framework super instead becomes reachable from T::"" and T::.ctor.</summary>
@@ -127,14 +174,15 @@ public static class ReferenceMapReader
 
     static bool Dispatchable(string member) => member is not ("" or ".ctor" or ".cctor");
 
-    /// <summary>Lists each test under every concrete fixture that runs it and links it to that fixture's setup members.</summary>
+    /// <summary>Lists each test under every concrete fixture of a test assembly that runs it and links it to that
+    /// fixture's setup members. Production assemblies hold no fixtures, whatever attributes their methods carry.</summary>
     static void AddTests(ReferenceMap map, List<TypeFacts> types, Dictionary<string, TypeFacts> byName)
     {
-        foreach (var fixture in types.Where(t => t.IsConcrete))
+        foreach (var fixture in types.Where(t => t.IsConcrete && t.IsTestAssembly))
         {
             var chain = BaseChain(fixture, byName);
             var listed = new HashSet<string>(StringComparer.Ordinal);
-            for (var i = 0; i < chain.Count && (i == 0 || fixture.IsTestAssembly); i++)
+            for (var i = 0; i < chain.Count; i++)
                 foreach (var test in chain[i].Tests.Where(t => listed.Add(t.Member)))
                 {
                     map.AddTest(new TestCase(fixture.Assembly, fixture.Name, test.Member, test.Id));
@@ -174,6 +222,8 @@ public static class ReferenceMapReader
         public List<string> Supers { get; } = [];
         public List<MemberNode> Tests { get; } = [];
         public HashSet<MemberNode> Setups { get; } = [];
+        /// <summary>Methods with their attribute type names; the tests among them are known once every image is read.</summary>
+        public List<(MemberNode Node, HashSet<string> Attributes)> Candidates { get; } = [];
     }
 
     /// <summary>The nearest user-declared type of a definition. Method is the owner name taken from an enclosing
@@ -181,7 +231,8 @@ public static class ReferenceMapReader
     readonly record struct UserType(string Name, string? Method, bool Generated);
 
     sealed class ImageScanner(AssemblyImage image, PEReader pe, ReferenceMap map, List<TypeFacts> types,
-        List<(MemberNode From, string Type)> typeofs, Dictionary<string, PrimitiveTypeCode> enums)
+        List<(MemberNode From, string Type)> typeofs, List<(MemberNode From, string Type, string Member)> dataMembers,
+        Dictionary<string, PrimitiveTypeCode> enums)
         : ISignatureTypeProvider<string, int>, ICustomAttributeTypeProvider<string>
     {
         const string SystemType = "System.Type";
@@ -282,8 +333,8 @@ public static class ReferenceMapReader
                 ScanAttributes(md.GetParameter(parameter).GetCustomAttributes(), node);
             if (facts is not null && !raw.StartsWith('<'))
             {
-                if (attributes.Overlaps(TestAttributes) && !facts.Tests.Contains(node)) facts.Tests.Add(node);
-                if (attributes.Overlaps(SetupAttributes)) facts.Setups.Add(node);
+                if (attributes.Count > 0) facts.Candidates.Add((node, attributes));
+                if (attributes.Select(SimpleName).Any(SetupAttributes.Contains)) facts.Setups.Add(node);
                 var flags = method.Attributes;
                 if ((flags & MethodAttributes.Virtual) != 0 &&
                     ((flags & MethodAttributes.VtableLayoutMask) == MethodAttributes.ReuseSlot || (flags & MethodAttributes.Final) != 0))
@@ -341,7 +392,8 @@ public static class ReferenceMapReader
             }
         }
 
-        /// <summary>Adds attribute constructor edges and typeof(X) arguments; returns the attribute type simple names.</summary>
+        /// <summary>Adds attribute constructor edges, typeof(X) arguments and data members named by string;
+        /// returns the attribute type names.</summary>
         HashSet<string> ScanAttributes(CustomAttributeHandleCollection handles, MemberNode owner)
         {
             var names = new HashSet<string>(StringComparer.Ordinal);
@@ -349,16 +401,31 @@ public static class ReferenceMapReader
             {
                 current = owner;
                 var attribute = md.GetCustomAttribute(handle);
-                if (ReferenceMember(attribute.Constructor) is { } constructor)
-                    names.Add(constructor.Type[(constructor.Type.LastIndexOfAny(['.', '+']) + 1)..]);
+                var constructor = ReferenceMember(attribute.Constructor);
+                if (constructor is not null) names.Add(constructor.Type);
                 CustomAttributeValue<string> value;
+                // A framework enum argument whose underlying type is not Int32, or any other undecodable value, skips
+                // only this attribute: one odd attribute must never abort reading the repository.
                 try { value = attribute.DecodeValue(this); }
-                catch (BadImageFormatException) { continue; } // a framework enum argument whose underlying type is not Int32
+                catch (Exception ex) when (ex is not (OutOfMemoryException or InsufficientExecutionStackException)) { continue; }
                 foreach (var argument in value.FixedArguments) CollectTypeofs(owner, argument.Type, argument.Value);
                 foreach (var argument in value.NamedArguments) CollectTypeofs(owner, argument.Type, argument.Value);
+                if (constructor is not null && DataAttributes.Contains(SimpleName(constructor.Type)))
+                    CollectDataMember(owner, value);
             }
             current = owner;
             return names;
+        }
+
+        /// <summary>A string argument names a data member of the owner's type, or of the type a typeof argument or a
+        /// MemberType named argument gives.</summary>
+        void CollectDataMember(MemberNode owner, CustomAttributeValue<string> value)
+        {
+            if (value.FixedArguments.FirstOrDefault(a => a.Value is string && a.Type != SystemType).Value is not string member) return;
+            var type = value.NamedArguments.Where(a => a.Name == "MemberType" && a.Type == SystemType).Select(a => a.Value as string)
+                .Concat(value.FixedArguments.Where(a => a.Type == SystemType).Select(a => a.Value as string))
+                .FirstOrDefault(t => !string.IsNullOrEmpty(t)) ?? owner.Type;
+            dataMembers.Add((owner, type, member));
         }
 
         void CollectTypeofs(MemberNode owner, string type, object? value)

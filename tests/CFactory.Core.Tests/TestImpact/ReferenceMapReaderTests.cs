@@ -5,8 +5,20 @@ namespace CFactory.Core.Tests;
 public sealed class ReferenceMapReaderTests
 {
     const string Attributes = """
-        namespace Xunit { public class FactAttribute : System.Attribute {} public class TheoryAttribute : System.Attribute {} }
-        namespace NUnit.Framework { public class TestAttribute : System.Attribute {} public class SetUpAttribute : System.Attribute {} }
+        namespace Xunit
+        {
+            public class FactAttribute : System.Attribute {} public class TheoryAttribute : System.Attribute {}
+            public class MemberDataAttribute(string name, params object[] args) : System.Attribute { public System.Type MemberType { get; set; } }
+        }
+        namespace NUnit.Framework
+        {
+            public class TestAttribute : System.Attribute {} public class SetUpAttribute : System.Attribute {}
+            public class TestCaseSourceAttribute : System.Attribute
+            {
+                public TestCaseSourceAttribute(string name) {}
+                public TestCaseSourceAttribute(System.Type type, string name) {}
+            }
+        }
         namespace Microsoft.VisualStudio.TestTools.UnitTesting { public class TestMethodAttribute : System.Attribute {} }
         public class CoversAttribute(System.Type t) : System.Attribute {}
 
@@ -397,5 +409,98 @@ public sealed class ReferenceMapReaderTests
 
         Assert.Equal(["N.D1.Shared", "N.D2.Shared"], m.Tests.Select(t => t.FullyQualifiedName).Order());
         Assert.DoesNotContain(m.Tests, t => t.FixtureType == "N.Base");
+    }
+
+    [Fact]
+    public void Test_attribute_derived_in_the_test_assembly_is_recognised_through_two_levels()
+    {
+        var m = Map("namespace N { public class P {} }", """
+            namespace N
+            {
+                public class MyFactAttribute : Xunit.FactAttribute {}
+                public class WindowsOnlyAttribute : MyFactAttribute {}
+                public class NotATestAttribute : System.Attribute {}
+                public class T
+                {
+                    [MyFact] public void A() {}
+                    [WindowsOnly] public void B() {}
+                    [NotATest] public void C() {}
+                }
+            }
+            """);
+
+        Assert.Equal(["N.T.A", "N.T.B"], m.Tests.Select(t => t.FullyQualifiedName).Order());
+    }
+
+    [Fact]
+    public void Test_attribute_from_an_unread_assembly_is_recognised_by_its_name()
+    {
+        var external = FixtureCompiler.Compile("Ext", """
+            namespace Ext
+            {
+                public class SkippableFactAttribute : System.Attribute {}
+                public class CategoryAttribute : System.Attribute {}
+            }
+            """, isTest: false);
+        var prod = FixtureCompiler.Compile("Prod", "namespace N { public class P {} }", isTest: false);
+        var test = FixtureCompiler.Compile("Prod.Tests", """
+            namespace N
+            {
+                public class T { [Ext.SkippableFact] public void A() {} [Ext.Category] public void B() {} }
+            }
+            """, isTest: true, prod, external);
+        ReferenceMap m;
+        using (external.Image)
+        using (prod.Image)
+        using (test.Image)
+            m = ReferenceMapReader.Read([prod, test]);
+
+        Assert.Equal(["N.T.A"], m.Tests.Select(t => t.FullyQualifiedName));
+    }
+
+    [Fact]
+    public void Test_attributed_method_in_a_production_assembly_is_not_a_test()
+    {
+        var m = Map(
+            "namespace Other { public class FactAttribute : System.Attribute {} } namespace N { public class P { [Other.Fact] public void Look() {} } }",
+            "namespace N { public class T { [Xunit.Fact] public void A() {} } }");
+
+        Assert.Equal(["N.T.A"], m.Tests.Select(t => t.FullyQualifiedName));
+    }
+
+    [Fact]
+    public void Data_members_named_by_string_link_the_test_to_the_data_member()
+    {
+        var m = Map("namespace N { public static class P { public static int One() => 1; } }", """
+            namespace N
+            {
+                public static class External
+                {
+                    public static System.Collections.Generic.IEnumerable<object[]> Cases => [[P.One()]];
+                }
+                public class T
+                {
+                    public static System.Collections.Generic.IEnumerable<object[]> Property => [[P.One()]];
+                    public static object[][] Field = [[1]];
+                    public static System.Collections.Generic.IEnumerable<object[]> Method() => [[1]];
+                    [Xunit.Theory, Xunit.MemberData(nameof(Property))] public void A(int x) {}
+                    [Xunit.Theory, Xunit.MemberData(nameof(Field))] public void B(int x) {}
+                    [Xunit.Theory, Xunit.MemberData(nameof(Method))] public void C(int x) {}
+                    [Xunit.Theory, Xunit.MemberData(nameof(External.Cases), MemberType = typeof(External))] public void D(int x) {}
+                    [NUnit.Framework.Test, NUnit.Framework.TestCaseSource(typeof(External), nameof(External.Cases))] public void E(int x) {}
+                }
+            }
+            """);
+
+        Assert.True(Refs(m, "N.T", "A", "N.T", "get_Property"));
+        Assert.True(Refs(m, "N.T", "B", "N.T", "Field"));
+        Assert.True(Refs(m, "N.T", "C", "N.T", "Method"));
+        Assert.True(Refs(m, "N.T", "D", "N.External", "get_Cases"));
+        Assert.True(Refs(m, "N.T", "E", "N.External", "get_Cases"));
+        Assert.False(m.TryGet("N.T", "get_Field", out _));
+
+        var editProperty = TestSelector.Select(m, new SelectionRequest(
+            new ChangeSet([new ChangedMember("N.T", "get_Property")], []), [], [], _ => null, []));
+        Assert.Equal(["N.T.A"], editProperty.Direct.Select(t => t.FullyQualifiedName));
     }
 }
