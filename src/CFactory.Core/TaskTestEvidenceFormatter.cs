@@ -61,7 +61,7 @@ internal static class TaskTestEvidenceFormatter
     }
 
     internal static string Format(IReadOnlyList<TaskTestVerificationEvidence> evidence, IReadOnlyList<string> changed,
-        IReadOnlyList<string>? reviewReferences = null)
+        IReadOnlyList<string>? reviewReferences = null, IReadOnlySet<string>? declaredMethods = null)
     {
         var empty = evidence.Select(e => Project(e, changed, 0)).ToArray();
         var envelopes = JsonSerializer.Serialize(empty, TaskTestVerificationEvidence.Json).Length;
@@ -82,17 +82,17 @@ internal static class TaskTestEvidenceFormatter
         var kept = evidence.Select(_ => new List<SelectedTestActual>()).ToArray();
         // Priority applies across commands too: an earlier unknown full suite must not
         // consume the entire budget before a later known fixture/non-pass is considered.
-        // A finding can name a runtime method from a differently named partial file.
-        // Match only identities present in this invocation's results. These are display
-        // hints, never selection inputs, execution proof or approval decisions.
+        // References and declarations are display hints, never selection inputs,
+        // execution proof or approval decisions.
         bool Referenced(SelectedTestActual row)
         {
             var method = row.Method[(row.Method.LastIndexOf('.') + 1)..];
             return !string.IsNullOrEmpty(method) && (reviewReferences ?? []).Any(text =>
                 Mentions(text, row.Method) || Mentions(text, method));
         }
+        bool Declared(SelectedTestActual row) => declaredMethods is not null && declaredMethods.Any(identity => row.Method.EndsWith("." + identity, StringComparison.Ordinal));
         var candidates = evidence.SelectMany((e, i) => Candidates(e, changed).Select(r =>
-            (Index: i, r.Row, Priority: r.Priority == 0 ? 0 : Referenced(r.Row) ? 1 : r.Priority + 1)))
+            (Index: i, r.Row, Priority: r.Priority == 0 ? 0 : Referenced(r.Row) || Declared(r.Row) ? 1 : r.Priority + 1)))
             .OrderBy(r => r.Priority);
         foreach (var candidate in candidates)
         {

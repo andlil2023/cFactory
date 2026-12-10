@@ -11,6 +11,27 @@ This matters for partial fixtures such as `RunSchedulerReplanTests.cs`, whose ru
 class is `RunSchedulerTests`. A broad class hint can otherwise fill the 48,000-character
 appendix with unrelated cases before the requested method appears.
 
+On the first ordinary task review, declaration hints also come from every changed
+`.cs` file and every file listed in the task's `Evidence.FixtureFiles`, including
+unchanged files. The factory uses the same guarded file access and error-checked
+Roslyn parsing as fixture identification. Missing, unsafe, oversized or syntactically
+invalid files contribute no hints. A method declared directly in a top-level class
+`C` as `M` promotes observed rows whose runtime method ends with `.C.M`, including
+all observed theory cases. This is a presentation hint, not semantic test discovery.
+
+The priority order across commands is:
+
+1. Nonpassing rows.
+2. Rows named by a previous finding or matching declared methods from those files.
+3. Rows matching existing class or filename hints.
+4. All other eligible rows.
+
+Declaration hints do not change selection, class filters, fallback decisions or the
+tests executed. They do not read unrelated files or prove criterion coverage. The
+request-level regression tests cover changed and requested-only partial fixtures,
+combined failure priority/budget/accounting, and unchanged excerpts for five invalid
+or nonmatching inputs, using synthetic evidence and recording review services.
+
 Nonpassing outcomes remain first. Existing serialization limits, unknown/omitted
 outcome accounting, durable complete results, selection rules, approval policy and
 verification scope are unchanged. A reference does not fabricate a result or turn
