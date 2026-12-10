@@ -119,6 +119,53 @@ public class FactoryConfigTests
         Assert.Equal(1, new FactoryConfig { MaxReviewRounds = 0 }.EffectiveMaxReviewRounds);
     }
 
+    static readonly VerifyCommand[] DotnetTest = [new() { Name = "t", Command = "dotnet", Args = ["test"] }];
+
+    [Fact]
+    public void Test_impact_without_test_assemblies_fails_validation_naming_the_key()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => new CFactory.Core.TestImpact.TestImpactConfig { Replaces = ["t"] }.Validate(DotnetTest));
+        Assert.Contains("testAssemblies", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("/abs/x.dll")]
+    [InlineData("a\\b.dll")]
+    [InlineData("a/../b.dll")]
+    [InlineData("a/b.exe")]
+    public void Test_impact_rejects_bad_assembly_patterns(string pattern) =>
+        Assert.Contains("testAssemblies", Assert.Throws<InvalidOperationException>(() =>
+            new CFactory.Core.TestImpact.TestImpactConfig { Replaces = ["t"], TestAssemblies = [pattern] }.Validate(DotnetTest)).Message);
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3601)]
+    public void Test_impact_rejects_out_of_range_budget(int seconds) =>
+        Assert.Contains("budgetSeconds", Assert.Throws<InvalidOperationException>(() =>
+            new CFactory.Core.TestImpact.TestImpactConfig { Replaces = ["t"], TestAssemblies = ["a/b.dll"], BudgetSeconds = seconds }.Validate(DotnetTest)).Message);
+
+    [Fact]
+    public void Test_impact_budget_defaults_to_120_and_valid_config_passes()
+    {
+        var config = new CFactory.Core.TestImpact.TestImpactConfig { Replaces = ["t"], TestAssemblies = ["tests/*/bin/*.Tests.dll"] };
+        Assert.Equal(120, config.BudgetSeconds);
+        config.Validate(DotnetTest);
+    }
+
+    [Fact]
+    public void Legacy_test_impact_properties_still_load()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            File.WriteAllText(path, """{"repos":{"r":{"testImpact":{"replaces":["t"],"projects":["a"],"assignedProjects":["b"],"standaloneFinalGateEvidence":true,"testAssemblies":["a/b.dll"]}}}}""");
+            var impact = FactoryConfig.Load(path).Repos["r"].TestImpact!;
+            Assert.Equal(["t"], impact.Replaces);
+            Assert.Equal(120, impact.BudgetSeconds);
+        }
+        finally { File.Delete(path); }
+    }
+
     private static VerifyCommand LoadVerify(string commandJson)
     {
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");

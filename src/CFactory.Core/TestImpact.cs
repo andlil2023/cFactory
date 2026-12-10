@@ -4,22 +4,6 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace CFactory.Core;
 
-/// <summary>Names of the existing verification commands eligible for task-level narrowing.
-/// Legacy assignedProjects and VSTest installation paths in config JSON are no longer needed.</summary>
-public sealed record TestImpactPilot
-{
-    public List<string> Replaces { get; init; } = [];
-
-    public void Validate(IReadOnlyList<VerifyCommand> commands)
-    {
-        if (Replaces is not { Count: > 0 } || Replaces.Distinct().Count() != Replaces.Count ||
-            Replaces.Any(n => commands.Count(c => c.Name == n &&
-                Path.GetFileNameWithoutExtension(c.Command).Equals("dotnet", StringComparison.OrdinalIgnoreCase) &&
-                c.Args.FirstOrDefault() == "test") != 1))
-            throw new InvalidOperationException("replaces must name distinct configured dotnet test commands.");
-    }
-}
-
 /// <summary>Actual TRX rows from one completed verification invocation, not inferred AC coverage.</summary>
 public sealed record TaskTestVerificationEvidence(string Command, string Scope, IReadOnlyList<string> Classes,
     IReadOnlyList<SelectedTestActual> Results, int OmittedResults = 0)

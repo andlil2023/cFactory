@@ -526,7 +526,7 @@ public class StepsTests
         var repo = new RepoConfig
         {
             Path = @"C:\repos\r",
-            TestImpact = new() { Replaces = ["solution-tests"] },
+            TestImpact = new() { Replaces = ["solution-tests"], TestAssemblies = ["tests/*/bin/Debug/net10.0/*.Tests.dll"] },
             Verify = [new() { Name = "solution-tests", Command = "dotnet", Args = ["test", "CFactory.slnx"] }]
         };
         if (ordinaryCheck)

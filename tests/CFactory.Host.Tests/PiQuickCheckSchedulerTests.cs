@@ -21,7 +21,7 @@ public sealed class PiQuickCheckSchedulerTests
         var repo = new RepoConfig
         {
             Path = Path.Combine(root, "repo"), Investigate = false, Review = false, SelfVerify = selfVerify,
-            TestImpact = backend == AgentBackends.ClaudeCode ? new() { Replaces = ["verify"] } : null,
+            TestImpact = backend == AgentBackends.ClaudeCode ? new() { Replaces = ["verify"], TestAssemblies = ["tests/*/bin/Debug/net10.0/*.Tests.dll"] } : null,
             Verify = [new() { Name = "verify", Command = "dotnet", Args = ["test", "--nologo"] }],
         };
         if (namedChecks)
