@@ -71,9 +71,9 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
                     }, ct);
                 }
 
-                string Report(CommandResult result, string? shownFilter)
+                string Report(CommandResult result, string? shownFilter, string? testStatus = null)
                 {
-                    var status = result.ExitCode switch { 0 => "passed", null => "timed out", _ => $"failed (exit {result.ExitCode})" };
+                    var status = testStatus ?? result.ExitCode switch { 0 => "passed", null => "timed out", _ => $"failed (exit {result.ExitCode})" };
                     // JSON strings keep trusted configured filters reversible and on one log line.
                     var summary = $"{name}: {status} in {clock.Elapsed.TotalSeconds:F0}s (exploratory, non-authoritative; project={System.Text.Json.JsonSerializer.Serialize(check.Project)}; operation={check.Operation}" +
                         (shownFilter is null ? ")" : $"; filter={System.Text.Json.JsonSerializer.Serialize(shownFilter)})");
@@ -93,7 +93,20 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
                 directory = Directory.CreateTempSubdirectory("cf-quick-tests-");
                 filter = SelectionFilter.Expression(selected.Tests!, selected.AllInAssembly!);
                 var testArgs = await TestImpactInputs.WriteInvocationAsync(directory, selected.Dll!, selected.Tests!, selected.AllInAssembly!, "quick", ct);
-                return Report(await RunAsync(testArgs), filter);
+                var testResult = await RunAsync(testArgs);
+                if (testResult.ExitCode is null) return Report(testResult, filter);
+                // The exit code alone does not show that the selected tests ran: count them in the TRX.
+                var names = selected.Tests!.Select(t => t.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
+                var rows = new DirectoryInfo(Path.Combine(directory.FullName, "results")).GetFiles("*.trx", SearchOption.AllDirectories)
+                    .SelectMany(f => SelectedTestTrx.Read(check.Project, [], f.FullName).Actual)
+                    .Where(r => names.Contains(r.Method)).ToList();
+                var failedTests = rows.Where(r => r.Outcome == SelectedTestOutcome.Failed).Select(r => r.Method).Distinct(StringComparer.Ordinal).ToList();
+                if (failedTests.Count > 0)
+                    return Report(testResult, filter, $"failed (exit {testResult.ExitCode}; failed tests: {string.Join(", ", failedTests.Take(10))})");
+                if (testResult.ExitCode != 0) return Report(testResult, filter);
+                var ran = rows.Count(r => r.Outcome == SelectedTestOutcome.Passed);
+                if (ran == 0) return $"{name}: not run: no selected test executed";
+                return Report(testResult, filter, $"passed (ran {ran}, skipped {rows.Count(r => r.Outcome == SelectedTestOutcome.Skipped)})");
             }
             catch (CommandStartException)
             {

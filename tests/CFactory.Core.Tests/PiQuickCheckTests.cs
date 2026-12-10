@@ -200,7 +200,7 @@ public sealed class PiChangedTestsQuickCheckTests : IDisposable
 
         var result = await Bind(config)("changed", null, null, default);
 
-        Assert.StartsWith("changed: passed", result);
+        Assert.StartsWith("changed: passed (ran 1, skipped 0)", result);
         Assert.Equal(2, commands.Requests.Count);
         Assert.Equal(Build, FakeCommandRunner.CommandLine(commands.Requests[0]));
         var run = commands.Requests[1];
@@ -208,6 +208,51 @@ public sealed class PiChangedTestsQuickCheckTests : IDisposable
         Assert.Equal(TimeSpan.FromSeconds(90), run.Timeout);
         Assert.Equal(root, run.WorkingDirectory);
         Assert.Equal("FullyQualifiedName=N.Tests.UnitTests.CallsFoo", filter);
+    }
+
+    void TestRunWrites(params (string Method, string Outcome)[] rows) => commands.OnRun = request =>
+    {
+        if (request.Args[0] == "test" && rows.Length > 0)
+            File.WriteAllText(Path.Combine(Arg(request, "--results-directory"), "quick.trx"), SelectedTestExecutionTests.Trx(rows));
+    };
+
+    [Fact]
+    public async Task Changed_tests_counts_skipped_rows()
+    {
+        workspaces.Diff = FooChanged;
+        TestRunWrites(("N.Tests.UnitTests.CallsFoo", "Passed"), ("N.Tests.UnitTests.CallsFoo", "NotExecuted"));
+
+        var result = await Bind(config)("changed", null, null, default);
+
+        Assert.StartsWith("changed: passed (ran 1, skipped 1)", result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Changed_tests_with_no_selected_test_executed_is_not_run(bool skippedRow)
+    {
+        workspaces.Diff = FooChanged;
+        TestRunWrites(skippedRow ? [("N.Tests.UnitTests.CallsFoo", "NotExecuted")] : []);
+
+        var result = await Bind(config)("changed", null, null, default);
+
+        Assert.Equal("changed: not run: no selected test executed", result);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    public async Task Changed_tests_with_a_failed_row_reports_the_failing_test(int exitCode)
+    {
+        workspaces.Diff = FooChanged;
+        TestRunWrites(("N.Tests.UnitTests.CallsFoo", "Failed"));
+        commands.Choose = request => request.Args[0] == "test" && exitCode != 0 ? FakeCommand.Fail(exitCode, "Failed N.Tests.UnitTests.CallsFoo") : FakeCommand.Pass();
+
+        var result = await Bind(config)("changed", null, null, default);
+
+        Assert.StartsWith("changed: failed", result);
+        Assert.Contains("failed tests: N.Tests.UnitTests.CallsFoo", result);
     }
 
     [Fact]
