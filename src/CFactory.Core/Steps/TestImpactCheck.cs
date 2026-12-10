@@ -54,6 +54,7 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
         {
             await services.WriteAsync("system", $"test-impact: keeping original {command.Name} (command has custom scope or settings)");
             await services.WriteAsync("test-impact-input", JsonSerializer.Serialize(new { command.Name, fallback = "original command" }));
+            await services.WriteAsync("test-impact-ownership-preparation", JsonSerializer.Serialize(new { outcome = "not-attempted", reason = "custom-command", elapsedSeconds = 0d }));
             var selection = timer.Elapsed.TotalSeconds;
             timer.Restart();
             string? problem = null;
@@ -76,7 +77,103 @@ public sealed class TestImpactCheck(VerifyCommand command, IWorkspaceProvider wo
         }
         // Take current names, not an earlier check's snapshot (an intervening build might generate sources).
         var changed = await workspaces.TestImpactChangesAsync(ws, ct);
-        var ownership = await (inputResolver ?? new EvaluatedTestInputResolver(commands)).ResolveAsync(context.WorkingDirectory, command, ct);
+        var resolver = inputResolver ?? new EvaluatedTestInputResolver(commands);
+        var ownership = await resolver.ResolveAsync(context.WorkingDirectory, command, ct);
+        var preparationOutcome = "not-attempted";
+        var preparationReason = inputResolver is not null ? "injected-resolver" : !ownership.MissingTestImports ? "imports-available-or-unrecoverable" : "unsupported-command";
+        var preparationSeconds = 0d;
+        if (inputResolver is null && ownership.MissingTestImports && command.Args[0] == "test" &&
+            Path.GetFileNameWithoutExtension(command.Command).Equals("dotnet", StringComparison.OrdinalIgnoreCase) &&
+            !command.Args.Contains("--no-restore"))
+        {
+            // Set before launching: even a failed or cancelled restore can leave generated imports.
+            context.MayContainPreparedOwnershipInputs = true;
+            var preparationTimer = Stopwatch.StartNew();
+            try
+            {
+            preparationOutcome = "failed";
+            preparationReason = "restore-failed";
+            var args = new List<string> { "restore", project };
+            for (var i = 2; i < command.Args.Count; i++)
+            {
+                if (command.Args[i] is "-c" or "--configuration") args.Add("-p:Configuration=" + command.Args[++i]);
+                else if (command.Args[i] is "-f" or "--framework") args.Add("-p:TargetFramework=" + command.Args[++i]);
+                else if (command.Args[i] is "-v" or "--verbosity") { args.Add(command.Args[i]); args.Add(command.Args[++i]); }
+                else args.Add(command.Args[i]);
+            }
+            string reason;
+            CommandResult? preparation = null;
+            var preparationLines = 0;
+            try
+            {
+                await services.WriteAsync("system", $"test-impact: preparing ownership for {project}");
+                preparation = await commands.RunAsync(new CommandRequest(command.Command, args, context.WorkingDirectory,
+                    TimeSpan.FromMinutes(Math.Min(command.TimeoutMinutes, 2)), command.Env.ToDictionary(p => p.Key, p => Environment.ExpandEnvironmentVariables(p.Value))),
+                    async line =>
+                    {
+                        if (++preparationLines <= VerifyCommandCheck.MaxStoredLines)
+                            await services.WriteAsync("system", line.Length <= VerifyCommandCheck.MaxLineLength ? line : line[..VerifyCommandCheck.MaxLineLength]);
+                    }, ct);
+                ct.ThrowIfCancellationRequested();
+                preparationReason = preparation.TimedOut ? "restore-timeout" : preparation.ExitCode != 0 ? "restore-failed" : "evaluated";
+                reason = preparation.TimedOut ? "Ownership preparation timed out." :
+                    preparation.ExitCode != 0 ? "Ownership preparation failed." : "Ownership preparation completed; configured scope retained pending validation.";
+            }
+            catch (CommandStartException)
+            {
+                ct.ThrowIfCancellationRequested();
+                preparationReason = "restore-unavailable";
+                reason = "Ownership preparation could not start.";
+            }
+            await VerifyCandidateAsync();
+            changed = await workspaces.TestImpactChangesAsync(ws, ct);
+            if (preparation is { ExitCode: 0, TimedOut: false })
+            {
+                var refreshed = await resolver.ResolveAsync(context.WorkingDirectory, command, ct);
+                await VerifyCandidateAsync();
+                // A solution evaluated as standalone projects may omit solution-dependent inputs.
+                // That limitation applies to fixture filters as well as project dispatch.
+                if (refreshed.Limitation is null && refreshed.Projects is { CanDispatchProjects: true })
+                {
+                    preparationOutcome = "successful";
+                    ownership = refreshed;
+                }
+                else
+                {
+                    preparationOutcome = "inconclusive";
+                    preparationReason = "unusable-evaluation";
+                    reason = "Ownership preparation was inconclusive: " + (refreshed.Limitation ?? "evaluated graph unavailable or solution context cannot be reproduced.");
+                    ownership = new(new HashSet<string>(), new HashSet<string>(), reason);
+                }
+            }
+            else ownership = new(new HashSet<string>(), new HashSet<string>(), reason);
+            preparationSeconds = preparationTimer.Elapsed.TotalSeconds;
+            }
+            catch (Exception ex)
+            {
+                // Reporting must not replace cancellation or a candidate-integrity failure.
+                try
+                {
+                    await services.WriteAsync("test-impact-ownership-preparation", JsonSerializer.Serialize(new
+                    {
+                        outcome = "interrupted", reason = ex is OperationCanceledException ? "cancelled" : "exception",
+                        elapsedSeconds = preparationTimer.Elapsed.TotalSeconds
+                    }));
+                }
+                catch { }
+                throw;
+            }
+        }
+        else if (inputResolver is null && context.MayContainPreparedOwnershipInputs && ownership.Projects is not null)
+        {
+            // Evaluation can succeed while reading yesterday's NuGet-generated imports. Do not use
+            // that graph for either a project list or a class filter: implicit restore on a narrowed
+            // test command cannot discover an affected project that was left out of the command.
+            preparationReason = "restore-input-freshness-unverified";
+            ownership = new(new HashSet<string>(), new HashSet<string>(),
+                "Cannot establish freshness of previously prepared restore inputs; retaining configured scope.");
+        }
+        await services.WriteAsync("test-impact-ownership-preparation", JsonSerializer.Serialize(new { outcome = preparationOutcome, reason = preparationReason, elapsedSeconds = preparationSeconds }));
         await services.WriteAsync("test-impact-inputs", JsonSerializer.Serialize(new
         {
             testInputs = ownership.TestFiles.Count, productionInputs = ownership.ProductionFiles.Count, ownership.Limitation
