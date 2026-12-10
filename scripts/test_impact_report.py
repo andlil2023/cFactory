@@ -21,7 +21,15 @@ def summarize(events):
     selection = sum(r['selectionSeconds'] for r in reports)
     execution = sum(r['executionSeconds'] for r in reports)
     retry = sum(r.get('gapRetrySeconds', 0) for r in reports)
-    complete = sum(e['kind'] == 'test-impact-input' for e in events) == len(reports)
+    # A check writes its start event (selection; legacy pilots wrote 'input') before its evidence: a missing evidence means an interrupted check.
+    complete = sum(e['kind'] in ('test-impact-selection', 'test-impact-input') for e in events) == len(reports)
+    ran, trimmed = {}, {}
+    for r in reports:
+        for total, key in ((ran, 'ran'), (trimmed, 'trimmed')):
+            for tier, count in (r.get(key) or {}).items():
+                total[tier] = total.get(tier, 0) + count
+    skipped = sum(r.get('skipped', 0) for r in reports)
+    final_run = [json.loads(e['text']) for e in events if e['kind'] == 'test-impact-misses']
     return dict(cost_complete=complete, selection_seconds=selection, targeted_execution_seconds=execution,
                 selection_gap_retry_overhead_seconds=retry,
                 total_seconds=selection + execution + retry if complete else None,
@@ -30,6 +38,10 @@ def summarize(events):
                               'overhead excludes selection/execution, so retries are not counted twice. '
                               'Initial non-test checks, ordinary review retries and the final full suite are outside this total.',
                 confirmed_misses=list(misses.values()),
+                ran_by_tier=ran, trimmed_by_tier=trimmed, skipped_tests=skipped,
+                final_run_misses=dict(selected=sum(len(m.get('selected', [])) for m in final_run),
+                                      trimmed=sum(len(m.get('trimmed', [])) for m in final_run),
+                                      unselected=sum(len(m.get('unselected', [])) for m in final_run)),
                 ac_evidence=[dict(task=r['task'], attempt=r['attempt'], error=r['error'],
                                   criteria=r.get('criteria', []), regressions=r.get('regressions', []),
                                   classes=r.get('classes'), result_rows=r.get('resultRows')) for r in reports])

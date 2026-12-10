@@ -1,47 +1,114 @@
 # Per-task test impact selection
 
-Use `testImpact` to narrow existing task checks, not to add a test-writing agent. Example repository configuration:
+At task time the factory runs only the tests that reach the code a task changed. The full configured suite runs once, in the final verification of the run. Selection never widens to the full suite at task time.
+
+## How it works
+
+For each task check the factory:
+
+1. Runs the `verify` commands that `testImpact` does not replace, in their configured order. These include the build that produces the test assemblies. A failure is the attempt's feedback; no tests run.
+2. Reads the built test assemblies and the repository assemblies beside them as data (no loading, no execution) and builds a reference map: which test method reaches which production member.
+3. Computes the changed members from the task's diff against the task base.
+4. Selects the tests that reach a changed member.
+5. Runs them on the built DLLs with a VSTest filter (`dotnet test <dll>`), one invocation per test assembly and tier. No rebuild.
+
+Every attempt repeats this from the current worktree. Nothing is remembered between checks or across a host restart.
+
+## Configuration
+
+Add `testImpact` to a repository. It is optional; without it every `verify` command runs per task, which is a configuration choice and not a fallback.
 
 ```json
-{
-  "verify": [
-    {"name":"host-tests", "command":"dotnet", "args":["test","tests/CFactory.Host.Tests/CFactory.Host.Tests.csproj","--nologo"]}
-  ],
-  "testImpact": {"replaces":["host-tests"]}
+"verify": [
+  {"name":"build", "command":"dotnet", "args":["build","CFactory.slnx","--nologo"]},
+  {"name":"test", "command":"dotnet", "args":["test","--nologo","--no-build"]}
+],
+"testImpact": {
+  "replaces": ["test"],
+  "testAssemblies": ["tests/*/bin/Debug/net10.0/*.Tests.dll"],
+  "budgetSeconds": 120
 }
 ```
 
-Keep normal task review enabled. Every command you want in the **final suite** must be in `verify`. New TIA runs are automatically enrolled for an independent, full configured suite on the committed candidate. A configuration that lists only the host project does **not** run every other project at the final gate. Omit `testImpact` to retain ordinary task checks. The old `reviewRouting` setting was for final reviewers and is no longer used. No selector model, assigned projects, SDK console paths or adapter paths are needed. Old pilot JSON with these fields still loads; remove `testImpact.assignedProjects`, `testImpact.projects` and `models.test-impact`/`pi.models.test-impact` when tidying existing configs. Restart the host after updating its binaries/config. Do not switch an unenrolled in-flight run to TIA.
+| Key | Meaning |
+|---|---|
+| `replaces` | Names of configured `dotnet test` commands that selection replaces at task time. Required, distinct, each exactly one `verify` command. Every other `verify` command still runs per task, in order, and at least one must produce the test assemblies. |
+| `testAssemblies` | Required. Worktree-relative glob patterns (`*` within one path segment, `/` separators, ending in `.dll`, no `..`) that name the built test assemblies. If a pattern matches nothing after the other commands ran, the check stops as a tool failure that names the pattern. |
+| `budgetSeconds` | Task test budget in seconds, 1 to 3600, default 120. See the budget tiers. |
 
-## Proof from unchanged tests
+Every command you want in the final suite must be in `verify`; the final run executes all of it. Older `testImpact.assignedProjects`, `projects` and `standaloneFinalGateEvidence`, and `models.test-impact`, are ignored. Restart the host after changing its configuration.
 
-When deleting redundant tests, the tests that justify deletion often live in untouched fixtures. Name those paths in the owning task's optional `evidence.fixtureFiles` array (up to 32 repository-relative paths using `/`). For example, a task removing stale scheduler rows can name `tests/CFactory.Workspaces.Tests/GitWorkspaceSnapshotTests.cs`; the description should identify the exact replacement cases and expected outcomes. Assign whole-set retention to one task rather than requiring every migration task to prove it.
+## Direct and one-hop
 
-For supported commands the factory adds safely identified fixture classes to the normal selection. If selection for either the actual changes or the additional inputs cannot be narrowed safely, it keeps the full configured command scope and prioritizes fixture outcomes for review. A request never expands a project outside the configured suite, grants shell access, or certifies that a named case passed. The reviewer must find the actual case outcomes, not just a successful build, a fixture name, or a full suite promised later. Existing stored plans have no additional fixture inputs.
+A test is **direct** when its code, or a helper in a test project that it calls, references a changed member. Edges from test-assembly code cost nothing, so helpers, fakes and builders in test projects are transparent. Dispatch through a type defined in the repository's own assemblies (a base method to its overrides, an interface method to its implementations) also costs nothing. Dispatch through framework types does not count.
 
-## What runs
+A test is **one-hop** when it reaches a changed member through exactly one production method between the test and the change.
 
-For each named `dotnet test` command in its original pipeline position:
+Changed test methods are direct. Tests declared in a task's `evidence.fixtureFiles`, and the failing tests of a failed final run (`RequiredTests`, below), are added to Direct. A `typeof(X)` argument in any attribute on a test method or its class links that test to the type `X`; see `rules/testing/test-reachability.md`.
 
-* For supported SDK `.csproj` and `.slnx` targets, query evaluated `Compile` and `ProjectReference` items before narrowing. Compile-input ownership, not directory names or method-body syntax, separates production inputs from test inputs; linked test sources under `src/` still receive the fixture check. Test ownership wins if a file belongs to both. On an explicit test project, retain conventional `Foo.cs` → `FooTests.cs` production-source pairing and bounded consumer lookup regardless of production indexing, inheritance, interpolation or primary constructors. Solutions use conventional changed fixture names among evaluated test inputs. Recalculate from the delivered worktree on each pass; there is no model call or coverage-gap repair gate. Unknown ownership, unsupported `.sln` evaluation, missing projects/imports, or multi-target ownership without an explicit project/framework and unambiguous references conservatively uses full scope.
-* Run the original SDK/executable, environment, timeout and build with a class filter. `--nologo`, `--no-restore`, the factory's non-reuse build flags, and explicit configuration/framework/verbosity switches are supported. Add invocation-local TRX output and validate actual method identities and outcomes. No separate in-process test-platform discovery or redundant prebuild.
-* If initial class selection is empty or unsafe, a plain `.slnx` can instead run its affected test projects: owners of changed test inputs and consumers of changed dependencies (including transitive references). Projects with only safely identifiable direct fixture edits retain their filter. Each invocation gets its own TRX directory; the input event lists the plan and the evidence event attributes observed rows and errors to each attempted project. Missing ownership, a deleted or renamed-away input, custom solution mappings, conditional build definitions, or no provable affected test project keep the configured scope. No additional configuration is needed. An incomplete class match retries its target unfiltered **once**, not the implementation agent. Existing custom filters, runsettings/loggers and unsupported command shapes run **unchanged** via ordinary verification. All other configured checks retain their order.
-* A compiler error or failed assertion supplies normal repair feedback. In the evidence-checked path, an aborted runner, missing/unreadable results or nonzero process without a compiler/assertion diagnostic stops verification rather than requesting speculative application edits. A zero-test run cannot authorize a selected pass. Final full verification and ordinary review are not waived.
+Changed members come from the diff with a syntax-only parse. A changed line inside a method, constructor or accessor selects that member. A change to a field, a type header, an enum, or anything not attributable to one member selects the whole type. A deleted member is attributed through the base version of the file. A file with syntax errors selects every type it declares, never a wider scope.
 
-Changed test inputs named `*Tests.cs` (including dotted partials) must have one supported namespaced, nonabstract class declaration matching the filename before its first dot (for example `ConsumerTests.More.cs` may declare `partial class ConsumerTests`). Identification parses bounded file text as a C# syntax tree, without semantic analysis or executing the code. Raw, interpolated and verbatim strings in fields or methods do not by themselves prevent selection; declaration-like text in strings or comments is not a declaration. Syntax errors fall back from class selection because a recovered tree cannot safely establish the fixture identity. Global fixtures, abstract fixtures (whose tests can execute under derived identities), multiple or mismatched classes (including nested classes), file-local classes (whose runtime names are compiler-generated), and real preprocessor directives, including conditional compilation, also fall back. Supported declarations use unescaped simple identifiers and a body or simple qualified base-type list; generic classes, primary constructors, records, structs, interfaces and unsupported base lists or namespace syntax fall back. Files must be worktree-contained and readable, with no reparse points in the path, and at most 1,000,000 bytes and decoded characters. This syntax-only check may conservatively fall back on otherwise valid fixture C#. It is never used to reject a proven production input based on implementation syntax. A nonconventional partial test declaration vetoes targeting even without local attributes or when a filename pair exists: another part may contain tests. Conventional namespaced matching partials remain eligible. Production-source pairing and consumer lookup retain their existing naming limitations.
+## Budget tiers
 
-Ownership evaluation runs no build targets or test discovery, but adds SDK-evaluation cost to selection time. It uses the configured executable, expanded environment and configuration/framework arguments. Each check pass has a fresh graph, bounded to 32 projects, 30 seconds, 2,000,000 output characters per project and 16,000,000 total output characters. Only worktree-contained non-reparse project/input paths are accepted. Unsupported results fail closed to full scope; SDK output is not treated as an agent instruction. `test-impact-inputs` records ownership counts and any limitation without expanded environment values. This supports standard `Microsoft.NET.Sdk`/`Microsoft.NET.Sdk.Web` VSTest inputs, not arbitrary custom test orchestration. Explicit project/import targets, custom directory build imports/targets, reference-specific evaluation properties (apart from the SDK's unused publish-profile cleanup), and other unsupported build/input transformations conservatively disable narrowing. This is evaluated-input ownership, not a general model of arbitrary targets that generate C# during a build. The original full suite and review remain authoritative.
+The budget is enforced by running in priority tiers, not by estimating durations, so it needs no stored state:
 
-This is regression sampling, **not** a proof of transitive impact or AC coverage. Indirect consumers can reduce selectivity or be missed at task time. The final gate is the backstop. The factory no longer generates tests just because a read-only selector wants stronger assertions. A reviewer can still identify a real missing requirement.
+1. **Direct** tests. Always run to completion.
+2. **One-hop** tests. Started only if time remains in the budget.
+3. **Tests added for non-C# files**, one test assembly at a time, smallest first. Each assembly is started only if time remains.
 
-### Restore products across task checks
+A tier or assembly that has started runs to completion. One that is not started is recorded as trimmed, with its test count, and left to the final run. The selection itself is a pure function of the worktree and the configuration; only trimming depends on time measured within the same check.
 
-On a supported cold task the factory can restore missing test imports, evaluate again and use the fresh result in that check. A later MSBuild evaluation can succeed against obsolete NuGet-generated imports, even when the current diff contains only source files. A restore on a *selected* project cannot discover a consumer already excluded from selection.
+## Non-C# and repository-wide files
 
-The factory therefore treats the products of a preparation attempt (even a failed one) as unverified on subsequent checks in that worktree. It takes the same precaution when reopening a worktree without its in-memory history. A warm graph in that situation does not authorize either project selection or a fixture filter: `restore-input-freshness-unverified` means the original configured scope runs, without a separate preparation restore. The configured command still determines pass/fail and retains any `--no-restore` option. This can cost extra test time even when the imports happen to be current. A fresh run that never needed preparation retains its normal warm selection; no previous graph is cached.
+A changed non-C# file (`.csproj`, `.json`, resources, `.razor`) selects every test in the test assemblies that own the file or reference its owning project. The owning project is the nearest ancestor directory that contains a `.csproj`; its assembly is the one named like that `.csproj`; references come from assembly metadata. No MSBuild evaluation takes place. These tests run in the third tier. A project whose assembly name differs from its file name matches nothing.
 
-## Measuring the boundary
+A repository-wide file with no owning project (`Directory.Build.props`, `Directory.Packages.props`, `global.json`, solution files, scripts) adds nothing. The build step proves that it still restores and compiles. The check logs that the change was left to the final run.
 
-On new runs, the dashboard Executions table distinguishes completed agent invocations (reading/reasoning/editing production code and tests, including any in-agent quick checks) from factory verification (selection, build and test commands). When TRX start/finish times are available, **Test runner (observed)** shows just the runner span inside verification, merging parallel intervals rather than adding them. It is not extra time. The outer `implement` duration is inclusive; **do not sum it with repair or review rows**. Unobserved phases on legacy or interrupted runs are unknown, not zero. TIA logs also contain the selected classes, observed TRX row count and timings per check. Durable `test-impact-evidence` events retain actual TRX method identities, case names and outcomes from the last invocation, including full-scope fallbacks. Task review receives the actual rows for selected or changed test fixtures and all non-passing rows, with an explicit count of unrelated passing rows omitted from the prompt. When changed fixture identification is unsafe, declaration names are only priority hints: inherited or compiler-generated fixture identities can differ. Review receives full-scope outcomes up to a serialized-size limit, prioritizing known fixture names and non-passing outcomes; remaining rows are potentially relevant rather than counted as unrelated. One formatter bounds the complete serialized JSON appendix to 48,000 characters, including selected and fallback command envelopes, escaped strings and omission counters. Priority applies across commands and arbitrary CLR nesting: non-passes first, known fixture hints next, then unknown passes. An individually oversized row is skipped without hiding later rows that fit. If command summaries alone exceed the cap, a bounded aggregate reports omitted commands and row counts; complete reasons remain durable. Both views are bounded. `evidenceLimited` and `omittedPotentiallyRelevantResults` explicitly identify an incomplete view; omitted outcomes must not be assumed to have passed, and complete rows remain in durable output. Incomplete-selection fallback rows are not reused as evidence for the final invocation; failed checks do not authorize review. These outcomes prove execution, not acceptance-criterion coverage: review must still inspect the assertions and changed code. Commands with unsupported custom scope/settings retain ordinary verification and do not acquire individual TRX evidence. `scripts/test_impact_report.py` reads these and legacy pilot evidence offline.
+## Outcomes that are not failures
 
-For paired measurements use identical disposable worktrees, task patch, SDK, project and build-cache conditions. `scripts/TiaReplay` runs the production verification check, not an approximation; supply `full` or `selected`, repository, registered worktree, base ref, worktree branch and relative test project path. It runs tests on trusted local code. A verification-only speedup does not prove a task speedup: also time implementation dispatch through successful review and commit, including *all retries*. See [fix plan and measurements](tia-fix-plan.md).
+* **Zero related tests passes.** When no tests reach a change, the check passes, logs `no related tests for this change; left to the final run`, and the final run covers it. The review prompt says this is not a blocker by itself. Documentation-only tasks cost nothing.
+* **Skipped tests.** Selected tests that the runner reports as skipped or not executed are counted (`skipped` in the evidence event) and logged. They do not fail the check.
+
+A compiler error or a failed assertion is coding feedback. A missing or unreadable result, a runner that produced nothing trustworthy, a selected test absent from the results, or a pattern that matches no assembly is a tool failure, not feedback for the implementer.
+
+## Miss tracking
+
+When a final full run fails, each failing test is classified:
+
+* **selected**: a task ran it and it passed then.
+* **trimmed**: a task selected it but the budget dropped it.
+* **unselected**: no task selected it.
+
+The factory writes the classification as a `test-impact-misses` event, and the run page on the dashboard shows it as one line of counts. `unselected` is the miss rate of the selector; `trimmed` is the cost of the budget. The repair task that follows a failed final run gets the failing tests as `RequiredTests`, so it runs them first.
+
+Other events per check: `test-impact-selection` (the Direct, OneHop and unmappable lists, files left to the final run, changed member count, selection seconds) and `test-impact-evidence` (result rows, selection and execution seconds, `ran`, `trimmed`, `unmappableListsRun`, `skipped`, error). `scripts/test_impact_report.py` reads them offline.
+
+## Implementer quick check
+
+`piQuickChecks` entries with `"operation": "changed-tests"` use the same selector. The check builds the configured project, then runs only the Direct tier restricted to that project's test assembly, so the implementer sees what the factory will run. Without `testImpact` configured, the check is reported as "not run". Hand-written `piQuickChecks` filters are untouched. These checks do not replace authoritative verification.
+
+## Known limits
+
+* Links that the IL does not show are missed at task time: reflection by name, DI registration by configuration, data files that drive behaviour. The `typeof` rule and the final run mitigate this; the unselected count measures it.
+* One hop is a policy, not a proof. An integration test that reaches a change through several production layers is not selected.
+* Overloads share one node, so a change to one overload selects the tests of all.
+* The final run is the correctness backstop. Selection is regression sampling, not a proof of transitive impact or of acceptance-criterion coverage.
+* The runner is `dotnet test <dll>`. Old-style `net481` projects and `vstest.console.exe` are not supported yet.
+
+## Replay tool
+
+`scripts/TiaReplay` replays the selector against real commits, to measure selection size and to spot-check recall. It extracts each commit with `git archive` into a temporary directory under the system temp path, builds it with `-p:NuGetAudit=false` (so that old commits restore under `TreatWarningsAsErrors`; the repository's own settings are never changed), and removes the directory afterwards. It runs builds and tests of the given repository: use it only on trusted local code. Each test assembly run has a 15-minute timeout; on timeout the process tree is killed and the assembly is reported as timed out.
+
+```
+dotnet run --project scripts/TiaReplay -- replay <repo> <testAssemblyPattern> <commit>...
+dotnet run --project scripts/TiaReplay -- inject <repo> <testAssemblyPattern> <commit> <file> <oldText> <newText>
+```
+
+* `replay` selects from `git diff <commit>^ <commit>`, runs the selection, and prints one line per commit: total tests, direct, one-hop, unmappable, selected count and percentage, `dh` (the percentage of direct plus one-hop tests alone), selected seconds, and pass or the failing tests. Replay runs every tier without a budget. A commit that changes a `.csproj` therefore selects every test of the owning and referencing assemblies, which is large by design; at task time the budget caps that tier. Judge selectivity by `dh`.
+* `inject` extracts the commit, replaces `oldText` with `newText` in `file`, builds, runs every test assembly, and prints the failing tests split into those the selection contained and those it did not.
+
+Both exit 0 unless a step could not run. Example:
+
+```
+dotnet run --project scripts/TiaReplay -- replay . "tests/*/bin/Debug/net10.0/*.Tests.dll" 70c844c 5c0b372
+```
