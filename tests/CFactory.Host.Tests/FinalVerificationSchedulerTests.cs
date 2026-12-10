@@ -66,6 +66,34 @@ public sealed class FinalVerificationSchedulerTests
     }
 
     [Fact]
+    public async Task Failed_final_suite_classifies_misses_from_stored_task_check_events()
+    {
+        await using var h = new Harness(false);
+        await h.Open();
+        h.Commands.On("check one", FakeCommand.Pass(), FakeCommand.Fail(1, "  Failed N.T.Ran [3 ms]", "  Failed N.T.Cut [3 ms]", "  Failed N.T.Never [3 ms]"));
+        var run = await h.Submit();
+        var check = await h.Store.AddExecutionAsync(run.Id, "implement", "implement", "fixture/model", 7, 1);
+        await h.Store.AppendOutputAsync(check.Id, "test-impact-selection", System.Text.Json.JsonSerializer.Serialize(new
+        {
+            task = 7, attempt = 1, command = "unit", direct = new[] { "N.T.Ran" }, oneHop = new[] { "N.T.Cut" },
+            unmappable = Array.Empty<string[]>(), leftToFinalRun = Array.Empty<string>(), changedMembers = 1, selectionSeconds = 0.1
+        }, TaskTestVerificationEvidence.Json));
+        await h.Store.AppendOutputAsync(check.Id, "test-impact-evidence", System.Text.Json.JsonSerializer.Serialize(new
+        {
+            task = 7, attempt = 1, command = "unit", resultRows = 0, results = Array.Empty<string>(),
+            ran = new { direct = 1, oneHop = 0, unmappable = 0 }, trimmed = new { direct = 0, oneHop = 1, unmappable = 0 },
+            unmappableListsRun = 0, skipped = 0
+        }, TaskTestVerificationEvidence.Json));
+        await h.StartAndWait(run.Id, RunState.Failed);
+
+        var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "final-verification");
+        var report = FinalRunMisses.Read(Assert.Single(await h.Store.ListOutputAsync(execution.Id), o => o.Kind == "test-impact-misses").Text)!;
+        Assert.Equal(["N.T.Ran"], report.Selected);
+        Assert.Equal(["N.T.Cut"], report.Trimmed);
+        Assert.Equal(["N.T.Never"], report.Unselected);
+    }
+
+    [Fact]
     public async Task Failed_final_suite_without_parsable_test_names_records_empty_misses()
     {
         await using var h = new Harness(false);

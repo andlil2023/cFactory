@@ -19,7 +19,11 @@ public static partial class FinalRunMisses
     /// <summary>The report of a stored <c>test-impact-misses</c> event, or null when the text is not one.</summary>
     public static FinalRunMissReport? Read(string json)
     {
-        try { return JsonSerializer.Deserialize<FinalRunMissReport>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web)); }
+        try
+        {
+            var report = JsonSerializer.Deserialize<FinalRunMissReport>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            return report is null ? null : new(report.Selected ?? [], report.Trimmed ?? [], report.Unselected ?? []);
+        }
         catch (JsonException) { return null; }
     }
 
@@ -45,9 +49,9 @@ public static partial class FinalRunMisses
             if (Parse(json) is not { } selection || Key(selection) is not { } key) continue;
             var occurrence = seen[key] = seen.GetValueOrDefault(key) + 1;
             JsonElement? paired = evidence.TryGetValue((key, occurrence), out var found) ? found : null;
-            foreach (var (tier, tests) in Tiers(selection))
+            foreach (var (tier, index, tests) in Tiers(selection))
             {
-                var tierTrimmed = Count(paired, tier) > 0;
+                var tierTrimmed = WasTrimmed(paired, tier, index);
                 foreach (var test in tests)
                     listed[test] = listed.GetValueOrDefault(test, true) && tierTrimmed;
             }
@@ -65,8 +69,8 @@ public static partial class FinalRunMisses
     {
         try
         {
-            var root = JsonDocument.Parse(json).RootElement;
-            return root.ValueKind == JsonValueKind.Object ? root : null;
+            using var document = JsonDocument.Parse(json);
+            return document.RootElement.ValueKind == JsonValueKind.Object ? document.RootElement.Clone() : null;
         }
         catch (JsonException) { return null; }
     }
@@ -77,13 +81,16 @@ public static partial class FinalRunMisses
         e.TryGetProperty("command", out var command) && command.ValueKind == JsonValueKind.String
             ? new CheckKey(t, a, command.GetString()!) : null;
 
-    private static IEnumerable<(string Tier, List<string> Tests)> Tiers(JsonElement selection)
+    private static IEnumerable<(string Tier, int Index, List<string> Tests)> Tiers(JsonElement selection)
     {
-        yield return ("direct", Strings(selection, "direct"));
-        yield return ("oneHop", Strings(selection, "oneHop"));
+        yield return ("direct", 0, Strings(selection, "direct"));
+        yield return ("oneHop", 0, Strings(selection, "oneHop"));
         if (selection.TryGetProperty("unmappable", out var lists) && lists.ValueKind == JsonValueKind.Array)
+        {
+            var index = 0;
             foreach (var list in lists.EnumerateArray())
-                yield return ("unmappable", ReadStrings(list));
+                yield return ("unmappable", index++, ReadStrings(list));
+        }
     }
 
     private static List<string> Strings(JsonElement e, string name) =>
@@ -91,6 +98,11 @@ public static partial class FinalRunMisses
 
     private static List<string> ReadStrings(JsonElement list) =>
         list.ValueKind == JsonValueKind.Array ? [.. list.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!)] : [];
+
+    // Unmappable lists run in order, so the evidence says exactly which ones started; older events only carry a per-tier count.
+    private static bool WasTrimmed(JsonElement? evidence, string tier, int index) =>
+        tier == "unmappable" && evidence is { } e && e.TryGetProperty("unmappableListsRun", out var run) && run.TryGetInt32(out var started)
+            ? index >= started : Count(evidence, tier) > 0;
 
     private static int Count(JsonElement? evidence, string tier) =>
         evidence is { } e && e.TryGetProperty("trimmed", out var trimmed) && trimmed.ValueKind == JsonValueKind.Object &&

@@ -15,13 +15,14 @@ public sealed class FinalRunMissesTests
             changedMembers = 1, selectionSeconds = 0.1
         }, Json);
 
-    private static string Evidence(int task, int attempt, int trimmedOneHop = 0, int trimmedUnmappable = 0) =>
+    private static string Evidence(int task, int attempt, int trimmedOneHop = 0, int trimmedUnmappable = 0, int? unmappableListsRun = null) =>
         JsonSerializer.Serialize(new
         {
             task, attempt, command = "unit", resultRows = 0, results = Array.Empty<string>(),
             ran = new { direct = 1, oneHop = 0, unmappable = 0 },
-            trimmed = new { direct = 0, oneHop = trimmedOneHop, unmappable = trimmedUnmappable }, skipped = 0
-        }, Json);
+            trimmed = new { direct = 0, oneHop = trimmedOneHop, unmappable = trimmedUnmappable },
+            unmappableListsRun, skipped = 0
+        }, new JsonSerializerOptions(Json) { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
 
     [Fact]
     public void Parses_failed_test_names_and_strips_theory_arguments()
@@ -77,5 +78,53 @@ public sealed class FinalRunMissesTests
         var report = FinalRunMisses.Classify(["N.A"], ["not json", Selection(1, 1, [], ["N.A"])], ["{}"]);
 
         Assert.Equal(["N.A"], report.Selected);
+    }
+
+    [Fact]
+    public void An_unmappable_list_that_ran_is_selected_even_when_a_later_list_was_trimmed()
+    {
+        var report = FinalRunMisses.Classify(["N.Ran", "N.Cut"],
+            [Selection(1, 1, [], [], [["N.Ran"], ["N.Cut"]])],
+            [Evidence(1, 1, trimmedUnmappable: 1, unmappableListsRun: 1)]);
+
+        Assert.Equal(["N.Ran"], report.Selected);
+        Assert.Equal(["N.Cut"], report.Trimmed);
+    }
+
+    [Fact]
+    public void Events_without_unmappableListsRun_keep_the_per_tier_rule()
+    {
+        var report = FinalRunMisses.Classify(["N.Ran", "N.Cut"],
+            [Selection(1, 1, [], [], [["N.Ran"], ["N.Cut"]])],
+            [Evidence(1, 1, trimmedUnmappable: 1)]);
+
+        Assert.Empty(report.Selected);
+        Assert.Equal(["N.Cut", "N.Ran"], report.Trimmed.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Read_normalises_null_lists_to_empty()
+    {
+        var report = FinalRunMisses.Read("""{"selected":null,"unselected":["N.A"]}""")!;
+
+        Assert.Empty(report.Selected);
+        Assert.Empty(report.Trimmed);
+        Assert.Equal(["N.A"], report.Unselected);
+    }
+
+    [Fact]
+    public async Task A_store_failure_while_recording_misses_is_swallowed_and_noted()
+    {
+        var inner = new InMemoryRunStore();
+        var store = new FlakyRunStore(inner);
+        var run = await inner.AddRunAsync("text", "fixture", PbiSnapshot.Create("PBI"), "repo", Path.GetTempPath());
+        var execution = await inner.AddExecutionAsync(run.Id, "final-verification", "factory", "");
+        store.FailAppendOutputTimes(1);
+
+        await FinalVerificationGate.TryRecordMissesAsync(store, run.Id, execution.Id, ["  Failed N.A [1 ms]"], _ => Task.CompletedTask);
+
+        var output = Assert.Single(await inner.ListOutputAsync(execution.Id));
+        Assert.Equal("system", output.Kind);
+        Assert.StartsWith("test-impact: miss tracking failed: ", output.Text);
     }
 }

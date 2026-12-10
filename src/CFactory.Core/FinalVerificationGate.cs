@@ -83,7 +83,7 @@ internal static class FinalVerificationGate
                     result.TimedOut ? null : result.ExitCode, result.Duration));
                 if (outcome != FinalVerificationOutcome.Passed)
                 {
-                    await RecordMissesAsync(store, run.Id, execution.Id, captured, notify);
+                    await TryRecordMissesAsync(store, run.Id, execution.Id, captured, notify);
                     throw new WorkspaceException($"Final verification '{command.Name}' {outcome}.");
                 }
             }
@@ -101,6 +101,18 @@ internal static class FinalVerificationGate
             await notify(n => n.ExecutionChangedAsync(execution));
             ct.ThrowIfCancellationRequested();
             return StepEnd.FailedWith("Final verification failed: " + ex.Message);
+        }
+    }
+
+    /// <summary>Miss tracking is diagnostic: a failure to record it must not replace the real final-verification failure.</summary>
+    internal static async Task TryRecordMissesAsync(IRunStore store, long runId, long executionId, IReadOnlyList<string> lines,
+        Func<Func<IRunNotifier, Task>, Task> notify)
+    {
+        try { await RecordMissesAsync(store, runId, executionId, lines, notify); }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            try { await store.AppendOutputAsync(executionId, "system", "test-impact: miss tracking failed: " + e.Message); }
+            catch (Exception) { /* Nothing more to report. */ }
         }
     }
 

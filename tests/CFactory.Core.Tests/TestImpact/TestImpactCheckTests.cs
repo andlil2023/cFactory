@@ -410,6 +410,7 @@ public sealed class TestImpactCheckTests : IDisposable
         var durable = Event("test-impact-evidence");
         Assert.Equal(2, durable.GetProperty("ran").GetProperty("unmappable").GetInt32());
         Assert.Equal(3, durable.GetProperty("trimmed").GetProperty("unmappable").GetInt32());
+        Assert.Equal(1, durable.GetProperty("unmappableListsRun").GetInt32());
     }
 
     [Fact]

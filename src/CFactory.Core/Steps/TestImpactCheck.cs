@@ -63,6 +63,8 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
         var started = clock.GetTimestamp();
         var ran = new Counts();
         var trimmed = new Counts();
+        var unmappableIndex = -1;
+        var unmappableListsRun = 0; // lists, counted from the first, whose invocations started
         var rows = new List<SelectedTestActual>();
         var skipped = new List<string>();
         var failing = false;
@@ -127,12 +129,14 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             var invocation = 0;
             foreach (var tier in tiers)
             {
+                if (tier.Name == "unmappable") unmappableIndex++;
                 if (tier.Tests.Count == 0) continue;
                 if (tier.Budgeted && clock.GetElapsedTime(executionStart.Value).TotalSeconds >= config.BudgetSeconds)
                 {
                     trimmed.Add(tier.Name, tier.Tests.Count);
                     continue;
                 }
+                if (tier.Name == "unmappable") unmappableListsRun = unmappableIndex + 1;
                 foreach (var group in tier.Tests.GroupBy(t => t.Assembly, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
                 {
                     ct.ThrowIfCancellationRequested();
@@ -172,7 +176,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                 {
                     task = context.TaskNumber, attempt = attempt.Number, command = replaced.Name, resultRows = rows.Count,
                     selectionSeconds, executionSeconds = executionStart is { } s ? clock.GetElapsedTime(s).TotalSeconds : 0d,
-                    error, results = rows, ran, trimmed, skipped = skipped.Count
+                    error, results = rows, ran, trimmed, unmappableListsRun, skipped = skipped.Count
                 }, TaskTestVerificationEvidence.Json));
             }
             catch (Exception) when (failing) { /* Reporting must not hide the original failure. */ }
