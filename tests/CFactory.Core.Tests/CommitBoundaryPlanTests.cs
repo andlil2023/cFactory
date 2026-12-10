@@ -28,8 +28,8 @@ public sealed class CommitBoundaryPlanTests
 
     private static IReadOnlyList<Example> Load()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "docs", "planning", "commit-boundary-cases.json");
-        using var document = JsonDocument.Parse(File.ReadAllText(Path.GetFullPath(path)));
+        var path = Path.Combine(AppContext.BaseDirectory, "commit-boundary-cases.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
         return document.RootElement.GetProperty("examples").EnumerateArray().Select(e => new Example(
             e.GetProperty("name").GetString()!, e.GetProperty("limit").GetInt32(),
             e.GetProperty("required").EnumerateArray().Select(x => x.GetString()!).ToArray(),

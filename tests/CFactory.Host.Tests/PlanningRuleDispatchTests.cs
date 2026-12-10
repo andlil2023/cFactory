@@ -34,17 +34,8 @@ public sealed class PlanningRuleDispatchTests
         }));
     }
 
-    private static async Task<string> ReadCommitBoundaryRuleAsync()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            var candidate = Path.Combine(directory.FullName, "rules", "planning", "commit-boundaries.md");
-            if (File.Exists(candidate)) return await File.ReadAllTextAsync(candidate);
-            directory = directory.Parent;
-        }
-        throw new FileNotFoundException("Could not locate checked-in rules/planning/commit-boundaries.md from the test output directory.");
-    }
+    private static Task<string> ReadCommitBoundaryRuleAsync() =>
+        File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "commit-boundaries.md"));
 
     [Fact]
     public async Task Planning_stages_receive_only_their_repository_scoped_rules()
