@@ -38,6 +38,19 @@ public sealed class SelectionFilterTests
     }
 
     [Fact]
+    public void Empty_selection_is_rejected_because_an_empty_filter_runs_everything()
+    {
+        TestCase[] all = [Case("N.T", "A")];
+        Assert.Throws<ArgumentException>(() => SelectionFilter.Expression([], all));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void Run_settings_rejects_an_empty_expression(string expression) =>
+        Assert.Throws<ArgumentException>(() => SelectionFilter.RunSettings(expression));
+
+    [Fact]
     public void Run_settings_is_well_formed_for_two_thousand_methods()
     {
         var all = Enumerable.Range(0, 2000).Select(i => Case("N.T&<" + i, "M" + i)).Concat([Case("N.T&<0", "Extra")]).ToArray();

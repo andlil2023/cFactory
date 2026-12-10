@@ -10,6 +10,8 @@ public static class SelectionFilter
     /// Fixture clauses come first, then method clauses, each ordinal.</summary>
     public static string Expression(IReadOnlyList<TestCase> selected, IReadOnlyList<TestCase> allInAssembly)
     {
+        // VSTest reads an empty TestCaseFilter as "run everything": an empty selection must never reach a runner.
+        if (selected.Count == 0) throw new ArgumentException("A test selection cannot be empty.", nameof(selected));
         var total = allInAssembly.GroupBy(t => t.FixtureType, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.Select(t => t.Method).ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
         var fixtures = new SortedSet<string>(StringComparer.Ordinal);
@@ -25,8 +27,9 @@ public static class SelectionFilter
         return string.Join('|', fixtures.Concat(methods));
     }
 
-    public static string RunSettings(string expression) =>
-        "<RunSettings><RunConfiguration><TestCaseFilter>" + SecurityElement.Escape(expression) +
+    public static string RunSettings(string expression) => string.IsNullOrWhiteSpace(expression)
+        ? throw new ArgumentException("A test case filter cannot be empty.", nameof(expression))
+        : "<RunSettings><RunConfiguration><TestCaseFilter>" + SecurityElement.Escape(expression) +
         "</TestCaseFilter></RunConfiguration></RunSettings>";
 
     static string Escape(string value)

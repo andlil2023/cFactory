@@ -34,6 +34,13 @@ public sealed class PiQuickCheckSchedulerTests
             AgentBackend = backend, Pi = backend == AgentBackends.Pi ? new() { DefaultModel = "gpt" } : null,
             Repos = new() { ["r"] = repo }, MaxAttempts = 1,
         };
+        if (repo.TestImpact is not null)
+        {
+            // The task check reads the built test assemblies; with an empty diff it selects nothing and passes.
+            var built = Path.Combine(root, "trees", "run-1", "tests", "App.Tests", "bin", "Debug", "net10.0");
+            Directory.CreateDirectory(built);
+            File.Copy(typeof(CFactory.Contracts.BenchStartRequest).Assembly.Location, Path.Combine(built, "App.Tests.dll"));
+        }
         var store = new SqliteRunStore(Path.Combine(root, "runs.db"), TimeProvider.System);
         await store.InitializeAsync();
         var runner = new ScriptedRunner();

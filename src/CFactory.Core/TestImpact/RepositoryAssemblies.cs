@@ -95,7 +95,7 @@ public static class RepositoryAssemblies
     }
 
     // Inside the worktree and no reparse point on any segment, as ReadSource does.
-    static bool Contained(string root, string path)
+    internal static bool Contained(string root, string path)
     {
         try
         {
