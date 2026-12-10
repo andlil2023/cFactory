@@ -214,6 +214,176 @@ public sealed class ReferenceMapReaderTests
     }
 
     [Fact]
+    public void Framework_override_is_reachable_from_construction_of_its_type()
+    {
+        var m = Map(
+            "namespace N { public class Foo : System.IDisposable { public void Dispose() {} } }",
+            "namespace N { public class T { [Xunit.Fact] public void A() { using var f = new N.Foo(); } } }");
+
+        Assert.True(m.TryGet("N.Foo", ".ctor", out var ctor));
+        Assert.True(m.TryGet("N.Foo", "Dispose", out var dispose));
+        Assert.True(Refs(m, "N.Foo", ".ctor", "N.Foo", "Dispose"));
+        Assert.True(m.IsDispatch(ctor.Id, dispose.Id));
+        Assert.True(Refs(m, "N.Foo", "", "N.Foo", "Dispose"));
+        Assert.True(m.TryGet("N.Foo", "", out var type));
+        Assert.True(m.IsDispatch(type.Id, dispose.Id));
+        Assert.DoesNotContain(m.MembersOf("System.IDisposable"), n => n.References.Contains(dispose.Id));
+    }
+
+    [Fact]
+    public void Typeof_in_property_attribute_links_accessors_to_every_member_of_the_type()
+    {
+        var m = Map("""
+            namespace N
+            {
+                public class Q { public void Foo() {} }
+                public class ConvertAttribute(System.Type t) : System.Attribute {}
+                public class Dto { [Convert(typeof(Q))] public int X { get; set; } }
+            }
+            """, "namespace N { public class T {} }");
+
+        Assert.True(Refs(m, "N.Dto", "get_X", "N.Q", "Foo"));
+        Assert.True(Refs(m, "N.Dto", "set_X", "N.Q", "Foo"));
+        Assert.True(Refs(m, "N.Dto", "get_X", "N.ConvertAttribute", ".ctor"));
+    }
+
+    [Fact]
+    public void Attributes_on_fields_parameters_returns_and_events_link_their_members()
+    {
+        var m = Map("""
+            namespace N
+            {
+                public class Q1 {} public class Q2 {} public class Q3 {} public class Q4 {}
+                public class MarkAttribute(System.Type t) : System.Attribute {}
+                public class P
+                {
+                    [Mark(typeof(Q1))] public int F;
+                    [return: Mark(typeof(Q2))] public int M([Mark(typeof(Q3))] int x) => x;
+                    [Mark(typeof(Q4))] public event System.Action E { add {} remove {} }
+                }
+            }
+            """, "namespace N { public class T {} }");
+
+        Assert.True(Refs(m, "N.P", "F", "N.Q1", ""));
+        Assert.True(Refs(m, "N.P", "M", "N.Q2", ""));
+        Assert.True(Refs(m, "N.P", "M", "N.Q3", ""));
+        Assert.True(Refs(m, "N.P", "add_E", "N.Q4", ""));
+        Assert.True(Refs(m, "N.P", "remove_E", "N.Q4", ""));
+    }
+
+    [Fact]
+    public void Catch_type_is_a_type_reference()
+    {
+        var m = Map(
+            "namespace N { public class QException : System.Exception {} public class P { public void M() { try {} catch (QException) {} } } }",
+            "namespace N { public class T {} }");
+
+        Assert.True(Refs(m, "N.P", "M", "N.QException", ""));
+    }
+
+    [Fact]
+    public void Byte_enum_attribute_argument_does_not_hide_a_following_typeof()
+    {
+        var m = Map(
+            "namespace N { public class Q { public void Foo() {} } }",
+            """
+            namespace N
+            {
+                public enum Kind : byte { A, B }
+                public class KindAttribute(Kind k, System.Type t) : System.Attribute {}
+                public class T { [Xunit.Fact, Kind(Kind.B, typeof(Q))] public void A() {} }
+            }
+            """);
+
+        Assert.True(Refs(m, "N.T", "A", "N.Q", "Foo"));
+    }
+
+    [Fact]
+    public void Interface_implemented_through_inherited_member_dispatches_to_the_base()
+    {
+        var m = Map(
+            "namespace N { public interface I { void M(); } public class B { public void M() {} } public class C : B, I {} }",
+            "namespace N { public class T {} }");
+
+        Assert.True(m.TryGet("N.I", "M", out var contract));
+        Assert.True(m.TryGet("N.B", "M", out var implementation));
+        Assert.Contains(implementation.Id, contract.References);
+        Assert.True(m.IsDispatch(contract.Id, implementation.Id));
+    }
+
+    [Fact]
+    public void Closure_capturing_a_local_folds_into_owner()
+    {
+        var m = Map(
+            "namespace N { public static class Q { public static void X(int v) {} } public class P { public void Run(int v) { System.Action a = () => Q.X(v); a(); } } }",
+            "namespace N { public class T {} }");
+
+        Assert.True(Refs(m, "N.P", "Run", "N.Q", "X"));
+        Assert.DoesNotContain(m.Nodes, n => n.Type.Contains('<'));
+    }
+
+    [Fact]
+    public void Iterator_folds_into_owner()
+    {
+        var m = Map(
+            "namespace N { public static class Q { public static void X() {} } public class P { public System.Collections.Generic.IEnumerable<int> Items() { Q.X(); yield return 1; } } }",
+            "namespace N { public class T {} }");
+
+        Assert.True(Refs(m, "N.P", "Items", "N.Q", "X"));
+        Assert.DoesNotContain(m.Nodes, n => n.Type.Contains('<'));
+    }
+
+    [Fact]
+    public void Dispatch_reaches_explicit_interface_implementation()
+    {
+        var m = Map(
+            "namespace N { public interface IShape { double Area(); } public class Square : IShape { double IShape.Area() => 4; } }",
+            "namespace N { public class T {} }");
+
+        Assert.True(m.TryGet("N.IShape", "Area", out var contract));
+        Assert.True(m.TryGet("N.Square", "N.IShape.Area", out var implementation));
+        Assert.True(m.IsDispatch(contract.Id, implementation.Id));
+    }
+
+    [Fact]
+    public void Call_on_generic_instantiation_maps_to_generic_definition()
+    {
+        var m = Map(
+            "namespace N { public class Q {} public class Box<T> { public void Foo() {} } public class P { public void M() => new Box<Q>().Foo(); } }",
+            "namespace N { public class T {} }");
+
+        Assert.True(Refs(m, "N.P", "M", "N.Box`1", "Foo"));
+        Assert.False(m.TryGet("N.Q", "Foo", out _));
+    }
+
+    [Fact]
+    public void Field_and_ldtoken_operands_are_references()
+    {
+        var m = Map(
+            "namespace N { public class Q { public static int Field; } public class R {} public class P { public System.Type M() { Q.Field = 1; return typeof(R); } } }",
+            "namespace N { public class T {} }");
+
+        Assert.True(Refs(m, "N.P", "M", "N.Q", "Field"));
+        Assert.True(Refs(m, "N.P", "M", "N.R", ""));
+    }
+
+    [Fact]
+    public void Setup_inherited_from_base_fixture_is_referenced()
+    {
+        var m = Map(
+            "namespace N { public static class P { public static void Prep() {} } }",
+            """
+            namespace N
+            {
+                public abstract class Base { [NUnit.Framework.SetUp] public void Prep() => P.Prep(); }
+                public class D : Base { [NUnit.Framework.Test] public void A() {} }
+            }
+            """);
+
+        Assert.True(Refs(m, "N.D", "A", "N.Base", "Prep"));
+    }
+
+    [Fact]
     public void Inherited_test_is_listed_under_each_concrete_fixture()
     {
         var m = Map("namespace N { public class P {} }", """

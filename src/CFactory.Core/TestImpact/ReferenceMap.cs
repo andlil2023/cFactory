@@ -48,7 +48,7 @@ public sealed class ReferenceMap
     readonly List<MemberNode> nodes = [];
     readonly List<TestCase> tests = [];
     readonly Dictionary<(string Type, string Member), MemberNode> byKey = [];
-    readonly Dictionary<string, List<MemberNode>> byType = new(StringComparer.Ordinal);
+    readonly Dictionary<string, (List<MemberNode> Members, IReadOnlyCollection<MemberNode> View)> byType = new(StringComparer.Ordinal);
     readonly HashSet<string> definedTypes = new(StringComparer.Ordinal);
     readonly HashSet<(int From, int To)> dispatch = [];
     readonly Dictionary<string, IReadOnlyCollection<string>> assemblyReferences = new(StringComparer.Ordinal);
@@ -63,7 +63,7 @@ public sealed class ReferenceMap
 
     /// <summary>Every node of the type, including the type-only node; empty if the type is unknown.</summary>
     public IReadOnlyCollection<MemberNode> MembersOf(string type) =>
-        byType.TryGetValue(type, out var members) ? members : [];
+        byType.TryGetValue(type, out var members) ? members.View : [];
 
     /// <summary>True when one of the read images defines the type.</summary>
     public bool DefinesType(string type) => definedTypes.Contains(type);
@@ -81,8 +81,12 @@ public sealed class ReferenceMap
         node = new MemberNode(nodes.Count, type, member);
         nodes.Add(node);
         byKey[(type, member)] = node;
-        if (!byType.TryGetValue(type, out var members)) byType[type] = members = [];
-        members.Add(node);
+        if (!byType.TryGetValue(type, out var members))
+        {
+            var list = new List<MemberNode>();
+            byType[type] = members = (list, list.AsReadOnly());
+        }
+        members.Members.Add(node);
         return node;
     }
 

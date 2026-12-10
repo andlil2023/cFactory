@@ -42,8 +42,26 @@ public static class ReferenceMapReader
         var map = new ReferenceMap();
         var types = new List<TypeFacts>();
         var typeofs = new List<(MemberNode From, string Type)>();
-        foreach (var image in images)
-            new ImageScanner(image, map, types, typeofs).Scan();
+        var enums = new Dictionary<string, PrimitiveTypeCode>(StringComparer.Ordinal);
+        var readers = new List<PEReader>();
+        try
+        {
+            var scanners = new List<ImageScanner>();
+            foreach (var image in images)
+            {
+                if (image.Image.CanSeek) image.Image.Position = 0;
+                var pe = new PEReader(image.Image, PEStreamOptions.LeaveOpen | PEStreamOptions.PrefetchEntireImage);
+                readers.Add(pe);
+                if (pe.HasMetadata) scanners.Add(new ImageScanner(image, pe, map, types, typeofs, enums));
+            }
+            // Enum underlying types first, so attribute arguments of enums from any read image decode correctly.
+            foreach (var scanner in scanners) scanner.CollectEnums();
+            foreach (var scanner in scanners) scanner.Scan();
+        }
+        finally
+        {
+            foreach (var pe in readers) pe.Dispose();
+        }
         foreach (var (from, type) in typeofs)
             foreach (var member in map.MembersOf(type))
                 from.AddReference(member.Id);
@@ -54,7 +72,8 @@ public static class ReferenceMapReader
         return map;
     }
 
-    /// <summary>Links S::M to T::M for every repository-defined transitive super S of T; framework supers add nothing.</summary>
+    /// <summary>Links S::M to T::M for every repository-defined transitive super S of T; framework supers get no edge.
+    /// A member that overrides or implements a framework super instead becomes reachable from T::"" and T::.ctor.</summary>
     static void AddDispatch(ReferenceMap map, List<TypeFacts> types, Dictionary<string, TypeFacts> byName)
     {
         foreach (var type in types)
@@ -64,15 +83,46 @@ public static class ReferenceMapReader
             while (pending.TryPop(out var super))
                 if (supers.Add(super) && byName.TryGetValue(super, out var superFacts))
                     foreach (var next in superFacts.Supers) pending.Push(next);
-            foreach (var super in supers.Where(map.DefinesType))
+            var own = map.MembersOf(type.Name).Where(n => Dispatchable(n.Member)).ToList();
+            // An interface member may be implemented by a member inherited from a repository base class.
+            var inherited = BaseChain(type, byName).Skip(1)
+                .SelectMany(b => map.MembersOf(b.Name)).Where(n => Dispatchable(n.Member)).ToList();
+            var repositoryNames = new HashSet<string>(StringComparer.Ordinal);
+            var frameworkNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var super in supers)
             {
-                var superMembers = map.MembersOf(super).Where(n => Dispatchable(n.Member)).ToLookup(n => n.Member, StringComparer.Ordinal);
-                foreach (var member in map.MembersOf(type.Name))
-                    if (Dispatchable(member.Member))
-                        foreach (var superMember in superMembers[ShortName(member.Member)])
-                            map.AddDispatch(superMember, member);
+                var superMembers = map.MembersOf(super).Where(n => Dispatchable(n.Member)).ToList();
+                if (!map.DefinesType(super))
+                {
+                    frameworkNames.UnionWith(superMembers.Select(n => n.Member));
+                    continue;
+                }
+                repositoryNames.UnionWith(superMembers.Select(n => n.Member));
+                var byMember = superMembers.ToLookup(n => n.Member, StringComparer.Ordinal);
+                var implementers = byName.TryGetValue(super, out var facts) && facts.IsInterface ? own.Concat(inherited) : own;
+                foreach (var member in implementers)
+                    foreach (var superMember in byMember[ShortName(member.Member)])
+                        if (superMember != member) map.AddDispatch(superMember, member);
+            }
+            if (!map.TryGet(type.Name, "", out var typeNode)) continue;
+            var constructor = map.TryGet(type.Name, ".ctor", out var ctor) ? ctor : null;
+            foreach (var member in own)
+            {
+                var name = ShortName(member.Member);
+                if (repositoryNames.Contains(name) || !(type.OverrideNames.Contains(member.Member) || frameworkNames.Contains(name))) continue;
+                map.AddDispatch(typeNode, member);
+                if (constructor is not null) map.AddDispatch(constructor, member);
             }
         }
+    }
+
+    /// <summary>The type followed by its base classes that the read images define.</summary>
+    static List<TypeFacts> BaseChain(TypeFacts type, Dictionary<string, TypeFacts> byName)
+    {
+        var chain = new List<TypeFacts> { type };
+        for (var b = type.BaseType; b is not null && byName.TryGetValue(b, out var next) && !chain.Contains(next); b = next.BaseType)
+            chain.Add(next);
+        return chain;
     }
 
     static bool Dispatchable(string member) => member is not ("" or ".ctor" or ".cctor");
@@ -82,9 +132,7 @@ public static class ReferenceMapReader
     {
         foreach (var fixture in types.Where(t => t.IsConcrete))
         {
-            var chain = new List<TypeFacts> { fixture };
-            for (var b = fixture.BaseType; b is not null && byName.TryGetValue(b, out var next) && !chain.Contains(next); b = next.BaseType)
-                chain.Add(next);
+            var chain = BaseChain(fixture, byName);
             var listed = new HashSet<string>(StringComparer.Ordinal);
             for (var i = 0; i < chain.Count && (i == 0 || fixture.IsTestAssembly); i++)
                 foreach (var test in chain[i].Tests.Where(t => listed.Add(t.Member)))
@@ -113,12 +161,15 @@ public static class ReferenceMapReader
         return end < 0 ? "" : name[..end];
     }
 
-    sealed class TypeFacts(string name, string assembly, bool isTestAssembly, bool isConcrete)
+    sealed class TypeFacts(string name, string assembly, bool isTestAssembly, bool isConcrete, bool isInterface)
     {
         public string Name { get; } = name;
         public string Assembly { get; } = assembly;
         public bool IsTestAssembly { get; } = isTestAssembly;
         public bool IsConcrete { get; } = isConcrete;
+        public bool IsInterface { get; } = isInterface;
+        /// <summary>Member names of methods that override an inherited slot or are sealed interface implementations.</summary>
+        public HashSet<string> OverrideNames { get; } = new(StringComparer.Ordinal);
         public string? BaseType { get; set; }
         public List<string> Supers { get; } = [];
         public List<MemberNode> Tests { get; } = [];
@@ -129,21 +180,40 @@ public static class ReferenceMapReader
     /// compiler-generated type, if any; Generated is true when the definition itself is compiler-generated.</summary>
     readonly record struct UserType(string Name, string? Method, bool Generated);
 
-    sealed class ImageScanner(AssemblyImage image, ReferenceMap map, List<TypeFacts> types, List<(MemberNode From, string Type)> typeofs)
+    sealed class ImageScanner(AssemblyImage image, PEReader pe, ReferenceMap map, List<TypeFacts> types,
+        List<(MemberNode From, string Type)> typeofs, Dictionary<string, PrimitiveTypeCode> enums)
         : ISignatureTypeProvider<string, int>, ICustomAttributeTypeProvider<string>
     {
         const string SystemType = "System.Type";
 
         readonly Dictionary<TypeDefinitionHandle, UserType> userTypes = [];
-        MetadataReader md = null!;
+        readonly MetadataReader md = pe.GetMetadataReader();
         MemberNode? current;
+
+        /// <summary>Records the underlying type of every enum this image defines, from its instance field value__.</summary>
+        public void CollectEnums()
+        {
+            foreach (var handle in md.TypeDefinitions)
+            {
+                var definition = md.GetTypeDefinition(handle);
+                if (definition.BaseType.Kind != HandleKind.TypeReference ||
+                    ReferenceName((TypeReferenceHandle)definition.BaseType) != "System.Enum") continue;
+                var user = User(handle);
+                if (user.Name.Length == 0 || user.Generated) continue;
+                foreach (var fieldHandle in definition.GetFields())
+                {
+                    var field = md.GetFieldDefinition(fieldHandle);
+                    if ((field.Attributes & FieldAttributes.Static) != 0) continue;
+                    var signature = md.GetBlobReader(field.Signature);
+                    signature.ReadSignatureHeader();
+                    enums[user.Name] = (PrimitiveTypeCode)signature.ReadSignatureTypeCode();
+                    break;
+                }
+            }
+        }
 
         public void Scan()
         {
-            if (image.Image.CanSeek) image.Image.Position = 0;
-            using var pe = new PEReader(image.Image, PEStreamOptions.LeaveOpen | PEStreamOptions.PrefetchEntireImage);
-            if (!pe.HasMetadata) return;
-            md = pe.GetMetadataReader();
             map.SetAssemblyReferences(image.Name,
                 md.AssemblyReferences.Select(h => md.GetString(md.GetAssemblyReference(h).Name)).ToArray());
             foreach (var handle in md.TypeDefinitions)
@@ -153,12 +223,31 @@ public static class ReferenceMapReader
                 var definition = md.GetTypeDefinition(handle);
                 var facts = user.Generated ? null : ScanTypeHeader(definition, user.Name);
                 foreach (var method in definition.GetMethods())
-                    ScanMethod(pe, md.GetMethodDefinition(method), user, facts);
-                if (facts is not null)
-                    foreach (var field in definition.GetFields())
-                        ScanField(md.GetFieldDefinition(field), user.Name);
+                    ScanMethod(md.GetMethodDefinition(method), user, facts);
+                if (facts is null) continue;
+                foreach (var field in definition.GetFields())
+                    ScanField(md.GetFieldDefinition(field), user.Name);
+                foreach (var property in definition.GetProperties())
+                {
+                    var definitionOfProperty = md.GetPropertyDefinition(property);
+                    var accessors = definitionOfProperty.GetAccessors();
+                    ScanAccessorAttributes(definitionOfProperty.GetCustomAttributes(), user, accessors.Getter, accessors.Setter);
+                }
+                foreach (var @event in definition.GetEvents())
+                {
+                    var definitionOfEvent = md.GetEventDefinition(@event);
+                    var accessors = definitionOfEvent.GetAccessors();
+                    ScanAccessorAttributes(definitionOfEvent.GetCustomAttributes(), user, accessors.Adder, accessors.Remover, accessors.Raiser);
+                }
             }
             current = null;
+        }
+
+        /// <summary>Attributes on a property or event apply to each of its accessor nodes.</summary>
+        void ScanAccessorAttributes(CustomAttributeHandleCollection attributes, UserType user, params MethodDefinitionHandle[] accessors)
+        {
+            foreach (var accessor in accessors.Where(a => !a.IsNil))
+                ScanAttributes(attributes, map.Node(user.Name, MemberName(user, md.GetString(md.GetMethodDefinition(accessor).Name), isField: false)!));
         }
 
         TypeFacts ScanTypeHeader(TypeDefinition definition, string name)
@@ -167,7 +256,7 @@ public static class ReferenceMapReader
             var attributes = definition.Attributes;
             var isConcrete = (attributes & TypeAttributes.Interface) == 0 &&
                 ((attributes & TypeAttributes.Abstract) == 0 || (attributes & TypeAttributes.Sealed) != 0);
-            var facts = new TypeFacts(name, image.Name, image.IsTestAssembly, isConcrete);
+            var facts = new TypeFacts(name, image.Name, image.IsTestAssembly, isConcrete, (attributes & TypeAttributes.Interface) != 0);
             types.Add(facts);
             current = Define(name, "");
             if (!definition.BaseType.IsNil && ReferenceType(definition.BaseType) is { Length: > 0 } baseType)
@@ -182,17 +271,23 @@ public static class ReferenceMapReader
             return facts;
         }
 
-        void ScanMethod(PEReader pe, MethodDefinition method, UserType user, TypeFacts? facts)
+        void ScanMethod(MethodDefinition method, UserType user, TypeFacts? facts)
         {
             var raw = md.GetString(method.Name);
             var node = Define(user.Name, MemberName(user, raw, isField: false)!);
             current = node;
             method.DecodeSignature(this, 0);
             var attributes = ScanAttributes(method.GetCustomAttributes(), node);
+            foreach (var parameter in method.GetParameters()) // sequence 0 is the return value
+                ScanAttributes(md.GetParameter(parameter).GetCustomAttributes(), node);
             if (facts is not null && !raw.StartsWith('<'))
             {
                 if (attributes.Overlaps(TestAttributes) && !facts.Tests.Contains(node)) facts.Tests.Add(node);
                 if (attributes.Overlaps(SetupAttributes)) facts.Setups.Add(node);
+                var flags = method.Attributes;
+                if ((flags & MethodAttributes.Virtual) != 0 &&
+                    ((flags & MethodAttributes.VtableLayoutMask) == MethodAttributes.ReuseSlot || (flags & MethodAttributes.Final) != 0))
+                    facts.OverrideNames.Add(node.Member);
             }
             if (method.RelativeVirtualAddress != 0)
                 ScanBody(pe.GetMethodBody(method.RelativeVirtualAddress));
@@ -202,13 +297,17 @@ public static class ReferenceMapReader
         {
             var name = md.GetString(field.Name);
             if (name.StartsWith('<')) return;
-            current = Define(type, name);
+            var node = Define(type, name);
+            current = node;
             field.DecodeSignature(this, 0);
+            ScanAttributes(field.GetCustomAttributes(), node);
         }
 
         void ScanBody(MethodBodyBlock body)
         {
             if (!body.LocalSignature.IsNil) ReferenceMember(body.LocalSignature);
+            foreach (var region in body.ExceptionRegions)
+                if (region.Kind == ExceptionRegionKind.Catch) ReferenceType(region.CatchType);
             var il = body.GetILReader();
             while (il.RemainingBytes > 0)
             {
@@ -254,7 +353,7 @@ public static class ReferenceMapReader
                     names.Add(constructor.Type[(constructor.Type.LastIndexOfAny(['.', '+']) + 1)..]);
                 CustomAttributeValue<string> value;
                 try { value = attribute.DecodeValue(this); }
-                catch (BadImageFormatException) { continue; } // an enum argument whose underlying type is not Int32
+                catch (BadImageFormatException) { continue; } // a framework enum argument whose underlying type is not Int32
                 foreach (var argument in value.FixedArguments) CollectTypeofs(owner, argument.Type, argument.Value);
                 foreach (var argument in value.NamedArguments) CollectTypeofs(owner, argument.Type, argument.Value);
             }
@@ -444,6 +543,7 @@ public static class ReferenceMapReader
             var end = name.IndexOfAny([',', '[']);
             return (end < 0 ? name : name[..end]).Trim();
         }
-        public PrimitiveTypeCode GetUnderlyingEnumType(string type) => PrimitiveTypeCode.Int32;
+        public PrimitiveTypeCode GetUnderlyingEnumType(string type) =>
+            enums.TryGetValue(type, out var underlying) ? underlying : PrimitiveTypeCode.Int32; // framework enums: assume Int32
     }
 }
