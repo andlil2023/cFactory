@@ -1,0 +1,508 @@
+using System.Text;
+using CFactory.Core.TestImpact;
+
+namespace CFactory.Core.Tests;
+
+public sealed class ChangedMembersTests
+{
+    static string Norm(string text) => text.Replace("\r\n", "\n");
+
+    static string[] SplitLines(string? text) => text is null ? [] : Norm(text).Split('\n');
+
+    /// <summary>Unified diff of one file with 3 context lines and a single hunk.</summary>
+    static string Diff(string path, string? before, string? after)
+    {
+        var a = SplitLines(before);
+        var b = SplitLines(after);
+        var p = 0;
+        while (p < a.Length && p < b.Length && a[p] == b[p])
+            p++;
+        var s = 0;
+        while (s < a.Length - p && s < b.Length - p && a[a.Length - 1 - s] == b[b.Length - 1 - s])
+            s++;
+        var start = Math.Max(0, p - 3);
+        var tail = Math.Min(3, s);
+        var oldCount = p - start + (a.Length - p - s) + tail;
+        var newCount = p - start + (b.Length - p - s) + tail;
+
+        var sb = new StringBuilder();
+        sb.Append($"diff --git a/{path} b/{path}\n");
+        if (before is null)
+            sb.Append("new file mode 100644\n--- /dev/null\n");
+        else
+            sb.Append($"--- a/{path}\n");
+        if (after is null)
+            sb.Append("deleted file mode 100644\n+++ /dev/null\n");
+        else
+            sb.Append($"+++ b/{path}\n");
+        sb.Append($"@@ -{(oldCount == 0 ? start : start + 1)},{oldCount} +{(newCount == 0 ? start : start + 1)},{newCount} @@\n");
+        for (var i = start; i < p; i++)
+            sb.Append(' ').Append(a[i]).Append('\n');
+        for (var i = p; i < a.Length - s; i++)
+            sb.Append('-').Append(a[i]).Append('\n');
+        for (var i = p; i < b.Length - s; i++)
+            sb.Append('+').Append(b[i]).Append('\n');
+        for (var i = 0; i < tail; i++)
+            sb.Append(' ').Append(a[a.Length - s + i]).Append('\n');
+        return sb.ToString();
+    }
+
+    static ChangeSet Run(string path, string? before, string? after) =>
+        ChangedMembers.From(Diff(path, before, after), p => p == path && after is not null ? Norm(after) : null);
+
+    static string[] Keys(ChangeSet set) => [.. set.Members.Select(m => $"{m.Type}::{m.Member}")];
+
+    [Fact]
+    public void Line_in_method_body_names_that_method()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N;
+            public class P
+            {
+                public int Foo() { return 1; }
+                public int Bar() { return 2; }
+            }
+            """,
+            """
+            namespace N;
+            public class P
+            {
+                public int Foo() { return 3; }
+                public int Bar() { return 2; }
+            }
+            """);
+
+        Assert.Equal(["N.P::Foo"], Keys(set));
+        Assert.Empty(set.OtherFiles);
+    }
+
+    [Fact]
+    public void Lambda_and_local_function_lines_name_the_enclosing_method()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N
+            {
+                public class P
+                {
+                    public int Foo(int[] xs)
+                    {
+                        int Twice(int x)
+                        {
+                            return x * 2;
+                        }
+                        return xs.Select(x => x + 1).Sum() + Twice(1);
+                    }
+
+                    public int Bar() => 1;
+                }
+            }
+            """,
+            """
+            namespace N
+            {
+                public class P
+                {
+                    public int Foo(int[] xs)
+                    {
+                        int Twice(int x)
+                        {
+                            return x * 3;
+                        }
+                        return xs.Select(x => x + 2).Sum() + Twice(1);
+                    }
+
+                    public int Bar() => 1;
+                }
+            }
+            """);
+
+        Assert.Equal(["N.P::Foo"], Keys(set));
+    }
+
+    [Fact]
+    public void Property_change_names_both_accessors()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N;
+            public class P
+            {
+                public int X { get; set; }
+                public void Foo() { }
+            }
+            """,
+            """
+            namespace N;
+            public class P
+            {
+                public long X { get; set; }
+                public void Foo() { }
+            }
+            """);
+
+        Assert.Equal(["N.P::get_X", "N.P::set_X"], Keys(set));
+    }
+
+    [Fact]
+    public void Field_change_names_field_and_constructors()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N;
+            public class P
+            {
+                int count;
+                public void Foo() { }
+            }
+            """,
+            """
+            namespace N;
+            public class P
+            {
+                int count = 1;
+                public void Foo() { }
+            }
+            """);
+
+        Assert.Equal(["N.P::.cctor", "N.P::.ctor", "N.P::count"], Keys(set));
+    }
+
+    [Fact]
+    public void Base_list_or_record_parameter_change_is_whole_type()
+    {
+        var record = Run("src/R.cs",
+            """
+            namespace N;
+            public record R(int A)
+            {
+                public int Foo() => 1;
+            }
+            """,
+            """
+            namespace N;
+            public record R(int A, int B)
+            {
+                public int Foo() => 1;
+            }
+            """);
+        var baseList = Run("src/C.cs",
+            """
+            namespace N;
+            public class C : System.IDisposable
+            {
+                public void Dispose() { }
+            }
+            """,
+            """
+            namespace N;
+            public class C : System.IDisposable, System.IComparable
+            {
+                public void Dispose() { }
+            }
+            """);
+
+        Assert.Equal(["N.R::*"], Keys(record));
+        Assert.Equal(["N.C::*"], Keys(baseList));
+    }
+
+    [Fact]
+    public void Nested_and_generic_types_use_metadata_names()
+    {
+        var nested = Run("src/Outer.cs",
+            """
+            namespace N
+            {
+                public class Outer
+                {
+                    public class Inner<T>
+                    {
+                        public int M() { return 1; }
+                    }
+                }
+            }
+            """,
+            """
+            namespace N
+            {
+                public class Outer
+                {
+                    public class Inner<T>
+                    {
+                        public int M() { return 2; }
+                    }
+                }
+            }
+            """);
+        var genericOuter = Run("src/Outer.cs",
+            """
+            namespace N
+            {
+                public class Outer<T>
+                {
+                    public class Inner
+                    {
+                        public int M() { return 1; }
+                    }
+                }
+            }
+            """,
+            """
+            namespace N
+            {
+                public class Outer<T>
+                {
+                    public class Inner
+                    {
+                        public int M() { return 2; }
+                    }
+                }
+            }
+            """);
+
+        Assert.Equal(["N.Outer+Inner`1::M"], Keys(nested));
+        Assert.Equal(["N.Outer`1+Inner::M"], Keys(genericOuter));
+    }
+
+    [Fact]
+    public void Partial_class_file_needs_no_special_case()
+    {
+        var set = Run("src/P.Extra.cs",
+            """
+            namespace N
+            {
+                public partial class P
+                {
+                    public int M() { return 1; }
+                }
+            }
+            """,
+            """
+            namespace N
+            {
+                public partial class P
+                {
+                    public int M() { return 2; }
+                }
+            }
+            """);
+
+        Assert.Equal(["N.P::M"], Keys(set));
+    }
+
+    [Fact]
+    public void Removed_method_is_attributed_from_reconstructed_base()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N;
+            public class P
+            {
+                public void Keep() { }
+                public void Gone()
+                {
+                    System.Console.WriteLine();
+                }
+                public void Other() { }
+            }
+            """,
+            """
+            namespace N;
+            public class P
+            {
+                public void Keep() { }
+                public void Other() { }
+            }
+            """);
+
+        Assert.Equal(["N.P::Gone"], Keys(set));
+    }
+
+    [Fact]
+    public void Deleted_file_is_attributed_from_removed_lines()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N;
+            public class P
+            {
+                public void Foo() { }
+            }
+            """,
+            null);
+
+        Assert.Equal(["N.P::*", "N.P::Foo"], Keys(set));
+    }
+
+    [Fact]
+    public void Renamed_file_attributes_old_and_new_members()
+    {
+        var diff = Diff("src/A.cs",
+            """
+            namespace N;
+            public class P
+            {
+                public void Old() { }
+                public void Keep() { }
+            }
+            """,
+            """
+            namespace N;
+            public class P
+            {
+                public void New() { }
+                public void Keep() { }
+            }
+            """)
+            .Replace("diff --git a/src/A.cs b/src/A.cs", "diff --git a/src/A.cs b/src/B.cs\nsimilarity index 80%\nrename from src/A.cs\nrename to src/B.cs")
+            .Replace("+++ b/src/A.cs", "+++ b/src/B.cs");
+        var current = """
+            namespace N;
+            public class P
+            {
+                public void New() { }
+                public void Keep() { }
+            }
+            """;
+
+        var set = ChangedMembers.From(diff, p => p == "src/B.cs" ? Norm(current) : null);
+
+        Assert.Equal(["N.P::New", "N.P::Old"], Keys(set));
+        Assert.Empty(set.OtherFiles);
+    }
+
+    [Fact]
+    public void Syntax_error_file_marks_every_declared_type()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N;
+            public class P
+            {
+                public void Foo() { int x = 1; }
+                public void Bar() { }
+            }
+            """,
+            """
+            namespace N;
+            public class P
+            {
+                public void Foo() { int x = ; }
+                public void Bar() { }
+            }
+            """);
+
+        Assert.Equal(["N.P::*"], Keys(set));
+    }
+
+    [Fact]
+    public void Non_csharp_files_are_listed_and_markdown_ignored()
+    {
+        var diff = Diff("src/A/A.csproj", "<Project />", "<Project Sdk=\"x\" />")
+            + Diff("README.md", "a", "b")
+            + Diff("src/A/data.json", null, "{}");
+
+        var set = ChangedMembers.From(diff, _ => null);
+
+        Assert.Equal(["src/A/A.csproj", "src/A/data.json"], set.OtherFiles);
+        Assert.Empty(set.Members);
+    }
+
+    [Fact]
+    public void Comment_or_blank_lines_between_members_add_nothing()
+    {
+        var set = Run("src/P.cs",
+            """
+            using System;
+            namespace N;
+            public class P
+            {
+                public void Foo() { }
+
+                public void Bar() { }
+            }
+            """,
+            """
+            using System;
+            namespace N;
+            public class P
+            {
+                public void Foo() { }
+
+                // note
+
+                public void Bar() { }
+            }
+            """);
+
+        Assert.Empty(set.Members);
+    }
+
+    [Fact]
+    public void Using_change_outside_types_adds_nothing()
+    {
+        var set = Run("src/P.cs",
+            """
+            using System;
+            namespace N;
+            public class P
+            {
+                public void Foo() { }
+            }
+            """,
+            """
+            using System.Linq;
+            namespace N;
+            public class P
+            {
+                public void Foo() { }
+            }
+            """);
+
+        Assert.Empty(set.Members);
+    }
+
+    [Fact]
+    public void Token_between_members_marks_whole_type()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N;
+            public class P
+            {
+                public void Foo() { }
+            }
+            """,
+            """
+            namespace N;
+            public class P
+            {
+                public void Foo() { }
+                ;
+            }
+            """);
+
+        Assert.Equal(["N.P::*"], Keys(set));
+    }
+
+    [Fact]
+    public void Binary_rename_and_no_newline_marker_are_handled()
+    {
+        var diff = """
+            diff --git a/img/a.png b/img/b.png
+            similarity index 100%
+            rename from img/a.png
+            rename to img/b.png
+            Binary files a/img/a.png and b/img/b.png differ
+
+            """.Replace("\r\n", "\n")
+            + Diff("src/P.cs", "namespace N;\npublic class P\n{\n    public void Foo() { }\n}", "namespace N;\npublic class P\n{\n    public void Foo() { int x; }\n}")
+            + "\\ No newline at end of file\n";
+
+        var set = ChangedMembers.From(diff, p => p == "src/P.cs" ? "namespace N;\npublic class P\n{\n    public void Foo() { int x; }\n}" : null);
+
+        Assert.Equal(["img/a.png", "img/b.png"], set.OtherFiles);
+        Assert.Equal(["N.P::Foo"], Keys(set));
+    }
+}
