@@ -41,6 +41,45 @@ public sealed class FinalVerificationSchedulerTests
     }
 
     [Fact]
+    public async Task Failed_final_suite_records_misses_and_the_repair_task_requires_the_failed_tests()
+    {
+        await using var h = new Harness(false);
+        await h.Open();
+        h.Commands.On("check one", FakeCommand.Pass(), FakeCommand.Fail(1, "  Failed N.T.B(x: 1) [3 ms]", "  Failed N.T.A [12 ms]", "Failed!  - Failed: 2, Passed: 5"));
+        var run = await h.Submit();
+        await h.StartAndWait(run.Id, RunState.Failed);
+
+        var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "final-verification");
+        var misses = Assert.Single(await h.Store.ListOutputAsync(execution.Id), o => o.Kind == "test-impact-misses");
+        var report = FinalRunMisses.Read(misses.Text)!;
+        Assert.Empty(report.Selected);
+        Assert.Empty(report.Trimmed);
+        Assert.Equal(["N.T.A", "N.T.B"], report.Unselected);
+
+        await h.Close();
+        h.Config = h.Config with { Repos = new() { ["r"] = h.Repo with { TestImpact = new() { Replaces = ["none"], TestAssemblies = ["tests/*/bin/Debug/net10.0/*.Tests.dll"] } } } };
+        await h.Open();
+        Assert.NotNull(await h.Scheduler.RetryAsync(run.Id, null));
+        var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Title == "Repair final-suite failure");
+        Assert.Equal(["N.T.A", "N.T.B"], repair.Evidence!.RequiredTests);
+        Assert.DoesNotContain("test-impact", repair.Description);
+    }
+
+    [Fact]
+    public async Task Failed_final_suite_without_parsable_test_names_records_empty_misses()
+    {
+        await using var h = new Harness(false);
+        await h.Open();
+        h.Commands.On("check one", FakeCommand.Pass(), FakeCommand.Fail(1, "error CS1002: ; expected"));
+        var run = await h.Submit();
+        await h.StartAndWait(run.Id, RunState.Failed);
+
+        var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "final-verification");
+        var report = FinalRunMisses.Read(Assert.Single(await h.Store.ListOutputAsync(execution.Id), o => o.Kind == "test-impact-misses").Text)!;
+        Assert.Empty(report.Selected.Concat(report.Trimmed).Concat(report.Unselected));
+    }
+
+    [Fact]
     public async Task Existing_integration_plan_can_reach_final_verification_without_a_separate_unit_task()
     {
         await using var h = new Harness(true);
