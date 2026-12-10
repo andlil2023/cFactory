@@ -142,6 +142,14 @@ public sealed class ConfigLoaderTests : IDisposable
         Assert.Equal("repos must not contain an empty repository name.",
             Reason($$"""{ "repos": { "{{name}}": { "path": "C:\\repos\\cfactory", "baseBranch": "main" } } }"""));
 
+    [Fact]
+    public void A_changed_tests_quick_check_requires_test_impact() =>
+        Assert.Equal("repos.cfactory.piQuickChecks has a changed-tests check, which requires testImpact.",
+            Reason("""
+                { "repos": { "cfactory": { "path": "C:\\repos\\cfactory", "baseBranch": "main",
+                  "piQuickChecks": { "changed": { "operation": "changed-tests", "project": "tests/Unit.csproj" } } } } }
+                """));
+
     [Theory]
     [InlineData("default", 10)]
     [InlineData("limited", 2)]

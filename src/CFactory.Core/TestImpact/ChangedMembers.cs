@@ -37,6 +37,21 @@ public static partial class ChangedMembers
         [.. CSharpSyntaxTree.ParseText(text, new CSharpParseOptions(LanguageVersion.Preview)).GetRoot()
             .DescendantNodes().Where(IsType).Select(TypeKey).Distinct(StringComparer.Ordinal)];
 
+    /// <summary>"Class.Method" for every method of every top-level class the C# text declares.
+    /// Empty when the text has syntax errors or exceeds one million characters.</summary>
+    internal static IReadOnlySet<string> DeclaredMethods(string text)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        if (text.Length > 1_000_000) return names;
+        var tree = CSharpSyntaxTree.ParseText(text, new CSharpParseOptions(LanguageVersion.Preview));
+        if (tree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error)) return names;
+        foreach (var type in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>()
+                     .Where(c => c.Parent is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax))
+            foreach (var method in type.Members.OfType<MethodDeclarationSyntax>())
+                names.Add(type.Identifier.ValueText + "." + method.Identifier.ValueText);
+        return names;
+    }
+
     sealed class FileDiff
     {
         public string? OldPath;

@@ -39,7 +39,7 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
                 repo.ExternalDependencies, pilot?.Replaces));
         var pi = config.AgentBackend == AgentBackends.Pi;
         var quickChecks = pi && configured && repo.SelfVerify && repo.PiQuickChecks.Count > 0
-            ? new PiQuickChecks(repo.PiQuickChecks, workspaces, commands, repo.PiQuickCheckMaxCalls) : null;
+            ? new PiQuickChecks(repo.PiQuickChecks, workspaces, commands, repo.PiQuickCheckMaxCalls, repo.TestImpact) : null;
         steps.Add(new TaskLoopStep(
             new ImplementStep(checks, taskVerify, configured && repo.SelfVerify && !pi && pilot is null, factoryOnlyVerify: pi || pilot is not null, quickChecks: quickChecks, piImplement: pi),
             new CommitStep(store, workspaces)) { FinalVerificationCommands = commands });

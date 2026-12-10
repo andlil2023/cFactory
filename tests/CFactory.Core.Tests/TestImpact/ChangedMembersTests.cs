@@ -703,4 +703,21 @@ public sealed class ChangedMembersTests
         Assert.Equal(["img/a.png", "img/b.png"], set.OtherFiles);
         Assert.Equal(["N.P::Foo"], Keys(set));
     }
+
+    // Ported from the removed fixture identification helper: same "Class.Method" shape, top-level classes only.
+    [Fact]
+    public void DeclaredMethods_names_methods_of_top_level_classes_by_simple_class_name()
+    {
+        const string text = """
+            namespace N
+            {
+                public class A { public void One() {} public int Two => 1; class Inner { void Skipped() {} } }
+                public struct S { public void NotAClass() {} }
+            }
+            public class B { void Three() {} }
+            """;
+
+        Assert.Equal(["A.One", "B.Three"], ChangedMembers.DeclaredMethods(text).Order());
+        Assert.Empty(ChangedMembers.DeclaredMethods("public class A { void Broken( }"));
+    }
 }

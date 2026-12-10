@@ -86,21 +86,12 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             if (resolved.UnmatchedPatterns.Count > 0)
                 throw new StepFailedException("test-impact", $"No test assembly matches '{resolved.UnmatchedPatterns[0]}' after the build.",
                     failureKind: "tool failure");
-            // One image per simple name: the first path in ordinal order wins.
-            var byName = resolved.TestAssemblies.GroupBy(p => Path.GetFileNameWithoutExtension(p), StringComparer.OrdinalIgnoreCase).ToArray();
-            foreach (var group in byName)
-                foreach (var duplicate in group.Skip(1))
-                    await services.WriteAsync("system", $"test-impact: skipped duplicate assembly {duplicate} (already read {group.First()})");
-            var testDlls = byName.ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-            var map = ReadMap(testDlls.Values, resolved.ProductionAssemblies);
+            var (testDlls, duplicates) = TestImpactInputs.TestAssembliesByName(resolved);
+            foreach (var (duplicate, kept) in duplicates)
+                await services.WriteAsync("system", $"test-impact: skipped duplicate assembly {duplicate} (already read {kept})");
+            var map = TestImpactInputs.ReadMap(testDlls.Values, resolved.ProductionAssemblies);
 
-            var worktree = Path.GetFullPath(context.WorkingDirectory);
-            string? ReadCurrent(string relative)
-            {
-                if (!RepositoryAssemblies.Contained(worktree, relative)) return null;
-                try { return File.ReadAllText(Path.GetFullPath(relative, worktree)); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
-            }
+            var ReadCurrent = TestImpactInputs.ReadCurrent(context.WorkingDirectory);
             var changes = ChangedMembers.From(originalDiff ?? await workspaces.DiffAsync(ws, ct), ReadCurrent);
             var evidence = context.Scope?.Task.Evidence;
             var selection = TestSelector.Select(map, new SelectionRequest(changes, resolved.ProjectFiles,
@@ -188,43 +179,14 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
         }
     }
 
-    private static ReferenceMap ReadMap(IEnumerable<string> tests, IEnumerable<string> production)
-    {
-        var streams = new List<FileStream>();
-        try
-        {
-            var images = new List<AssemblyImage>();
-            foreach (var (path, isTest) in tests.Select(p => (p, true)).Concat(production.Select(p => (p, false))))
-            {
-                var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                streams.Add(stream);
-                images.Add(new AssemblyImage(Path.GetFileNameWithoutExtension(path), stream, isTest));
-            }
-            return ReferenceMapReader.Read(images);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or InvalidOperationException)
-        {
-            throw new StepFailedException("test-impact", $"Cannot read the built assemblies: {ex.Message}", failureKind: "tool failure");
-        }
-        finally
-        {
-            foreach (var stream in streams) stream.Dispose();
-        }
-    }
-
     /// <summary>One runner invocation for the selected tests of one assembly. Null when they all ran and passed.</summary>
     private async Task<AttemptFeedback?> RunAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, string tier,
         string assembly, string dll, IReadOnlyList<TestCase> selected, IReadOnlyList<TestCase> allInAssembly, DirectoryInfo dir,
         List<SelectedTestActual> rows, List<string> skipped, CancellationToken ct)
     {
-        var settings = Path.Combine(dir.FullName, "task.runsettings");
-        await File.WriteAllTextAsync(settings, SelectionFilter.RunSettings(SelectionFilter.Expression(selected, allInAssembly)), ct);
-        var results = dir.CreateSubdirectory("results");
-        var command = replaced with
-        {
-            Name = $"{replaced.Name}.{tier}.{assembly}",
-            Args = ["test", dll, "--nologo", "--settings", settings, "--results-directory", results.FullName, "--logger", "trx;LogFilePrefix=task"],
-        };
+        var args = await TestImpactInputs.WriteInvocationAsync(dir, dll, selected, allInAssembly, "task", ct);
+        var results = new DirectoryInfo(Path.Combine(dir.FullName, "results"));
+        var command = replaced with { Name = $"{replaced.Name}.{tier}.{assembly}", Args = [.. args] };
         long? runnerMs = null;
         void Inspect(CommandResult process, IReadOnlyCollection<string> lines)
         {
