@@ -355,7 +355,7 @@ To enable an edit-scoped check, add a named entry such as:
 "changed-core": { "project": "tests/CFactory.Core.Tests/CFactory.Core.Tests.csproj", "operation": "changed-tests" }
 ```
 
-A `changed-tests` check takes no filter. It selects only safely identified test classes from net file edits made by the **current Pi worker session**, using the same fixture identification as test impact and evaluated compile ownership for the configured project. Earlier attempts' edits are not attributed to this session. Re-editing keeps the original content identity; restoring that content removes the file from selection. Production-only edits do not trigger consumer-test search. Missing/stale/overflowed provenance, unsafe fixtures, ambiguous names, unknown ownership, configuration changes or an empty selection return a bounded reason and run **no tests**, never the full suite. Fixture identification uses a syntax-only C# parse, so raw, interpolated and verbatim strings do not by themselves cause refusal; real directives, syntax errors and unsupported fixture declarations still do. Ownership evaluation and selection spend the same per-attempt check budget; all subprocesses require a direct executable. Successful selection launches a bounded class filter. These checks do not replace authoritative verification.
+A `changed-tests` check takes no filter and needs `testImpact` configured; without it the check is reported as "not run". It builds the configured project, selects from the current diff with the same selector as task test selection, and runs only the Direct tier (tests that reference a changed member), limited to that project's test assembly. If no test reaches the change, or no built test assembly matches `testImpact.testAssemblies`, it returns a bounded reason and runs **no tests**, never the full suite. These checks do not replace authoritative verification.
 
 The first ordinary Pi implement prompt also lists the current task's assigned `check: test` criteria and asks for tests exercising each stated behavior. Review/manual criteria, other tasks' criteria and repair dispatches do not receive that list.
 
@@ -365,7 +365,7 @@ For Claude Code:
 
 ### Independent final-candidate verification (opt-in)
 
-Set `"finalVerification": true` on a repository to enroll newly submitted, proceeded and benchmark-created runs with a nonempty `verify` suite. The default is false; empty suites and non-repository runs are not enrolled. **By default, full per-task checks remain unchanged.** This adds a full pass and additional cost. For opt-in deterministic task test selection, its fallback and timings, see [Diff-based task test selection](docs/diff-based-test-selection.md). The pilot replaces only explicitly configured task test commands and retains the original full final suite.
+Set `"finalVerification": true` on a repository to enroll newly submitted, proceeded and benchmark-created runs with a nonempty `verify` suite. The default is false; empty suites and non-repository runs are not enrolled. **By default, full per-task checks remain unchanged.** This adds a full pass and additional cost. For opt-in task test selection through `testImpact`, its configuration, budget and miss tracking, see [Diff-based task test selection](docs/diff-based-test-selection.md). Selection replaces only the explicitly configured task test commands and never the full final suite.
 
 Enrollment atomically persists the original ordered commands, argument boundaries, timeouts and unexpanded environment templates with the run. Removing the option or changing `verify` later does not remove that run's obligation. After successful task-loop exhaustion, the factory runs those original requests in a distinct taskless `final-verification` execution, bound to the recorded clean candidate commit. Failed or blocked tasks cannot start it. Candidate validation requires the registered Git workspace, matching branch/HEAD, and a clean index and worktree; unsupported or uncertain identity fails closed.
 
@@ -410,7 +410,12 @@ A repository can list build and test commands under `verify`. The factory runs t
       "verify": [
         { "name": "build", "command": "dotnet", "args": ["build", "CFactory.slnx", "--nologo", "-nodeReuse:false", "-p:UseSharedCompilation=false"], "timeoutMinutes": 15 },
         { "name": "test", "command": "dotnet", "args": ["test", "--nologo", "-nodeReuse:false", "-p:UseSharedCompilation=false"] }
-      ]
+      ],
+      "testImpact": {
+        "replaces": ["test"],
+        "testAssemblies": ["tests/*/bin/Debug/net10.0/*.Tests.dll"],
+        "budgetSeconds": 120
+      }
     }
   }
 }
@@ -427,6 +432,7 @@ A repository can list build and test commands under `verify`. The factory runs t
     "env": { "PATH": "%PATH%;C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer" } }
   ```
 - A repository without `verify` behaves as before.
+- `testImpact` is optional. It replaces the named `verify` test commands with the tests that reach the task's changes (build first, then select from the built assemblies); every other `verify` command still runs. Without it, every command runs in full, as before. See [Diff-based task test selection](docs/diff-based-test-selection.md).
 
 After each attempt the factory checks, in this order:
 
@@ -489,9 +495,9 @@ A success, provider error or usage-limit result can all confirm a local return. 
 
 Upgrading leaves the configured rules folder and its files untouched. A run that already existed before the upgrade and has no snapshot captures the current folder the next time it successfully loads rules. The factory records this as a post-upgrade baseline for that run, not as evidence of which rule definitions any earlier execution used.
 
-**Use the versioned testing policy.** This checkout includes two [testing rules](rules/testing): one preserves required verification (`must`); the other guides test selection and review (`should`). To activate them on each computer, set `rulesPath` in the factory's state-folder `config.json` to the absolute path of this checkout's `rules` folder, for example `"rulesPath": "C:/src/cFactory/rules"`. Restart a running factory after changing its configuration. Run `cfactory rules` to confirm that `testing/preserve-verification` and `testing/minimum-sufficient-tests` are listed. Both apply to all configured repositories and leave verification commands unchanged.
+**Use the versioned testing policy.** This checkout includes three [testing rules](rules/testing): one preserves required verification (`must`); one guides test selection and review (`should`); one tells implementers how to write tests that [task test selection](docs/diff-based-test-selection.md) can reach (`should`, `testing/test-reachability`). To activate them on each computer, set `rulesPath` in the factory's state-folder `config.json` to the absolute path of this checkout's `rules` folder, for example `"rulesPath": "C:/src/cFactory/rules"`. Restart a running factory after changing its configuration. Run `cfactory rules` to confirm that `testing/preserve-verification`, `testing/minimum-sufficient-tests` and `testing/test-reachability` are listed. All apply to all configured repositories and leave verification commands unchanged.
 
-The factory reads one rules folder; it does not merge this checkout with local rules. If you already maintain other rules, keep your current `rulesPath` and copy the two files into a `testing` subfolder there instead. With the checkout path, pulling policy updates is enough for new runs; with copies, refresh them after an update.
+The factory reads one rules folder; it does not merge this checkout with local rules. If you already maintain other rules, keep your current `rulesPath` and copy the three files into a `testing` subfolder there instead. With the checkout path, pulling policy updates is enough for new runs; with copies, refresh them after an update.
 
 **Optional planning guidance.** The versioned [redundant-test deletion example](rules/planning/redundant-test-deletion.md) targets investigation and replanning only. To activate it without disturbing other rules, locate the authoritative folder: use the absolute `rulesPath` in the state-folder `config.json` if configured, otherwise use the default state-folder `rules` directory above. Do not change `rulesPath` or replace the folder. Check whether `planning/redundant-test-deletion.md` already exists there; if it does, inspect it and do not overwrite an unrelated operator rule. Create the `planning` subfolder if needed and copy only this example to that destination. To update it later, review the changes and refresh only that same file, preserving any local edits you want to keep. If the authoritative folder is this checkout's `rules` folder, the file is already present; update the checkout instead of copying it onto itself. Run `cfactory rules` to confirm `planning/redundant-test-deletion` is loaded. Markdown edits need no host restart: subsequent runs that have not yet captured rules see the updated file, while existing snapshots remain unchanged.
 

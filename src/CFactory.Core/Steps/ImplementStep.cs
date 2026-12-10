@@ -168,11 +168,11 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
 
     private string TestImpactSection(string nl)
     {
-        var names = Checks.OfType<TestImpactCheck>().Select(check => check.CommandName).ToArray();
+        var names = Checks.OfType<TestImpactCheck>().SelectMany(check => check.AlsoReplaces.Prepend(check.CommandName)).ToArray();
         return names.Length == 0 ? "" :
             "Factory-run task checks using test-impact selection: " + string.Join(", ", names) + ". " +
-            "The factory selects tests or affected projects, or falls back to the configured scope. " +
-            "Only the recorded results show what ran. The full configured commands still run at the final gate." + nl + nl;
+            "The factory runs the tests that reach the lines you changed, directly or through one production method. " +
+            "The full configured commands run once at the end of the run." + nl + nl;
     }
 
     private string CommandSentence(string nl) => selection.Offered.Count == 0

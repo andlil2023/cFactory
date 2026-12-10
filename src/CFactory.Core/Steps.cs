@@ -11,10 +11,6 @@ public sealed class RunContext(Run run, string workingDirectory)
 
     public Workspace? Workspace { get; set; }
 
-    // Shared by task checks in this worktree, not by checks in other runs. A reopened worktree
-    // can contain products from an interrupted restore; missing in-memory provenance is not proof.
-    internal bool MayContainPreparedOwnershipInputs { get; set; } = run.WorktreePath is not null;
-
     // Automatic replan continuation, scoped to this run and only the first replacement task.
     internal (int Task, string Prompt)? ReplanHandoff { get; set; }
     internal WorkspaceCheckpoint? RetainedCheckpoint { get; set; }

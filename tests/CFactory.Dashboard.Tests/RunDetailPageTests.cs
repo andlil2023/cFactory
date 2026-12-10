@@ -2250,6 +2250,19 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public void Final_run_failures_line_shows_the_three_counts_only_when_misses_were_recorded()
+    {
+        var run = Run(7, "Failed");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with { FinalRunMisses = new FinalRunMissesDto(1, 2, 3) };
+
+        Assert.Equal("Final-run failures: 1 selected, 2 trimmed, 3 unselected", RenderDetail(7).Find(".final-run-misses").TextContent);
+
+        _source.Detail = Detail(run);
+        Assert.Empty(RenderDetail(7).FindAll(".final-run-misses"));
+    }
+
+    [Fact]
     public void A_state_change_from_Blocked_to_Queued_reloads_the_detail()
     {
         var blocked = Run(7, "Blocked") with { BlockedOn = ["serverAPI"] };

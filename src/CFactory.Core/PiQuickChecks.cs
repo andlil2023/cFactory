@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using CFactory.Core.TestImpact;
 
 namespace CFactory.Core;
 
@@ -7,13 +8,9 @@ namespace CFactory.Core;
 public sealed record PiQuickCheck(string Project, string Operation = "build", string? Filter = null);
 
 public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> checks, IWorkspaceProvider workspaces,
-    ICommandRunner commands, int maxCalls = RepoConfig.DefaultPiQuickCheckMaxCalls, ITestInputResolver? inputResolver = null)
+    ICommandRunner commands, int maxCalls = RepoConfig.DefaultPiQuickCheckMaxCalls, TestImpactConfig? testImpact = null)
 {
-    private sealed class DirectCommands(ICommandRunner inner) : ICommandRunner
-    {
-        public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct) =>
-            inner.RunAsync(request with { RequireDirectExecutable = true }, onLine, ct);
-    }
+    private static readonly TimeSpan CommandLimit = TimeSpan.FromSeconds(90);
 
     public IReadOnlyList<string> Names { get; } = checks.Keys.ToArray();
     public IReadOnlyList<string> ChangedTestNames { get; } = checks.Where(c => c.Value.Operation == "changed-tests").Select(c => c.Key).ToArray();
@@ -29,6 +26,7 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
         return (name, filter, ct) => tracked(name, filter, null, ct);
     }
 
+    // The changes argument is unused: changed-tests reads the worktree diff, not the worker's edit list.
     public TrackedQuickCheck BindTracked(Workspace workspace)
     {
         const string exhausted = "Denied: no more quick checks are available this attempt. Continue any needed implementation and test edits with the available file tools. Configured authoritative factory verification and review still follow under the normal attempt rules.";
@@ -39,6 +37,8 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
             if (filterOverride is not null && (check.Operation != "test" || filterOverride.Length > 256 ||
                 !Regex.IsMatch(filterOverride, @"\AFullyQualifiedName[~=][A-Za-z0-9._]+\z")))
                 return "Denied: filters are only allowed on test checks and must select one FullyQualifiedName.";
+            var changedTests = check.Operation == "changed-tests";
+            if (changedTests && testImpact is null) return $"{name}: not run: testImpact is not configured for this repository.";
 
             if (Volatile.Read(ref calls) >= maxCalls) return exhausted;
             await workspaces.VerifyAsync(workspace, ct);
@@ -52,38 +52,61 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
             } while (Interlocked.CompareExchange(ref calls, used + 1, used) != used);
 
             var filter = filterOverride ?? check.Filter;
-            var operation = check.Operation == "changed-tests" ? "test" : check.Operation;
+            var operation = changedTests ? "build" : check.Operation;
             var args = new List<string> { operation, "./" + check.Project, "--nologo", "--disable-build-servers" };
             if (filter is not null) args.AddRange(["--filter", filter]);
             var tail = new Queue<string>();
             var clock = Stopwatch.StartNew();
+            DirectoryInfo? directory = null;
             try
             {
-                if (check.Operation == "changed-tests")
+                async Task<CommandResult> RunAsync(IReadOnlyList<string> arguments)
                 {
-                    var selection = await ChangedTestQuickCheck.SelectAsync(workspace.Path, check.Project, changes,
-                        inputResolver ?? new EvaluatedTestInputResolver(new DirectCommands(commands)), ct);
-                    if (selection.Reason is { } reason) return $"{name}: not run: {reason}";
-                    await workspaces.VerifyAsync(workspace, ct);
-                    var stale = await ChangedTestQuickCheck.ValidateAsync(workspace.Path, changes, ct);
-                    if (stale is not null) return $"{name}: not run: {stale}";
-                    filter = selection.Filter;
-                    args.AddRange(["--filter", filter!]);
+                    tail.Clear();
+                    return await commands.RunAsync(new CommandRequest("dotnet", arguments, workspace.Path, CommandLimit, RequireDirectExecutable: true), line =>
+                    {
+                        if (tail.Count == 80) tail.Dequeue();
+                        tail.Enqueue(line.Length <= 500 ? line : line[..500]);
+                        return Task.CompletedTask;
+                    }, ct);
                 }
-                var result = await commands.RunAsync(new CommandRequest("dotnet", args, workspace.Path, TimeSpan.FromSeconds(90), RequireDirectExecutable: true), line =>
+
+                string Report(CommandResult result, string? shownFilter, string? testStatus = null)
                 {
-                    if (tail.Count == 80) tail.Dequeue();
-                    tail.Enqueue(line.Length <= 500 ? line : line[..500]);
-                    return Task.CompletedTask;
-                }, ct);
-                var status = result.ExitCode switch { 0 => "passed", null => "timed out", _ => $"failed (exit {result.ExitCode})" };
-                // JSON strings keep trusted configured filters reversible and on one log line.
-                var summary = $"{name}: {status} in {clock.Elapsed.TotalSeconds:F0}s (exploratory, non-authoritative; project={System.Text.Json.JsonSerializer.Serialize(check.Project)}; operation={check.Operation}" +
-                    (filter is null ? ")" : $"; filter={System.Text.Json.JsonSerializer.Serialize(filter)})");
-                if (result.ExitCode == 0) return summary;
-                var lines = tail.ToArray();
-                var digest = VerifyOutputDigest.Build(lines, workspace.Path, 3000) ?? string.Join('\n', lines.TakeLast(6));
-                return summary + "\n" + digest;
+                    var status = testStatus ?? result.ExitCode switch { 0 => "passed", null => "timed out", _ => $"failed (exit {result.ExitCode})" };
+                    // JSON strings keep trusted configured filters reversible and on one log line.
+                    var summary = $"{name}: {status} in {clock.Elapsed.TotalSeconds:F0}s (exploratory, non-authoritative; project={System.Text.Json.JsonSerializer.Serialize(check.Project)}; operation={check.Operation}" +
+                        (shownFilter is null ? ")" : $"; filter={System.Text.Json.JsonSerializer.Serialize(shownFilter)})");
+                    if (result.ExitCode == 0) return summary;
+                    var lines = tail.ToArray();
+                    var digest = VerifyOutputDigest.Build(lines, workspace.Path, 3000) ?? string.Join('\n', lines.TakeLast(6));
+                    return summary + "\n" + digest;
+                }
+
+                var result = await RunAsync(args);
+                if (!changedTests || result.ExitCode != 0) return Report(result, filter);
+
+                // The build passed: run the tests that reference the changed members, in this project's test assembly only.
+                await workspaces.VerifyAsync(workspace, ct);
+                var selected = await SelectDirectAsync(workspace, check.Project, ct);
+                if (selected.Reason is { } reason) return $"{name}: not run: {reason}";
+                directory = Directory.CreateTempSubdirectory("cf-quick-tests-");
+                filter = SelectionFilter.Expression(selected.Tests!, selected.AllInAssembly!);
+                var testArgs = await TestImpactInputs.WriteInvocationAsync(directory, selected.Dll!, selected.Tests!, selected.AllInAssembly!, "quick", ct);
+                var testResult = await RunAsync(testArgs);
+                if (testResult.ExitCode is null) return Report(testResult, filter);
+                // The exit code alone does not show that the selected tests ran: count them in the TRX.
+                var names = selected.Tests!.Select(t => t.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
+                var rows = new DirectoryInfo(Path.Combine(directory.FullName, "results")).GetFiles("*.trx", SearchOption.AllDirectories)
+                    .SelectMany(f => SelectedTestTrx.Read(check.Project, [], f.FullName).Actual)
+                    .Where(r => names.Contains(r.Method)).ToList();
+                var failedTests = rows.Where(r => r.Outcome == SelectedTestOutcome.Failed).Select(r => r.Method).Distinct(StringComparer.Ordinal).ToList();
+                if (failedTests.Count > 0)
+                    return Report(testResult, filter, $"failed (exit {testResult.ExitCode}; failed tests: {string.Join(", ", failedTests.Take(10))})");
+                if (testResult.ExitCode != 0) return Report(testResult, filter);
+                var ran = rows.Count(r => r.Outcome == SelectedTestOutcome.Passed);
+                if (ran == 0) return $"{name}: not run: no selected test executed";
+                return Report(testResult, filter, $"passed (ran {ran}, skipped {rows.Count(r => r.Outcome == SelectedTestOutcome.Skipped)})");
             }
             catch (CommandStartException)
             {
@@ -91,6 +114,36 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
                 Interlocked.Decrement(ref calls);
                 return $"{name}: could not start dotnet.";
             }
+            catch (StepFailedException ex)
+            {
+                return $"{name}: not run: {ex.Message}";
+            }
+            finally
+            {
+                try { directory?.Delete(recursive: true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* A busy logger must not override the result. */ }
+            }
         };
+    }
+
+    private sealed record DirectSelection(string? Reason, string? Dll = null, IReadOnlyList<TestCase>? Tests = null,
+        IReadOnlyList<TestCase>? AllInAssembly = null);
+
+    /// <summary>The Direct tier restricted to the test assembly named like the project. Never widens: a missing input means no tests.</summary>
+    private async Task<DirectSelection> SelectDirectAsync(Workspace workspace, string project, CancellationToken ct)
+    {
+        const string none = "no tests reach your changes yet.";
+        var resolved = RepositoryAssemblies.Resolve(workspace.Path, testImpact!.TestAssemblies);
+        var assembly = resolved.ProjectAssemblyNames.TryGetValue(project, out var name) ? name : Path.GetFileNameWithoutExtension(project);
+        var dlls = TestImpactInputs.TestAssembliesByName(resolved);
+        if (!dlls.TryGetValue(assembly, out var dll)) return new($"no built test assembly {assembly}.dll matches testImpact.testAssemblies.");
+        var map = TestImpactInputs.ReadMap(dlls.Values, resolved.ProductionAssemblies);
+        var readCurrent = TestImpactInputs.ReadCurrent(workspace.Path);
+        var changes = ChangedMembers.From(await workspaces.DiffAsync(workspace, ct), readCurrent);
+        var selection = TestSelector.Select(map, new SelectionRequest(changes, resolved.ProjectFiles, [], readCurrent, []));
+        var direct = selection.Direct.Where(t => string.Equals(t.Assembly, assembly, StringComparison.OrdinalIgnoreCase)).ToArray();
+        return direct.Length == 0
+            ? new(none)
+            : new(null, dll, direct, map.Tests.Where(t => string.Equals(t.Assembly, assembly, StringComparison.OrdinalIgnoreCase)).ToArray());
     }
 }

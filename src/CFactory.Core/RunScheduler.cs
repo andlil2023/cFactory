@@ -329,13 +329,17 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 {
                     var details = await store.ListOutputAsync(finalFailure.Id);
                     var specification = await store.GetSpecificationAsync(runId);
-                    var text = string.Join("\n", details.Select(o => o.Text));
+                    var text = string.Join("\n", details.Where(o => o.Kind != "test-impact-misses").Select(o => o.Text));
                     if (text.Length > 30000) text = text[^30000..];
+                    var misses = details.Where(o => o.Kind == "test-impact-misses").Select(o => FinalRunMisses.Read(o.Text)).OfType<FinalRunMissReport>().LastOrDefault();
+                    IReadOnlyList<string> failed = misses is null ? [] : [.. misses.Selected.Concat(misses.Trimmed).Concat(misses.Unselected).Order(StringComparer.Ordinal)];
                     await store.AddTasksAsync(runId, latestPlan,
                         [new TaskDraft("Repair final-suite failure",
                             "Repair the final-suite failure. Preserve verification; do not weaken tests. " +
                             "Use the actual final verification diagnostics:\n" + text,
-                            [.. specification?.Criteria.Select(c => c.Id) ?? []], [])]);
+                            [.. specification?.Criteria.Select(c => c.Id) ?? []], [],
+                            Evidence: failed.Count == 0 ? null
+                                : new TaskEvidence("", "final-suite failure", "the listed tests pass") { RequiredTests = failed })]);
                 }
                 else if (latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
                 {

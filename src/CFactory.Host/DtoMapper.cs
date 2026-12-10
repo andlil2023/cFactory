@@ -134,6 +134,8 @@ public sealed class DtoMapper
         {
             Unblocks = [.. (await store.ListUnblocksAsync(runId)).OrderBy(u => u.At).Select(u => new UnblockDto(u.Note, u.At))],
             Recovery = recovery,
+            FinalRunMisses = output.Where(o => o.Kind == "test-impact-misses").Select(o => FinalRunMisses.Read(o.Text))
+                .OfType<FinalRunMissReport>().Select(r => new FinalRunMissesDto(r.Selected.Count, r.Trimmed.Count, r.Unselected.Count)).LastOrDefault(),
             CapturedPolicy = policy?.CapturedPolicy,
         };
     }

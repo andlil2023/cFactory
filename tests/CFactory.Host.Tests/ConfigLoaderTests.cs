@@ -142,6 +142,19 @@ public sealed class ConfigLoaderTests : IDisposable
         Assert.Equal("repos must not contain an empty repository name.",
             Reason($$"""{ "repos": { "{{name}}": { "path": "C:\\repos\\cfactory", "baseBranch": "main" } } }"""));
 
+    [Fact]
+    public void A_changed_tests_quick_check_loads_without_test_impact()
+    {
+        // At run time such a check reports "not run"; the configuration itself is valid.
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), """
+            { "repos": { "cfactory": { "path": "C:\\repos\\cfactory", "baseBranch": "main",
+              "piQuickChecks": { "changed": { "operation": "changed-tests", "project": "tests/Unit.csproj" } } } } }
+            """);
+        var repo = ConfigLoader.Load(_directory).Repos["cfactory"];
+        Assert.Null(repo.TestImpact);
+        Assert.Equal("changed-tests", repo.PiQuickChecks["changed"].Operation);
+    }
+
     [Theory]
     [InlineData("default", 10)]
     [InlineData("limited", 2)]
