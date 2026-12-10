@@ -67,6 +67,38 @@ public sealed class TestResultLookupTests
     }
 
     [Fact]
+    public async Task Review_prompt_explains_selected_test_evidence_and_the_zero_row_case_without_fallback_wording()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "task", PbiSnapshot.Create("task"), "r", Path.GetTempPath());
+        var workspace = new FakeWorkspaceProvider();
+        var context = new RunContext(run, Path.GetTempPath())
+        { Workspace = new(Path.GetTempPath(), Path.GetTempPath(), "branch", Path.GetTempPath(), "gitdir: fake"), TaskNumber = 1 };
+        var runner = new FakeAgentRunner();
+        string? prompt = null;
+        runner.Handler = (call, _, _) =>
+        {
+            if (call.Request.Role == "implement") return Task.FromResult(new AgentResult(true, null, 0, 0, "Implemented."));
+            prompt = call.Request.Prompt;
+            return Task.FromResult(new AgentResult(true, null, 0, 0, "{\"summary\":\"ok\",\"findings\":[]}"));
+        };
+        var seed = new PopulateEvidence(new("test", "selected tests", [], []));
+        var steps = new StepRunner(store, runner, workspace, new FactoryConfig(), _ => Task.CompletedTask);
+        var implement = new ImplementStep([new NoChangesCheck(workspace, store), seed, new ReviewCheck(store, workspace, [])]);
+
+        Assert.Null(await steps.RunAsync(implement, context, default));
+
+        Assert.Contains("The evidence lists exactly which selected tests ran and their outcomes", prompt);
+        Assert.Contains("Trimmed tiers and skipped tests are reported counts, not failures.", prompt);
+        Assert.Contains("When the evidence has no rows, no tests reach this change and it is left to the final full run", prompt);
+        Assert.Contains("must not by itself be a blocker", prompt);
+        Assert.Contains("You may still require a test for new behaviour, through the normal test-quality rules.", prompt);
+        Assert.DoesNotContain("full configured scope fallback", prompt);
+        Assert.DoesNotContain("unsafe fixture", prompt);
+        Assert.DoesNotContain("fallback summaries", prompt);
+    }
+
+    [Fact]
     public async Task First_review_can_resolve_an_omitted_pass_without_another_implementation_or_cosmetic_edit()
     {
         var store = new InMemoryRunStore();

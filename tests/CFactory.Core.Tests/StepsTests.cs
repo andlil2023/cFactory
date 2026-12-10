@@ -518,6 +518,57 @@ public class StepsTests
         Assert.Empty(gone.Verify);
     }
 
+    [Fact]
+    public void Test_impact_check_runs_after_every_command_it_does_not_replace()
+    {
+        var repo = new RepoConfig
+        {
+            Path = @"C:\repos\r",
+            TestImpact = new() { Replaces = ["test"], TestAssemblies = ["tests/*/bin/Debug/net10.0/*.Tests.dll"] },
+            Verify =
+            [
+                new() { Name = "test", Command = "dotnet", Args = ["test", "App.slnx"] },
+                new() { Name = "build", Command = "dotnet", Args = ["build", "App.slnx"] },
+                new() { Name = "lint", Command = "dotnet", Args = ["format", "--verify-no-changes"] },
+            ],
+        };
+        var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(),
+            new FactoryConfig { Repos = new() { ["r"] = repo } }, @"C:\wt", new FakeCommandRunner(), NoRules);
+
+        var implement = Assert.Single(selector.For(NewRun(repo: "r")).OfType<TaskLoopStep>()).Implement;
+
+        Assert.Equal([typeof(NoChangesCheck), typeof(VerifyCommandCheck), typeof(VerifyCommandCheck), typeof(TestImpactCheck), typeof(ReviewCheck)],
+            implement.Checks.Select(c => c.GetType()));
+        Assert.Equal(["build", "lint"], implement.Checks.OfType<VerifyCommandCheck>().Select(c => c.Command.Name));
+    }
+
+    [Fact]
+    public void Several_replaced_commands_share_one_test_impact_check()
+    {
+        var repo = new RepoConfig
+        {
+            Path = @"C:\repos\r",
+            TestImpact = new() { Replaces = ["unit", "integration"], TestAssemblies = ["tests/*/bin/Debug/net10.0/*.Tests.dll"] },
+            Verify =
+            [
+                new() { Name = "unit", Command = "dotnet", Args = ["test", "Unit.slnx"] },
+                new() { Name = "build", Command = "dotnet", Args = ["build", "App.slnx"] },
+                new() { Name = "integration", Command = "dotnet", Args = ["test", "Integration.slnx"] },
+            ],
+        };
+        var selector = new PipelineSelector(new InMemoryRunStore(), new FakeWorkspaceProvider(),
+            new FactoryConfig { Repos = new() { ["r"] = repo } }, @"C:\wt", new FakeCommandRunner(), NoRules);
+        var run = NewRun(repo: "r");
+
+        var implement = Assert.Single(selector.For(run).OfType<TaskLoopStep>()).Implement;
+
+        var check = Assert.Single(implement.Checks.OfType<TestImpactCheck>());
+        Assert.Equal("unit", check.CommandName);
+        Assert.Equal(["integration"], check.AlsoReplaces);
+        Assert.Equal(["build"], implement.Checks.OfType<VerifyCommandCheck>().Select(c => c.Command.Name));
+        Assert.Contains("Factory-run task checks using test-impact selection: unit, integration.", implement.BuildPrompt(Context(run), []));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -526,7 +577,7 @@ public class StepsTests
         var repo = new RepoConfig
         {
             Path = @"C:\repos\r",
-            TestImpact = new() { Replaces = ["solution-tests"] },
+            TestImpact = new() { Replaces = ["solution-tests"], TestAssemblies = ["tests/*/bin/Debug/net10.0/*.Tests.dll"] },
             Verify = [new() { Name = "solution-tests", Command = "dotnet", Args = ["test", "CFactory.slnx"] }]
         };
         if (ordinaryCheck)

@@ -20,6 +20,10 @@ public sealed record TaskEvidence(string Criterion, string Condition, string Exp
     // Additional fixture inputs, never a replacement for diff-based selection or proof of a pass.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? FixtureFiles { get; init; }
+
+    // Fully qualified test names the task check always runs, in addition to the diff-based selection.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? RequiredTests { get; init; }
 }
 
 /// <summary>

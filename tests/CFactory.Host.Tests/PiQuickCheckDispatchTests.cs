@@ -273,4 +273,38 @@ public sealed class PiQuickCheckDispatchTests
         Assert.False(result.Success);
         Assert.Equal("Quick checks require the implementation worktree.", result.Error);
     }
+
+    // Ported from the removed changed-tests dispatch tests: the worker-edit metadata is still parsed by the runner.
+    [Fact]
+    public async Task Internal_provenance_round_trips_but_malformed_metadata_never_reaches_callback()
+    {
+        var calls = 0;
+        TrackedQuickCheck tracked = (name, filter, changes, ct) =>
+        {
+            calls++;
+            Assert.Equal("changed", name);
+            Assert.Null(filter);
+            Assert.Equal("OwnedTests.cs", Assert.Single(changes!).Path);
+            return Task.FromResult("selected");
+        };
+        var valid = JsonSerializer.Serialize(new { type = "check", text = "changed", changes = new[] {
+            new { path = "OwnedTests.cs", original = (string?)null, current = new string('a', 64) } } });
+        using var message = JsonDocument.Parse(valid);
+        var result = await PiAgentRunner.DispatchQuickCheckAsync(message.RootElement,
+            (_, _, _) => throw new Exception("Legacy callback must not run"), _ => Task.CompletedTask, default, tracked);
+        Assert.Contains("selected", result);
+        string[] invalid = [
+            "{\"type\":\"check\",\"text\":\"changed\",\"changes\":{}}",
+            "{\"type\":\"check\",\"text\":\"changed\",\"changes\":[{\"path\":\"x\",\"current\":\"bad\",\"original\":null}]}",
+            "{\"type\":\"check\",\"text\":\"changed\",\"changes\":[],\"changes\":[]}",
+            "{\"type\":\"check\",\"text\":\"changed\",\"project\":\"Other.csproj\"}"
+        ];
+        foreach (var json in invalid)
+        {
+            using var bad = JsonDocument.Parse(json);
+            Assert.Contains("Denied", await PiAgentRunner.DispatchQuickCheckAsync(bad.RootElement,
+                (_, _, _) => throw new Exception("No legacy callback"), _ => Task.CompletedTask, default, tracked));
+        }
+        Assert.Equal(1, calls);
+    }
 }

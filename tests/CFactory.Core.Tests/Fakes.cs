@@ -1066,6 +1066,8 @@ public sealed class FakeCommandRunner : ICommandRunner
     private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(5);
     private readonly object _lock = new();
     public Action<CommandRequest>? OnRun { get; set; }
+    /// <summary>Chooses the behaviour of a call whose line has no script, for lines a test cannot predict.</summary>
+    public Func<CommandRequest, FakeCommand>? Choose { get; set; }
     private readonly Dictionary<string, IReadOnlyList<FakeCommand>> _scripts = [];
     private readonly Dictionary<string, int> _callsPerLine = [];
     private readonly List<CommandRequest> _requests = [];
@@ -1105,7 +1107,7 @@ public sealed class FakeCommandRunner : ICommandRunner
             _callsPerLine[line] = call + 1;
             behaviour = _scripts.TryGetValue(line, out var script) && script.Count > 0
                 ? script[Math.Min(call, script.Count - 1)]
-                : FakeCommand.Pass();
+                : Choose?.Invoke(request) ?? FakeCommand.Pass();
             _requests.Add(request);
             Slot(_requests.Count - 1).TrySetResult(request);
         }

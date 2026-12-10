@@ -33,6 +33,27 @@ class TestImpactReportTests(unittest.TestCase):
         result = module.summarize([event, event, {'kind': 'verify', 'text': 'Unexplained suite failure'}])
         self.assertEqual([miss], result['confirmed_misses'])
 
+    def test_reference_map_events_report_tiers_skips_and_final_run_misses(self):
+        evidence = {'task': 1, 'attempt': 1, 'selectionSeconds': 1, 'executionSeconds': 4, 'error': None, 'resultRows': 3,
+                    'ran': {'direct': 2, 'oneHop': 1, 'unmappable': 0}, 'trimmed': {'direct': 0, 'oneHop': 0, 'unmappable': 5},
+                    'unmappableListsRun': 0, 'skipped': 1}
+        misses = {'selected': ['A.One'], 'trimmed': ['B.Two', 'B.Three'], 'unselected': ['C.Four']}
+        events = [{'kind': 'test-impact-selection', 'text': '{}'},
+                  {'kind': 'test-impact-evidence', 'text': json.dumps(evidence)},
+                  {'kind': 'test-impact-misses', 'text': json.dumps(misses)}]
+        result = module.summarize(events)
+        self.assertTrue(result['cost_complete'])
+        self.assertEqual(5, result['total_seconds'])
+        self.assertEqual({'direct': 2, 'oneHop': 1, 'unmappable': 0}, result['ran_by_tier'])
+        self.assertEqual({'direct': 0, 'oneHop': 0, 'unmappable': 5}, result['trimmed_by_tier'])
+        self.assertEqual(1, result['skipped_tests'])
+        self.assertEqual({'selected': 1, 'trimmed': 2, 'unselected': 1}, result['final_run_misses'])
+
+    def test_selection_without_evidence_marks_total_unavailable(self):
+        result = module.summarize([{'kind': 'test-impact-selection', 'text': '{}'}])
+        self.assertFalse(result['cost_complete'])
+        self.assertIsNone(result['total_seconds'])
+
     def test_interrupted_selection_marks_total_unavailable_not_zero(self):
         result = module.summarize([{'kind': 'test-impact-input', 'text': '{}'}])
         self.assertFalse(result['cost_complete'])

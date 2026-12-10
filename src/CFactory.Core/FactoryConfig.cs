@@ -14,7 +14,7 @@ public sealed record RepoConfig
     /// <summary>Enroll the original full suite for an independent committed-candidate gate.</summary>
     public bool FinalVerification { get; init; }
     /// <summary>Deterministic per-task test selection; implies full final verification enrollment.</summary>
-    public TestImpactPilot? TestImpact { get; init; }
+    public CFactory.Core.TestImpact.TestImpactConfig? TestImpact { get; init; }
     /// <summary>Whether a review agent judges an attempt after verify accepted it.</summary>
     public bool Review { get; init; } = true;
     /// <summary>Whether a read-only investigator restates the PBI as a specification before the implement step.</summary>

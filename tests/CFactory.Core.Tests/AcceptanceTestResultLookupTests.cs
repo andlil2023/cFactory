@@ -192,6 +192,30 @@ public sealed class AcceptanceTestResultLookupTests
         Assert.Equal(ReviewStatus.Pass, Assert.Single(await store.ListReviewsAsync(run.Id)).Status);
     }
 
+    [Theory]
+    [InlineData(false, "not-observed", true)]
+    [InlineData(true, "unavailable", false)]
+    public async Task Acceptance_lookup_counts_a_zero_row_check_pass_without_error_as_complete(bool withError, string status, bool sourceComplete)
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, AgentBackends.Pi);
+        var task = await store.AddExecutionAsync(run.Id, "implement", "implement", "fixture/model", 1, 3);
+        await store.AppendOutputAsync(task.Id, "test-impact-evidence", JsonSerializer.Serialize(new
+        {
+            command = Command, resultRows = 0, results = Array.Empty<object>(), error = withError ? "runner crashed" : null,
+        }, TaskTestVerificationEvidence.Json));
+
+        var runner = new FakeAgentRunner
+        {
+            Handler = async (call, _, ct) =>
+            {
+                Assert.Empty(await QueryRowsAsync(AcceptanceLookup(call.Request), Method, ct, status, sourceComplete));
+                return Pass;
+            },
+        };
+        Assert.Null(await RunPanelAsync(store, run, runner, "acceptance"));
+    }
+
     [Fact]
     public async Task Acceptance_lookup_marks_malformed_property_names_incomplete_without_aborting_review()
     {

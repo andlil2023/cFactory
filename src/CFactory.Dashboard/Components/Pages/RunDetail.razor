@@ -122,6 +122,11 @@
                 </div>
             }
 
+            @if (_detail.FinalRunMisses is { } misses)
+            {
+                <p class="final-run-misses">Final-run failures: @misses.Selected selected, @misses.Trimmed trimmed, @misses.Unselected unselected</p>
+            }
+
             @if (_detail.Unblocks is { Count: > 0 } unblocks)
             {
                 <RunDetailSection SectionId="unblocks" Title="Unblocks" Count="unblocks.Count" @bind-Expanded='Sections["unblocks"]'>

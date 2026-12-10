@@ -59,11 +59,13 @@ internal static class FinalVerificationGate
                         p => Environment.ExpandEnvironmentVariables(p.Value)));
                 var started = System.Diagnostics.Stopwatch.StartNew();
                 var lines = 0;
+                var captured = new List<string>();
                 CommandResult result;
                 try
                 {
                     result = await commands.RunAsync(request, async line =>
                     {
+                        captured.Add(line);
                         if (++lines > VerifyCommandCheck.MaxStoredLines) return;
                         var output = await store.AppendOutputAsync(execution.Id, "verify", line.Length > VerifyCommandCheck.MaxLineLength ? line[..VerifyCommandCheck.MaxLineLength] : line);
                         await notify(n => n.OutputAppendedAsync(run.Id, output));
@@ -80,7 +82,10 @@ internal static class FinalVerificationGate
                 await history.AddFinalVerificationOutcomeAsync(invocation, new(i, command.Name, outcome,
                     result.TimedOut ? null : result.ExitCode, result.Duration));
                 if (outcome != FinalVerificationOutcome.Passed)
+                {
+                    await TryRecordMissesAsync(store, run.Id, execution.Id, captured, notify);
                     throw new WorkspaceException($"Final verification '{command.Name}' {outcome}.");
+                }
             }
             ct.ThrowIfCancellationRequested();
             await ValidateAsync(workspaces, run, context.Workspace, ct);
@@ -97,5 +102,33 @@ internal static class FinalVerificationGate
             ct.ThrowIfCancellationRequested();
             return StepEnd.FailedWith("Final verification failed: " + ex.Message);
         }
+    }
+
+    /// <summary>Miss tracking is diagnostic: a failure to record it must not replace the real final-verification failure.</summary>
+    internal static async Task TryRecordMissesAsync(IRunStore store, long runId, long executionId, IReadOnlyList<string> lines,
+        Func<Func<IRunNotifier, Task>, Task> notify)
+    {
+        try { await RecordMissesAsync(store, runId, executionId, lines, notify); }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            try { await store.AppendOutputAsync(executionId, "system", "test-impact: miss tracking failed: " + e.Message); }
+            catch (Exception) { /* Nothing more to report. */ }
+        }
+    }
+
+    /// <summary>Records which failed final-run tests the task-time selection chose, trimmed or never listed.</summary>
+    private static async Task RecordMissesAsync(IRunStore store, long runId, long executionId, IReadOnlyList<string> lines,
+        Func<Func<IRunNotifier, Task>, Task> notify)
+    {
+        var selections = new List<string>();
+        var evidence = new List<string>();
+        foreach (var task in (await store.ListExecutionsAsync(runId)).Where(e => e.Task > 0).OrderBy(e => e.Id))
+            foreach (var output in (await store.ListOutputAsync(task.Id)).OrderBy(o => o.Seq))
+                if (output.Kind == "test-impact-selection") selections.Add(output.Text);
+                else if (output.Kind == "test-impact-evidence") evidence.Add(output.Text);
+        var report = FinalRunMisses.Classify(FinalRunMisses.FailedTests(lines), selections, evidence);
+        var recorded = await store.AppendOutputAsync(executionId, "test-impact-misses",
+            System.Text.Json.JsonSerializer.Serialize(report, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+        await notify(n => n.OutputAppendedAsync(runId, recorded));
     }
 }

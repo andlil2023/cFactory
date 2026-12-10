@@ -1,3 +1,5 @@
+using CFactory.Core.TestImpact;
+
 namespace CFactory.Core;
 
 /// <summary>
@@ -140,13 +142,19 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff.Full, previous, context.Specification, context.Scope, repairDelta,
             claims is null ? attempt.FinalText : null, firstOrdinaryReview: !finalFix && !repair, ordinaryRepair: !finalFix && repair);
         if (context.TaskTestEvidence.Count > 0)
-            prompt += "\n\nFactory verification evidence follows. Scope identifies selected classes or a full configured scope fallback; " +
-                "the independent final candidate still requires its full verification gate. " +
-                "Results are actual TRX method identities, case names and outcomes from the latest successful check pass, " +
-                "not inferred from names, agent claims or an exit code. Ordinarily relevant selected/changed fixtures and non-passing rows are included; " +
-                "omittedResults counts unrelated passing rows retained in durable test-impact-evidence output. " +
-                "For unsafe fixture identification, full scope rows are considered, prioritizing known fixture names and non-passes; evidenceLimited indicates an incomplete view. omittedPotentiallyRelevantResults counts rows not shown and missing rows must not be assumed passed. All rows remain in durable output. " +
-                "An aggregate with omittedCommands means entire fallback summaries are absent from this prompt; consult durable output for their reasons and results. " +
+        {
+            var readCurrent = TestImpactInputs.ReadCurrent(workspace.Path);
+            prompt += "\n\nFactory verification evidence follows. The check ran the tests that reach this change: direct tests always, " +
+                "one-hop tests and the tests of unmappable files' projects when the time budget allowed. Untouched tests are left to the " +
+                "independent final candidate's full verification run. " +
+                "The evidence lists exactly which selected tests ran and their outcomes, as actual TRX method identities, case names and outcomes " +
+                "from the latest successful check pass, not inferred from names, agent claims or an exit code. " +
+                "Trimmed tiers and skipped tests are reported counts, not failures. " +
+                "When the evidence has no rows, no tests reach this change and it is left to the final full run: that is not missing verification " +
+                "and must not by itself be a blocker. You may still require a test for new behaviour, through the normal test-quality rules. " +
+                "Ordinarily relevant selected/changed fixtures and non-passing rows are included; " +
+                "omittedResults counts unrelated passing rows retained in durable test-impact-evidence output, and " +
+                "omittedPotentiallyRelevantResults counts rows not shown; missing rows must not be assumed passed. All rows remain in durable output. " +
                 "An omitted test has no individual outcome shown here. Treat these rows as execution evidence, not proof of AC coverage: " +
                 "inspect the test assertions and production code to judge whether each criterion is demonstrated. " +
                 "Do not reject missing execution proof for a case whose actual passing outcome is supplied. " +
@@ -159,9 +167,10 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                         ? changed.Where(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
                             .Concat(context.Scope?.Task.Evidence?.FixtureFiles ?? Array.Empty<string>())
                             .Distinct(StringComparer.Ordinal)
-                            .SelectMany(p => FixtureFileIdentification.DeclaredMethods(workspace.Path, p))
+                            .SelectMany(p => (IEnumerable<string>)(readCurrent(p) is { } text ? ChangedMembers.DeclaredMethods(text) : []))
                             .ToHashSet(StringComparer.Ordinal)
                         : new HashSet<string>(StringComparer.Ordinal)) + "\n</test_impact_evidence>\n";
+        }
         if (claims is not null)
         {
             // Never clip structured claims at the legacy 4000-character summary limit. Default JSON escaping

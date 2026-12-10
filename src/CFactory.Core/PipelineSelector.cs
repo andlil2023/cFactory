@@ -4,8 +4,9 @@ namespace CFactory.Core;
 /// A run without a repository only summarises; a repository run loads the rules, prepares a worktree, investigates
 /// (when the repository has investigate on and the run is not a proceed run), then runs the task loop, which implements
 /// and commits each task.
-/// The implement step's checks are NoChangesCheck, then one VerifyCommandCheck per verify command of the repository,
-/// then ReviewCheck when the repository has review on.
+/// The implement step's checks are NoChangesCheck, then one VerifyCommandCheck per verify command of the repository that
+/// test-impact selection does not replace, then one TestImpactCheck for all replaced commands, then ReviewCheck when the
+/// repository has review on.
 /// </summary>
 public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspaces, FactoryConfig config,
     string worktreeRoot, ICommandRunner commands, RulesLocation rules, string reviewersPath = "") : IPipelineSelector
@@ -25,9 +26,13 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         var checks = new List<IAttemptCheck> { new NoChangesCheck(workspaces, store, satisfaction) };
         pilot?.Validate(verify);
         var taskVerify = pilot is null ? verify : verify.Where(v => !pilot.Replaces.Contains(v.Name)).ToArray();
-        foreach (var command in verify)
-            checks.Add(pilot?.Replaces.Contains(command.Name) == true
-                ? new TestImpactCheck(command, workspaces, commands) : new VerifyCommandCheck(command, commands));
+        foreach (var command in taskVerify)
+            checks.Add(new VerifyCommandCheck(command, commands));
+        // The selection reads the assemblies the build commands just produced, so it runs after all of them. One check
+        // covers every replaced command: a second selection would only repeat the first with its own budget.
+        var replaced = pilot is null ? [] : verify.Where(v => pilot.Replaces.Contains(v.Name)).ToArray();
+        if (replaced.Length > 0)
+            checks.Add(new TestImpactCheck(replaced[0], pilot!, workspaces, commands, alsoReplaces: [.. replaced.Skip(1).Select(v => v.Name)]));
         if (satisfaction) checks.Add(new SatisfactionCheck(workspaces, verify));
         if (configured && repo.Review) checks.Add(new ReviewCheck(store, workspaces, taskVerify));
 
@@ -39,7 +44,7 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
                 repo.ExternalDependencies, pilot?.Replaces));
         var pi = config.AgentBackend == AgentBackends.Pi;
         var quickChecks = pi && configured && repo.SelfVerify && repo.PiQuickChecks.Count > 0
-            ? new PiQuickChecks(repo.PiQuickChecks, workspaces, commands, repo.PiQuickCheckMaxCalls) : null;
+            ? new PiQuickChecks(repo.PiQuickChecks, workspaces, commands, repo.PiQuickCheckMaxCalls, repo.TestImpact) : null;
         steps.Add(new TaskLoopStep(
             new ImplementStep(checks, taskVerify, configured && repo.SelfVerify && !pi && pilot is null, factoryOnlyVerify: pi || pilot is not null, quickChecks: quickChecks, piImplement: pi),
             new CommitStep(store, workspaces)) { FinalVerificationCommands = commands });

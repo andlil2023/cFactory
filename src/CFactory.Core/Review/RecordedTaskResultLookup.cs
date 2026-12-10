@@ -21,6 +21,7 @@ internal static class RecordedTaskResultLookup
         ct.ThrowIfCancellationRequested();
         var rows = new List<Observation>();
         var complete = true;
+        var anyCompleteEvent = false;
         foreach (var execution in (await store.ListExecutionsAsync(runId)).Where(e => e.Task > 0).OrderBy(e => e.Id))
         {
             ct.ThrowIfCancellationRequested();
@@ -28,7 +29,8 @@ internal static class RecordedTaskResultLookup
                 .Where(o => o.Kind == "test-impact-evidence").OrderBy(o => o.Seq))
             {
                 ct.ThrowIfCancellationRequested();
-                if (!Read(output, execution.Task!.Value, rows, ct)) complete = false;
+                if (Read(output, execution.Task!.Value, rows, ct)) anyCompleteEvent = true;
+                else complete = false;
             }
         }
         ct.ThrowIfCancellationRequested();
@@ -36,7 +38,7 @@ internal static class RecordedTaskResultLookup
         var snapshot = rows.ToArray();
         return TestResultLookup.BindPages(identity => snapshot.Where(r => r.Method == identity || r.TestName == identity),
             "recorded task checks in this run; historical execution evidence, not final-commit or criterion proof",
-            snapshot.Length > 0, complete);
+            snapshot.Length > 0 || anyCompleteEvent, complete);
     }
 
     private static bool Read(OutputEvent output, int task, List<Observation> rows, CancellationToken ct)
@@ -48,7 +50,9 @@ internal static class RecordedTaskResultLookup
             if (Text(fields.GetValueOrDefault("command")) is not { } command) return false;
 
             var aggregate = new List<SelectedTestActual>();
-            var aggregateComplete = ReadRows(fields.GetValueOrDefault("results"), aggregate, ct);
+            // A pass that selected no tests records an empty list: complete, not missing. A missing or null list stays incomplete.
+            var results = fields.GetValueOrDefault("results");
+            var aggregateComplete = results is { ValueKind: JsonValueKind.Array } && results.GetArrayLength() == 0 || ReadRows(results, aggregate, ct);
             var count = fields.GetValueOrDefault("resultRows");
             if (HasValue(count) && (count.ValueKind != JsonValueKind.Number ||
                 !count.TryGetInt32(out var expected) || expected != aggregate.Count))

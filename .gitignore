@@ -490,3 +490,6 @@ $RECYCLE.BIN/
 .worktrees/
 
 artifacts/
+
+# Subagent-driven development scratch
+.superpowers/
