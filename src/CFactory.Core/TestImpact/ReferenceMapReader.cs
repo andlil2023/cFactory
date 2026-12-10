@@ -1,0 +1,442 @@
+using System.Collections.Immutable;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+
+namespace CFactory.Core.TestImpact;
+
+/// <summary>Builds a <see cref="ReferenceMap"/> from built assemblies read as metadata only; nothing is loaded or executed.</summary>
+public static class ReferenceMapReader
+{
+    static readonly HashSet<string> TestAttributes = new(StringComparer.Ordinal)
+    {
+        "FactAttribute", "TheoryAttribute", "TestAttribute", "TestCaseAttribute", "TestCaseSourceAttribute",
+        "TestMethodAttribute", "DataTestMethodAttribute",
+    };
+
+    static readonly HashSet<string> SetupAttributes = new(StringComparer.Ordinal)
+    {
+        "SetUpAttribute", "TearDownAttribute", "OneTimeSetUpAttribute", "OneTimeTearDownAttribute",
+        "TestInitializeAttribute", "TestCleanupAttribute",
+    };
+
+    static readonly HashSet<string> FixtureMembers = new(StringComparer.Ordinal) { ".ctor", "InitializeAsync", "Dispose", "DisposeAsync" };
+
+    static readonly OpCode[] OneByte = new OpCode[256], TwoByte = new OpCode[256];
+
+    static ReferenceMapReader()
+    {
+        foreach (var field in typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static))
+            if (field.GetValue(null) is OpCode op)
+                (op.Size == 1 ? OneByte : TwoByte)[op.Value & 0xFF] = op;
+    }
+
+    public static ReferenceMap Read(IEnumerable<AssemblyImage> images)
+    {
+        var map = new ReferenceMap();
+        var types = new List<TypeFacts>();
+        var typeofs = new List<(MemberNode From, string Type)>();
+        foreach (var image in images)
+            new ImageScanner(image, map, types, typeofs).Scan();
+        foreach (var (from, type) in typeofs)
+            foreach (var member in map.MembersOf(type))
+                from.AddReference(member.Id);
+        var byName = new Dictionary<string, TypeFacts>(StringComparer.Ordinal);
+        foreach (var facts in types) byName.TryAdd(facts.Name, facts);
+        AddDispatch(map, types, byName);
+        AddTests(map, types, byName);
+        return map;
+    }
+
+    /// <summary>Links S::M to T::M for every repository-defined transitive super S of T; framework supers add nothing.</summary>
+    static void AddDispatch(ReferenceMap map, List<TypeFacts> types, Dictionary<string, TypeFacts> byName)
+    {
+        foreach (var type in types)
+        {
+            var supers = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Stack<string>(type.Supers);
+            while (pending.TryPop(out var super))
+                if (supers.Add(super) && byName.TryGetValue(super, out var superFacts))
+                    foreach (var next in superFacts.Supers) pending.Push(next);
+            foreach (var super in supers.Where(map.DefinesType))
+            {
+                var superMembers = map.MembersOf(super).Where(n => Dispatchable(n.Member)).ToLookup(n => n.Member, StringComparer.Ordinal);
+                foreach (var member in map.MembersOf(type.Name))
+                    if (Dispatchable(member.Member))
+                        foreach (var superMember in superMembers[ShortName(member.Member)])
+                            map.AddDispatch(superMember, member);
+            }
+        }
+    }
+
+    static bool Dispatchable(string member) => member is not ("" or ".ctor" or ".cctor");
+
+    /// <summary>Lists each test under every concrete fixture that runs it and links it to that fixture's setup members.</summary>
+    static void AddTests(ReferenceMap map, List<TypeFacts> types, Dictionary<string, TypeFacts> byName)
+    {
+        foreach (var fixture in types.Where(t => t.IsConcrete))
+        {
+            var chain = new List<TypeFacts> { fixture };
+            for (var b = fixture.BaseType; b is not null && byName.TryGetValue(b, out var next) && !chain.Contains(next); b = next.BaseType)
+                chain.Add(next);
+            var listed = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < chain.Count && (i == 0 || fixture.IsTestAssembly); i++)
+                foreach (var test in chain[i].Tests.Where(t => listed.Add(t.Member)))
+                {
+                    map.AddTest(new TestCase(fixture.Assembly, fixture.Name, test.Member, test.Id));
+                    foreach (var owner in chain)
+                        foreach (var member in map.MembersOf(owner.Name))
+                            if (FixtureMembers.Contains(ShortName(member.Member)) || owner.Setups.Contains(member))
+                                test.AddReference(member.Id);
+                }
+        }
+    }
+
+    /// <summary>The name after the last '.', so explicit interface implementations match the interface member.</summary>
+    static string ShortName(string member)
+    {
+        var dot = member.LastIndexOf('.');
+        return dot > 0 ? member[(dot + 1)..] : member;
+    }
+
+    /// <summary>The method name a compiler-generated name was made for: "&lt;Foo&gt;d__3", "&lt;&lt;Foo&gt;g__Local|0_0&gt;d" give "Foo".</summary>
+    static string Inner(string generatedName)
+    {
+        var name = generatedName.TrimStart('<');
+        var end = name.IndexOf('>');
+        return end < 0 ? "" : name[..end];
+    }
+
+    sealed class TypeFacts(string name, string assembly, bool isTestAssembly, bool isConcrete)
+    {
+        public string Name { get; } = name;
+        public string Assembly { get; } = assembly;
+        public bool IsTestAssembly { get; } = isTestAssembly;
+        public bool IsConcrete { get; } = isConcrete;
+        public string? BaseType { get; set; }
+        public List<string> Supers { get; } = [];
+        public List<MemberNode> Tests { get; } = [];
+        public HashSet<MemberNode> Setups { get; } = [];
+    }
+
+    /// <summary>The nearest user-declared type of a definition. Method is the owner name taken from an enclosing
+    /// compiler-generated type, if any; Generated is true when the definition itself is compiler-generated.</summary>
+    readonly record struct UserType(string Name, string? Method, bool Generated);
+
+    sealed class ImageScanner(AssemblyImage image, ReferenceMap map, List<TypeFacts> types, List<(MemberNode From, string Type)> typeofs)
+        : ISignatureTypeProvider<string, int>, ICustomAttributeTypeProvider<string>
+    {
+        const string SystemType = "System.Type";
+
+        readonly Dictionary<TypeDefinitionHandle, UserType> userTypes = [];
+        MetadataReader md = null!;
+        MemberNode? current;
+
+        public void Scan()
+        {
+            if (image.Image.CanSeek) image.Image.Position = 0;
+            using var pe = new PEReader(image.Image, PEStreamOptions.LeaveOpen | PEStreamOptions.PrefetchEntireImage);
+            if (!pe.HasMetadata) return;
+            md = pe.GetMetadataReader();
+            map.SetAssemblyReferences(image.Name,
+                md.AssemblyReferences.Select(h => md.GetString(md.GetAssemblyReference(h).Name)).ToArray());
+            foreach (var handle in md.TypeDefinitions)
+            {
+                var user = User(handle);
+                if (user.Name.Length == 0) continue;
+                var definition = md.GetTypeDefinition(handle);
+                var facts = user.Generated ? null : ScanTypeHeader(definition, user.Name);
+                foreach (var method in definition.GetMethods())
+                    ScanMethod(pe, md.GetMethodDefinition(method), user, facts);
+                if (facts is not null)
+                    foreach (var field in definition.GetFields())
+                        ScanField(md.GetFieldDefinition(field), user.Name);
+            }
+            current = null;
+        }
+
+        TypeFacts ScanTypeHeader(TypeDefinition definition, string name)
+        {
+            map.Define(name);
+            var attributes = definition.Attributes;
+            var isConcrete = (attributes & TypeAttributes.Interface) == 0 &&
+                ((attributes & TypeAttributes.Abstract) == 0 || (attributes & TypeAttributes.Sealed) != 0);
+            var facts = new TypeFacts(name, image.Name, image.IsTestAssembly, isConcrete);
+            types.Add(facts);
+            current = Define(name, "");
+            if (!definition.BaseType.IsNil && ReferenceType(definition.BaseType) is { Length: > 0 } baseType)
+            {
+                facts.BaseType = baseType;
+                facts.Supers.Add(baseType);
+            }
+            foreach (var implementation in definition.GetInterfaceImplementations())
+                if (ReferenceType(md.GetInterfaceImplementation(implementation).Interface) is { Length: > 0 } contract)
+                    facts.Supers.Add(contract);
+            ScanAttributes(definition.GetCustomAttributes(), current);
+            return facts;
+        }
+
+        void ScanMethod(PEReader pe, MethodDefinition method, UserType user, TypeFacts? facts)
+        {
+            var raw = md.GetString(method.Name);
+            var node = Define(user.Name, MemberName(user, raw, isField: false)!);
+            current = node;
+            method.DecodeSignature(this, 0);
+            var attributes = ScanAttributes(method.GetCustomAttributes(), node);
+            if (facts is not null && !raw.StartsWith('<'))
+            {
+                if (attributes.Overlaps(TestAttributes) && !facts.Tests.Contains(node)) facts.Tests.Add(node);
+                if (attributes.Overlaps(SetupAttributes)) facts.Setups.Add(node);
+            }
+            if (method.RelativeVirtualAddress != 0)
+                ScanBody(pe.GetMethodBody(method.RelativeVirtualAddress));
+        }
+
+        void ScanField(FieldDefinition field, string type)
+        {
+            var name = md.GetString(field.Name);
+            if (name.StartsWith('<')) return;
+            current = Define(type, name);
+            field.DecodeSignature(this, 0);
+        }
+
+        void ScanBody(MethodBodyBlock body)
+        {
+            if (!body.LocalSignature.IsNil) ReferenceMember(body.LocalSignature);
+            var il = body.GetILReader();
+            while (il.RemainingBytes > 0)
+            {
+                var code = il.ReadByte();
+                var op = code == 0xFE ? TwoByte[il.ReadByte()] : OneByte[code];
+                switch (op.OperandType)
+                {
+                    case OperandType.InlineNone:
+                        break;
+                    case OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar:
+                        il.Offset += 1;
+                        break;
+                    case OperandType.InlineVar:
+                        il.Offset += 2;
+                        break;
+                    case OperandType.InlineI8 or OperandType.InlineR:
+                        il.Offset += 8;
+                        break;
+                    case OperandType.InlineSwitch:
+                        var targets = il.ReadInt32();
+                        il.Offset += 4 * targets;
+                        break;
+                    case OperandType.InlineMethod or OperandType.InlineField or OperandType.InlineType
+                        or OperandType.InlineTok or OperandType.InlineSig:
+                        ReferenceMember(MetadataTokens.EntityHandle(il.ReadInt32()));
+                        break;
+                    default:
+                        il.Offset += 4;
+                        break;
+                }
+            }
+        }
+
+        /// <summary>Adds attribute constructor edges and typeof(X) arguments; returns the attribute type simple names.</summary>
+        HashSet<string> ScanAttributes(CustomAttributeHandleCollection handles, MemberNode owner)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var handle in handles)
+            {
+                current = owner;
+                var attribute = md.GetCustomAttribute(handle);
+                if (ReferenceMember(attribute.Constructor) is { } constructor)
+                    names.Add(constructor.Type[(constructor.Type.LastIndexOfAny(['.', '+']) + 1)..]);
+                CustomAttributeValue<string> value;
+                try { value = attribute.DecodeValue(this); }
+                catch (BadImageFormatException) { continue; } // an enum argument whose underlying type is not Int32
+                foreach (var argument in value.FixedArguments) CollectTypeofs(owner, argument.Type, argument.Value);
+                foreach (var argument in value.NamedArguments) CollectTypeofs(owner, argument.Type, argument.Value);
+            }
+            current = owner;
+            return names;
+        }
+
+        void CollectTypeofs(MemberNode owner, string type, object? value)
+        {
+            if (value is ImmutableArray<CustomAttributeTypedArgument<string>> items)
+                foreach (var item in items) CollectTypeofs(owner, item.Type, item.Value);
+            else if (type == SystemType && value is string name)
+                typeofs.Add((owner, name));
+        }
+
+        MemberNode Define(string type, string member)
+        {
+            var node = map.Node(type, member);
+            node.Assembly = image.Name;
+            node.InTestAssembly = image.IsTestAssembly;
+            return node;
+        }
+
+        /// <summary>Adds an edge from the current member to what the handle names; returns the member node, if any.</summary>
+        MemberNode? ReferenceMember(EntityHandle handle)
+        {
+            switch (handle.Kind)
+            {
+                case HandleKind.MethodDefinition:
+                {
+                    var method = md.GetMethodDefinition((MethodDefinitionHandle)handle);
+                    var user = User(method.GetDeclaringType());
+                    return Link(user.Name, MemberName(user, md.GetString(method.Name), isField: false));
+                }
+                case HandleKind.FieldDefinition:
+                {
+                    var field = md.GetFieldDefinition((FieldDefinitionHandle)handle);
+                    var user = User(field.GetDeclaringType());
+                    return Link(user.Name, MemberName(user, md.GetString(field.Name), isField: true));
+                }
+                case HandleKind.MemberReference:
+                {
+                    var reference = md.GetMemberReference((MemberReferenceHandle)handle);
+                    if (Parent(reference.Parent) is not { } parent) return null;
+                    var isField = reference.GetKind() == MemberReferenceKind.Field;
+                    return Link(parent.Name, MemberName(parent, md.GetString(reference.Name), isField));
+                }
+                case HandleKind.MethodSpecification:
+                {
+                    var specification = md.GetMethodSpecification((MethodSpecificationHandle)handle);
+                    specification.DecodeSignature(this, 0);
+                    return ReferenceMember(specification.Method);
+                }
+                case HandleKind.StandaloneSignature:
+                {
+                    var signature = md.GetStandaloneSignature((StandaloneSignatureHandle)handle);
+                    if (signature.GetKind() == StandaloneSignatureKind.LocalVariables) signature.DecodeLocalSignature(this, 0);
+                    else signature.DecodeMethodSignature(this, 0);
+                    return null;
+                }
+                default:
+                    ReferenceType(handle);
+                    return null;
+            }
+        }
+
+        MemberNode? Link(string type, string? member)
+        {
+            if (type.Length == 0 || member is null) return null;
+            var node = map.Node(type, member);
+            current?.AddReference(node.Id);
+            return node;
+        }
+
+        /// <summary>The type owning a member reference; null when members on it are not meaningful (arrays, generic parameters).</summary>
+        UserType? Parent(EntityHandle handle)
+        {
+            switch (handle.Kind)
+            {
+                case HandleKind.TypeDefinition:
+                    return User((TypeDefinitionHandle)handle);
+                case HandleKind.TypeReference:
+                    return new UserType(ReferenceName((TypeReferenceHandle)handle), null, false);
+                case HandleKind.TypeSpecification:
+                {
+                    var specification = md.GetTypeSpecification((TypeSpecificationHandle)handle);
+                    specification.DecodeSignature(this, 0);
+                    var blob = md.GetBlobReader(specification.Signature);
+                    if (blob.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance) return null;
+                    blob.ReadSignatureTypeCode(); // class or value type
+                    return Parent(blob.ReadTypeHandle());
+                }
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>The node member name for a member of a (possibly compiler-generated) type; null when it gets no edge.</summary>
+        static string? MemberName(UserType type, string member, bool isField)
+        {
+            if (isField) return type.Generated || member.StartsWith('<') ? null : member;
+            if (type.Method is { } owner) return owner;
+            if (member.StartsWith('<')) return Inner(member);
+            return type.Generated ? "" : member;
+        }
+
+        string ReferenceType(EntityHandle handle) => handle.Kind switch
+        {
+            HandleKind.TypeDefinition => Touch(User((TypeDefinitionHandle)handle).Name),
+            HandleKind.TypeReference => Touch(ReferenceName((TypeReferenceHandle)handle)),
+            HandleKind.TypeSpecification => md.GetTypeSpecification((TypeSpecificationHandle)handle).DecodeSignature(this, 0),
+            _ => "",
+        };
+
+        string Touch(string type)
+        {
+            if (type.Length > 0) current?.AddReference(map.Node(type, "").Id);
+            return type;
+        }
+
+        UserType User(TypeDefinitionHandle handle)
+        {
+            if (userTypes.TryGetValue(handle, out var known)) return known;
+            var definition = md.GetTypeDefinition(handle);
+            var name = md.GetString(definition.Name);
+            string? method = null;
+            var generated = false;
+            while (name.StartsWith('<'))
+            {
+                if (definition.GetDeclaringType().IsNil) return userTypes[handle] = new UserType("", null, true);
+                generated = true;
+                var inner = Inner(name);
+                if (method is null && inner.Length > 0) method = inner;
+                definition = md.GetTypeDefinition(definition.GetDeclaringType());
+                name = md.GetString(definition.Name);
+            }
+            var parts = new List<string> { name };
+            while (!definition.GetDeclaringType().IsNil)
+            {
+                definition = md.GetTypeDefinition(definition.GetDeclaringType());
+                parts.Insert(0, md.GetString(definition.Name));
+            }
+            // Types inside a compiler-generated top-level type (<>z__ReadOnlyArray, file-local mangled names) are not user code.
+            if (parts[0].StartsWith('<')) return userTypes[handle] = new UserType("", null, true);
+            return userTypes[handle] = new UserType(Qualify(md.GetString(definition.Namespace), parts), method, generated);
+        }
+
+        string ReferenceName(TypeReferenceHandle handle)
+        {
+            var reference = md.GetTypeReference(handle);
+            var parts = new List<string> { md.GetString(reference.Name) };
+            while (reference.ResolutionScope.Kind == HandleKind.TypeReference)
+            {
+                reference = md.GetTypeReference((TypeReferenceHandle)reference.ResolutionScope);
+                parts.Insert(0, md.GetString(reference.Name));
+            }
+            return Qualify(md.GetString(reference.Namespace), parts);
+        }
+
+        static string Qualify(string ns, List<string> nested) => (ns.Length > 0 ? ns + "." : "") + string.Join('+', nested);
+
+        // ISignatureTypeProvider: type names only; instantiations collapse to their generic definition.
+        public string GetPrimitiveType(PrimitiveTypeCode typeCode) => "";
+        public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => Touch(User(handle).Name);
+        public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) => Touch(ReferenceName(handle));
+        public string GetTypeFromSpecification(MetadataReader reader, int genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
+            reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
+        public string GetSZArrayType(string elementType) => elementType;
+        public string GetArrayType(string elementType, ArrayShape shape) => elementType;
+        public string GetByReferenceType(string elementType) => elementType;
+        public string GetPointerType(string elementType) => elementType;
+        public string GetPinnedType(string elementType) => elementType;
+        public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => unmodifiedType;
+        public string GetGenericInstantiation(string genericType, ImmutableArray<string> typeArguments) => genericType;
+        public string GetGenericMethodParameter(int genericContext, int index) => "";
+        public string GetGenericTypeParameter(int genericContext, int index) => "";
+        public string GetFunctionPointerType(MethodSignature<string> signature) => "";
+
+        // ICustomAttributeTypeProvider: only System.Type arguments matter; their value is the serialized type name.
+        public string GetSystemType() => SystemType;
+        public bool IsSystemType(string type) => type == SystemType;
+        public string GetTypeFromSerializedName(string name)
+        {
+            var end = name.IndexOfAny([',', '[']);
+            return (end < 0 ? name : name[..end]).Trim();
+        }
+        public PrimitiveTypeCode GetUnderlyingEnumType(string type) => PrimitiveTypeCode.Int32;
+    }
+}
