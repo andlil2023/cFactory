@@ -11,9 +11,12 @@ namespace CFactory.Core;
 /// only on the worktree, its diff and the configuration. It never runs the full configured suite.
 /// </summary>
 public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig config, IWorkspaceProvider workspaces,
-    ICommandRunner commands, TimeProvider? time = null) : IAttemptCheck
+    ICommandRunner commands, TimeProvider? time = null, IReadOnlyList<string>? alsoReplaces = null) : IAttemptCheck
 {
     internal string CommandName => replaced.Name;
+
+    /// <summary>Further replaced commands this check stands for: one selection covers every test assembly.</summary>
+    internal IReadOnlyList<string> AlsoReplaces { get; } = alsoReplaces ?? [];
 
     private sealed record Tier(string Name, IReadOnlyList<TestCase> Tests, bool Budgeted);
 
@@ -95,11 +98,14 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                 await services.WriteAsync("system", $"test-impact: skipped test assembly with no project {orphan}");
             var map = TestImpactInputs.ReadMap(testDlls.Values, resolved.ProductionAssemblies);
 
-            var ReadCurrent = TestImpactInputs.ReadCurrent(context.WorkingDirectory);
-            var changes = ChangedMembers.From(originalDiff ?? await workspaces.DiffAsync(ws, ct), ReadCurrent);
+            var readCurrent = TestImpactInputs.ReadCurrent(context.WorkingDirectory);
+            var changes = ChangedMembers.From(originalDiff ?? await workspaces.DiffAsync(ws, ct), readCurrent);
             var evidence = context.Scope?.Task.Evidence;
             var selection = TestSelector.Select(map, new SelectionRequest(changes, resolved.ProjectFiles,
-                evidence?.FixtureFiles ?? [], ReadCurrent, evidence?.RequiredTests ?? []));
+                evidence?.FixtureFiles ?? [], readCurrent, evidence?.RequiredTests ?? []));
+            // Members of types no read assembly defines or references: their tests cannot be found by the map.
+            string[] unmapped = [.. changes.Members.Where(m => map.MembersOf(m.Type).Count == 0)
+                .Select(m => $"{m.Type}::{m.Member}").Distinct(StringComparer.Ordinal)];
             selectionSeconds = clock.GetElapsedTime(started).TotalSeconds;
 
             static string[] Names(IEnumerable<TestCase> tests) => [.. tests.Select(t => t.FullyQualifiedName)];
@@ -108,10 +114,19 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                 task = context.TaskNumber, attempt = attempt.Number, command = replaced.Name,
                 direct = Names(selection.Direct), oneHop = Names(selection.OneHop),
                 unmappable = selection.Unmappable.Select(Names).ToArray(),
-                leftToFinalRun = selection.LeftToFinalRun, changedMembers = changes.Members.Count, selectionSeconds
+                leftToFinalRun = selection.LeftToFinalRun, changedMembers = changes.Members.Count, selectionSeconds,
+                unmatchedRequiredTests = selection.UnmatchedRequiredTests, unmappedChangedMembers = unmapped
             }, TaskTestVerificationEvidence.Json));
+            if (AlsoReplaces.Count > 0)
+                await services.WriteAsync("system",
+                    $"test-impact: also replaces {string.Join(", ", AlsoReplaces)}; one selection covers all test assemblies");
             if (selection.LeftToFinalRun.Count > 0)
                 await services.WriteAsync("system", "test-impact: left to the final run: " + string.Join(", ", selection.LeftToFinalRun));
+            if (selection.UnmatchedRequiredTests.Count > 0)
+                await services.WriteAsync("system",
+                    "test-impact: required tests not found in the map: " + string.Join(", ", selection.UnmatchedRequiredTests.Take(10)));
+            if (unmapped.Length > 0)
+                await services.WriteAsync("system", "test-impact: changed members not in the map: " + string.Join(", ", unmapped.Take(10)));
 
             Tier[] tiers =
             [

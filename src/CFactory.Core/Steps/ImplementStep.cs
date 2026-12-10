@@ -168,7 +168,7 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
 
     private string TestImpactSection(string nl)
     {
-        var names = Checks.OfType<TestImpactCheck>().Select(check => check.CommandName).ToArray();
+        var names = Checks.OfType<TestImpactCheck>().SelectMany(check => check.AlsoReplaces.Prepend(check.CommandName)).ToArray();
         return names.Length == 0 ? "" :
             "Factory-run task checks using test-impact selection: " + string.Join(", ", names) + ". " +
             "The factory runs the tests that reach the lines you changed, directly or through one production method. " +

@@ -446,6 +446,53 @@ public sealed class TestImpactCheckTests : IDisposable
     }
 
     [Fact]
+    public async Task Required_tests_missing_from_the_map_are_recorded_and_reported()
+    {
+        workspace.Diff = OuterChanged;
+        var evidence = new TaskEvidence("AC1", "when", "then") { RequiredTests = ["N.Tests.PTests.CallsBar", "N.Tests.Gone.Missing"] };
+
+        Assert.Null(await RunAsync(Context(evidence)));
+
+        Assert.Equal(["N.Tests.Gone.Missing"], Strings(Event("test-impact-selection").GetProperty("unmatchedRequiredTests")));
+        Assert.Contains(("system", "test-impact: required tests not found in the map: N.Tests.Gone.Missing"), output.Lines);
+    }
+
+    [Fact]
+    public async Task Changed_members_whose_type_the_map_lacks_are_recorded_and_reported()
+    {
+        Write("src/Prod/Q.cs", "namespace N;\npublic class Q\n{\n    public int M() => 1;\n}\n");
+        workspace.Diff = OuterChanged + """
+            diff --git a/src/Prod/Q.cs b/src/Prod/Q.cs
+            --- a/src/Prod/Q.cs
+            +++ b/src/Prod/Q.cs
+            @@ -4,1 +4,1 @@
+            -    public int M() => 0;
+            +    public int M() => 1;
+
+            """.Replace("\r\n", "\n");
+
+        Assert.Null(await RunAsync(Context()));
+
+        Assert.Equal(["N.Q::M"], Strings(Event("test-impact-selection").GetProperty("unmappedChangedMembers")));
+        Assert.Contains(("system", "test-impact: changed members not in the map: N.Q::M"), output.Lines);
+        Assert.Empty(Strings(Event("test-impact-selection").GetProperty("unmatchedRequiredTests")));
+    }
+
+    [Fact]
+    public async Task Check_covering_several_replaced_commands_says_so()
+    {
+        workspace.Diff = OuterChanged;
+        var check = new TestImpactCheck(Replaced,
+            new TestImpactConfig { Replaces = [Replaced.Name, "integration", "e2e"], TestAssemblies = ["tests/*/bin/*.Tests.dll"] },
+            workspace, runner, clock, alsoReplaces: ["integration", "e2e"]);
+
+        Assert.Null(await RunAsync(Context(), check));
+
+        Assert.Single(output.Lines, l => l == ("system", "test-impact: also replaces integration, e2e; one selection covers all test assemblies"));
+        Assert.Single(runner.Requests);
+    }
+
+    [Fact]
     public async Task Reopened_worktree_selects_the_same_tests()
     {
         workspace.Diff = FooChanged;
