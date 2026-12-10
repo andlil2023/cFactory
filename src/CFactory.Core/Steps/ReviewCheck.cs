@@ -154,7 +154,14 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 "The lookup reads this check pass's complete observed rows, not just this excerpt, and runs no tests. Follow nextOffset to inspect additional rows. " +
                 "not-observed or unavailable is unknown execution evidence, not proof that no test exists or that it failed.\n<test_impact_evidence>\n" +
                 TaskTestEvidenceFormatter.Format(context.TaskTestEvidence, changed,
-                    prior?.Findings.Select(f => f.Problem + "\n" + f.Fix).ToArray()) + "\n</test_impact_evidence>\n";
+                    prior?.Findings.Select(f => f.Problem + "\n" + f.Fix).ToArray(),
+                    context.TaskNumber is not null && context.FixRound is null
+                        ? changed.Where(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                            .Concat(context.Scope?.Task.Evidence?.FixtureFiles ?? Array.Empty<string>())
+                            .Distinct(StringComparer.Ordinal)
+                            .SelectMany(p => FixtureFileIdentification.DeclaredMethods(workspace.Path, p))
+                            .ToHashSet(StringComparer.Ordinal)
+                        : new HashSet<string>(StringComparer.Ordinal)) + "\n</test_impact_evidence>\n";
         if (claims is not null)
         {
             // Never clip structured claims at the legacy 4000-character summary limit. Default JSON escaping

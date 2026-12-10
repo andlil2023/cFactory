@@ -81,10 +81,8 @@ internal static class FixtureFileIdentification
 
     private static FixtureIdentification IdentifySyntax(string text, string full, FixtureIdentification unknown)
     {
-        var tree = CSharpSyntaxTree.ParseText(text);
-        var root = tree.GetRoot();
-        if (tree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error) ||
-            root.DescendantTrivia(descendIntoTrivia: true).Any(t => t.IsDirective)) return unknown;
+        var root = ParseValid(text);
+        if (root is null || root.DescendantTrivia(descendIntoTrivia: true).Any(t => t.IsDirective)) return unknown;
 
         // The previous positive subset used unescaped ASCII names and simple namespace/base names.
         static bool SimpleName(NameSyntax name)
@@ -148,33 +146,57 @@ internal static class FixtureFileIdentification
         };
     }
 
-    internal static FixtureIdentification Identify(string root, string path) => Identify(root, path, File.GetAttributes);
-
-    internal static FixtureIdentification Identify(string root, string path, Func<string, FileAttributes> getAttributes)
+    private static (string Text, string Full)? ReadSource(string root, string path, Func<string, FileAttributes> getAttributes)
     {
-        var unknown = new FixtureIdentification(FixtureIdentificationKind.Unknown, []);
         try
         {
             var basePath = Path.GetFullPath(root);
             var full = Path.GetFullPath(path, basePath);
             var relative = Path.GetRelativePath(basePath, full);
-            if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return unknown;
+            if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return null;
             var current = basePath;
             foreach (var part in relative.Split(Path.DirectorySeparatorChar))
             {
                 current = Path.Combine(current, part);
-                if ((getAttributes(current) & FileAttributes.ReparsePoint) != 0) return unknown;
+                if ((getAttributes(current) & FileAttributes.ReparsePoint) != 0) return null;
             }
             var file = new FileInfo(full);
-            if (file.Length > 1_000_000) return unknown;
+            if (file.Length > 1_000_000) return null;
             var text = File.ReadAllText(full);
-            if (text.Length > 1_000_000) return unknown;
-            return IdentifySyntax(text, full, unknown);
+            return text.Length > 1_000_000 ? null : (text, full);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            return unknown;
-        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+    }
+
+    private static SyntaxNode? ParseValid(string text)
+    {
+        var tree = CSharpSyntaxTree.ParseText(text);
+        return tree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error) ? null : tree.GetRoot();
+    }
+
+    private static SyntaxNode? ReadSyntax(string root, string path, Func<string, FileAttributes> getAttributes) =>
+        ReadSource(root, path, getAttributes) is { } source ? ParseValid(source.Text) : null;
+
+    internal static IReadOnlySet<string> DeclaredMethods(string root, string path)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var node = ReadSyntax(root, path, File.GetAttributes);
+        if (node is null) return names;
+        foreach (var type in node.DescendantNodes().OfType<ClassDeclarationSyntax>()
+                     .Where(c => c.Parent is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax))
+            foreach (var method in type.Members.OfType<MethodDeclarationSyntax>())
+                names.Add(type.Identifier.ValueText + "." + method.Identifier.ValueText);
+        return names;
+    }
+
+    internal static FixtureIdentification Identify(string root, string path) => Identify(root, path, File.GetAttributes);
+
+    internal static FixtureIdentification Identify(string root, string path, Func<string, FileAttributes> getAttributes)
+    {
+        var unknown = new FixtureIdentification(FixtureIdentificationKind.Unknown, []);
+        return ReadSource(root, path, getAttributes) is { } source
+            ? IdentifySyntax(source.Text, source.Full, unknown)
+            : unknown;
     }
 }
 

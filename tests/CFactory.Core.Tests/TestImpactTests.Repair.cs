@@ -12,6 +12,7 @@ public sealed partial class TestImpactTests
         public RunContext Context { get; }
         public FakeWorkspaceProvider Workspace { get; } = new();
         public FakeAttemptServices Output { get; } = new();
+        public string ReviewBlock { get; private set; } = "";
         public RepairFixture()
         {
             Context = new(new Run(1, "pbi:1", "title", PbiSnapshot.Create("AC1"), RunState.Running, null,
@@ -36,6 +37,7 @@ public sealed partial class TestImpactTests
             Assert.Null(await new ReviewCheck(store, Workspace, []).CheckAsync(Context, new(1, []), services, default));
             var block = services.Prompt.Split("<test_impact_evidence>")[1].Split("</test_impact_evidence>")[0].Trim();
             Assert.True(block.Length <= TaskTestEvidenceFormatter.MaxCharacters);
+            ReviewBlock = block;
             return JsonDocument.Parse(block);
         }
         public JsonDocument Durable() => JsonDocument.Parse(Output.Lines.Last(l => l.Kind == "test-impact-evidence").Text);
@@ -96,6 +98,104 @@ public sealed partial class TestImpactTests
         Assert.True(command.GetProperty("evidenceLimited").GetBoolean());
         Assert.Equal(rows.Length - shown.GetArrayLength(), command.GetProperty("omittedPotentiallyRelevantResults").GetInt32());
         Assert.Equal(rows.Length, f.Context.TaskTestEvidence.Single().Results.Count);
+    }
+
+    private const string DeclarationFixture = "tests/Core.Tests/SharedReplanTests.cs";
+    private const string DeclarationSource = "namespace Ns; partial class SharedTests { void Late_fact() {} void Late_theory(int value) {} }";
+
+    private static SelectedTestActual[] DeclarationRows(bool includeFailure = false)
+    {
+        var noise = Enumerable.Range(0, 3000).Select(i => new SelectedTestActual(
+            "Ns.SharedTests.Noise", $"Noise({i})", SelectedTestOutcome.Passed));
+        SelectedTestActual[] late = [new("Ns.SharedTests.Late_fact", "Late_fact", SelectedTestOutcome.Passed),
+            new("Ns.SharedTests.Late_theory", "Late_theory(value: 1)", SelectedTestOutcome.Passed),
+            new("Ns.SharedTests.Late_theory", "Late_theory(value: 2)", SelectedTestOutcome.Passed)];
+        return noise.Concat(late).Concat(includeFailure
+            ? [new SelectedTestActual("Ns.UnrelatedTests.Failure", "Failure", SelectedTestOutcome.Failed)] : []).ToArray();
+    }
+
+    private static void AddDeclarationEvidence(RepairFixture f, SelectedTestActual[] rows) =>
+        f.Context.TaskTestEvidence.Add(new("test", "configured", [], rows)
+            { FallbackReason = "partial fixture", ReviewFixtures = ["SharedTests"] });
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task First_review_promotes_declared_cases_from_changed_or_requested_files(bool requested, bool failure)
+    {
+        using var f = new RepairFixture();
+        f.Write(DeclarationFixture, DeclarationSource);
+        if (requested)
+        {
+            var task = new PlanTask(1, 1, "review", "", ["AC1"], [],
+                Evidence: new("AC1", "fixture", "outcomes") { FixtureFiles = [DeclarationFixture] });
+            f.Context.Scope = new(task, 1, 1, [task], null);
+        }
+        else f.Change(DeclarationFixture);
+        var rows = DeclarationRows(failure);
+        AddDeclarationEvidence(f, rows);
+        using var review = await f.Review();
+        var command = review.RootElement[0];
+        var shown = command.GetProperty("results");
+        foreach (var row in rows.Where(r => !r.Method.EndsWith(".Noise", StringComparison.Ordinal))) AssertRow(shown, row);
+        if (failure) Assert.Equal("Failed", shown[0].GetProperty("outcome").GetString());
+        Assert.True(f.ReviewBlock.Length <= 48_000);
+        Assert.True(command.GetProperty("evidenceLimited").GetBoolean());
+        Assert.Equal(rows.Length - shown.GetArrayLength(), command.GetProperty("omittedPotentiallyRelevantResults").GetInt32());
+        Assert.Equal(rows, f.Context.TaskTestEvidence.Single().Results);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("syntax")]
+    [InlineData("oversized")]
+    [InlineData("outside")]
+    [InlineData("wrong-class")]
+    public async Task First_review_ignores_bad_or_nonmatching_declaration_files(string shape)
+    {
+        using var f = new RepairFixture();
+        AddDeclarationEvidence(f, DeclarationRows());
+        using var baseline = await f.Review();
+        var expected = f.ReviewBlock;
+        // A sibling temp directory guarantees an existing, otherwise matching traversal target.
+        using var outside = new RepairFixture();
+        outside.Write("SharedReplanTests.cs", DeclarationSource);
+        var path = shape == "outside"
+            ? Path.GetRelativePath(f.Root.FullName, Path.Combine(outside.Root.FullName, "SharedReplanTests.cs"))
+            : DeclarationFixture;
+        if (shape is not ("missing" or "outside")) f.Write(path, shape switch
+        {
+            "syntax" => DeclarationSource + " class Broken {",
+            "oversized" => DeclarationSource + new string(' ', 1_000_001),
+            _ => DeclarationSource.Replace("SharedTests", "OtherTests")
+        });
+        f.Change(path);
+        using var actual = await f.Review();
+        Assert.Equal(expected, f.ReviewBlock);
+    }
+
+    [Fact]
+    public async Task Declared_method_hints_use_unescaped_names_and_ignore_nested_methods()
+    {
+        using var f = new RepairFixture();
+        f.Write(DeclarationFixture, "namespace Ns; partial class @SharedTests { void @Late_fact() {} class Nested { void Late_theory() {} } }");
+        f.Change(DeclarationFixture);
+        AddDeclarationEvidence(f, DeclarationRows());
+        using var review = await f.Review();
+        var rows = review.RootElement[0].GetProperty("results");
+        Assert.Equal("Ns.SharedTests.Late_fact", rows[0].GetProperty("method").GetString());
+        Assert.DoesNotContain(rows.EnumerateArray(), r => r.GetProperty("method").GetString() == "Ns.SharedTests.Late_theory");
+    }
+
+    [Fact]
+    public void Complete_projection_keeps_failure_priority_under_a_single_row_budget()
+    {
+        var pass = new SelectedTestActual("Ns.SharedTests.Pass", "Pass", SelectedTestOutcome.Passed);
+        var fail = new SelectedTestActual("Ns.SharedTests.Fail", "Fail", SelectedTestOutcome.Failed);
+        var evidence = new TaskTestVerificationEvidence("test", "configured", [], [pass, fail]) { FallbackReason = "unknown" };
+        var budget = JsonSerializer.Serialize(fail, TaskTestVerificationEvidence.Json).Length + 1;
+        Assert.Equal(fail, Assert.Single(evidence.ForReview([], budget).Results));
     }
 
     [Fact]
