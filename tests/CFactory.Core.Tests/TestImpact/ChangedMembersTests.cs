@@ -464,6 +464,67 @@ public sealed class ChangedMembersTests
     }
 
     [Fact]
+    public void Top_level_statement_change_marks_generated_Program()
+    {
+        var set = Run("src/Program.cs",
+            "System.Console.WriteLine(1);\nSystem.Console.WriteLine(2);",
+            "System.Console.WriteLine(3);\nSystem.Console.WriteLine(2);");
+
+        Assert.Equal(["Program::*"], Keys(set));
+    }
+
+    [Fact]
+    public void Multiple_hunks_in_one_file_attribute_each_hunk()
+    {
+        var current = """
+            namespace N;
+            public class A
+            {
+                public void One() { int a; }
+                public void Extra() { }
+                public void Two() { }
+                public void Three() { }
+                public void Four() { }
+                public void Five() { }
+                public void Six() { }
+                public void Seven() { }
+                public void Eight() { int b; }
+            }
+            """;
+        var diff = """
+            diff --git a/src/A.cs b/src/A.cs
+            --- a/src/A.cs
+            +++ b/src/A.cs
+            @@ -1,7 +1,8 @@
+             namespace N;
+             public class A
+             {
+            -    public void One() { }
+            +    public void One() { int a; }
+            +    public void Extra() { }
+                 public void Two() { }
+                 public void Three() { }
+                 public void Four() { }
+            @@ -8,5 +9,5 @@
+                 public void Five() { }
+                 public void Six() { }
+                 public void Seven() { }
+            -    public void Eight() { }
+            +    public void Eight() { int b; }
+             }
+
+            """.Replace("\r\n", "\n")
+            + Diff("src/B.cs",
+                "namespace N;\npublic class B\n{\n    public int M() { return 1; }\n}",
+                "namespace N;\npublic class B\n{\n    public int M() { return 2; }\n}");
+
+        var set = ChangedMembers.From(diff, p => p == "src/A.cs" ? Norm(current) : p == "src/B.cs"
+            ? "namespace N;\npublic class B\n{\n    public int M() { return 2; }\n}" : null);
+
+        Assert.Equal(["N.A::Eight", "N.A::Extra", "N.A::One", "N.B::M"], Keys(set));
+    }
+
+    [Fact]
     public void Token_between_members_marks_whole_type()
     {
         var set = Run("src/P.cs",

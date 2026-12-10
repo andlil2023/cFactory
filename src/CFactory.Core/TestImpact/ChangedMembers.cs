@@ -288,6 +288,7 @@ public static partial class ChangedMembers
             .OfType<MemberDeclarationSyntax>()
             .Where(m => !IsType(m) && m.Parent is BaseTypeDeclarationSyntax)
             .ToList();
+        var globalStatements = root.DescendantNodes().OfType<GlobalStatementSyntax>().ToList();
         var sourceText = tree.GetText();
 
         foreach (var number in changedLines.Distinct())
@@ -304,6 +305,10 @@ public static partial class ChangedMembers
                 foreach (var name in MemberNames(member))
                     into.Add(new ChangedMember(owner, name));
             }
+
+            // Top-level statements compile into the generated Program entry point in the global namespace.
+            if (globalStatements.Any(g => g.Span.Start < end && g.Span.End > span.Start))
+                into.Add(new ChangedMember("Program", WholeType));
 
             if (span.Length == 0)
                 continue;
