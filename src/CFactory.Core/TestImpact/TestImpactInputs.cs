@@ -15,19 +15,9 @@ internal static class TestImpactInputs
         };
     }
 
-    /// <summary>One image per simple name: the first path in ordinal order wins. Duplicates lists each path that lost, with the one kept.</summary>
-    internal static (Dictionary<string, string> Dlls, List<(string Duplicate, string Kept)> Duplicates) TestAssembliesByName(ResolvedAssemblies resolved)
-    {
-        var dlls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var duplicates = new List<(string, string)>();
-        foreach (var path in resolved.TestAssemblies)
-        {
-            var name = Path.GetFileNameWithoutExtension(path);
-            if (dlls.TryGetValue(name, out var kept)) duplicates.Add((path, kept));
-            else dlls[name] = path;
-        }
-        return (dlls, duplicates);
-    }
+    /// <summary>Test assembly paths by simple name. <see cref="RepositoryAssemblies"/> already chose one copy per name.</summary>
+    internal static Dictionary<string, string> TestAssembliesByName(ResolvedAssemblies resolved) =>
+        resolved.TestAssemblies.ToDictionary(p => Path.GetFileNameWithoutExtension(p), StringComparer.OrdinalIgnoreCase);
 
     internal static ReferenceMap ReadMap(IEnumerable<string> tests, IEnumerable<string> production)
     {

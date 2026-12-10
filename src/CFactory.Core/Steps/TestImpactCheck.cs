@@ -88,9 +88,11 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             if (resolved.UnmatchedPatterns.Count > 0)
                 throw new StepFailedException("test-impact", $"No test assembly matches '{resolved.UnmatchedPatterns[0]}' after the build.",
                     failureKind: "tool failure");
-            var (testDlls, duplicates) = TestImpactInputs.TestAssembliesByName(resolved);
-            foreach (var (duplicate, kept) in duplicates)
+            var testDlls = TestImpactInputs.TestAssembliesByName(resolved);
+            foreach (var (duplicate, kept) in resolved.Duplicates)
                 await services.WriteAsync("system", $"test-impact: skipped duplicate assembly {duplicate} (already read {kept})");
+            foreach (var orphan in resolved.SkippedTestAssemblies)
+                await services.WriteAsync("system", $"test-impact: skipped test assembly with no project {orphan}");
             var map = TestImpactInputs.ReadMap(testDlls.Values, resolved.ProductionAssemblies);
 
             var ReadCurrent = TestImpactInputs.ReadCurrent(context.WorkingDirectory);

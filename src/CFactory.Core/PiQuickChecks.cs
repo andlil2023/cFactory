@@ -121,8 +121,8 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
     {
         const string none = "no tests reach your changes yet.";
         var resolved = RepositoryAssemblies.Resolve(workspace.Path, testImpact!.TestAssemblies);
-        var assembly = Path.GetFileNameWithoutExtension(project);
-        var (dlls, _) = TestImpactInputs.TestAssembliesByName(resolved);
+        var assembly = resolved.ProjectAssemblyNames.TryGetValue(project, out var name) ? name : Path.GetFileNameWithoutExtension(project);
+        var dlls = TestImpactInputs.TestAssembliesByName(resolved);
         if (!dlls.TryGetValue(assembly, out var dll)) return new($"no built test assembly {assembly}.dll matches testImpact.testAssemblies.");
         var map = TestImpactInputs.ReadMap(dlls.Values, resolved.ProductionAssemblies);
         var readCurrent = TestImpactInputs.ReadCurrent(workspace.Path);

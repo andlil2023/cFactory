@@ -146,6 +146,7 @@ static (ReferenceMap Map, ResolvedAssemblies Resolved) ReadMap(string dir, strin
 {
     var resolved = RepositoryAssemblies.Resolve(dir, [pattern]);
     if (resolved.UnmatchedPatterns.Count > 0) throw new InvalidOperationException($"No test assembly matches '{pattern}'.");
+    foreach (var orphan in resolved.SkippedTestAssemblies) Console.Error.WriteLine("tia-replay: skipped test assembly with no project " + orphan);
     var streams = new List<FileStream>();
     try
     {

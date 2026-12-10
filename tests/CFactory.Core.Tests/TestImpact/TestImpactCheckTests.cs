@@ -361,8 +361,22 @@ public sealed class TestImpactCheckTests : IDisposable
 
         Assert.Null(await RunAsync(Context()));
 
-        Assert.Contains(("system", $"test-impact: skipped duplicate assembly {Dll("Prod.Tests")} (already read {Path.Combine(root, "tests", "Copy", "bin", "Prod.Tests.dll")})"), output.Lines);
-        Assert.Single(runner.Requests);
+        // The copy under the directory of the project that builds Prod.Tests wins over the copy elsewhere.
+        Assert.Contains(("system", $"test-impact: skipped duplicate assembly {Path.Combine(root, "tests", "Copy", "bin", "Prod.Tests.dll")} (already read {Dll("Prod.Tests")})"), output.Lines);
+        Assert.Equal(Dll("Prod.Tests"), Assert.Single(runner.Requests).Args[1]);
+    }
+
+    [Fact]
+    public async Task Test_assembly_without_a_project_is_skipped_and_reported()
+    {
+        workspace.Diff = OuterChanged;
+        var orphan = Path.Combine(root, "tests", "Gone.Tests", "bin", "Gone.Tests.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(orphan)!);
+        File.Copy(Dll("Other.Tests"), orphan);
+
+        Assert.Null(await RunAsync(Context()));
+
+        Assert.Contains(("system", $"test-impact: skipped test assembly with no project {orphan}"), output.Lines);
     }
 
     [Fact]

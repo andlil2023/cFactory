@@ -279,6 +279,20 @@ public sealed class TestSelectorTests
     }
 
     [Fact]
+    public void Project_file_assembly_name_decides_which_tests_a_non_code_change_selects()
+    {
+        var map = Map("namespace N { public class P {} }", "namespace N { public class T { [Xunit.Fact] public void A() => new P(); } }");
+
+        var result = TestSelector.Select(map, Request(
+            otherFiles: ["src/Library/data.json"],
+            projects: ["src/Library/Library.csproj"],
+            read: p => p == "src/Library/Library.csproj" ? "<Project><PropertyGroup><AssemblyName>Prod</AssemblyName></PropertyGroup></Project>" : null));
+
+        Assert.Equal([["N.T.A"]], result.Unmappable.Select(Names).ToArray());
+        Assert.Empty(result.LeftToFinalRun);
+    }
+
+    [Fact]
     public void File_without_owning_project_is_left_to_final_run()
     {
         var map = Map(

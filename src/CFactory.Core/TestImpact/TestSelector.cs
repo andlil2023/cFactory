@@ -120,7 +120,7 @@ public static class TestSelector
         foreach (var file in request.Changes.OtherFiles)
         {
             var added = false;
-            foreach (var assembly in OwningAssemblies(file, projects).Where(known.Contains))
+            foreach (var assembly in OwningAssemblies(file, projects, request.ReadCurrent).Where(known.Contains))
             {
                 foreach (var test in map.Tests.Where(t => t.Assembly == assembly || map.AssemblyReferences(t.Assembly).Contains(assembly, StringComparer.Ordinal)))
                 {
@@ -137,13 +137,13 @@ public static class TestSelector
     }
 
     /// <summary>Assembly names of the .csproj files in the nearest ancestor directory of the file that holds any.</summary>
-    static IEnumerable<string> OwningAssemblies(string file, List<string> projects)
+    static IEnumerable<string> OwningAssemblies(string file, List<string> projects, Func<string, string?> readCurrent)
     {
         for (var dir = DirectoryOf(file); ; dir = DirectoryOf(dir))
         {
             var here = projects.Where(p => DirectoryOf(p) == dir).ToList();
             if (here.Count > 0)
-                return here.Select(p => Path.GetFileNameWithoutExtension(p));
+                return here.Select(p => RepositoryAssemblies.AssemblyName(p, readCurrent(p)));
             if (dir.Length == 0)
                 return [];
         }
