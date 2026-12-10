@@ -9,6 +9,7 @@ public sealed class PlanningRuleDispatchTests
     private const string Both = "both-planners-marker";
     private const string Initial = "initial-only-marker";
     private const string Replacement = "replacement-only-marker";
+    private const string CommitBoundaryRuleMarker = "compare plausible commit boundaries";
     private const string Reject = """{"summary":"blocked","findings":[{"severity":"must","criterion":"AC2","file":"a.cs","line":1,"problem":"missing behavior","fix":"repair"}]}""";
     private const string Stop = """{"solvable":false,"reason":"Need an operator decision"}""";
     private static bool IsReplacement(AgentRequest r) => r.Role == "investigate" && r.Prompt.Contains("<previous_attempts>", StringComparison.Ordinal);
@@ -33,11 +34,17 @@ public sealed class PlanningRuleDispatchTests
         }));
     }
 
+    private static Task<string> ReadCommitBoundaryRuleAsync() =>
+        File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "commit-boundaries.md"));
+
     [Fact]
     public async Task Planning_stages_receive_only_their_repository_scoped_rules()
     {
         await using var h = new Harness(enabled: false, maxAttempts: 2, maxReplans: 1);
         h.Config.Repos["other"] = new RepoConfig { Path = Path.Combine(Path.GetDirectoryName(h.DatabasePath)!, "other"), Review = true, Investigate = true, Verify = [new VerifyCommand { Name = "verify", Command = "check" }] };
+        var boundaryRule = await ReadCommitBoundaryRuleAsync();
+        Assert.Contains(CommitBoundaryRuleMarker, boundaryRule, StringComparison.Ordinal);
+        await h.WriteRuleAsync("commit-boundaries", boundaryRule);
         await h.WriteRuleAsync("both", Rule("investigate, replan", Both));
         await h.WriteRuleAsync("initial", Rule("investigate", Initial));
         await h.WriteRuleAsync("replacement", Rule("replan", Replacement));
@@ -56,7 +63,7 @@ public sealed class PlanningRuleDispatchTests
             var requests = h.Runner.Requests.Where(r => r.WorkingDirectory == tree).ToArray();
             var initial = Assert.Single(requests, r => r.Role == "investigate" && !IsReplacement(r));
             var replacement = Assert.Single(requests, IsReplacement);
-            Assert.All(new[] { initial, replacement }, r => { Assert.Equal("investigate", r.Role); Assert.Equal(ToolProfile.WorktreeRead, r.Tools); });
+            Assert.All(new[] { initial, replacement }, r => { Assert.Equal("investigate", r.Role); Assert.Equal(ToolProfile.WorktreeRead, r.Tools); Assert.Contains(CommitBoundaryRuleMarker, r.Prompt, StringComparison.Ordinal); });
             Assert.Single(await h.Store.ListReplansAsync(run.Id));
             Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Title == "Replacement fixture-free task");
             var applies = run.Id == included.Id;
@@ -66,9 +73,11 @@ public sealed class PlanningRuleDispatchTests
                 Assert.Equal(first, request.Prompt.Contains(Initial));
                 Assert.Equal(second, request.Prompt.Contains(Replacement));
             }
-            Assert.Contains(requests, r => r.Role == "implement");
-            Assert.Contains(requests, r => r.Role == "review");
-            Assert.All(requests.Where(r => r.Role is "implement" or "review"), r => {
+            var nonPlanning = requests.Where(r => r.Role is "implement" or "review").ToArray();
+            Assert.Contains(nonPlanning, r => r.Role == "implement");
+            Assert.Contains(nonPlanning, r => r.Role == "review");
+            Assert.All(nonPlanning, r => {
+                Assert.DoesNotContain(CommitBoundaryRuleMarker, r.Prompt, StringComparison.Ordinal);
                 Assert.DoesNotContain(Both, r.Prompt); Assert.DoesNotContain(Initial, r.Prompt); Assert.DoesNotContain(Replacement, r.Prompt);
             });
         }

@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <None Include="TestData\**\*.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\docs\planning\commit-boundary-cases.json" Link="commit-boundary-cases.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

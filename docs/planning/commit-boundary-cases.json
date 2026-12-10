@@ -1,0 +1,47 @@
+{
+  "examples": [
+    {
+      "name": "format-validator-then-consumer",
+      "limit": 2,
+      "required": ["AC1", "AC2"],
+      "known": ["AC1", "AC2"],
+      "workItem": "Add validation for document format v2, then allow the importer to consume it. AC1 requires a standalone operation accepting a well-formed v2 document and rejecting a missing required field, while all existing consumers remain unchanged. AC2 requires the importer to accept that v2 document and preserve its existing legacy-format import path.",
+      "tasks": [
+        { "title": "Add standalone v2 document validation", "description": "Expose validation for valid and invalid v2 documents while existing consumers remain unchanged. Review observation: validation rejects malformed inputs without changing existing behavior. Importer activation remains for the next task.", "criteria": ["AC1"], "areas": ["src/format-validator"], "evidence": {"criterion": "AC1", "condition": "Submit one valid v2 document and one missing its required field to the standalone validator, and review the importer call sites/configuration against the prior revision", "expected": "The valid document is accepted and the malformed document rejected; the existing importer remains unwired to v2 and its legacy path is unchanged"} },
+        { "title": "Enable v2 in the importer", "description": "Wire the importer to the validated format with fallback for existing formats. Check importer-path behavior at this commit; validator existence alone does not establish consumer compatibility.", "criteria": ["AC2"], "areas": ["src/importer"], "evidence": {"criterion": "AC2", "condition": "Import a valid v2 document and a representative legacy-format document; compare imported values with the v2 fixture's expected values and the legacy import's pre-change baseline", "expected": "The v2 import contains all expected values and the legacy import matches its pre-change baseline; successful return alone is insufficient"} }
+      ],
+      "expectedTitles": ["Add standalone v2 document validation", "Enable v2 in the importer"],
+      "expectedCriteria": [["AC1"], ["AC2"]],
+      "evidence": ["AC1", "AC2"],
+      "expectedEvidence": [{"criterion":"AC1","condition":"Submit one valid v2 document and one missing its required field to the standalone validator, and review the importer call sites/configuration against the prior revision","expected":"The valid document is accepted and the malformed document rejected; the existing importer remains unwired to v2 and its legacy path is unchanged"},{"criterion":"AC2","condition":"Import a valid v2 document and a representative legacy-format document; compare imported values with the v2 fixture's expected values and the legacy import's pre-change baseline","expected":"The v2 import contains all expected values and the legacy import matches its pre-change baseline; successful return alone is insufficient"}]
+    },
+    {
+      "name": "writer-reader-atomic",
+      "limit": 1,
+      "required": ["AC1", "AC2"],
+      "known": ["AC1", "AC2"],
+      "workItem": "Change a serialized format written by a component and read only by its paired reader. The existing sole reader supports v1 only. AC1 requires the writer to emit v2 and the paired reader to round-trip supported values. AC2 requires the reader to continue reading existing v1 records.",
+      "tasks": [
+        { "title": "Switch writer and sole reader together", "description": "Update writer, reader, compatibility handling and round-trip tests atomically. The configured core-build and relevant tests should establish the supported round trip at this commit. Writer-first is unsafe: the old v1-only reader cannot read v2 output. Reader-first can safely retain the existing v1 round trip while adding v2 support, but does not establish v2 output; this fixture's budget of one therefore keeps the combined feature together for complete proof.", "criteria": ["AC1", "AC2"], "areas": ["src/writer", "src/reader", "tests/roundtrip"], "evidence": {"criterion": "AC1", "condition": "Serialize representative supported values; inspect the emitted format/version marker; read the output with the paired reader; also read a saved v1 record", "expected": "The writer output is marked v2, the v2 round trip preserves values, and the legacy v1 record remains readable"} }
+      ],
+      "expectedTitles": ["Switch writer and sole reader together"],
+      "expectedCriteria": [["AC1", "AC2"]],
+      "evidence": ["AC1", "AC2"],
+      "expectedEvidence": [{"criterion":"AC1","condition":"Serialize representative supported values; inspect the emitted format/version marker; read the output with the paired reader; also read a saved v1 record","expected":"The writer output is marked v2, the v2 round trip preserves values, and the legacy v1 record remains readable"}]
+    },
+    {
+      "name": "small-multi-criterion",
+      "limit": 1,
+      "required": ["AC1", "AC2"],
+      "known": ["AC1", "AC2"],
+      "workItem": "Rename a single displayed label and update its accessible label and snapshot; both criteria describe the same atomic UI behavior. AC1 requires the displayed label to use the new wording. AC2 requires the accessible name to use the same wording.",
+      "tasks": [
+        { "title": "Update the label and accessible name", "description": "Change the single UI behavior and its snapshot together. Review the rendered and accessible label in the owning configured test; the check must be run by the factory and its outcome observed.", "criteria": ["AC1", "AC2"], "areas": ["src/widget", "tests/widget"], "evidence": {"criterion": "AC1", "condition": "Run the widget test and inspect rendered and accessible names", "expected": "Both names show the new wording and the snapshot matches"} }
+      ],
+      "expectedTitles": ["Update the label and accessible name"],
+      "expectedCriteria": [["AC1", "AC2"]],
+      "evidence": ["AC1", "AC2"],
+      "expectedEvidence": [{"criterion":"AC1","condition":"Run the widget test and inspect rendered and accessible names","expected":"Both names show the new wording and the snapshot matches"}]
+    }
+  ]
+}
