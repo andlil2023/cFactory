@@ -167,6 +167,79 @@ public sealed class ChangedMembersTests
             """);
 
         Assert.Equal(["N.P::.cctor", "N.P::.ctor", "N.P::count"], Keys(set));
+        Assert.Equal([true, true, false], set.Members.Select(m => m.Optional));
+    }
+
+    [Fact]
+    public void Accessor_not_written_in_the_source_is_optional()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N;
+            public class P
+            {
+                public int X => 1;
+                public int Y { get; set; } = 1;
+            }
+            """,
+            """
+            namespace N;
+            public class P
+            {
+                public int X => 2;
+                public int Y { get; set; } = 2;
+            }
+            """);
+
+        Assert.Equal(
+            ["N.P::.cctor True", "N.P::.ctor True", "N.P::get_X False", "N.P::get_Y False", "N.P::set_X True", "N.P::set_Y False"],
+            set.Members.Select(m => $"{m.Type}::{m.Member} {m.Optional}"));
+    }
+
+    [Fact]
+    public void Const_field_change_is_whole_type()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N;
+            public class P
+            {
+                public const int Limit = 1;
+            }
+            """,
+            """
+            namespace N;
+            public class P
+            {
+                public const int Limit = 2;
+            }
+            """);
+
+        Assert.Equal(["N.P::*"], Keys(set));
+    }
+
+    [Fact]
+    public void Literal_constructor_change_wins_over_the_optional_companion()
+    {
+        var set = Run("src/P.cs",
+            """
+            namespace N;
+            public class P
+            {
+                int count;
+                public P() { }
+            }
+            """,
+            """
+            namespace N;
+            public class P
+            {
+                int count = 1;
+                public P() { count++; }
+            }
+            """);
+
+        Assert.Equal(["N.P::.cctor True", "N.P::.ctor False", "N.P::count False"], set.Members.Select(m => $"{m.Type}::{m.Member} {m.Optional}"));
     }
 
     [Fact]

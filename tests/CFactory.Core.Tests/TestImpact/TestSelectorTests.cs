@@ -159,6 +159,92 @@ public sealed class TestSelectorTests
             required: ["N.V.C", "N.Unknown.Z"]));
 
         Assert.Equal(["N.T.A", "N.V.C"], Names(result.Direct));
+        Assert.Equal(["N.Unknown.Z"], result.UnmatchedRequiredTests);
+    }
+
+    /// <summary>The change set of a one-line edit at the given 1-based line of src/P.cs, whose current text is source.</summary>
+    static ChangeSet LineEdit(string source, int line, string before)
+    {
+        source = source.Replace("\r\n", "\n");
+        var after = source.Split('\n')[line - 1];
+        var diff = $"diff --git a/src/P.cs b/src/P.cs\n--- a/src/P.cs\n+++ b/src/P.cs\n@@ -{line},1 +{line},1 @@\n-{before}\n+{after}\n";
+        return ChangedMembers.From(diff, path => path == "src/P.cs" ? source : null);
+    }
+
+    static TestSelection SelectEdit(string production, string tests, int line, string before) =>
+        TestSelector.Select(Map(production, tests), new SelectionRequest(LineEdit(production, line, before), [], [], _ => null, []));
+
+    [Fact]
+    public void Get_only_property_change_selects_only_tests_reaching_the_getter()
+    {
+        const string production = """
+            namespace N;
+            public class P
+            {
+                public int X => 1;
+                public void Foo() {}
+            }
+            """;
+
+        var result = SelectEdit(production,
+            "namespace N { public class T { [Xunit.Fact] public void A() { _ = new P().X; } [Xunit.Fact] public void B() => new P().Foo(); } }",
+            4, "    public int X => 0;");
+
+        Assert.Equal(["N.T.A"], Names(result.Direct));
+        Assert.Empty(result.OneHop);
+    }
+
+    [Fact]
+    public void Field_change_without_static_constructor_selects_tests_reaching_the_constructor_only()
+    {
+        const string production = """
+            namespace N;
+            public class P
+            {
+                int count = 1;
+                public int Count() => count;
+                public static void S() {}
+            }
+            """;
+
+        var result = SelectEdit(production,
+            "namespace N { public class T { [Xunit.Fact] public void A() => new P(); [Xunit.Fact] public void B() => P.S(); } }",
+            4, "    int count = 0;");
+
+        Assert.Equal(["N.T.A"], Names(result.Direct));
+        Assert.Empty(result.OneHop);
+    }
+
+    [Fact]
+    public void Const_change_selects_the_whole_type()
+    {
+        const string production = """
+            namespace N;
+            public class P
+            {
+                public const int Limit = 2;
+                public static void S() {}
+            }
+            """;
+
+        var result = SelectEdit(production,
+            "namespace N { public class T { [Xunit.Fact] public void A() => P.S(); [Xunit.Fact] public void B() {} } }",
+            4, "    public const int Limit = 1;");
+
+        Assert.Equal(["N.T.A"], Names(result.Direct));
+    }
+
+    [Fact]
+    public void Dispatch_edge_followed_by_one_production_hop_is_one_hop()
+    {
+        var map = Map(
+            "namespace N { public interface IShape { double Area(); } public class Square : IShape { public double Area() => 1; } public static class Calc { public static double Total(IShape s) => s.Area(); } }",
+            "namespace N { public class T { [Xunit.Fact] public void A() => Calc.Total(new Square()); } }");
+
+        var result = TestSelector.Select(map, Request([Changed("N.Square", "Area")]));
+
+        Assert.Empty(result.Direct);
+        Assert.Equal(["N.T.A"], Names(result.OneHop));
     }
 
     [Fact]

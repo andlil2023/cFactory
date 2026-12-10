@@ -8,12 +8,14 @@ public sealed record SelectionRequest(
     Func<string, string?> ReadCurrent,
     IReadOnlyList<string> RequiredTests);
 
-/// <summary>Direct and OneHop are tests near a change. Unmappable has one list per test assembly, smallest first, excluding Direct and OneHop.</summary>
+/// <summary>Direct and OneHop are tests near a change. Unmappable has one list per test assembly, smallest first, excluding Direct and OneHop.
+/// UnmatchedRequiredTests are the task's required tests that name no test in the map.</summary>
 public sealed record TestSelection(
     IReadOnlyList<TestCase> Direct,
     IReadOnlyList<TestCase> OneHop,
     IReadOnlyList<IReadOnlyList<TestCase>> Unmappable,
-    IReadOnlyList<string> LeftToFinalRun);
+    IReadOnlyList<string> LeftToFinalRun,
+    IReadOnlyList<string> UnmatchedRequiredTests);
 
 /// <summary>Picks the tests at distance zero and one from the changed members. A pure function of its inputs: it never widens to the full suite.</summary>
 public static class TestSelector
@@ -41,6 +43,8 @@ public static class TestSelector
                 fixtureTypes.UnionWith(ChangedMembers.DeclaredTypes(text));
         var required = request.RequiredTests.ToHashSet(StringComparer.Ordinal);
         direct.UnionWith(map.Tests.Where(t => fixtureTypes.Contains(t.FixtureType) || required.Contains(t.FullyQualifiedName)));
+        var known = map.Tests.Select(t => t.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
+        IReadOnlyList<string> unmatchedRequired = [.. request.RequiredTests.Where(name => !known.Contains(name)).Distinct(StringComparer.Ordinal)];
         oneHop.ExceptWith(direct);
 
         var (perAssembly, leftToFinalRun) = OtherFileTests(map, request);
@@ -51,17 +55,19 @@ public static class TestSelector
             .ThenBy(g => g[0].Assembly, StringComparer.Ordinal)
             .ToList();
 
-        return new TestSelection([.. direct.Order(ByName)], [.. oneHop.Order(ByName)], unmappable, [.. leftToFinalRun.Order(StringComparer.Ordinal)]);
+        return new TestSelection([.. direct.Order(ByName)], [.. oneHop.Order(ByName)], unmappable, [.. leftToFinalRun.Order(StringComparer.Ordinal)], unmatchedRequired);
     }
 
     static HashSet<int> ChangedNodes(ReferenceMap map, IReadOnlyList<ChangedMember> changed)
     {
         var nodes = new HashSet<int>();
-        foreach (var (type, member) in changed)
+        foreach (var (type, member, optional) in changed)
         {
             if (member != "*" && map.TryGet(type, member, out var node))
                 nodes.Add(node.Id);
-            else
+            else if (member != "*" && optional)
+                continue; // a companion the build did not emit (no static constructor, no setter)
+            else // the whole type, or a primary name the map lacks: a deleted member
                 foreach (var n in map.MembersOf(type))
                     nodes.Add(n.Id);
         }

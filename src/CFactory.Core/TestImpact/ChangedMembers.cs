@@ -8,7 +8,7 @@ using Microsoft.CodeAnalysis.Text;
 namespace CFactory.Core.TestImpact;
 
 /// <summary>A member touched by a diff. Type is the metadata name used by <see cref="MemberNode.Type"/>; Member "*" means the whole type.</summary>
-public sealed record ChangedMember(string Type, string Member);
+public sealed record ChangedMember(string Type, string Member, bool Optional = false);
 
 /// <summary>Members touched by a diff, plus changed repository-relative paths that are neither C# nor Markdown.</summary>
 public sealed record ChangeSet(IReadOnlyList<ChangedMember> Members, IReadOnlyList<string> OtherFiles);
@@ -26,6 +26,8 @@ public static partial class ChangedMembers
 
         foreach (var file in ParseDiff(unifiedDiff))
             Apply(file, readCurrent, members, others);
+        // A name written in the syntax somewhere in the diff is primary, even where it is also a companion elsewhere.
+        members.RemoveWhere(m => m.Optional && members.Contains(m with { Optional = false }));
 
         return new ChangeSet(
             [.. members.OrderBy(m => m.Type, StringComparer.Ordinal).ThenBy(m => m.Member, StringComparer.Ordinal)],
@@ -440,8 +442,8 @@ public static partial class ChangedMembers
             foreach (var member in memberNodes.Where(m => m.Span.Start < end && m.Span.End > span.Start))
             {
                 var owner = TypeKey(member.Parent!);
-                foreach (var name in MemberNames(member))
-                    into.Add(new ChangedMember(owner, name));
+                foreach (var (name, optional) in MemberNames(member))
+                    into.Add(new ChangedMember(owner, name, optional));
             }
 
             // Top-level statements compile into the generated Program entry point in the global namespace.
@@ -491,42 +493,59 @@ public static partial class ChangedMembers
         return null;
     }
 
-    static IEnumerable<string> MemberNames(MemberDeclarationSyntax member)
+    /// <summary>Metadata names a member declaration compiles to. Optional names are companions not written in the
+    /// syntax (an accessor the property does not declare, constructors that run an initializer): the selector skips
+    /// one the map lacks instead of widening to the whole type.</summary>
+    static IEnumerable<(string Name, bool Optional)> MemberNames(MemberDeclarationSyntax member)
     {
         switch (member)
         {
             case MethodDeclarationSyntax method:
-                yield return method.Identifier.ValueText;
+                yield return (method.Identifier.ValueText, false);
                 break;
             case ConstructorDeclarationSyntax ctor:
-                yield return ctor.Modifiers.Any(SyntaxKind.StaticKeyword) ? ".cctor" : ".ctor";
+                yield return (ctor.Modifiers.Any(SyntaxKind.StaticKeyword) ? ".cctor" : ".ctor", false);
                 break;
             case DestructorDeclarationSyntax:
-                yield return "Finalize";
+                yield return ("Finalize", false);
                 break;
             case PropertyDeclarationSyntax property:
-                yield return "get_" + property.Identifier.ValueText;
-                yield return "set_" + property.Identifier.ValueText;
+                foreach (var accessor in Accessors(property, "_" + property.Identifier.ValueText))
+                    yield return accessor;
                 if (property.Initializer is not null)
                 {
-                    yield return ".ctor";
-                    yield return ".cctor";
+                    yield return (".ctor", true);
+                    yield return (".cctor", true);
                 }
                 break;
-            case IndexerDeclarationSyntax:
-                yield return "get_Item";
-                yield return "set_Item";
+            case IndexerDeclarationSyntax indexer:
+                foreach (var accessor in Accessors(indexer, "_Item"))
+                    yield return accessor;
+                break;
+            case FieldDeclarationSyntax field when field.Modifiers.Any(SyntaxKind.ConstKeyword):
+                // Constant values are inlined at every use site, so no reference to the field remains.
+                yield return (WholeType, false);
                 break;
             case BaseFieldDeclarationSyntax { Declaration: { } declaration } and (FieldDeclarationSyntax or EventFieldDeclarationSyntax):
                 foreach (var variable in declaration.Variables)
-                    yield return variable.Identifier.ValueText;
-                yield return ".ctor";
-                yield return ".cctor";
+                    yield return (variable.Identifier.ValueText, false);
+                yield return (".ctor", true);
+                yield return (".cctor", true);
                 break;
             default:
-                yield return WholeType;
+                yield return (WholeType, false);
                 break;
         }
+    }
+
+    /// <summary>get_ and set_ names; an accessor the declaration does not write (an expression body has only a getter) is optional.</summary>
+    static IEnumerable<(string Name, bool Optional)> Accessors(BasePropertyDeclarationSyntax property, string suffix)
+    {
+        var accessors = property.AccessorList?.Accessors;
+        var hasGet = accessors is null || accessors.Value.Any(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
+        var hasSet = accessors is not null && accessors.Value.Any(a => a.Kind() is SyntaxKind.SetAccessorDeclaration or SyntaxKind.InitAccessorDeclaration);
+        yield return ("get" + suffix, !hasGet);
+        yield return ("set" + suffix, !hasSet);
     }
 
     /// <summary>Metadata type name: namespace, nested types joined by '+', generic arity as "`N" on the declaring type.</summary>
