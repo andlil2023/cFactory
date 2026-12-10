@@ -260,6 +260,111 @@ public sealed class TestImpactCheckTests : IDisposable
         Assert.Contains("N.Tests.PTests.CallsOuter", error.Message);
     }
 
+    [Theory]
+    [InlineData(@"C:\work tree\tests\TaskTimelineTests.cs(92,36): error xUnit2031: Use the predicate overload. [Host.Tests.csproj]", false, true)]
+    [InlineData("src/App.cs(5,2): error CA1822: Mark members as static.", false, true)]
+    [InlineData("src/App.cs(5,2): warning CA1822: Mark members as static.", false, false)]
+    [InlineData("testhost: error xUnit2031: adapter failed to initialize", false, false)]
+    [InlineData("Sdk.targets(3,4): error MSB4018: task failed unexpectedly", false, false)]
+    [InlineData("tests/AppTests.cs(92,36): error xUnit2031: Use the predicate overload.", true, false)]
+    public async Task Only_actionable_analyzer_errors_get_coding_feedback_without_trx(string line, bool timedOut, bool actionable)
+    {
+        workspace.Diff = OuterChanged;
+        runner.Choose = _ => timedOut ? FakeCommand.Timeout(line) : FakeCommand.Fail(1, line);
+        runner.OnRun = null;
+
+        var check = RunAsync(Context());
+
+        if (actionable)
+        {
+            var feedback = await check;
+            Assert.Equal("exit-code", feedback!.Reason);
+            Assert.Contains(line.Split(": error ")[1].Split(':')[0], feedback.Details);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<StepFailedException>(() => check);
+            Assert.Contains("trustworthy results", error.Message);
+            Assert.Equal("tool failure", error.FailureKind);
+        }
+        Assert.Single(runner.Requests);
+    }
+
+    [Fact]
+    public async Task Timeout_is_a_tool_failure_even_with_passing_rows()
+    {
+        workspace.Diff = OuterChanged;
+        runner.Choose = _ => FakeCommand.Timeout();
+
+        var error = await Assert.ThrowsAsync<StepFailedException>(() => RunAsync(Context()));
+
+        Assert.Equal("tool failure", error.FailureKind);
+        Assert.Contains("trustworthy results", error.Message);
+    }
+
+    [Fact]
+    public async Task Exit_zero_without_trx_is_a_tool_failure()
+    {
+        workspace.Diff = OuterChanged;
+        runner.OnRun = null;
+
+        var error = await Assert.ThrowsAsync<StepFailedException>(() => RunAsync(Context()));
+
+        Assert.Equal("tool failure", error.FailureKind);
+        Assert.Contains("trustworthy results", error.Message);
+    }
+
+    [Fact]
+    public async Task Exit_zero_with_a_failed_row_is_a_tool_failure()
+    {
+        workspace.Diff = OuterChanged;
+        runner.OnRun = request => WriteTrx(request, [("N.Tests.PTests.CallsOuter", "Failed")]);
+
+        var error = await Assert.ThrowsAsync<StepFailedException>(() => RunAsync(Context()));
+
+        Assert.Equal("tool failure", error.FailureKind);
+        Assert.Contains("runner reported success", error.Message);
+    }
+
+    [Fact]
+    public async Task Skipped_selected_test_passes_but_is_reported()
+    {
+        workspace.Diff = OuterChanged;
+        runner.OnRun = request => WriteTrx(request, [("N.Tests.PTests.CallsOuter", "NotExecuted")]);
+        var context = Context();
+
+        Assert.Null(await RunAsync(context));
+
+        Assert.Equal(1, Event("test-impact-evidence").GetProperty("skipped").GetInt32());
+        Assert.Contains(("system", "test-impact: 1 selected tests did not execute (skipped): N.Tests.PTests.CallsOuter"), output.Lines);
+        Assert.Equal(SelectedTestOutcome.Skipped, Assert.Single(Assert.Single(context.TaskTestEvidence).Results).Outcome);
+    }
+
+    [Fact]
+    public async Task Worktree_mutation_is_detected_through_the_diff_without_snapshots()
+    {
+        workspace.Diff = OuterChanged;
+        var passing = runner.OnRun!;
+        runner.OnRun = request => { passing(request); workspace.Diff = FooChanged; };
+
+        var error = await Assert.ThrowsAsync<StepFailedException>(() => RunAsync(Context()));
+
+        Assert.Contains("mutated", error.Message);
+    }
+
+    [Fact]
+    public async Task Duplicate_assembly_name_is_read_once_and_reported()
+    {
+        workspace.Diff = OuterChanged;
+        Directory.CreateDirectory(Path.Combine(root, "tests", "Copy", "bin"));
+        File.Copy(Dll("Prod.Tests"), Path.Combine(root, "tests", "Copy", "bin", "Prod.Tests.dll"));
+
+        Assert.Null(await RunAsync(Context()));
+
+        Assert.Contains(("system", $"test-impact: skipped duplicate assembly {Dll("Prod.Tests")} (already read {Path.Combine(root, "tests", "Copy", "bin", "Prod.Tests.dll")})"), output.Lines);
+        Assert.Single(runner.Requests);
+    }
+
     [Fact]
     public async Task One_hop_tier_is_trimmed_when_direct_tier_used_the_budget()
     {

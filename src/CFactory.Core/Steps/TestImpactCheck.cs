@@ -64,6 +64,8 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
         var ran = new Counts();
         var trimmed = new Counts();
         var rows = new List<SelectedTestActual>();
+        var skipped = new List<string>();
+        var failing = false;
         var selectionSeconds = 0d;
         long? executionStart = null;
         string? error = null;
@@ -85,8 +87,11 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                 throw new StepFailedException("test-impact", $"No test assembly matches '{resolved.UnmatchedPatterns[0]}' after the build.",
                     failureKind: "tool failure");
             // One image per simple name: the first path in ordinal order wins.
-            var testDlls = resolved.TestAssemblies.GroupBy(p => Path.GetFileNameWithoutExtension(p), StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            var byName = resolved.TestAssemblies.GroupBy(p => Path.GetFileNameWithoutExtension(p), StringComparer.OrdinalIgnoreCase).ToArray();
+            foreach (var group in byName)
+                foreach (var duplicate in group.Skip(1))
+                    await services.WriteAsync("system", $"test-impact: skipped duplicate assembly {duplicate} (already read {group.First()})");
+            var testDlls = byName.ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
             var map = ReadMap(testDlls.Values, resolved.ProductionAssemblies);
 
             var worktree = Path.GetFullPath(context.WorkingDirectory);
@@ -142,7 +147,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                     ct.ThrowIfCancellationRequested();
                     var dir = directory.CreateSubdirectory((++invocation).ToString(System.Globalization.CultureInfo.InvariantCulture));
                     var feedback = await RunAsync(context, attempt, services, tier.Name, group.Key, testDlls[group.Key], [.. group],
-                        map.Tests.Where(t => t.Assembly == group.Key).ToArray(), dir, rows, ct);
+                        map.Tests.Where(t => t.Assembly == group.Key).ToArray(), dir, rows, skipped, ct);
                     ran.Add(tier.Name, group.Count());
                     await VerifyUnchangedAsync();
                     if (feedback is not null)
@@ -158,18 +163,28 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
         catch (Exception ex)
         {
             error = ex.Message;
+            failing = true;
             throw;
         }
         finally
         {
-            await services.WriteAsync("test-impact-evidence", JsonSerializer.Serialize(new
-            {
-                task = context.TaskNumber, attempt = attempt.Number, command = replaced.Name, resultRows = rows.Count,
-                selectionSeconds, executionSeconds = executionStart is { } s ? clock.GetElapsedTime(s).TotalSeconds : 0d,
-                error, results = rows, ran, trimmed
-            }, TaskTestVerificationEvidence.Json));
             try { directory?.Delete(recursive: true); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* A busy logger must not override the verdict. */ }
+            try
+            {
+                // A skipped selected test does not fail the check (a test may carry an explicit Skip, and the final
+                // run covers everything), but it must be visible.
+                if (skipped.Count > 0)
+                    await services.WriteAsync("system",
+                        $"test-impact: {skipped.Count} selected tests did not execute (skipped): {string.Join(", ", skipped.Take(10))}");
+                await services.WriteAsync("test-impact-evidence", JsonSerializer.Serialize(new
+                {
+                    task = context.TaskNumber, attempt = attempt.Number, command = replaced.Name, resultRows = rows.Count,
+                    selectionSeconds, executionSeconds = executionStart is { } s ? clock.GetElapsedTime(s).TotalSeconds : 0d,
+                    error, results = rows, ran, trimmed, skipped = skipped.Count
+                }, TaskTestVerificationEvidence.Json));
+            }
+            catch (Exception) when (failing) { /* Reporting must not hide the original failure. */ }
         }
     }
 
@@ -200,7 +215,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
     /// <summary>One runner invocation for the selected tests of one assembly. Null when they all ran and passed.</summary>
     private async Task<AttemptFeedback?> RunAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, string tier,
         string assembly, string dll, IReadOnlyList<TestCase> selected, IReadOnlyList<TestCase> allInAssembly, DirectoryInfo dir,
-        List<SelectedTestActual> rows, CancellationToken ct)
+        List<SelectedTestActual> rows, List<string> skipped, CancellationToken ct)
     {
         var settings = Path.Combine(dir.FullName, "task.runsettings");
         await File.WriteAllTextAsync(settings, SelectionFilter.RunSettings(SelectionFilter.Expression(selected, allInAssembly)), ct);
@@ -231,6 +246,8 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             if (selected.FirstOrDefault(t => !reported.Contains(t.FullyQualifiedName)) is { } missing)
                 throw new StepFailedException("test-impact", $"{command.Name}: selected test {missing.FullyQualifiedName} is absent from the results.",
                     failureKind: "tool failure");
+            skipped.AddRange(selected.Select(t => t.FullyQualifiedName)
+                .Where(name => actual.Where(a => a.Method == name).All(a => a.Outcome == SelectedTestOutcome.Skipped)));
         }
         try { return await new VerifyCommandCheck(command, commands, Inspect).CheckAsync(context, attempt, services, ct); }
         finally
