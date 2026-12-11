@@ -57,6 +57,10 @@ Fresh TRX explicitly records passing outcomes for:
 - `PlanningRuleDispatchTests.Planning_stages_receive_only_their_repository_scoped_rules`
 - `PlanningRuleDispatchTests.Running_host_captures_edits_for_new_runs_but_not_inflight_replanning`
 
+These are historical test names. Issue #139 replaced the overlap-triggered scenarios with
+`Exhausted_verification_does_not_dispatch_replan_even_with_shared_criteria` and
+`Review_exhaustion_replans_with_scoped_rules_and_the_run_goes_on`.
+
 Raw logs, TRX and evidence reconstruction stay outside the repository. No private
 prompts, database contents or workstation-specific configuration are published here.
 

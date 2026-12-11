@@ -27,7 +27,6 @@ public sealed class TaskRecoveryReplanTests
     }
 
     [Theory]
-    [InlineData("last-check-failure", "replace", true)]
     [InlineData("no-checks", "replace", true)]
     [InlineData("green", "unsolvable", true)]
     [InlineData("green", "empty", true)]
@@ -38,7 +37,6 @@ public sealed class TaskRecoveryReplanTests
     {
         await using var h = new TaskRecoveryHarness(replanScenario: true, maxReplans: 1, verify: verification != "no-checks");
         if (verification != "no-checks") h.Config.Repos["r"].Verify.Add(new() { Name = "second-check", Command = "check-more" });
-        if (verification == "last-check-failure") h.Commands.On("check-more", FakeCommand.Pass(), FakeCommand.Pass(), FakeCommand.Fail(1), FakeCommand.Pass());
         var original = h.Runner.Handler!;
         string? prompt = null, head = null;
         var replacements = new List<string>();
@@ -60,13 +58,12 @@ public sealed class TaskRecoveryReplanTests
                 if (outcome == "tampered") File.WriteAllText(Path.Combine(request.WorkingDirectory, "seed.txt"), "not what was verified");
                 var review = (await h.Store.ListReviewsAsync(1)).Last(r => !r.Approved);
                 var ids = new[] { $"R{review.ExecutionId}-B1", $"R{review.ExecutionId}-B2" };
-                var split = verification is "green" or "no-checks";
                 var json = outcome switch
                 {
                     "unchanged" => JsonSerializer.Serialize(new { solvable = true, planChange = "scope", reason = "Retry.", tasks = new[] { new { title = "Renamed", criteria = new[] { "AC1" }, blockerIds = ids }, new { title = "Renamed again", criteria = new[] { "AC1" }, blockerIds = Array.Empty<string>() } } }),
                     "unsolvable" => """{"solvable":false,"reason":"Which deployment is authoritative?"}""",
                     "empty" => """{"solvable":true,"reason":"committed code meets AC1","tasks":[],"met":["AC1"]}""",
-                    _ => JsonSerializer.Serialize(new { solvable = true, planChange = "ownership", reason = "Separate implementation and edge-case evidence.", tasks = new[] { new { title = "Replacement", criteria = new[] { "AC1" }, blockerIds = split ? ids[..1] : ids }, new { title = "Later", criteria = split ? new[] { "AC1" } : Array.Empty<string>(), blockerIds = split ? ids[1..] : Array.Empty<string>() } } })
+                    _ => JsonSerializer.Serialize(new { solvable = true, planChange = "ownership", reason = "Separate implementation and edge-case evidence.", tasks = new[] { new { title = "Replacement", criteria = new[] { "AC1" }, blockerIds = ids[..1] }, new { title = "Later", criteria = new[] { "AC1" }, blockerIds = ids[1..] } } })
                 };
                 return new AgentResult(true, null, 1, 1, json);
             }

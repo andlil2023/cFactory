@@ -88,11 +88,6 @@ public sealed record ReplanResult(bool Solvable, string Reason, IReadOnlyList<Ta
         }
         if (decision is not null)
         {
-            if (decision.Trigger == RecoveryTrigger.OverlappingCriteria && decision.Overlap.Any(id => tasks.Count(t => t.Criteria.Contains(id)) != 1))
-            {
-                rejection = "give each overlapping criterion one replacement owner";
-                return null;
-            }
             if (met.Except(mustCover).Any() || decision.Blockers.Any(b => met.Contains(b.Finding.Criterion ?? "")))
             {
                 rejection = "manual obligations and open blockers cannot be marked met";

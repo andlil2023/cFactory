@@ -490,12 +490,10 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task A_retried_run_counts_legacy_replans_without_an_execution()
     {
-        await using var h = new Harness(maxReplans: 1, verify: BuildAndTest);
-        AnswerReplan(h, Investigation("Only task"), Replanned(
-            """{"solvable":false,"reason":"No."}"""));
-        h.Commands.On(Build, FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Fail(1));
+        await using var h = new Harness(review: true, maxReplans: 1, verify: BuildAndTest);
+        AnswerReviewReplan(h, Investigation("Only task"), Replanned("""{"solvable":false,"reason":"No."}"""));
+        // Retrying task 1 creates task 2, which qualifies for review-exhaustion recovery.
         var run = await SeedEndedRunAsync(h, RunState.Failed, "task failed", TaskState.Failed);
-        await h.Store.AddTasksAsync(run.Id, 1, [new TaskDraft("Overlap", "", ["AC1"], [])]);
         await h.Store.AddReplanAsync(run.Id, new Replan(1, 1, 0, true, "earlier", []));
 
         await h.Scheduler.RetryAsync(run.Id, null);

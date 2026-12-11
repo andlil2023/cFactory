@@ -105,6 +105,53 @@ public sealed class ReviewPanelStorageTests : IDisposable
     }
 
     [Fact]
+    public async Task Criterion_metadata_and_legacy_verdict_survive_reopen()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "T", PbiSnapshot.Create("b"));
+        ReviewFinding[] findings =
+        [
+            new(RuleSeverity.Must, null, null, null, "defect", null, "AC1") { Grounding = "criterion", CriterionEvidence = new("defect", "twice", "wrong") },
+            new(RuleSeverity.Must, null, null, null, "gap", null, "AC1") { Grounding = "criterion", CriterionEvidence = new("test-gap", "twice", "unverified", new("gap-found", ["Orders.Cancel"], null, "fee")) },
+            new(RuleSeverity.Must, null, null, null, "absent", null, "AC1") { Grounding = "criterion", CriterionEvidence = new("test-gap", "twice", "unverified", new("no-tests-found", null, "tests/orders", "fee")) },
+            new(RuleSeverity.Should, null, null, null, "omitted", null, "AC1") { CriterionDemotionReason = "Missing evidence" },
+        ];
+        await store.AddReviewAsync(run.Id, new Review(1, 10, false, "new", [], findings));
+        var legacyId = await store.AddReviewAsync(run.Id, new Review(2, 11, false, "old", [], []));
+        const string legacy = """[{"severity":"must","rule":"old-rule","file":"old.cs","line":8,"problem":"old problem","fix":"old fix","criterion":"old-ac"},{"severity":"should","problem":"advice"}]""";
+        await using var conn = new SqliteConnection($"Data Source={DbPath}");
+        await conn.OpenAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE reviews SET findings = $json WHERE id = $id";
+        cmd.Parameters.AddWithValue("$json", legacy);
+        cmd.Parameters.AddWithValue("$id", legacyId);
+        await cmd.ExecuteNonQueryAsync();
+        await store.DisposeAsync();
+        _stores.Remove(store);
+        var reopened = await OpenAsync();
+        var strict = await reopened.ListReviewsAsync(run.Id);
+        var display = await ((IRunDetailReviewReader)reopened).ListRunDetailReviewsAsync(run.Id);
+        foreach (var reviews in new[] { strict, display.Select(d => d.Review).ToArray() })
+        {
+            Assert.False(reviews[0].Approved);
+            var rows = reviews[0].Findings;
+            Assert.Equal(new[] { RuleSeverity.Must, RuleSeverity.Must, RuleSeverity.Must, RuleSeverity.Should }, rows.Select(f => f.Severity));
+            Assert.Equal("wrong", rows[0].CriterionEvidence!.Failure);
+            Assert.Equal("Orders.Cancel", Assert.Single(rows[1].CriterionEvidence!.Inspection!.InspectedTests!));
+            Assert.Equal("fee", rows[1].CriterionEvidence!.Inspection!.Missing);
+            Assert.Equal("tests/orders", rows[2].CriterionEvidence!.Inspection!.Searched);
+            Assert.Equal("fee", rows[2].CriterionEvidence!.Inspection!.Missing);
+            Assert.Equal("Missing evidence", rows[3].CriterionDemotionReason);
+            Assert.False(reviews[1].Approved);
+            Assert.Equal(new[] { "old problem", "advice" }, reviews[1].Findings.Select(f => f.Problem));
+            Assert.Equal("old-rule", reviews[1].Findings[0].Rule);
+            Assert.Equal(RuleSeverity.Should, reviews[1].Findings[1].Severity);
+        }
+        cmd.CommandText = "SELECT findings FROM reviews WHERE id = $id";
+        Assert.Equal(legacy, (string)(await cmd.ExecuteScalarAsync())!);
+    }
+
+    [Fact]
     public async Task Decisions_round_trip_oldest_first()
     {
         var store = await OpenAsync();

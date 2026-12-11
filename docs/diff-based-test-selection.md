@@ -38,6 +38,26 @@ Add `testImpact` to a repository. It is optional; without it every `verify` comm
 
 Every command you want in the final suite must be in `verify`; the final run executes all of it. Older `testImpact.assignedProjects`, `projects` and `standaloneFinalGateEvidence`, and `models.test-impact`, are ignored. Restart the host after changing its configuration.
 
+### Keep a small integration suite at the task gate
+
+For workflows that span several production layers, run a small integration suite on every task in addition to the selected tests. To apply this to the cFactory repository itself, add this entry to that repository's `verify` list **after** the build of `CFactory.slnx` that builds the Debug Host test assembly. Use the same .NET executable and environment as the build. Leave the existing full-solution command in `verify` and keep only that command in `testImpact.replaces` for this setup; do **not** add `workflow-contract-tests` to `replaces`.
+
+```json
+{
+  "name": "workflow-contract-tests",
+  "command": "dotnet",
+  "args": [
+    "test",
+    "tests/CFactory.Host.Tests/CFactory.Host.Tests.csproj",
+    "--no-build",
+    "--filter",
+    "FullyQualifiedName~AutomaticFinalReviewRepairTests|FullyQualifiedName~FinalVerificationSchedulerTests"
+  ]
+}
+```
+
+This suite covers review retry and repair behavior, and final verification boundaries, regardless of what the selector reaches. It does not replace the full final suite or task-specific regressions. Use the [contract regression planning rule](../rules/planning/contract-regressions.md) to identify those regressions. When a final test is repeatedly **unselected**, check for a missing dependency link or promote the relevant suite to an always-run check; raising the budget helps only tests that were **trimmed**.
+
 ## Direct and one-hop
 
 A test is a method with a test attribute (`Fact`, `Theory`, `Test`, `TestCase`, `TestMethod`, `DataTestMethod`) or an attribute derived from one, such as a repository's own `[PowerShellFact]`. When the attribute's base classes are outside the read assemblies, an attribute name ending in one of those names counts. Only test assemblies hold tests.

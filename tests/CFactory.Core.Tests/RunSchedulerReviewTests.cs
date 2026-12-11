@@ -176,6 +176,55 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Four_criterion_blockers_and_advice_reach_the_repair_checklist()
+    {
+        await using var h = new Harness(review: true, verify: BuildAndTest);
+        h.Runner.AnswersInvestigation = false;
+        var verdict = Reject with { FinalText = """
+            {"summary":"mixed","findings":[
+              {"severity":"must","criterion":"AC1","problem":"defect","fix":"Add a regression test","criterionEvidence":{"kind":"defect","trigger":"save twice","failure":"wrong total"}},
+              {"severity":"must","criterion":"AC1","problem":"omitted result"},
+              {"severity":"must","criterion":"AC1","problem":"inspected gap","criterionEvidence":{"kind":"test-gap","trigger":"save twice","failure":"fee unverified","inspection":{"result":"gap-found","inspectedTests":["Orders.Save"],"missing":"fee assertion"}}},
+              {"severity":"must","criterion":"AC1","problem":"no tests","criterionEvidence":{"kind":"test-gap","trigger":"cancel twice","failure":"fee unverified","inspection":{"result":"no-tests-found","searched":"tests/orders","missing":"cancellation test"}}},
+              {"severity":"must","criterion":"AC1","problem":"fourth","criterionEvidence":{"kind":"defect","trigger":"reload","failure":"old total"}}
+            ]}
+            """ };
+        h.Runner.Handler = (call, index, _) => Task.FromResult(index switch
+        {
+            0 => new AgentResult(true, null, 0, 0, """{"summary":"scope","criteria":[{"id":"AC1","text":"Save","check":"test"}],"gaps":[]}"""),
+            1 => Ok,
+            2 => verdict,
+            3 => CompleteRepairClaims(call.Request, Ok),
+            4 => Approve,
+            _ => FinalApprove,
+        });
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        var saved = (await h.Store.ListReviewsAsync(run.Id)).First(r => r.Task is not null);
+        Assert.False(saved.Approved);
+        Assert.Equal(new[] { RuleSeverity.Must, RuleSeverity.Should, RuleSeverity.Must, RuleSeverity.Must, RuleSeverity.Must }, saved.Findings.Select(f => f.Severity));
+        Assert.NotNull(saved.Findings[1].CriterionDemotionReason);
+        Assert.Equal("defect", saved.Findings[0].CriterionEvidence!.Kind);
+        Assert.Equal("gap-found", saved.Findings[2].CriterionEvidence!.Inspection!.Result);
+        Assert.Equal("no-tests-found", saved.Findings[3].CriterionEvidence!.Inspection!.Result);
+        var implements = await Implements(h.Store, run.Id);
+        Assert.Equal(ExecutionState.Failed, implements[0].State);
+        Assert.Equal("Review found 4 blocking findings.", implements[0].Error);
+        var prompt = h.Runner.Requests[3].Prompt;
+        using var checklist = System.Text.Json.JsonDocument.Parse(prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0]);
+        var entries = checklist.RootElement.EnumerateArray().ToArray();
+        Assert.Equal(4, entries.Length);
+        var blockers = saved.Findings.Where(f => f.Severity == RuleSeverity.Must).ToArray();
+        for (var i = 0; i < entries.Length; i++)
+        {
+            Assert.Equal($"R{saved.ExecutionId}-B{i + 1}", entries[i].GetProperty("id").GetString());
+            Assert.Equal(blockers[i].Problem, entries[i].GetProperty("finding").GetProperty("problem").GetString());
+        }
+        Assert.DoesNotContain("omitted result", prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0]);
+        Assert.Equal("review", h.Runner.Requests[4].Role);
+    }
+
+    [Fact]
     public async Task Full_saved_checklist_survives_verification_repair_and_display_caps()
     {
         await using var h = new Harness(review: true, verify: BuildAndTest, investigate: false, maxAttempts: 2, maxVerifyRepairs: 1);

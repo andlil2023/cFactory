@@ -105,7 +105,9 @@ public partial class RunSchedulerTests
         var rejection = new AgentResult(true, null, 5, 3, JsonSerializer.Serialize(new
         {
             summary = "required verification missing",
-            findings = new[] { new { severity = "must", criterion = "AC1", problem = gap } },
+            findings = new[] { new { severity = "must", criterion = "AC1", problem = gap,
+                criterionEvidence = new { kind = "test-gap", trigger = "The required behavior is exercised", failure = "The required behavior is not verified",
+                    inspection = new { result = "no-tests-found", searched = "Synthetic verification fixtures", missing = gap } } } },
         }));
         Answer(h, investigation, (call, _, _) => Task.FromResult(call.Request.Role == "review" ? rejection : Ok));
 
@@ -275,11 +277,9 @@ public partial class RunSchedulerTests
                 {"summary":"docs","criteria":[{"id":"AC1","text":"Candidate dates","check":"review"}],"gaps":[],"tasks":[{"title":"Dates","description":"Compare implementation","criteria":["AC1"],"evidence":{"criterion":"AC1","condition":"candidate merged before original","expected":"excluded"}},{"title":"Overlapping verification","criteria":["AC1"]}]}
                 """);
             var replacement = Replanned("""
-                {"solvable":true,"reason":"replace","met":[],"tasks":[{"title":"Replacement","description":"Compare implementation","criteria":["AC1"],"evidence":{"criterion":"AC1","condition":"otherwise qualifying candidate merged exactly 30 days later","expected":"included"}}]}
+                {"solvable":true,"reason":"replace","met":[],"planChange":"scope","tasks":[{"title":"Replacement","description":"Compare implementation","criteria":["AC1"],"blockerIds":["CURRENT-BLOCKER"],"evidence":{"criterion":"AC1","condition":"otherwise qualifying candidate merged exactly 30 days later","expected":"included"}}]}
                 """);
-            AnswerReplan(h, initial, (_, _) => Task.FromResult(replacement),
-                (call, _) => Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve));
-            h.Commands.On(Build, FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Pass());
+            AnswerReviewReplan(h, initial, (_, _) => Task.FromResult(replacement), failingTasks: [1], store: reopened);
             h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
             var run = await h.SubmitRepoRunAsync();
             await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -287,7 +287,7 @@ public partial class RunSchedulerTests
             var stored = Assert.Single(await reopened.ListTasksAsync(run.Id), t => t.Plan == 2);
             Assert.Equal(new TaskEvidence("AC1", "otherwise qualifying candidate merged exactly 30 days later", "included"), stored.Evidence);
             var implement = RequestsOf(h, "implement").Last().Prompt;
-            var review = Assert.Single(RequestsOf(h, "review"), r => !IsFinalReview(r)).Prompt;
+            var review = RequestsOf(h, "review").Last(r => !IsFinalReview(r)).Prompt;
             Assert.Contains("Implement only the task", implement);
             Assert.Contains("<replan>", implement);
             Assert.Contains("\"reason\": \"replace\"", implement);
@@ -513,7 +513,7 @@ public partial class RunSchedulerTests
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal("Task 2 of 3 'Second' did not succeed after 3 attempts: build failed with exit code 1. Lifetime replan budget exhausted (0/0).",
+        Assert.Equal("Task 2 of 3 'Second' did not succeed after 3 attempts: build failed with exit code 1.",
             (await h.Store.GetRunAsync(run.Id))!.FailureReason);
         Assert.Equal([TaskState.Done, TaskState.Failed, TaskState.Pending], (await h.Store.ListTasksAsync(run.Id)).Select(t => t.State));
         Assert.Single(h.Workspaces.CommitMessages);

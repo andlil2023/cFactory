@@ -48,7 +48,10 @@ public sealed class TaskRecoveryVerificationPlanTests
                 else
                     answer = JsonSerializer.Serialize(new { summary = "workspace inspection", findings =
                         new[] { (integration, "AC1"), (failure, "AC2"), (required, "AC3") }
-                            .Where(x => !x.Item1).Select(x => new { severity = "must", criterion = x.Item2, problem = "Required verification file is missing" }).ToArray() });
+                            .Where(x => !x.Item1).Select(x => new { severity = "must", criterion = x.Item2, problem = "Required verification file is missing",
+                                criterionEvidence = new { kind = "test-gap", trigger = x.Item2 == "AC2" ? "The failure case occurs" : "The required unit boundary is exercised",
+                                    failure = "The required behavior is not verified", inspection = new { result = "no-tests-found",
+                                        searched = "Synthetic workspace verification files", missing = x.Item2 == "AC2" ? "No failure case test exists" : "No required unit test exists" } } }).ToArray() });
             }
             return Task.FromResult(new AgentResult(true, null, 1, 1, answer));
         };

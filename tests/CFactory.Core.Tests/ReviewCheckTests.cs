@@ -239,7 +239,9 @@ public partial class ReviewCheckTests
                  new Criterion("AC3", "Operator confirms the rollout", null, CriterionCheck.Manual, null)], [], []),
         };
         var problem = cited == "AC3" ? "Human sign-off is missing" : "No required test";
-        var json = $$"""{"summary":"criterion check","findings":[{"severity":"must","criterion":"{{cited}}","problem":"{{problem}}"}]}""";
+        var json = scopeKind == "final-fix"
+            ? $$$"""{"summary":"criterion check","findings":[{"severity":"must","criterion":"{{{cited}}}","problem":"{{{problem}}}"}]}"""
+            : $$$"""{"summary":"criterion check","findings":[{"severity":"must","criterion":"{{{cited}}}","problem":"{{{problem}}}","criterionEvidence":{"kind":"defect","trigger":"save twice","failure":"wrong value"}}]}""";
         var services = new VerdictServices("unreadable", json);
         var feedback = await new ReviewCheck(store, new FakeWorkspaceProvider(), []).CheckAsync(context, new AttemptInfo(1, []),
             services, CancellationToken.None);
@@ -263,6 +265,27 @@ public partial class ReviewCheckTests
         Assert.Equal(cited, finding.Criterion);
         Assert.Equal(blocks ? RuleSeverity.Must : RuleSeverity.Should, finding.Severity);
         Assert.Equal(blocks, feedback is not null);
+    }
+
+    [Fact]
+    public async Task Gap_inspection_requires_a_test_criterion()
+    {
+        foreach (var (check, blocks) in new[] { (CriterionCheck.Test, true), (CriterionCheck.Review, false) })
+        {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("body"), "r", @"C:\repos\r");
+        var context = new RunContext(run, @"C:\wt\run-7")
+        {
+            Workspace = new Workspace(@"C:\repos\r", @"C:\wt\run-7", "b", @"C:\repos\r\.git", "gitdir: fake"),
+            Specification = new Specification(5, SpecificationOutcome.Clear, "s", [new Criterion("AC1", "Save", null, check, null)], [], []),
+        };
+        var services = new VerdictServices("""{"summary":"s","findings":[{"severity":"must","criterion":"AC1","problem":"gap","criterionEvidence":{"kind":"test-gap","trigger":"save twice","failure":"fee unverified","inspection":{"result":"gap-found","inspectedTests":["Orders.Save"],"missing":"fee assertion"}}}]}""");
+        var feedback = await new ReviewCheck(store, new FakeWorkspaceProvider(), []).CheckAsync(context, new AttemptInfo(1, []), services, CancellationToken.None);
+        var review = Assert.Single(await store.ListReviewsAsync(run.Id));
+        Assert.Equal(!blocks, review.Approved);
+        Assert.Equal(blocks ? RuleSeverity.Must : RuleSeverity.Should, Assert.Single(review.Findings).Severity);
+        Assert.Equal(blocks, feedback is not null);
+        }
     }
 
     [Fact]

@@ -10,7 +10,7 @@ public sealed class PlanningRuleDispatchTests
     private const string Initial = "initial-only-marker";
     private const string Replacement = "replacement-only-marker";
     private const string CommitBoundaryRuleMarker = "compare plausible commit boundaries";
-    private const string Reject = """{"summary":"blocked","findings":[{"severity":"must","criterion":"AC2","file":"a.cs","line":1,"problem":"missing behavior","fix":"repair"}]}""";
+    private const string Reject = """{"summary":"blocked","findings":[{"severity":"must","criterion":"AC2","criterionEvidence":{"kind":"defect","trigger":"The behavior is used","failure":"The required result is missing"},"file":"a.cs","line":1,"problem":"missing behavior","fix":"repair"}]}""";
     private const string Stop = """{"solvable":false,"reason":"Need an operator decision"}""";
     private static bool IsReplacement(AgentRequest r) => r.Role == "investigate" && r.Prompt.Contains("<previous_attempts>", StringComparison.Ordinal);
     private static string Rule(string roles, string body) => $"---\nkind: coding\nseverity: must\nrepos: [r]\nroles: [{roles}]\n---\n{body}\n";

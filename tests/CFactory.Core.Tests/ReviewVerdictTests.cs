@@ -26,6 +26,59 @@ public class ReviewVerdictTests
         Assert.True(verdict.Approved);
     }
 
+    [Theory]
+    [InlineData("{\"kind\":\"test-gap\",\"trigger\":\"twice\",\"failure\":\"unverified\",\"inspection\":{\"result\":\"gap-found\",\"inspectedTests\":[\"\\uD800\"],\"missing\":\"fee\"}}", false)]
+    [InlineData("null", false)]
+    [InlineData("42", false)]
+    [InlineData("{}", false)]
+    [InlineData("\"defect\"", false)]
+    [InlineData("{\"kind\":\"unknown\",\"trigger\":\"twice\",\"failure\":\"wrong\"}", false)]
+    [InlineData("{\"kind\":\"defect\",\"trigger\":1,\"failure\":\"wrong\"}", false)]
+    [InlineData("{\"kind\":\"defect\",\"trigger\":\"twice\",\"failure\":\" \"}", false)]
+    [InlineData("{\"kind\":\"test-gap\",\"trigger\":\"twice\",\"failure\":\"unverified\"}", false)]
+    [InlineData("{\"kind\":\"test-gap\",\"trigger\":\"twice\",\"failure\":\"unverified\",\"inspection\":{\"result\":\"gap-found\",\"inspectedTests\":[\"Cancel\",\" \"],\"missing\":\"fee\"}}", false)]
+    [InlineData("{\"kind\":\"test-gap\",\"trigger\":\"twice\",\"failure\":\"unverified\",\"inspection\":{\"result\":\"no-tests-found\",\"searched\":\" \",\"missing\":\"fee\"}}", false)]
+    [InlineData("{\"kind\":\"defect\",\"trigger\":\" \",\"failure\":\"wrong\"}", false)]
+    [InlineData("{\"kind\":\"defect\",\"trigger\":\"twice\",\"failure\":\"wrong\"}", true)]
+    [InlineData("{\"kind\":\"test-gap\",\"trigger\":\"twice\",\"failure\":\"fee unverified\",\"inspection\":{\"result\":\"gap-found\",\"inspectedTests\":[\"Cancel\"],\"missing\":\" \"}}", false)]
+    [InlineData("{\"kind\":\"test-gap\",\"trigger\":\"twice\",\"failure\":\"fee unverified\",\"inspection\":{\"result\":\"gap-found\",\"inspectedTests\":[\"Cancel\"],\"missing\":\"fee\"}}", true)]
+    [InlineData("{\"kind\":\"test-gap\",\"trigger\":\"twice\",\"failure\":\"fee unverified\",\"inspection\":{\"result\":\"no-tests-found\",\"searched\":\"tests\",\"missing\":\"fee\"}}", true)]
+    [InlineData("{\"kind\":\"test-gap\",\"trigger\":\"twice\",\"failure\":\"fee unverified\",\"inspection\":{\"result\":\"gap-found\",\"inspectedTests\":[\"Cancel\",1],\"missing\":\"fee\"}}", false)]
+    [InlineData("{\"kind\":\"test-gap\",\"trigger\":\"twice\",\"failure\":\"fee unverified\",\"inspection\":{\"result\":\"covered\",\"missing\":\"fee\"}}", false)]
+    public void Criterion_evidence_requires_a_structured_defect_or_inspected_gap(string evidence, bool blocks)
+    {
+        var verdict = ReviewVerdict.ParseFirst(WithFinding($"{{\"severity\":\"must\",\"criterion\":\"AC1\",\"problem\":\"p\",\"criterionEvidence\":{evidence}}}"), Given, new Dictionary<string, CriterionCheck>(StringComparer.OrdinalIgnoreCase) { ["AC1"] = CriterionCheck.Test })!;
+        var finding = Assert.Single(verdict.Findings);
+        Assert.Equal(!blocks, verdict.Approved);
+        Assert.Equal(blocks, finding.CriterionEvidence is not null);
+        Assert.Equal(!blocks, finding.CriterionDemotionReason is not null);
+    }
+
+    [Fact]
+    public void Unknown_check_kind_does_not_ground_a_gap_and_duplicate_ids_are_safe()
+    {
+        var text = WithFinding("""{"severity":"must","criterion":"AC1","problem":"gap","criterionEvidence":{"kind":"test-gap","trigger":"save","failure":"unverified","inspection":{"result":"gap-found","inspectedTests":["Save"],"missing":"total"}}}""");
+        Assert.True(ReviewVerdict.Parse(text, Given, ["AC1"])!.Approved);
+        Assert.True(ReviewVerdict.ParseFirst(text, Given, new Dictionary<string, CriterionCheck> { ["AC1"] = CriterionCheck.Review })!.Approved);
+        Assert.False(ReviewVerdict.ParseFirst(text, Given, new Dictionary<string, CriterionCheck> { ["AC1"] = CriterionCheck.Test })!.Approved);
+        Assert.True(ReviewVerdict.Parse("""{"findings":[]}""", Given, ["AC1", "ac1"])!.Approved);
+        var lower = text.Replace("\"AC1\"", "\"ac1\"");
+        Assert.False(ReviewVerdict.ParseFirst(lower, Given, new Dictionary<string, CriterionCheck> { ["AC1"] = CriterionCheck.Test })!.Approved);
+        var defect = WithFinding("""{"severity":"must","criterion":"AC1","problem":"p","criterionEvidence":{"kind":"defect","trigger":"save","failure":"lost"}}""");
+        Assert.True(ReviewVerdict.ParseFirst(defect, Given, new Dictionary<string, CriterionCheck> { ["AC1"] = CriterionCheck.Manual })!.Approved);
+    }
+
+    [Fact]
+    public void Supplied_rule_preserves_regression_reproduction()
+    {
+        var verdict = Parse(WithFinding("""{"severity":"must","rule":"server/grpc","problem":"Saved total is wrong","origin":"regression","regression":{"trigger":"Save and reload an edited order","failure":"The old total reloads"}}"""));
+        var finding = Assert.Single(verdict.Findings);
+        Assert.Equal(RuleSeverity.Must, finding.Severity);
+        Assert.Equal("rule", finding.Grounding);
+        Assert.Contains("Save and reload an edited order", finding.Problem);
+        Assert.Contains("The old total reloads", finding.Problem);
+    }
+
     [Fact]
     public void No_findings_approves()
     {
@@ -62,7 +115,7 @@ public class ReviewVerdictTests
         string severity, string cited, string canonical, bool approved)
     {
         var verdict = ReviewVerdict.Parse(WithFinding(
-            $$"""{"severity":"{{severity}}","rule":"{{cited}}","criterion":"AC1","origin":"late","problem":"p"}"""),
+            $$"""{"severity":"{{severity}}","rule":"{{cited}}","criterion":"AC1","criterionEvidence":{"kind":"defect","trigger":"save","failure":"value lost"},"origin":"late","problem":"p"}"""),
             Given, criteria: ["AC1"])!;
         var finding = Assert.Single(verdict.Findings);
         Assert.Equal(approved ? RuleSeverity.Should : RuleSeverity.Must, finding.Severity);

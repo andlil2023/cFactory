@@ -106,6 +106,7 @@ public sealed class TestResultLookupTests
         var workspace = new FakeWorkspaceProvider();
         var context = new RunContext(run, Path.GetTempPath())
         { Workspace = new(Path.GetTempPath(), Path.GetTempPath(), "branch", Path.GetTempPath(), "gitdir: fake"), TaskNumber = 1 };
+        context.Specification = new Specification(5, SpecificationOutcome.Clear, "s", [new Criterion("AC1", "Required behavior", null, CriterionCheck.Test, null)], [], []);
         var noise = Enumerable.Range(0, 3000).Select(i => Pass with { Method = "App.Tests.PartialTests.Noise", TestName = $"Noise({i})" });
         var seed = new PopulateEvidence(Evidence(noise.Append(Pass).ToArray()) with { ReviewFixtures = ["PartialTests"] });
         var runner = new FakeAgentRunner();
@@ -116,19 +117,29 @@ public sealed class TestResultLookupTests
             var appendix = call.Request.Prompt.Split("<test_impact_evidence>")[1].Split("</test_impact_evidence>")[0];
             Assert.DoesNotContain(Pass.TestName, appendix);
             Assert.Contains("factory_test_results", call.Request.Prompt);
+            Assert.Contains("inspect the test assertions and production code", call.Request.Prompt);
+            Assert.Contains("execution evidence, not proof of AC coverage", call.Request.Prompt);
+            Assert.Contains("exact fully qualified runtime method", call.Request.Prompt);
+            Assert.Contains("nextOffset", call.Request.Prompt);
+            Assert.Contains("not-observed or unavailable is unknown", call.Request.Prompt);
             var read = Assert.IsType<Func<string, int, CancellationToken, Task<string>>>(call.Request.ReadTestResults);
             using var result = JsonDocument.Parse(await read(Pass.Method, 0, ct));
             Assert.Equal("Passed", result.RootElement.GetProperty("results")[0].GetProperty("outcome").GetString());
             Assert.Empty(call.Request.AllowedCommands);
             Assert.Equal(ToolProfile.WorktreeRead, call.Request.Tools);
-            return new(true, null, 0, 0, "{\"summary\":\"Looked up omitted outcome; it passed.\",\"findings\":[]}");
+            return new(true, null, 0, 0, "{\"summary\":\"Omitted outcome\",\"findings\":[{\"severity\":\"must\",\"criterion\":\"AC1\",\"problem\":\"The result was omitted\"}]}");
         };
         var steps = new StepRunner(store, runner, workspace, new FactoryConfig(), _ => Task.CompletedTask);
         var implement = new ImplementStep([new NoChangesCheck(workspace, store), seed, new ReviewCheck(store, workspace, [])]);
         Assert.Null(await steps.RunAsync(implement, context, default));
         Assert.Equal(1, implements);
         Assert.Equal(1, seed.Calls);
-        Assert.True(Assert.Single(await store.ListReviewsAsync(run.Id)).Approved);
+        var saved = Assert.Single(await store.ListReviewsAsync(run.Id));
+        Assert.True(saved.Approved);
+        var finding = Assert.Single(saved.Findings);
+        Assert.Equal(RuleSeverity.Should, finding.Severity);
+        Assert.NotNull(finding.CriterionDemotionReason);
+        Assert.Single(runner.Requests, r => r.Role == "review");
         Assert.Empty(await store.ListFeedbackAsync(run.Id, "implement", 1));
     }
 }
