@@ -195,13 +195,38 @@ public class InvestigationResultTests
         Assert.Contains("Part 2: [\"D\",\"X\",\"F\"]", gap.Problem);
         Assert.Contains("Part 3: [\"W\"]", gap.Problem);
         Assert.Equal("Part 1: [\"Z\",\"B\",\"Y\"]; Part 2: [\"D\",\"X\",\"F\"]; Part 3: [\"W\"]",
-            gap.Problem[(gap.Problem.IndexOf("Part 1:", StringComparison.Ordinal))..gap.Problem.IndexOf(". The operator", StringComparison.Ordinal)]);
+            gap.Problem[(gap.Problem.IndexOf("Count-based starting point: ", StringComparison.Ordinal) + "Count-based starting point: ".Length)..gap.Problem.IndexOf(". The operator", StringComparison.Ordinal)]);
 
         var renumbered = InvestigationResult.Parse(Doc("[" + Crit("\"id\":\"X\",") + "," +
             Crit("\"id\":\"X\",") + "," + string.Join(",", ids.Take(5).Select(id => Crit($"\"id\":\"{id}\","))) + "]"), true, 8, "T", 3)!;
-        var renumberedGap = renumbered.Gaps[^1].Problem;
+        Assert.Equal(7, renumbered.Criteria.Count);
+        Assert.Equal(Enumerable.Range(1, 7).Select(i => $"AC{i}"), renumbered.Criteria.Select(c => c.Id));
+        var renumberedCountGap = Assert.Single(renumbered.Gaps);
+        Assert.Equal(GapSeverity.Blocking, renumberedCountGap.Severity);
+        Assert.Contains("7 acceptance criteria", renumberedCountGap.Problem);
+        Assert.Contains("limit of 3", renumberedCountGap.Problem);
+        Assert.Contains("Count-based starting point", renumberedCountGap.Problem);
+        Assert.Contains("review this partition for cohesion and dependencies", renumberedCountGap.Problem);
+        Assert.Contains("not a validated plan", renumberedCountGap.Problem);
         Assert.Equal("Part 1: [\"AC1\",\"AC2\",\"AC3\"]; Part 2: [\"AC4\",\"AC5\",\"AC6\"]; Part 3: [\"AC7\"]",
-            renumberedGap[(renumberedGap.IndexOf("Part 1:", StringComparison.Ordinal))..renumberedGap.IndexOf(". The operator", StringComparison.Ordinal)]);
+            renumberedCountGap.Problem[(renumberedCountGap.Problem.IndexOf("Count-based starting point: ", StringComparison.Ordinal) + "Count-based starting point: ".Length)..renumberedCountGap.Problem.IndexOf(". The operator", StringComparison.Ordinal)]);
+    }
+
+    [Fact]
+    public void Over_limit_partition_escapes_delimiters_inside_an_id()
+    {
+        var ids = new[] { "A; Part 2: B\\\"\\\\", "C" };
+        var criteria = System.Text.Json.JsonSerializer.Serialize(ids.Select(id => new { id, text = "t", check = "review" }));
+        var result = InvestigationResult.Parse(Doc(criteria), true, 8, "T", 1)!;
+
+        Assert.Equal(ids, result.Criteria.Select(c => c.Id));
+        var gap = Assert.Single(result.Gaps);
+        Assert.Equal(GapSeverity.Blocking, gap.Severity);
+        Assert.Contains("2 acceptance criteria", gap.Problem);
+        Assert.Contains("limit of 1", gap.Problem);
+        var partition = gap.Problem[(gap.Problem.IndexOf("Count-based starting point: ", StringComparison.Ordinal) +
+            "Count-based starting point: ".Length)..gap.Problem.IndexOf(". The operator", StringComparison.Ordinal)];
+        Assert.Equal($"Part 1: [{System.Text.Json.JsonSerializer.Serialize(ids[0])}]; Part 2: [\"C\"]", partition);
     }
 
     [Fact]
