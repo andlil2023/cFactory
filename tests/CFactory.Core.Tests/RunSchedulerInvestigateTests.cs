@@ -48,6 +48,27 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Initial_investigation_request_delivers_limit_and_investigate_only_split_rule()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "CFactory.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        await using var h = new Harness(rulesFolder: Path.Combine(root.FullName, "rules"), maxAcceptanceCriteria: 3);
+        h.Runner.AnswersInvestigation = false;
+        h.Runner.Script(ClearInvestigation, Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var request = Assert.Single(h.Runner.Requests, r => r.Role == "investigate");
+        Assert.Contains("Return at most 3 acceptance criteria total, counting every test, review, and manual criterion together; this is separate from the task ceiling above.", request.Prompt);
+        var rulePath = Path.Combine(root.FullName, "rules", "planning", "investigation-criteria-split.md");
+        var ruleBody = string.Join("\n", File.ReadAllLines(rulePath).Skip(5)).Trim();
+        var dispatchedPrompt = request.Prompt.Replace(Environment.NewLine, "\n", StringComparison.Ordinal);
+        Assert.Contains(ruleBody, dispatchedPrompt);
+    }
+
+    [Fact]
     public async Task A_clear_investigation_stores_the_specification_and_the_run_goes_on()
     {
         await using var h = Investigating();
