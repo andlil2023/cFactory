@@ -19,8 +19,8 @@ public static class InvestigationPrompt
         "Investigate the PBI below against the repository in the current directory. Do not change anything. " +
             "You can only read files.",
         "",
-        "- List every acceptance criterion of the PBI. When the PBI states none, derive them from its description.",
-        "- For a preservation criterion that says nothing else changes, default to check: review and use existing tests as evidence, unless the PBI names a behavior that must be proven by a test; testability alone does not override this default. Apply the following general check-selection guidance to the remaining criteria.",
+        "- Account for every acceptance criterion stated by the PBI and every obligation derived from it, including preservation obligations. Each criterion must be one coherent observable outcome or explicit deliverable, not a list of implementation steps; do not omit, silently defer, weaken, or bundle unrelated behaviors to meet the acceptance-criteria limit. When the full scope cannot fit within the limit printed below, keep the criteria array within that limit and report a blocking gap proposing named smaller PBIs. In the gap's problem text, assign every proposed criterion a distinct ID, an outcome, and a named part, including proposed criteria not represented in the capped array; map every obligation to a criterion and part, keep each part within the limit, and identify dependencies or shared obligations for operator review. The blocking gap must retain the complete scope rather than declaring it clear by dropping work.",
+        "- For a preservation obligation that says nothing else changes, include it in the accounting above and, when represented as a criterion, default to check: review and use existing tests as evidence, unless the PBI names a behavior that must be proven by a test; testability alone does not override this default. Apply the following general check-selection guidance to the remaining criteria.",
         "- Restate each criterion so that it can be checked, and say how with \"check\": " +
             "\"test\" when suitable automated verification run by the verify commands can prove it, at the appropriate level (whether it exists or has to be written), " +
             "\"review\" when a reviewer can judge it by reading the change, " +
@@ -33,8 +33,9 @@ public static class InvestigationPrompt
             "A deployment-only follow-up that is not a prerequisite for implementation does not by itself require a blocking gap; keep blocking clarification for unresolved decisions or prerequisites that prevent implementation, except a known wait for a declared external dependency.",
         "- Before you design the change, read every implementer and every caller of each interface, method and class " +
             "you plan to change. Name the behaviour the change could reach that the PBI does not ask to change: other " +
-            "implementers or providers, other callers, values that are saved, the thread work runs on. Add a criterion " +
-            "that it stays as it is (\"X still ...\"). For a bug, " +
+            "implementers or providers, other callers, values that are saved, the thread work runs on. Account for each " +
+            "preservation obligation in the criteria when the full scope fits the limit; when it does not, include it as " +
+            "an ID-mapped outcome in the blocking split proposal instead. Do not lose or weaken it. For a bug, " +
             "everything outside the bug stays as it is.",
         "- Plan the narrowest change that meets the criteria. Do not send cases the PBI does not name through new code " +
             "paths, and never write a criterion that changes their behaviour unless the PBI asks for it.",
