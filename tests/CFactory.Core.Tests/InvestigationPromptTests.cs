@@ -93,7 +93,11 @@ public class InvestigationPromptTests
         var prompt = InvestigationPrompt.Build(NewRun(), [], maxTasks: 5);
 
         Assert.Contains("read every implementer and every caller of each interface, method and class you plan to change", prompt);
-        Assert.Contains("Add a criterion that it stays as it is", prompt);
+        Assert.Contains("Account for every acceptance criterion stated by the PBI and every obligation derived from it, including preservation obligations", prompt);
+        Assert.Contains("For a preservation obligation that says nothing else changes, include it in the accounting above", prompt);
+        Assert.Contains("preservation obligation in the criteria when the full scope fits the limit", prompt);
+        Assert.Contains("when it does not, include it as an ID-mapped outcome in the blocking split proposal instead", prompt);
+        Assert.Contains("assign every proposed criterion a distinct ID, an outcome, and a named part, including proposed criteria not represented in the capped array", prompt);
         Assert.Contains("For a bug, everything outside the bug stays as it is.", prompt);
         Assert.Contains("never write a criterion that changes their behaviour unless the PBI asks for it", prompt);
     }
