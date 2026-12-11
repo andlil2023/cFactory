@@ -180,6 +180,31 @@ public class InvestigationResultTests
     }
 
     [Fact]
+    public void An_over_limit_partition_uses_final_ids_once_in_order_and_warns_operator()
+    {
+        var ids = new[] { "Z", "B", "Y", "D", "X", "F", "W" };
+        var criteria = "[" + string.Join(",", ids.Select(id => Crit($"\"id\":\"{id}\","))) + "]";
+        var result = InvestigationResult.Parse(Doc(criteria), true, 8, "T", 3) ?? throw new Xunit.Sdk.XunitException("unreadable");
+        var gap = Assert.Single(result.Gaps);
+        Assert.Contains("7 acceptance criteria", gap.Problem);
+        Assert.Contains("limit of 3", gap.Problem);
+        Assert.Contains("Count-based starting point", gap.Problem);
+        Assert.Contains("review this partition for cohesion and dependencies", gap.Problem);
+        Assert.Contains("not a validated plan", gap.Problem);
+        Assert.Contains("Part 1: [\"Z\",\"B\",\"Y\"]", gap.Problem);
+        Assert.Contains("Part 2: [\"D\",\"X\",\"F\"]", gap.Problem);
+        Assert.Contains("Part 3: [\"W\"]", gap.Problem);
+        Assert.Equal("Part 1: [\"Z\",\"B\",\"Y\"]; Part 2: [\"D\",\"X\",\"F\"]; Part 3: [\"W\"]",
+            gap.Problem[(gap.Problem.IndexOf("Part 1:", StringComparison.Ordinal))..gap.Problem.IndexOf(". The operator", StringComparison.Ordinal)]);
+
+        var renumbered = InvestigationResult.Parse(Doc("[" + Crit("\"id\":\"X\",") + "," +
+            Crit("\"id\":\"X\",") + "," + string.Join(",", ids.Take(5).Select(id => Crit($"\"id\":\"{id}\","))) + "]"), true, 8, "T", 3)!;
+        var renumberedGap = renumbered.Gaps[^1].Problem;
+        Assert.Equal("Part 1: [\"AC1\",\"AC2\",\"AC3\"]; Part 2: [\"AC4\",\"AC5\",\"AC6\"]; Part 3: [\"AC7\"]",
+            renumberedGap[(renumberedGap.IndexOf("Part 1:", StringComparison.Ordinal))..renumberedGap.IndexOf(". The operator", StringComparison.Ordinal)]);
+    }
+
+    [Fact]
     public void The_specification_carries_the_outcome()
     {
         var clear = Parse(Full).ToSpecification(7);

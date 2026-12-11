@@ -44,7 +44,7 @@ public partial class RunSchedulerTests
         public Harness(int maxActiveRuns = 1, IReadOnlyList<IStep>? steps = null, Action<InMemoryRunStore>? seed = null, bool startLoop = true,
             Func<IRunStore, IRunStore>? wrapStore = null, Action<string, Exception>? onError = null, TimeSpan? retryDelay = null,
             int maxAttempts = 3, IReadOnlyList<VerifyCommand>? verify = null, bool review = false, string? rulesFolder = null,
-            bool investigate = true, int? maxReplans = 0, int? maxTasks = null, string? reviewModel = null,
+            bool investigate = true, int? maxReplans = 0, int? maxTasks = null, int? maxAcceptanceCriteria = null, string? reviewModel = null,
             TimeProvider? time = null, Action<string>? log = null, int? usageLimitWaitMinutes = null,
             List<ReviewerConfig>? reviewers = null, int? maxReviewRounds = null, IBenchGrader? grader = null,
             List<ExternalDependency>? dependencies = null, bool selfVerify = true, PiConfig? pi = null, int maxVerifyRepairs = 0)
@@ -62,7 +62,8 @@ public partial class RunSchedulerTests
                 Repos = new()
                 {
                     ["r"] = new RepoConfig { Path = RepoPath, BaseBranch = "main", Verify = [.. verify ?? []], Review = review,
-                        Investigate = investigate, ExternalDependencies = dependencies, SelfVerify = selfVerify },
+                        Investigate = investigate, ExternalDependencies = dependencies, SelfVerify = selfVerify,
+                        MaxAcceptanceCriteria = maxAcceptanceCriteria ?? new RepoConfig().MaxAcceptanceCriteria },
                 },
             };
             // No re-plan unless a test asks for one: a failed task then fails the run with today's reasons.

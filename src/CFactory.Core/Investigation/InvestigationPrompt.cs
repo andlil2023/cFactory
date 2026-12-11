@@ -116,14 +116,22 @@ public static class InvestigationPrompt
 
     public static string Build(Run run, IReadOnlyList<VerifyCommand> verify, int maxTasks) => Build(run, verify, maxTasks, null);
 
+    public static string Build(Run run, IReadOnlyList<VerifyCommand> verify, int maxTasks, int maxAcceptanceCriteria) =>
+        Build(run, verify, maxTasks, maxAcceptanceCriteria, null);
+
     /// <summary>As above; with external dependencies the prompt lists them and explains blockedOn and blockedReason.</summary>
     public static string Build(Run run, IReadOnlyList<VerifyCommand> verify, int maxTasks,
-        IReadOnlyList<ExternalDependency>? dependencies, IReadOnlyList<string>? narrowedChecks = null, IReadOnlyList<Rule>? rules = null)
+        IReadOnlyList<ExternalDependency>? dependencies, IReadOnlyList<string>? narrowedChecks = null, IReadOnlyList<Rule>? rules = null) =>
+        Build(run, verify, maxTasks, 6, dependencies, narrowedChecks, rules);
+
+    public static string Build(Run run, IReadOnlyList<VerifyCommand> verify, int maxTasks, int maxAcceptanceCriteria,
+        IReadOnlyList<ExternalDependency>? dependencies = null, IReadOnlyList<string>? narrowedChecks = null, IReadOnlyList<Rule>? rules = null)
     {
         var nl = Environment.NewLine;
         var parts = new List<string>
         {
-            string.Join(nl, InstructionLines).Replace("<maxTasks>", maxTasks == 1 ? "1 task" : $"{maxTasks.ToString(CultureInfo.InvariantCulture)} tasks", StringComparison.Ordinal),
+            string.Join(nl, InstructionLines).Replace("<maxTasks>", maxTasks == 1 ? "1 task" : $"{maxTasks.ToString(CultureInfo.InvariantCulture)} tasks", StringComparison.Ordinal) +
+                $"{nl}{nl}Return at most {Math.Max(1, maxAcceptanceCriteria).ToString(CultureInfo.InvariantCulture)} acceptance criteria total, counting every test, review, and manual criterion together; this is separate from the task ceiling above.",
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
             Block("pbi", run.Snapshot.Text.Replace("</pbi>", @"<\/pbi>", StringComparison.Ordinal), nl),
             verify.Count > 0

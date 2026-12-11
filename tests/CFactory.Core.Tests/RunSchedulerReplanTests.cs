@@ -432,7 +432,7 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task A_re_plan_need_not_cover_a_manual_criterion()
     {
-        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1, reviewers: []);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1, reviewers: [], maxAcceptanceCriteria: 14);
         var criteria = string.Join(",", Enumerable.Range(1, 14).Select(i =>
             $$"""{"id":"AC{{i}}","text":"C{{i}}.","check":"{{(i == 14 ? "manual" : i % 2 == 0 ? "test" : "review")}}"}"""));
         string Task(string title, int from, int to, string[]? blockerIds = null) => JsonSerializer.Serialize(new

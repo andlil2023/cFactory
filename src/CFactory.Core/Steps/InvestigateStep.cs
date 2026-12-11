@@ -7,7 +7,8 @@ namespace CFactory.Core;
 /// cfactory clean does. The tasks of the result are stored as plan 1, for either outcome.
 /// </summary>
 public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspaces, IReadOnlyList<VerifyCommand> verify,
-    int maxTasks, IReadOnlyList<ExternalDependency>? dependencies = null, IReadOnlyList<string>? narrowedChecks = null) : IJudgedAgentStep, ISkippableStep, IPreparesJudgedPrompt
+    int maxTasks, IReadOnlyList<ExternalDependency>? dependencies = null, IReadOnlyList<string>? narrowedChecks = null,
+    int maxAcceptanceCriteria = 6) : IJudgedAgentStep, ISkippableStep, IPreparesJudgedPrompt
 {
     /// <summary>A run that resumes after a usage limit and already has its specification is not investigated again.</summary>
     public Task<bool> ShouldRunAsync(RunContext context, CancellationToken ct) => Task.FromResult(context.Specification is null);
@@ -27,7 +28,7 @@ public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspac
     private PreparedPrompt PreparePrompt(RunContext context)
     {
         var rules = context.Run.Repo is { } repo ? context.Rules.ForInvestigate(repo, []) : [];
-        return new PreparedPrompt(InvestigationPrompt.Build(context.Run, verify, maxTasks, dependencies, narrowedChecks, rules),
+        return new PreparedPrompt(InvestigationPrompt.Build(context.Run, verify, maxTasks, maxAcceptanceCriteria, dependencies, narrowedChecks, rules),
             new PromptPolicy(rules));
     }
 
@@ -35,7 +36,7 @@ public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspac
         Func<string, string, Task> write, CancellationToken ct)
     {
         var result = InvestigationResult.Parse(finalText, hasVerifyCommands: verify.Count > 0, maxTasks, context.Run.Title,
-            [.. dependencies?.Select(d => d.Name) ?? []], out var planRejection);
+            [.. dependencies?.Select(d => d.Name) ?? []], maxAcceptanceCriteria, out var planRejection);
         if (result is null)
         {
             // Only the first unreadable result is followed by another investigation.
