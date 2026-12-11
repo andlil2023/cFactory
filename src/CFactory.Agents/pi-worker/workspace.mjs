@@ -278,8 +278,24 @@ export function createWorkspace(cwd, workerArea) {
         edit(name, oldText, newText) {
             const file = resolve(name);
             const current = readText(file);
-            const position = current.indexOf(oldText);
-            if (!oldText || position < 0 || current.indexOf(oldText, position + 1) >= 0)
+            const once = text => {
+                const at = current.indexOf(text);
+                return at >= 0 && current.indexOf(text, at + 1) < 0 ? at : -1;
+            };
+            if (!oldText || current.indexOf(oldText) >= 0 && once(oldText) < 0)
+                fail("oldText must occur exactly once. Read the file and include enough surrounding text.");
+            let position = once(oldText);
+            // workspace_read splits on "\n", so a CRLF file reads without visible "\r" and the model writes LF text.
+            // Match that text against the file's CRLF form and write the replacement with CRLF too.
+            if (position < 0 && oldText.includes("\n") && !oldText.includes("\r")) {
+                const crlf = oldText.replaceAll("\n", "\r\n");
+                position = once(crlf);
+                if (position >= 0) {
+                    oldText = crlf;
+                    newText = newText.replace(/\r?\n/g, "\r\n");
+                }
+            }
+            if (position < 0)
                 fail("oldText must occur exactly once. Read the file and include enough surrounding text.");
             const updated = current.slice(0, position) + newText + current.slice(position + oldText.length);
             try { writeText(file, updated, true); }
@@ -322,7 +338,7 @@ export function workspaceTools(profile, cwd, workerArea, check, testResults) {
             p => workspace.search(p.query, p.path)),
     ];
     if (profile === "edit") tools.push(
-        tool("workspace_edit", "Replace one exact occurrence in a UTF-8 file. Include enough context to find it uniquely; keep line endings unchanged.",
+        tool("workspace_edit", "Replace one exact occurrence in a UTF-8 file. Include enough context to find it uniquely. In a CRLF file, text written with LF line breaks matches and is written back with CRLF.",
             Type.Object({ path: pathParam, oldText: Type.String({ minLength: 1 }), newText: Type.String() }),
             p => workspace.edit(p.path, p.oldText, p.newText)),
         tool("workspace_write", "Create or replace a UTF-8 file. Creates missing parent directories.",
