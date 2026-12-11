@@ -48,6 +48,7 @@ public class SpecificationPromptTests
         Assert.Contains("tests/Integration.cs", block);
         Assert.Contains("\"gaps\": \"unknown\"", block);
         Assert.Contains("first task", block);
+        Assert.Equal(CriterionCheck.Test, Assert.Single(result.Criteria).Check);
     }
 
     [Fact]
@@ -56,6 +57,7 @@ public class SpecificationPromptTests
         var block = SpecificationPrompt.Block(Spec());
         Assert.Contains("\"existingEvidence\": \"unknown\"", block);
         Assert.Contains("\"ownership\": \"unknown\"", block);
+        Assert.Contains("\"existingEvidence\": \"unknown\"", block);
     }
 
     [Fact]
@@ -69,6 +71,7 @@ public class SpecificationPromptTests
             """;
         Assert.Null(InvestigationResult.Parse(answer, true, 3, "work", out var rejection));
         Assert.Contains("not a task covering that criterion", rejection);
+        Assert.DoesNotContain("first task", rejection);
     }
 
     [Fact]
