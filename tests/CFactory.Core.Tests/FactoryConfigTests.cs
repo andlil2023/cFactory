@@ -272,6 +272,31 @@ public class FactoryConfigTests
         }
     }
 
+    [Theory]
+    [InlineData(null, 6, 6)]
+    [InlineData(3, 3, 3)]
+    [InlineData(0, 0, 1)]
+    [InlineData(-2, -2, 1)]
+    public void Repo_acceptance_criteria_limit_round_trips_raw_and_effective(int? configured, int expectedRaw, int expectedEffective)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "config.json");
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var jsonValue = configured is null ? "" : $", \"maxAcceptanceCriteria\":{configured.Value}";
+            File.WriteAllText(path, "{\"repos\":{\"r\":{\"path\":\"repo\"" + jsonValue + "}}}");
+            var loaded = FactoryConfig.Load(path).Repos["r"];
+            Assert.Equal(expectedRaw, loaded.MaxAcceptanceCriteria);
+            Assert.Equal(expectedEffective, loaded.EffectiveMaxAcceptanceCriteria);
+            new FactoryConfig { Repos = new() { ["r"] = loaded } }.Save(path);
+            var saved = File.ReadAllText(path);
+            Assert.Contains($"\"maxAcceptanceCriteria\": {expectedRaw}", saved);
+            Assert.DoesNotContain("effectiveMaxAcceptanceCriteria", saved, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
     [Fact]
     public void Repos_round_trip_and_match_ignoring_case()
     {

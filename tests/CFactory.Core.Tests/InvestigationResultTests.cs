@@ -180,6 +180,56 @@ public class InvestigationResultTests
     }
 
     [Fact]
+    public void An_over_limit_partition_uses_final_ids_once_in_order_and_warns_operator()
+    {
+        var ids = new[] { "Z", "B", "Y", "D", "X", "F", "W" };
+        var criteria = "[" + string.Join(",", ids.Select(id => Crit($"\"id\":\"{id}\","))) + "]";
+        var result = InvestigationResult.Parse(Doc(criteria), true, 8, "T", 3) ?? throw new Xunit.Sdk.XunitException("unreadable");
+        var gap = Assert.Single(result.Gaps);
+        Assert.Contains("7 acceptance criteria", gap.Problem);
+        Assert.Contains("limit of 3", gap.Problem);
+        Assert.Contains("Count-based starting point", gap.Problem);
+        Assert.Contains("review this partition for cohesion and dependencies", gap.Problem);
+        Assert.Contains("not a validated plan", gap.Problem);
+        Assert.Contains("Part 1: [\"Z\",\"B\",\"Y\"]", gap.Problem);
+        Assert.Contains("Part 2: [\"D\",\"X\",\"F\"]", gap.Problem);
+        Assert.Contains("Part 3: [\"W\"]", gap.Problem);
+        Assert.Equal("Part 1: [\"Z\",\"B\",\"Y\"]; Part 2: [\"D\",\"X\",\"F\"]; Part 3: [\"W\"]",
+            gap.Problem[(gap.Problem.IndexOf("Count-based starting point: ", StringComparison.Ordinal) + "Count-based starting point: ".Length)..gap.Problem.IndexOf(". The operator", StringComparison.Ordinal)]);
+
+        var renumbered = InvestigationResult.Parse(Doc("[" + Crit("\"id\":\"X\",") + "," +
+            Crit("\"id\":\"X\",") + "," + string.Join(",", ids.Take(5).Select(id => Crit($"\"id\":\"{id}\","))) + "]"), true, 8, "T", 3)!;
+        Assert.Equal(7, renumbered.Criteria.Count);
+        Assert.Equal(Enumerable.Range(1, 7).Select(i => $"AC{i}"), renumbered.Criteria.Select(c => c.Id));
+        var renumberedCountGap = Assert.Single(renumbered.Gaps);
+        Assert.Equal(GapSeverity.Blocking, renumberedCountGap.Severity);
+        Assert.Contains("7 acceptance criteria", renumberedCountGap.Problem);
+        Assert.Contains("limit of 3", renumberedCountGap.Problem);
+        Assert.Contains("Count-based starting point", renumberedCountGap.Problem);
+        Assert.Contains("review this partition for cohesion and dependencies", renumberedCountGap.Problem);
+        Assert.Contains("not a validated plan", renumberedCountGap.Problem);
+        Assert.Equal("Part 1: [\"AC1\",\"AC2\",\"AC3\"]; Part 2: [\"AC4\",\"AC5\",\"AC6\"]; Part 3: [\"AC7\"]",
+            renumberedCountGap.Problem[(renumberedCountGap.Problem.IndexOf("Count-based starting point: ", StringComparison.Ordinal) + "Count-based starting point: ".Length)..renumberedCountGap.Problem.IndexOf(". The operator", StringComparison.Ordinal)]);
+    }
+
+    [Fact]
+    public void Over_limit_partition_escapes_delimiters_inside_an_id()
+    {
+        var ids = new[] { "A; Part 2: B\\\"\\\\", "C" };
+        var criteria = System.Text.Json.JsonSerializer.Serialize(ids.Select(id => new { id, text = "t", check = "review" }));
+        var result = InvestigationResult.Parse(Doc(criteria), true, 8, "T", 1)!;
+
+        Assert.Equal(ids, result.Criteria.Select(c => c.Id));
+        var gap = Assert.Single(result.Gaps);
+        Assert.Equal(GapSeverity.Blocking, gap.Severity);
+        Assert.Contains("2 acceptance criteria", gap.Problem);
+        Assert.Contains("limit of 1", gap.Problem);
+        var partition = gap.Problem[(gap.Problem.IndexOf("Count-based starting point: ", StringComparison.Ordinal) +
+            "Count-based starting point: ".Length)..gap.Problem.IndexOf(". The operator", StringComparison.Ordinal)];
+        Assert.Equal($"Part 1: [{System.Text.Json.JsonSerializer.Serialize(ids[0])}]; Part 2: [\"C\"]", partition);
+    }
+
+    [Fact]
     public void The_specification_carries_the_outcome()
     {
         var clear = Parse(Full).ToSpecification(7);
@@ -353,6 +403,19 @@ public class InvestigationResultTests
         Assert.True(result.NeedsClarification);
         AssertTheOneTask(result);
         Assert.Equal(["AC1", "AC2"], Assert.Single(result.Tasks).Criteria);
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidTasks))]
+    public void An_over_limit_result_clarifies_even_with_an_invalid_task_plan(string tasks, int maxTasks)
+    {
+        var result = InvestigationResult.Parse(WithTasks(tasks), true, maxTasks, "T", maxAcceptanceCriteria: 1)
+            ?? throw new Xunit.Sdk.XunitException("An over-limit result must not be unreadable because of its task plan.");
+
+        Assert.True(result.NeedsClarification);
+        Assert.Contains("exceeding the effective limit of 1", Assert.Single(result.Gaps).Problem);
+        Assert.Equal(["AC1", "AC2"], result.Criteria.Select(c => c.Id));
+        AssertTheOneTask(result);
     }
 
     [Fact]

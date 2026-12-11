@@ -85,6 +85,9 @@ public partial class RunSchedulerTests
         Assert.Contains("necessary wiring and tests together", request.Prompt);
         Assert.Contains("unbuildable or unsafe intermediate state", request.Prompt);
         Assert.Contains("as a ceiling, not a target", request.Prompt);
+        Assert.Contains("Return at most 6 acceptance criteria total, counting every test, review, and manual criterion together", request.Prompt);
+        Assert.Contains("separate from the task ceiling above", request.Prompt);
+        Assert.Contains("Use at most 8 tasks", request.Prompt);
         Assert.Contains("Do not infer behavioral non-progress from matching prose or a model's label alone", request.Prompt);
         Assert.Contains("identical review text can conceal a partial repair", request.Prompt);
         Assert.Contains("If a defensible reading preserves the requirement, record the assumption as a note", request.Prompt);
@@ -110,6 +113,69 @@ public partial class RunSchedulerTests
                 ("system", "investigation: clear (1 criterion, 0 notes)"),
             ],
             (await OutputOf(h.Store, investigate)).Where(o => o.Kind == "system"));
+    }
+
+    [Theory]
+    [InlineData(null, 7, "Return at most 6 acceptance criteria")]
+    [InlineData(3, 4, "Return at most 3 acceptance criteria")]
+    [InlineData(0, 2, "Return at most 1 acceptance criteria")]
+    public async Task Criterion_overflow_clarifies_preserving_result_and_advertises_repository_limit(int? configuredLimit, int count, string promptText)
+    {
+        await using var h = new Harness(verify: [new VerifyCommand { Name = "test", Command = "dotnet", Args = ["test"] }], maxAcceptanceCriteria: configuredLimit);
+        h.Runner.AnswersInvestigation = false;
+        var criteria = System.Text.Json.JsonSerializer.Serialize(Enumerable.Range(1, count).Select(i => new
+        {
+            id = $"AC{i}", text = $"Criterion {i}", check = i % 3 == 0 ? "manual" : i % 2 == 0 ? "review" : "test"
+        }));
+        h.Runner.Script(new AgentResult(true, null, 5, 3, $"{{\"criteria\":{criteria},\"gaps\":[]}}"));
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.NeedsClarification);
+        var investigationRequest = Assert.Single(h.Runner.Requests, r => r.Role == "investigate");
+        Assert.Contains(promptText, investigationRequest.Prompt);
+        Assert.Contains("Use at most 8 tasks", investigationRequest.Prompt);
+        Assert.Contains("separate from the task ceiling above", investigationRequest.Prompt);
+        Assert.Contains("counting every test, review, and manual criterion together", investigationRequest.Prompt);
+        var spec = (await h.Store.GetSpecificationAsync(run.Id))!;
+        Assert.Equal(count, spec.Criteria.Count);
+        Assert.Equal(1, spec.Gaps.Count(g => g.Problem.Contains("Count-based starting point")));
+        Assert.Equal(Enumerable.Range(1, count).Select(i => $"AC{i}"), spec.Criteria.Select(c => c.Id));
+        var countGap = Assert.Single(spec.Gaps, g => g.Problem.Contains("Count-based starting point"));
+        Assert.Null(countGap.Criterion);
+        Assert.Equal(GapSeverity.Blocking, countGap.Severity);
+        Assert.Equal(SpecificationOutcome.NeedsClarification, spec.Outcome);
+        Assert.Single(await Investigations(h.Store, run.Id));
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage is "implement" or "replan");
+        Assert.Single(h.Runner.Calls);
+        Assert.DoesNotContain(await h.Store.ListRunsAsync(), r => r.Id != run.Id);
+    }
+
+    [Theory]
+    [InlineData(null, "Return at most 6 acceptance criteria")]
+    [InlineData(3, "Return at most 3 acceptance criteria")]
+    [InlineData(0, "Return at most 1 acceptance criteria")]
+    public async Task A_result_at_the_effective_criterion_limit_proceeds(int? configuredLimit, string promptText)
+    {
+        var effectiveLimit = configuredLimit is null ? 6 : Math.Max(1, configuredLimit.Value);
+        await using var h = new Harness(verify: [new VerifyCommand { Name = "test", Command = "dotnet", Args = ["test"] }], maxAcceptanceCriteria: configuredLimit);
+        h.Runner.AnswersInvestigation = false;
+        var criteria = System.Text.Json.JsonSerializer.Serialize(Enumerable.Range(1, effectiveLimit).Select(i => new
+        {
+            id = $"AC{i}", text = $"Criterion {i}", check = i % 3 == 0 ? "manual" : i % 2 == 0 ? "review" : "test"
+        }));
+        h.Runner.Script(new AgentResult(true, null, 5, 3, $"{{\"criteria\":{criteria},\"gaps\":[]}}"), Ok);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var investigationRequest = Assert.Single(h.Runner.Requests, r => r.Role == "investigate");
+        Assert.Contains(promptText, investigationRequest.Prompt);
+        Assert.Contains("Use at most 8 tasks", investigationRequest.Prompt);
+        Assert.Contains("counting every test, review, and manual criterion together", investigationRequest.Prompt);
+        Assert.Contains("separate from the task ceiling above", investigationRequest.Prompt);
+        Assert.Equal(effectiveLimit, (await h.Store.GetSpecificationAsync(run.Id))!.Criteria.Count);
+        Assert.Empty((await h.Store.GetSpecificationAsync(run.Id))!.Gaps);
+        Assert.Single(await Investigations(h.Store, run.Id));
+        Assert.Single(await Implements(h.Store, run.Id));
     }
 
     [Fact]

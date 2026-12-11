@@ -26,16 +26,23 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
     /// one task that uses all maxTasks tasks gets a note from the factory.
     /// </summary>
     public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands, int maxTasks, string runTitle) =>
-        Parse(finalText, hasVerifyCommands, maxTasks, runTitle, out _);
+        Parse(finalText, hasVerifyCommands, maxTasks, runTitle, null, out _);
+
+    public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands, int maxTasks, string runTitle, int maxAcceptanceCriteria) =>
+        Parse(finalText, hasVerifyCommands, maxTasks, runTitle, null, maxAcceptanceCriteria, out _);
 
     /// <summary>As Parse; when the result is null because its task plan is not valid, planRejection tells why, else it is null.</summary>
     public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands, int maxTasks, string runTitle,
         out string? planRejection) =>
-        Parse(finalText, hasVerifyCommands, maxTasks, runTitle, null, out planRejection);
+        Parse(finalText, hasVerifyCommands, maxTasks, runTitle, null, null, out planRejection);
 
     /// <summary>As Parse, with the names of the repository's external dependencies a task may be blocked on.</summary>
     public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands, int maxTasks, string runTitle,
-        IReadOnlyList<string>? dependencies, out string? planRejection)
+        IReadOnlyList<string>? dependencies, out string? planRejection) =>
+        Parse(finalText, hasVerifyCommands, maxTasks, runTitle, dependencies, null, out planRejection);
+
+    public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands, int maxTasks, string runTitle,
+        IReadOnlyList<string>? dependencies, int? maxAcceptanceCriteria, out string? planRejection)
     {
         planRejection = null;
         using var document = FinalJson.LastObject(finalText);
@@ -70,6 +77,18 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
         var map = Renumber(criteria, gaps);
         if (!hasVerifyCommands) RequireVerifyCommands(criteria, gaps);
         if (criteria.Count == 0) gaps.Add(new Gap(GapSeverity.Blocking, null, NoCriteriaProblem, null));
+        var effectiveMaxCriteria = Math.Max(1, maxAcceptanceCriteria ?? int.MaxValue);
+        if (criteria.Count > effectiveMaxCriteria)
+        {
+            var parts = Enumerable.Range(0, (criteria.Count + effectiveMaxCriteria - 1) / effectiveMaxCriteria)
+                .Select(i =>
+                {
+                    var idsInPart = criteria.Skip(i * effectiveMaxCriteria).Take(effectiveMaxCriteria).Select(c => c.Id);
+                    return $"Part {i + 1}: {System.Text.Json.JsonSerializer.Serialize(idsInPart)}";
+                });
+            gaps.Add(new Gap(GapSeverity.Blocking, null,
+                $"The investigation returned {criteria.Count} acceptance criteria, exceeding the effective limit of {effectiveMaxCriteria}. Count-based starting point: {string.Join("; ", parts)}. The operator must review this partition for cohesion and dependencies; it is not a validated plan.", null));
+        }
 
         var clear = !gaps.Any(g => g.Severity == GapSeverity.Blocking);
         List<string> ids = [.. criteria.Select(c => c.Id)];
