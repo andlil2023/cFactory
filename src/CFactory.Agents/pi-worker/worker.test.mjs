@@ -69,6 +69,37 @@ test("worktree tools read, search and edit regular UTF-8 files", t => {
     assert.doesNotThrow(() => workspace.write("src/a.txt", "replacement"));
 });
 
+test("a multi-line edit written with LF endings matches a CRLF file and keeps its CRLF endings", t => {
+    const { cwd } = fixture(t);
+    const file = path.join(cwd, "Tests.cs");
+    fs.writeFileSync(file, "class T\r\n{\r\n    void A() {}\r\n    void B() {}\r\n}\r\n");
+    const workspace = createWorkspace(cwd);
+    workspace.edit("Tests.cs", "    void A() {}\n    void B() {}\n", "    void A() {}\n    void B() {}\n    void C() {}\n");
+    assert.equal(fs.readFileSync(file, "utf8"), "class T\r\n{\r\n    void A() {}\r\n    void B() {}\r\n    void C() {}\r\n}\r\n");
+    // Exact CRLF text still matches as written.
+    workspace.edit("Tests.cs", "void C() {}\r\n}", "void D() {}\r\n}");
+    assert.equal(fs.readFileSync(file, "utf8"), "class T\r\n{\r\n    void A() {}\r\n    void B() {}\r\n    void D() {}\r\n}\r\n");
+});
+
+test("a line-ending-tolerant edit still requires exactly one occurrence", t => {
+    const { cwd } = fixture(t);
+    const file = path.join(cwd, "Twice.cs");
+    const original = "a\r\nb\r\na\r\nb\r\n";
+    fs.writeFileSync(file, original);
+    const workspace = createWorkspace(cwd);
+    assert.throws(() => workspace.edit("Twice.cs", "a\nb", "c\nd"), /exactly once/);
+    assert.throws(() => workspace.edit("Twice.cs", "x\ny", "c\nd"), /exactly once/);
+    assert.equal(fs.readFileSync(file, "utf8"), original);
+});
+
+test("an LF file is edited exactly as before", t => {
+    const { cwd } = fixture(t);
+    const file = path.join(cwd, "Lf.cs");
+    fs.writeFileSync(file, "one\ntwo\nthree\n");
+    createWorkspace(cwd).edit("Lf.cs", "one\ntwo\n", "one\n2\n");
+    assert.equal(fs.readFileSync(file, "utf8"), "one\n2\nthree\n");
+});
+
 test("traversal, absolute paths, metadata, alternate streams, special names and link escapes are refused", t => {
     const { dir, cwd, agentDirectory } = fixture(t);
     const outside = path.join(dir, "private");
