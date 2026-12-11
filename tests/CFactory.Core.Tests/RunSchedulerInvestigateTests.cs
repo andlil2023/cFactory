@@ -76,6 +76,7 @@ public partial class RunSchedulerTests
         Assert.Contains("one coherent owned behavior, scoped acceptance criteria and an observable proof strategy", request.Prompt);
         Assert.Contains("different failure modes or test harness needs", request.Prompt);
         Assert.Contains("new primary path and ambiguous legacy compatibility", request.Prompt);
+        Assert.Contains("Apply the following general check-selection guidance to the remaining criteria", request.Prompt);
         Assert.Contains("suitable automated verification run by the verify commands", request.Prompt);
         Assert.Contains("behavior observable at a software, API or integration boundary", request.Prompt);
         Assert.Contains("focused unit behavior and actual request delivery, dispatch, selection, and persistence or reload", request.Prompt);
@@ -96,8 +97,8 @@ public partial class RunSchedulerTests
         Assert.Contains("Use at most 8 tasks", request.Prompt);
         Assert.Contains("Do not infer behavioral non-progress from matching prose or a model's label alone", request.Prompt);
         Assert.Contains("identical review text can conceal a partial repair", request.Prompt);
-        Assert.Contains("For a preservation criterion that says nothing else changes, default to check: review and use existing tests as evidence", request.Prompt);
-        Assert.Contains("unless the PBI names a behavior that must be proven by a test", request.Prompt);
+        Assert.Contains("For a preservation criterion that says nothing else changes, default to check: review and use existing tests as evidence, unless the PBI names a behavior that must be proven by a test; testability alone does not override this default. Apply the following general check-selection guidance to the remaining criteria.", request.Prompt);
+        Assert.Contains("Explicit PBI test levels, required test execution, and safety or regulatory obligations remain \"test\" obligations", request.Prompt);
         var investigationGuidance = request.Prompt[..request.Prompt.IndexOf("<pbi>", StringComparison.Ordinal)];
         Assert.DoesNotContain("checked by \"test\" where a test can prove it", investigationGuidance);
         Assert.DoesNotContain("preservation as test merely because it is testable", investigationGuidance);

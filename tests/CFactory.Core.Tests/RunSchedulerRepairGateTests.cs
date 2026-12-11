@@ -137,8 +137,44 @@ public partial class RunSchedulerTests
         Assert.Contains("without changing any file", failedRun.FailureReason);
         Assert.Contains($"attempt {implements[^1].Attempt}", failedRun.FailureReason);
         var priorAttempts = retry.Prompt.Split("<previous_attempts>")[1].Split("</previous_attempts>")[0];
-        Assert.Contains("without changing any file", priorAttempts);
-        Assert.Contains("\"attempt\": 1", priorAttempts);
+        using var history = System.Text.Json.JsonDocument.Parse(priorAttempts);
+        var entries = history.RootElement.EnumerateArray().ToArray();
+        var noChange = Assert.Single(entries, entry => entry.GetProperty("reason").GetString() == "no-changes");
+        Assert.Equal(implements[^2].Attempt, noChange.GetProperty("attempt").GetInt32());
+        Assert.Contains("without changing any file", noChange.GetProperty("summary").GetString());
+        var reviewRejection = Assert.Single(entries, entry => entry.GetProperty("reason").GetString() == "review-rejected");
+        Assert.Equal(implements[^3].Attempt, reviewRejection.GetProperty("attempt").GetInt32());
+    }
+
+    [Fact]
+    public async Task No_change_does_not_retry_for_a_review_superseded_by_approval()
+    {
+        await using var h = new Harness(review: true, investigate: false, maxAttempts: 3);
+        h.Workspaces.ChangedFiles = [["a.cs"]];
+        h.Workspaces.Snapshots = ["A", "B"];
+        h.Runner.Handler = async (call, index, _) =>
+        {
+            if (index == 0) return Ok;
+            if (index == 1) return Reject;
+            if (index == 2)
+            {
+                var old = Assert.Single(await h.Store.ListReviewsAsync(1), r => r.Task is not null && !r.Approved);
+                var currentExecution = (await Implements(h.Store, 1)).MaxBy(e => e.Id)!;
+                var latestExecutionId = (await h.Store.ListReviewsAsync(1)).Max(r => r.ExecutionId);
+                // A synthetic later verdict need not have a persisted source execution.
+                await h.Store.AddReviewAsync(1, new Review(1, Math.Max(currentExecution.Id, latestExecutionId) + 100, true, "newer approval", [], [], Task: old.Task));
+                h.Workspaces.ChangedFiles = [[]];
+                return CompleteRepairClaims(call.Request, Ok);
+            }
+            return Ok;
+        };
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        Assert.Equal(["implement", "review", "implement"], h.Runner.Requests.Select(r => r.Role));
+        Assert.Equal(2, (await Implements(h.Store, run.Id)).Count);
+        var saved = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Contains("without changing any file", saved.FailureReason);
+        Assert.Contains("attempt 2", saved.FailureReason);
     }
 
     [Fact]
