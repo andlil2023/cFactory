@@ -11,15 +11,9 @@ function isOAuth(credential) {
         && typeof credential.refresh === "string" && credential.refresh.length > 0 && Number.isFinite(credential.expires);
 }
 
-export async function openModels(agentDirectory) {
-    const authPath = path.join(agentDirectory, "auth.json");
-    if (!isOAuth(readStoredCredential(provider, authPath))) return undefined;
-    // Pi 1.7 does not export its file credential store. Reuse its CLI-compatible locking
-    // and refresh persistence, but never give the model runtime a non-OAuth credential.
-    const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
-    const { AuthStorage } = await import(new URL("./core/auth-storage.js", sdk));
-    const store = AuthStorage.create(authPath);
-    const credentials = {
+/** Pi's credential store, narrowed to the OpenAI OAuth credential. */
+export function oauthCredentials(store) {
+    return {
         async read(id, options) {
             if (id !== provider) return undefined;
             const entry = await store.read(id, options);
@@ -33,12 +27,25 @@ export async function openModels(agentDirectory) {
             return store.modify(id, async current => {
                 if (!isOAuth(current)) throw new Error("OpenAI OAuth credential unavailable.");
                 const next = await update(current);
+                // undefined is the store's "no change": another request already refreshed the token under the lock.
+                if (next === undefined) return undefined;
                 if (!isOAuth(next)) throw new Error("Only OpenAI OAuth is supported.");
                 return next;
             }, options);
         },
         async delete() { throw new Error("Use Pi CLI to log out."); },
     };
+}
+
+export async function openModels(agentDirectory) {
+    const authPath = path.join(agentDirectory, "auth.json");
+    if (!isOAuth(readStoredCredential(provider, authPath))) return undefined;
+    // Pi 1.7 does not export its file credential store. Reuse its CLI-compatible locking
+    // and refresh persistence, but never give the model runtime a non-OAuth credential.
+    const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");
+    const { AuthStorage } = await import(new URL("./core/auth-storage.js", sdk));
+    const store = AuthStorage.create(authPath);
+    const credentials = oauthCredentials(store);
     return ModelRuntime.create({ credentials, modelsPath: null, refreshOnCreate: false });
 }
 

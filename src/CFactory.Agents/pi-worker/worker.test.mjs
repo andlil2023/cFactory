@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { classifyFailure, observeSession, providerFailure } from "./events.mjs";
-import { createFactorySession, openModels } from "./session.mjs";
+import { createFactorySession, oauthCredentials, openModels } from "./session.mjs";
 import { createWorkspace, workspaceTools } from "./workspace.mjs";
 
 function fixture(t) {
@@ -462,6 +462,41 @@ function spawnWorker(request) {
     assert.equal(processResult.status, 0);
     return JSON.parse(processResult.stdout);
 }
+
+// A fake of Pi's file store: modify runs the update on the stored entry; undefined means "no change".
+function fakeStore(entry) {
+    const store = {
+        entry,
+        async read() { return store.entry; },
+        async modify(_id, fn) {
+            const next = await fn(store.entry);
+            if (next !== undefined) store.entry = next;
+            return store.entry;
+        },
+    };
+    return store;
+}
+
+test("a refresh another request already completed is a no-change, not an error", async () => {
+    // Parallel panel reviewers: one refreshes, the others find a fresh token under the lock and change nothing (run 112).
+    const fresh = { type: "oauth", access: "new", refresh: "new-refresh", expires: Date.now() + 3600_000 };
+    const store = fakeStore(fresh);
+    const result = await oauthCredentials(store).modify("openai", async () => undefined);
+    assert.deepEqual(result, fresh);
+    assert.deepEqual(store.entry, fresh);
+});
+
+test("a refresh still stores only a complete OpenAI OAuth credential", async () => {
+    const current = { type: "oauth", access: "old", refresh: "old-refresh", expires: Date.now() - 1000 };
+    const refreshed = { type: "oauth", access: "new", refresh: "new-refresh", expires: Date.now() + 3600_000 };
+    const store = fakeStore(current);
+    const credentials = oauthCredentials(store);
+    await assert.rejects(() => credentials.modify("openai", async () => ({ type: "api_key", key: "k" })), /Only OpenAI OAuth/);
+    await assert.rejects(() => credentials.modify("anthropic", async () => refreshed), /Only OpenAI OAuth/);
+    assert.deepEqual(store.entry, current);
+    assert.deepEqual(await credentials.modify("openai", async () => refreshed), refreshed);
+    await assert.rejects(() => oauthCredentials(fakeStore(undefined)).modify("openai", async () => refreshed), /credential unavailable/);
+});
 
 test("missing OAuth and stored API keys are rejected even if an API key is in the environment", t => {
     const { agentDirectory } = fixture(t);
