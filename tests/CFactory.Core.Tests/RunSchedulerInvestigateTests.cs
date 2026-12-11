@@ -96,6 +96,11 @@ public partial class RunSchedulerTests
         Assert.Contains("Use at most 8 tasks", request.Prompt);
         Assert.Contains("Do not infer behavioral non-progress from matching prose or a model's label alone", request.Prompt);
         Assert.Contains("identical review text can conceal a partial repair", request.Prompt);
+        Assert.Contains("For a preservation criterion that says nothing else changes, default to check: review and use existing tests as evidence", request.Prompt);
+        Assert.Contains("unless the PBI names a behavior that must be proven by a test", request.Prompt);
+        var investigationGuidance = request.Prompt[..request.Prompt.IndexOf("<pbi>", StringComparison.Ordinal)];
+        Assert.DoesNotContain("checked by \"test\" where a test can prove it", investigationGuidance);
+        Assert.DoesNotContain("preservation as test merely because it is testable", investigationGuidance);
         Assert.Contains("If a defensible reading preserves the requirement, record the assumption as a note", request.Prompt);
         Assert.Contains("If satisfying a material requirement needs a decision the evidence cannot settle, report a blocking gap with a specific clarification question, alternatives and their trade-offs", request.Prompt);
         Assert.Contains("Do not silently weaken or replace the requirement or invent certainty", request.Prompt);

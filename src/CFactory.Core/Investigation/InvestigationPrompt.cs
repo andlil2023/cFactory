@@ -33,8 +33,10 @@ public static class InvestigationPrompt
         "- Before you design the change, read every implementer and every caller of each interface, method and class " +
             "you plan to change. Name the behaviour the change could reach that the PBI does not ask to change: other " +
             "implementers or providers, other callers, values that are saved, the thread work runs on. Add a criterion " +
-            "that it stays as it is (\"X still ...\"), checked by \"test\" where a test can prove it. For a bug, " +
-            "everything outside the bug stays as it is.",
+            "that it stays as it is (\"X still ...\"). For a bug, " +
+            "everything outside the bug stays as it is. For a preservation criterion that says nothing else changes, default to " +
+            "check: review and use existing tests as evidence, unless the PBI names a behavior that must be proven by a test. " +
+            "Do not assign a test check solely because preservation could be tested.",
         "- Plan the narrowest change that meets the criteria. Do not send cases the PBI does not name through new code " +
             "paths, and never write a criterion that changes their behaviour unless the PBI asks for it.",
         "- Where the PBI leaves something open, choose the most reasonable reading, state it as an assumption and report " +
