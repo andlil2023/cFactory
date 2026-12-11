@@ -53,6 +53,28 @@ public partial class RunSchedulerTests
             (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Reviewer is not null).Select(r => r.Reviewer!).Order());
     }
 
+    [Fact]
+    public async Task Only_non_acceptance_reviewers_are_told_to_leave_test_execution_evidence_to_acceptance()
+    {
+        await using var h = new Harness(review: true, reviewers: Panel(("acceptance", null), ("edge-cases", null)));
+        Answer(h, Investigation("Only task"), (call, _, _) =>
+        {
+            if (call.Request.Role != "review") return Task.FromResult(Ok);
+            if (!call.Request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal)) return Task.FromResult(Approve);
+            return Task.FromResult(IsFinalReview(call.Request) ? FinalApprove : PanelPass);
+        });
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var edgeCases = Assert.Single(h.Runner.Requests, r => IsPanelReviewer(r, "edge-cases")).Prompt;
+        Assert.Contains(FinalReviewPrompt.TestEvidenceScope, edgeCases);
+        Assert.DoesNotContain(FinalReviewPrompt.TestEvidenceScope,
+            Assert.Single(h.Runner.Requests, r => IsPanelReviewer(r, "acceptance")).Prompt);
+        Assert.Contains("missing test execution evidence", FinalReviewPrompt.TestEvidenceScope);
+        Assert.Contains("acceptance reviewer", FinalReviewPrompt.TestEvidenceScope);
+    }
+
     [Theory]
     [InlineData("should", ReviewStatus.Pass, RunState.Succeeded)]
     [InlineData("must", ReviewStatus.Fail, RunState.ReviewFailed)]

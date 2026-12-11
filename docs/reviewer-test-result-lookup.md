@@ -12,7 +12,12 @@ method or exact test case name. The host binds the evidence scope before dispatc
   recorded outcome. Earlier and repair observations remain separate, even when
   their outcomes differ. This is a fixed view for the request; later requests can
   see records appended after it was bound. Sibling panel reviewers and other
-  backends do not gain this tool.
+  backends do not gain this tool. Because a sibling reviewer cannot see these
+  outcomes, its prompt tells it not to report missing test execution evidence and
+  to leave recorded outcomes and criterion judgement to the acceptance reviewer
+  (`FinalReviewPrompt.TestEvidenceScope`). Otherwise such a blocker could never be
+  resolved: in run 110 an edge-cases reviewer repeated the same evidence-only
+  blockers for three rounds while the acceptance reviewer approved.
 
 When a named test seems to lack execution evidence, query it before raising a
 blocker. A historical answer means that case had that outcome in that task check.

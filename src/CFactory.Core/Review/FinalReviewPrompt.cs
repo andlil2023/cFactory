@@ -8,6 +8,15 @@ public static class FinalReviewPrompt
 {
     private const string EndSentence = "End your answer with that JSON object and write nothing after it.";
 
+    /// <summary>
+    /// Only the acceptance reviewer can look up recorded task test outcomes (#130). A reviewer without that lookup
+    /// cannot see per-test results, so a blocker about missing execution evidence could never be resolved (run 110).
+    /// </summary>
+    public const string TestEvidenceScope =
+        "Do not report missing test execution evidence, such as an individual task-gate outcome for a named test: " +
+        "the acceptance reviewer checks recorded test outcomes and whether each criterion is met. " +
+        "Report a test problem only when it is a concrete defect within your focus, such as a missing or wrong assertion.";
+
     private static readonly JsonSerializerOptions Indented = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
@@ -87,6 +96,7 @@ public static class FinalReviewPrompt
         var instructions = acceptance ? CommonInstructions.Concat(AcceptanceInstructions) : CommonInstructions
             .Append("Use the PBI and specification as context for your assigned focus. Report findings only within that focus; " +
                 "apply the following shared severity rules only to findings within your assigned focus.")
+            .Append(TestEvidenceScope)
             .Append(ReviewPrompt.MustCases);
         var parts = new List<string>
         {
