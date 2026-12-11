@@ -77,6 +77,12 @@ public partial class RunSchedulerTests
         Assert.Contains("different failure modes or test harness needs", request.Prompt);
         Assert.Contains("new primary path and ambiguous legacy compatibility", request.Prompt);
         Assert.Contains("suitable automated verification run by the verify commands", request.Prompt);
+        Assert.Contains("behavior observable at a software, API or integration boundary", request.Prompt);
+        Assert.Contains("focused unit behavior and actual request delivery, dispatch, selection, and persistence or reload", request.Prompt);
+        Assert.Contains("whether a prompt contains prescribed wording is review, while whether the dispatched request actually delivers that wording is test", request.Prompt);
+        Assert.Contains("internal arrangement, prescribed literal wording, and documentation", request.Prompt);
+        Assert.Contains("Explicit PBI test levels, required test execution, and safety or regulatory obligations remain \"test\" obligations", request.Prompt);
+        Assert.Contains("If obligations conflict or required proof cannot be obtained, report a blocking gap", request.Prompt);
         Assert.Contains("dispatch for dispatch behavior, durable storage for persistence behavior", request.Prompt);
         Assert.Contains("persisted lookup through dispatch when the obligation spans both", request.Prompt);
         Assert.Contains("Existing suitable verification can satisfy a criterion without a new test", request.Prompt);
