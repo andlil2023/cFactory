@@ -280,7 +280,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
 ```json
 {
   "repos": {
-    "cfactory": { "path": "C:\\Users\\me\\source\\repos\\cFactory", "baseBranch": "main" }
+    "cfactory": { "path": "C:\\Users\\me\\source\\repos\\cFactory", "baseBranch": "main", "maxAcceptanceCriteria": 6 }
   },
   "maxAttempts": 3,
   "maxTasks": 8,
@@ -293,6 +293,7 @@ Add the repositories the factory may work on to `config.json`, each with the pat
 
 - `repos`: name, local clone path and base branch. Empty by default. Each repository can also set `verify` (below), `review` (`true` by default, see "Review") and `investigate` (`true` by default, see "Investigation").
 - `selfVerify` (per repository, `true` by default): whether the implement agent may run the repository's verify commands itself. Pi uses only explicitly named `piQuickChecks`; these do not replace verify commands. See "Self-verify" below.
+- `repos.<name>.maxAcceptanceCriteria`: the maximum acceptance criteria for a new investigation in that repository (default 6, effective minimum 1). The cap counts `test`, `review` and `manual` criteria together; it is separate from the factory-wide task limit.
 - `maxTasks`: the most tasks a plan may hold (default 8, at least 1). A plan with more tasks is not accepted, the log says why (`investigation: task plan not valid: ...`), and the investigation runs once more.
 - `maxReplans`: how many times one run may be re-planned after a failed task (default 1, at least 0). `0` turns re-planning off. See "Tasks".
 - `maxAttempts`: how many times the implement step may run for one task (default 3, at least 1). Attempts are counted again for every task. Another attempt follows when a verify command (below) failed or the review rejected the change. Ordinarily an attempt that changed no file is not repeated: it stops with `The agent finished without changing any file.` unless the separate already-satisfied evidence gate succeeds. A later attempt that leaves the rejected worktree exactly unchanged stops with `The agent finished without changing any file since the previous attempt.` A tool error is reported separately. Neither an explanation nor matching prose proves success.

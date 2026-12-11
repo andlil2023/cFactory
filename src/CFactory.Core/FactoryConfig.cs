@@ -7,6 +7,10 @@ public sealed record RepoConfig
 {
     public string Path { get; init; } = "";
     public string BaseBranch { get; init; } = "main";
+    /// <summary>Maximum acceptance criteria in a new investigation.</summary>
+    public int MaxAcceptanceCriteria { get; init; } = 6;
+    /// <summary>MaxAcceptanceCriteria, at least 1.</summary>
+    [JsonIgnore] public int EffectiveMaxAcceptanceCriteria => Math.Max(1, MaxAcceptanceCriteria);
     public string? HostingProvider { get; init; }
     [JsonPropertyName("githubRepository")] public string? GitHubRepository { get; init; }
     /// <summary>Commands run in the worktree after every attempt that changed something; all must succeed.</summary>
