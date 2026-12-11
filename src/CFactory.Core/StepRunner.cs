@@ -417,6 +417,24 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             }
 
             if (feedback is null) return null;
+            // No-change is normally terminal. A task with its own unresolved review work has actionable
+            // feedback even before its first review; let its ordinary implementation retry within budget.
+            if (final && step is ImplementStep && feedback.Reason == "no-changes" && context.FixRound is null
+                && context.TaskNumber is { } blockedTask && attempt < maxAttempts)
+            {
+                var assignedBlockers = context.Scope?.Task.AssignedBlockers is { Count: > 0 };
+                var taskFeedback = (await store.ListFeedbackAsync(runId, step.Name, blockedTask)).Select(f => f.Feedback).ToArray();
+                var ordinaryReviews = (await store.ListReviewsAsync(runId))
+                    .Where(r => r.Task == blockedTask && r.Reviewer is null && r.Round is null)
+                    .OrderBy(r => r.ExecutionId).ToArray();
+                var linkedReview = TaskReviewHandoff.Resolve(blockedTask, taskFeedback, ordinaryReviews)?.Review;
+                var latestOrdinaryReview = ordinaryReviews.LastOrDefault();
+                var currentReviewBlockers = linkedReview is not null
+                    && linkedReview.ExecutionId == latestOrdinaryReview?.ExecutionId
+                    && !linkedReview.Approved
+                    && linkedReview.Findings.Any(f => f.Severity == RuleSeverity.Must);
+                if (assignedBlockers || currentReviewBlockers) final = false;
+            }
             // A final rejection is not retried, however many attempts are left.
             if (final) return new AgentStepEnd($"Step '{step.Name}' stopped after attempt {attempt}: {feedback.Summary}", feedback, attempt, true, ChangedFiles: rejectedPaths);
             if (attempt >= maxAttempts)

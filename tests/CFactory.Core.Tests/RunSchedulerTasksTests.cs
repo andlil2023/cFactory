@@ -657,6 +657,52 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Replacement_with_assigned_blockers_retries_clean_no_change_attempt()
+    {
+        await using var h = new Harness(startLoop: false, review: true, maxAttempts: 2, maxReplans: 0);
+        var original = await SeedNeedingClarificationAsync(h,
+            new TaskDraft("Original", "replace me", ["AC1"], []));
+        var proceeded = (await h.Scheduler.ProceedAsync(original.Id))!;
+        var replaced = await h.Store.ReplaceTasksAsync(proceeded.Id, 2, [1],
+            [new TaskDraft("Blocked replacement", "repair blockers", ["AC1"], [],
+                AssignedBlockers: [new AssignedBlocker("R2536-B1", new ReviewFinding(RuleSeverity.Must, null, null, null, "first blocker", null)), new AssignedBlocker("R2536-B2", new ReviewFinding(RuleSeverity.Must, null, null, null, "second blocker", null))]),
+             new TaskDraft("Pending task", "remain pending", [], [])]);
+        var task = Assert.Single(replaced, t => t.Title == "Blocked replacement");
+        task = (await h.Store.ListTasksAsync(proceeded.Id)).Single(t => t.Number == 2);
+        Assert.Equal(2, task.Number);
+        Assert.Equal(["R2536-B1", "R2536-B2"], task.AssignedBlockers!.Select(b => b.Id));
+        Assert.Empty(await h.Store.ListReviewsAsync(proceeded.Id));
+
+        h.Runner.Handler = (call, _, _) => Task.FromResult(call.Request.Role == "review" && IsFinalReview(call.Request) ? FinalMust : Ok);
+        h.Workspaces.ChangedFiles = [[], []];
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
+        await h.Notifier.WaitForRunStateAsync(proceeded.Id, RunState.Failed);
+
+        var requests = RequestsOf(h, "implement");
+        Assert.Equal(2, requests.Count);
+        var executions = await Implements(h.Store, proceeded.Id);
+        Assert.Equal([1, 2], executions.Select(e => e.Attempt));
+        Assert.Equal([task.Number, task.Number], executions.Select(e => e.Task));
+        var second = requests[1];
+        Assert.Equal("implement", second.Role);
+        Assert.Contains("R2536-B1", second.Prompt);
+        Assert.Contains("R2536-B2", second.Prompt);
+        Assert.Contains("without changing any file", second.Prompt, StringComparison.OrdinalIgnoreCase);
+        var previousAttempts = second.Prompt.Split("<previous_attempts>")[1].Split("</previous_attempts>")[0];
+        Assert.Contains("\"attempt\": 1", previousAttempts);
+        Assert.Contains("without changing any file", previousAttempts, StringComparison.OrdinalIgnoreCase);
+        var failedTask = (await h.Store.ListTasksAsync(proceeded.Id)).Single(t => t.Number == task.Number);
+        Assert.Equal(TaskState.Failed, failedTask.State);
+        Assert.Equal(2, failedTask.AssignedBlockers!.Count);
+        var run = await h.Store.GetRunAsync(proceeded.Id);
+        Assert.Contains("Task 1 of 2 'Blocked replacement'", run!.FailureReason!);
+        Assert.Contains("without changing any file", run.FailureReason!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains($"attempt {executions[^1].Attempt}", run.FailureReason!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(ExecutionState.Failed, executions[^1].State);
+        Assert.DoesNotContain("commit", h.Workspaces.Calls);
+    }
+
+    [Fact]
     public async Task Proceed_copies_the_tasks_as_pending()
     {
         await using var h = new Harness(startLoop: false);

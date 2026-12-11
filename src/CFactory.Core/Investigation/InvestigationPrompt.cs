@@ -20,6 +20,7 @@ public static class InvestigationPrompt
             "You can only read files.",
         "",
         "- List every acceptance criterion of the PBI. When the PBI states none, derive them from its description.",
+        "- For a preservation criterion that says nothing else changes, default to check: review and use existing tests as evidence, unless the PBI names a behavior that must be proven by a test; testability alone does not override this default. Apply the following general check-selection guidance to the remaining criteria.",
         "- Restate each criterion so that it can be checked, and say how with \"check\": " +
             "\"test\" when suitable automated verification run by the verify commands can prove it, at the appropriate level (whether it exists or has to be written), " +
             "\"review\" when a reviewer can judge it by reading the change, " +
@@ -33,7 +34,7 @@ public static class InvestigationPrompt
         "- Before you design the change, read every implementer and every caller of each interface, method and class " +
             "you plan to change. Name the behaviour the change could reach that the PBI does not ask to change: other " +
             "implementers or providers, other callers, values that are saved, the thread work runs on. Add a criterion " +
-            "that it stays as it is (\"X still ...\"), checked by \"test\" where a test can prove it. For a bug, " +
+            "that it stays as it is (\"X still ...\"). For a bug, " +
             "everything outside the bug stays as it is.",
         "- Plan the narrowest change that meets the criteria. Do not send cases the PBI does not name through new code " +
             "paths, and never write a criterion that changes their behaviour unless the PBI asks for it.",
