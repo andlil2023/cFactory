@@ -611,6 +611,7 @@ public partial class RunSchedulerTests
             h.Runner.Script(testCriterion, Ok);
             var run = await h.SubmitRepoRunAsync();
             await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+            Assert.Equal(RunState.Succeeded, (await h.Store.GetRunAsync(run.Id))!.State);
 
             Assert.Equal(CriterionCheck.Test, Assert.Single((await h.Store.GetSpecificationAsync(run.Id))!.Criteria).Check);
             Assert.Contains("<verify>", h.Runner.Requests[0].Prompt);
