@@ -708,9 +708,28 @@ public sealed class FakeAgentRunner : IAgentRunner
 
     public IReadOnlyList<AgentRequest> Requests => [.. Calls.Select(c => c.Request)];
 
+    // Scripted replies shaped like an investigation result; the default answer would silently replace them.
+    private AgentResult[] _scriptedInvestigations = [];
+
     /// <summary>Call i returns results[i], repeating the last result.</summary>
-    public void Script(params AgentResult[] results) =>
+    public void Script(params AgentResult[] results)
+    {
+        _scriptedInvestigations = [.. results.Where(LooksLikeInvestigation)];
         Handler = (_, index, _) => Task.FromResult(results[Math.Min(index, results.Length - 1)]);
+    }
+
+    private static bool LooksLikeInvestigation(AgentResult result)
+    {
+        if (result.FinalText is not { } text) return false;
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(text);
+            return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("criteria", out _) &&
+                !document.RootElement.TryGetProperty("approved", out _); // A review verdict also lists criteria.
+        }
+        catch (System.Text.Json.JsonException) { return false; }
+    }
 
     public async Task<AgentResult> RunAsync(AgentRequest request, Func<AgentOutput, Task> onOutput, CancellationToken ct)
     {
@@ -720,6 +739,10 @@ public sealed class FakeAgentRunner : IAgentRunner
         {
             if (AnswersInvestigation && request.Role == "investigate")
             {
+                if (_scriptedInvestigations.Length > 0)
+                    throw new InvalidOperationException(
+                        "A scripted investigation reply would be ignored: AnswersInvestigation is set, so every investigate " +
+                        "request gets ClearInvestigation. Use the Investigating() harness or set Runner.AnswersInvestigation = false.");
                 _investigations.Add(request);
                 return ClearInvestigation;
             }
