@@ -405,6 +405,19 @@ public class InvestigationResultTests
         Assert.Equal(["AC1", "AC2"], Assert.Single(result.Tasks).Criteria);
     }
 
+    [Theory]
+    [MemberData(nameof(InvalidTasks))]
+    public void An_over_limit_result_clarifies_even_with_an_invalid_task_plan(string tasks, int maxTasks)
+    {
+        var result = InvestigationResult.Parse(WithTasks(tasks), true, maxTasks, "T", maxAcceptanceCriteria: 1)
+            ?? throw new Xunit.Sdk.XunitException("An over-limit result must not be unreadable because of its task plan.");
+
+        Assert.True(result.NeedsClarification);
+        Assert.Contains("exceeding the effective limit of 1", Assert.Single(result.Gaps).Problem);
+        Assert.Equal(["AC1", "AC2"], result.Criteria.Select(c => c.Id));
+        AssertTheOneTask(result);
+    }
+
     [Fact]
     public void Task_ids_follow_the_renumbering_of_the_criteria()
     {
