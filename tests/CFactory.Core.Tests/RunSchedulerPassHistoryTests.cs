@@ -25,16 +25,17 @@ public partial class RunSchedulerTests
     [InlineData(true)]
     public async Task History_does_not_cross_replan_boundary(bool pi)
     {
-        await using var h = new Harness(verify: BuildAndTest, maxAttempts: 2, maxVerifyRepairs: 0, maxReplans: 1, pi: pi ? new() { DefaultModel = "gpt-code" } : null);
-        AnswerReplan(h, ThreeTasks, SplitInTwo);
-        h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Pass());
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxAttempts: 2, maxReplans: 1,
+            pi: pi ? new() { DefaultModel = "gpt-code" } : null);
+        AnswerReviewReplan(h, ThreeTasks, SplitInTwo);
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
         var requests = RequestsOf(h, "implement");
         Assert.Equal(5, requests.Count);
         using var history = History(requests[2].Prompt);
         Assert.DoesNotContain(HistoryStart, requests[3].Prompt);
-        Assert.DoesNotContain(HistoryStart, Assert.Single(h.Runner.Requests, IsReplan).Prompt);
+        using var replanHistory = History(Assert.Single(h.Runner.Requests, IsReplan).Prompt);
+        Assert.Contains("Synthetic repair", replanHistory.RootElement.GetProperty("finalText").GetString());
     }
 
     [Fact]

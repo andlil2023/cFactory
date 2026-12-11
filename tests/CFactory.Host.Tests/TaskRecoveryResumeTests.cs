@@ -16,8 +16,10 @@ public sealed class TaskRecoveryResumeTests : TaskRecoveryTestBase
     [InlineData(true, true)]
     public async Task Resume_after_restart_preserves_bytes_and_accepted_work_and_delivers_source_feedback(bool providerFailure, bool immediate)
     {
-        await using var h = new Harness(providerFailure, immediate);
+        // A provider interruption does not replan even with shared criteria and budget available.
+        await using var h = new Harness(providerFailure, immediate, maxReplans: providerFailure ? 1 : 0);
         var failed = await h.FailAsync();
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(failed.Id), e => e.Stage is "replan" or "replan-blocked-pair");
         var request = await h.RequestAsync(failed);
         var source = request.Source;
         var checkpoint = await h.Store.GetTaskCheckpointAsync(failed.Id, source.Plan, source.TaskNumber, source.ExecutionId);

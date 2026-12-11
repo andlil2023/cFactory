@@ -3,7 +3,6 @@ using CFactory.Core;
 
 namespace CFactory.Core.Tests;
 
-/// <summary>Decision fixtures: the second and third tasks overlap on AC3 unless a test says otherwise.</summary>
 public partial class RunSchedulerTests
 {
     private const string BuildFailed = "build failed with exit code 1.";
@@ -22,7 +21,7 @@ public partial class RunSchedulerTests
     private static AgentResult Replanned(string json) => new(true, null, 4, 2, json);
 
     private static readonly AgentResult SplitInTwo = Replanned(
-        """{"solvable":true,"reason":"Too large; split in two.","tasks":[{"title":"Split A","description":"Part A.","criteria":["AC2"]},{"title":"Split B","description":"Part B.","criteria":["AC3"]}]}""");
+        """{"solvable":true,"reason":"Too large; split in two.","planChange":"scope","tasks":[{"title":"Split A","description":"Part A.","criteria":["AC2"],"blockerIds":["CURRENT-BLOCKER"]},{"title":"Split B","description":"Part B.","criteria":["AC3"]}]}""");
 
     private static bool IsReplan(AgentRequest request) =>
         request.Role == "investigate" && request.Prompt.Contains("\"solvable\"", StringComparison.Ordinal);
@@ -45,9 +44,40 @@ public partial class RunSchedulerTests
     private static void AnswerReplan(Harness h, AgentResult investigation, params AgentResult[] replans) =>
         AnswerReplan(h, investigation, (index, _) => Task.FromResult(replans[Math.Min(index, replans.Length - 1)]));
 
-    /// <summary>Task 1's build passes, task 2's three builds fail, every later one passes.</summary>
-    private static void FailTaskTwo(Harness h) =>
-        h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Pass());
+    /// <summary>Pass verification, but reject ordinary reviews on the specified tasks (task 2 by default).</summary>
+    private static void AnswerReviewReplan(Harness h, AgentResult investigation, Func<int, CancellationToken, Task<AgentResult>> replan,
+        Func<FakeCall, CancellationToken, Task<AgentResult>>? implement = null, int[]? failingTasks = null, IRunStore? store = null)
+    {
+        store ??= h.Store;
+        failingTasks ??= [2];
+        AnswerReplan(h, investigation, async (index, ct) =>
+        {
+            var result = await replan(index, ct);
+            if (result.FinalText?.Contains("CURRENT-BLOCKER", StringComparison.Ordinal) != true) return result;
+            var latest = (await store.ListReviewsAsync(1)).Last(r => !r.Approved);
+            return result with { FinalText = result.FinalText.Replace("CURRENT-BLOCKER", $"R{latest.ExecutionId}-B1", StringComparison.Ordinal) };
+        }, async (call, ct) =>
+        {
+            if (call.Request.Role == "implement")
+                return CompleteRepairClaims(call.Request, implement is null ? Ok : await implement(call, ct));
+            if (IsFinalReview(call.Request))
+            {
+                var spec = (await store.GetSpecificationAsync(1))!;
+                return FinalApprove with { FinalText = JsonSerializer.Serialize(new
+                {
+                    summary = "fits", findings = Array.Empty<object>(),
+                    criteria = spec.Criteria.Select(c => new { id = c.Id, met = true, reason = "done" })
+                }) };
+            }
+            var task = (await store.ListExecutionsAsync(1)).Last(e => e.Stage == "review").Task!.Value;
+            if (!failingTasks.Contains(task)) return Approve;
+            var prior = (await store.ListReviewsAsync(1)).LastOrDefault(r => r.Task == task && !r.Approved);
+            return prior is null ? Reject : StillFails(prior.ExecutionId);
+        });
+    }
+
+    private static void AnswerReviewReplan(Harness h, AgentResult investigation, params AgentResult[] replans) =>
+        AnswerReviewReplan(h, investigation, (index, _) => Task.FromResult(replans[Math.Min(index, replans.Length - 1)]));
 
     private static async Task<List<AgentExecution>> ReplanExecutions(InMemoryRunStore store, long runId) =>
         [.. (await store.ListExecutionsAsync(runId)).Where(e => e.Stage == "replan")];
@@ -88,10 +118,8 @@ public partial class RunSchedulerTests
         }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Replan_consolidates_overlapping_scope_and_the_run_goes_on(bool timeout)
+    [Fact]
+    public async Task Review_exhaustion_replans_with_scoped_rules_and_the_run_goes_on()
     {
         using var rules = new TempRules(
             ("src.md", "---\nkind: coding\nroles: replan\npaths: src/**\n---\nsrc-marker"),
@@ -101,12 +129,12 @@ public partial class RunSchedulerTests
             ("initial.md", "---\nkind: coding\nroles: investigate\n---\ninitial-marker"),
             ("foreign.md", "---\nkind: coding\nrepos: other\nroles: [investigate, replan]\n---\nforeign-marker"),
             ("legacy.md", "---\nkind: coding\n---\nlegacy-marker"));
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1, rulesFolder: rules.Folder);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1, rulesFolder: rules.Folder);
         h.Workspaces.ChangedFiles = [["earlier/a.cs"]];
         var implements = 0;
         // The resets the workspace had seen when each agent call started.
         var seen = new List<(bool Replan, string Role, int Resets)>();
-        AnswerReplan(h, ThreeTasks, (_, _) =>
+        AnswerReviewReplan(h, ThreeTasks, (_, _) =>
         {
             lock (seen) seen.Add((true, "investigate", h.Workspaces.Calls.Count(c => c == "reset")));
             return Task.FromResult(SplitInTwo);
@@ -117,8 +145,6 @@ public partial class RunSchedulerTests
                 h.Workspaces.ChangedFiles = [["src/a.cs"]];
             return Task.FromResult(Ok);
         });
-        var failure = timeout ? FakeCommand.Timeout() : FakeCommand.Fail(1);
-        h.Commands.On(Build, FakeCommand.Pass(), failure, failure, failure, FakeCommand.Pass());
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -141,6 +167,7 @@ public partial class RunSchedulerTests
         var snapshot = (await h.Store.GetRuleSnapshotAsync(run.Id))!;
         Assert.Equal(new[] { "both", "docs", "earlier", "foreign", "initial", "legacy", "src" },
             snapshot.Inventory.Select(r => r.Id));
+        Assert.Contains("\"trigger\":\"ReviewExhaustion\"", request.Prompt);
         Assert.Contains("src-marker", request.Prompt);
         Assert.DoesNotContain("docs-marker", request.Prompt);
         Assert.DoesNotContain("earlier-marker", request.Prompt);
@@ -182,7 +209,8 @@ public partial class RunSchedulerTests
         h.Workspaces.ChangedFiles = [["before/a.cs"]];
         h.Commands.OnRun = _ => h.Workspaces.ChangedFiles = [["generated/a.cs"]];
         var reviews = 0;
-        AnswerReplan(h, ThreeTasks, (_, _) => Task.FromResult(Replanned("{\"solvable\":false,\"reason\":\"Needs operator.\"}")), async (call, _) =>
+        var plan = PlanOf(("First", ["AC1"]), ("Second", ["AC2"]), ("Third", ["AC3"]));
+        AnswerReplan(h, plan, (_, _) => Task.FromResult(Replanned("{\"solvable\":false,\"reason\":\"Needs operator.\"}")), async (call, _) =>
         {
             if (call.Request.Role == "implement") h.Workspaces.ChangedFiles = [["before/a.cs"]];
             if (call.Request.Role != "review") return CompleteRepairClaims(call.Request, Ok);
@@ -240,10 +268,10 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task A_re_plan_sends_a_run_change()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
         var atReplan = -1;
         var atNextImplement = -1;
-        AnswerReplan(h, ThreeTasks, (_, _) =>
+        AnswerReviewReplan(h, ThreeTasks, (_, _) =>
         {
             atReplan = h.Notifier.Runs.Count;
             return Task.FromResult(SplitInTwo);
@@ -252,7 +280,6 @@ public partial class RunSchedulerTests
             if (atReplan >= 0 && atNextImplement < 0 && call.Request.Role == "implement") atNextImplement = h.Notifier.Runs.Count;
             return Task.FromResult(Ok);
         });
-        FailTaskTwo(h);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -266,10 +293,9 @@ public partial class RunSchedulerTests
     public async Task The_default_config_re_plans_once()
     {
         // maxReplans is not set: the factory's default applies.
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: null);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: null);
         Assert.Equal(1, h.Config.MaxReplans);
-        AnswerReplan(h, ThreeTasks, SplitInTwo);
-        FailTaskTwo(h);
+        AnswerReviewReplan(h, ThreeTasks, SplitInTwo);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -280,9 +306,8 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task The_next_implementer_gets_the_replan_block_and_not_the_old_feedback()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
-        AnswerReplan(h, ThreeTasks, SplitInTwo);
-        FailTaskTwo(h);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
+        AnswerReviewReplan(h, ThreeTasks, SplitInTwo);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -300,21 +325,22 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task Replan_system_lines()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
-        AnswerReplan(h, ThreeTasks, Replanned(
-            """{"solvable":true,"reason":"AC2 is met by the menu code.","tasks":[{"title":"Split A","criteria":["AC3"]},{"title":"Split B"}],"met":["ac2"]}"""));
-        FailTaskTwo(h);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
+        AnswerReviewReplan(h, ThreeTasks, Replanned(
+            """{"solvable":true,"reason":"AC2 is met by the menu code.","planChange":"scope","tasks":[{"title":"Split A","criteria":["AC3"],"blockerIds":["CURRENT-BLOCKER"]},{"title":"Split B"}],"met":["ac2"]}"""));
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
         var replan = Assert.Single(await ReplanExecutions(h.Store, run.Id));
+        var review = (await h.Store.ListReviewsAsync(run.Id)).Last(r => r.Task == 2);
         Assert.Equal(
             [
                 "replan",
                 "replan after task 2 of 3 'Second' failed",
                 "replan: 2 tasks",
                 "task 4: Split A (AC3)",
+                $"task 4 owns: R{review.ExecutionId}-B1",
                 "task 5: Split B (no criteria)",
                 "replan: already met: AC2",
                 "replan: discarded failed-task edits; replacement starts from committed code",
@@ -326,14 +352,13 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task Cannot_be_solved_fails_the_run_and_resets_the_worktree()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
-        AnswerReplan(h, ThreeTasks, Replanned("""{"solvable":false,"reason":"The PBI needs another repository."}"""));
-        FailTaskTwo(h);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
+        AnswerReviewReplan(h, ThreeTasks, Replanned("""{"solvable":false,"reason":"The PBI needs another repository."}"""));
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal("Task 2 of 3 'Second' failed and cannot be solved by a new plan: The PBI needs another repository.",
+        Assert.StartsWith("Task 2 of 3 'Second' failed and cannot be solved by a new plan: The PBI needs another repository. Open blockers:",
             await ReasonOf(h, run.Id));
         Assert.Contains("reset", h.Workspaces.Calls);
         Assert.Equal([TaskState.Done, TaskState.Failed, TaskState.Pending], await States(h, run.Id));
@@ -349,15 +374,14 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task A_reason_longer_than_500_characters_is_cut_in_the_run_reason()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
         var reason = new string('x', 499) + "yz" + new string('w', 99);
-        AnswerReplan(h, ThreeTasks, Replanned(JsonSerializer.Serialize(new { solvable = false, reason })));
-        FailTaskTwo(h);
+        AnswerReviewReplan(h, ThreeTasks, Replanned(JsonSerializer.Serialize(new { solvable = false, reason })));
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal($"Task 2 of 3 'Second' failed and cannot be solved by a new plan: {new string('x', 499)}y",
+        Assert.StartsWith($"Task 2 of 3 'Second' failed and cannot be solved by a new plan: {new string('x', 499)}y Open blockers:",
             await ReasonOf(h, run.Id));
         // The stored re-plan keeps the whole reason.
         Assert.Equal(reason, Assert.Single(await h.Store.ListReplansAsync(run.Id)).Reason);
@@ -366,9 +390,8 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task An_unreadable_re_plan_runs_once_more()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
-        AnswerReplan(h, ThreeTasks, Replanned("I could not decide."), SplitInTwo);
-        FailTaskTwo(h);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
+        AnswerReviewReplan(h, ThreeTasks, Replanned("I could not decide."), SplitInTwo);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -387,10 +410,9 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task A_re_plan_that_leaves_a_criterion_uncovered_is_logged_and_the_reason_is_sent_again()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
-        AnswerReplan(h, ThreeTasks, Replanned(
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
+        AnswerReviewReplan(h, ThreeTasks, Replanned(
             """{"solvable":true,"reason":"Only AC2.","tasks":[{"title":"Only","description":"Do.","criteria":["AC2"]}]}"""), SplitInTwo);
-        FailTaskTwo(h);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -410,19 +432,19 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task A_re_plan_need_not_cover_a_manual_criterion()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1, reviewers: []);
         var criteria = string.Join(",", Enumerable.Range(1, 14).Select(i =>
             $$"""{"id":"AC{{i}}","text":"C{{i}}.","check":"{{(i == 14 ? "manual" : i % 2 == 0 ? "test" : "review")}}"}"""));
-        string Task(string title, int from, int to) => JsonSerializer.Serialize(new
+        string Task(string title, int from, int to, string[]? blockerIds = null) => JsonSerializer.Serialize(new
         {
             title, description = $"Do {title}.", criteria = Enumerable.Range(from, to - from + 1).Select(i => $"AC{i}").ToArray(),
+            blockerIds = blockerIds ?? []
         });
         var investigation = new AgentResult(true, null, 5, 3,
             $$"""{"summary":"S","criteria":[{{criteria}}],"gaps":[],"tasks":[{{Task("First", 1, 6)}},{{Task("Second", 7, 11)}},{{Task("Third", 11, 13)}}]}""");
         var answer = Replanned(
-            $$"""{"solvable":true,"reason":"Split.","tasks":[{{Task("Split A", 7, 8)}},{{Task("Split B", 9, 10)}},{{Task("Third", 11, 13)}}]}""");
-        AnswerReplan(h, investigation, answer);
-        FailTaskTwo(h);
+            $$"""{"solvable":true,"reason":"Split.","planChange":"scope","tasks":[{{Task("Split A", 7, 8, ["CURRENT-BLOCKER"])}},{{Task("Split B", 9, 10)}},{{Task("Third", 11, 13)}}]}""");
+        AnswerReviewReplan(h, investigation, answer);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -436,14 +458,13 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task Two_unreadable_re_plans_fail_the_run()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
-        AnswerReplan(h, ThreeTasks, Replanned("I could not decide."));
-        FailTaskTwo(h);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
+        AnswerReviewReplan(h, ThreeTasks, Replanned("I could not decide."));
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal($"Task 2 of 3 'Second' failed and the re-plan produced no result. The task's own failure: {BuildFailed}",
+        Assert.StartsWith("Task 2 of 3 'Second' failed and the re-plan produced no result. The task's own failure: Review found 1 blocking finding.",
             await ReasonOf(h, run.Id));
         Assert.Equal([ExecutionState.Failed, ExecutionState.Failed], (await ReplanExecutions(h.Store, run.Id)).Select(e => e.State));
         Assert.Empty(await h.Store.ListReplansAsync(run.Id));
@@ -454,14 +475,13 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task A_re_planner_agent_error_fails_the_run()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
-        AnswerReplan(h, ThreeTasks, new AgentResult(false, "boom", 1, 1));
-        FailTaskTwo(h);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
+        AnswerReviewReplan(h, ThreeTasks, new AgentResult(false, "boom", 1, 1));
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal("Step 'replan' failed: boom", await ReasonOf(h, run.Id));
+        Assert.StartsWith("Step 'replan' failed: boom Open blockers:", await ReasonOf(h, run.Id));
         var replan = Assert.Single(await ReplanExecutions(h.Store, run.Id));
         Assert.Equal((ExecutionState.Failed, "boom"), (replan.State, replan.Error));
         Assert.Empty(await h.Store.ListReplansAsync(run.Id));
@@ -471,31 +491,29 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task A_second_failed_task_after_a_re_plan_fails_the_run()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
-        AnswerReplan(h, ThreeTasks, SplitInTwo);
-        // Task 1 passes; every later build fails.
-        h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1));
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
+        AnswerReviewReplan(h, ThreeTasks, (_, _) => Task.FromResult(SplitInTwo), failingTasks: [2, 4]);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
         Assert.Single(await ReplanExecutions(h.Store, run.Id));
-        Assert.Equal($"Task 2 of 3 'Split A' did not succeed after 3 attempts: {BuildFailed}", await ReasonOf(h, run.Id));
+        Assert.StartsWith("Task 2 of 3 'Split A' did not succeed after 3 attempts: Review found 1 blocking finding.", await ReasonOf(h, run.Id));
+        Assert.Contains("Lifetime replan budget exhausted (1/1)", await ReasonOf(h, run.Id));
         Assert.Equal([TaskState.Done, TaskState.Failed, TaskState.Replaced, TaskState.Failed, TaskState.Pending], await States(h, run.Id));
     }
 
     [Fact]
     public async Task A_reset_that_fails_fails_the_run_as_a_replan_error()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
-        AnswerReplan(h, ThreeTasks, SplitInTwo);
-        FailTaskTwo(h);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
+        AnswerReviewReplan(h, ThreeTasks, SplitInTwo);
         h.Workspaces.ThrowsOnCall["reset"] = (1, new WorkspaceException("workspace tampered: the .git file changed."));
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal("Step 'replan' failed: workspace tampered: the .git file changed.", await ReasonOf(h, run.Id));
+        Assert.StartsWith("Step 'replan' failed: workspace tampered: the .git file changed. Open blockers:", await ReasonOf(h, run.Id));
         Assert.Equal(ExecutionState.Failed, Assert.Single(await ReplanExecutions(h.Store, run.Id)).State);
         // Task 1 and three attempts at task 2: no new task ran.
         Assert.Equal(4, RequestsOf(h, "implement").Count);
@@ -505,9 +523,8 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task maxReplans_zero_never_re_plans()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 0);
-        AnswerReplan(h, ThreeTasks, SplitInTwo);
-        FailTaskTwo(h);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 0);
+        AnswerReviewReplan(h, ThreeTasks, SplitInTwo);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
@@ -530,17 +547,43 @@ public partial class RunSchedulerTests
         Assert.Contains("without changing any file", await ReasonOf(h, run.Id));
     }
 
-    [Fact]
-    public async Task Verification_exhaustion_without_a_concrete_scope_conflict_stops()
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Exhausted_verification_does_not_dispatch_replan_even_with_shared_criteria(bool overlap, bool timeout)
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
-        AnswerReplan(h, PlanOf(("Only", ["AC1", "AC2", "AC3"])), SplitInTwo);
-        h.Commands.On(Build, FakeCommand.Fail(1));
+        await using var h = new Harness(verify: BuildAndTest, maxAttempts: 2, maxVerifyRepairs: 1, maxReplans: 1);
+        AnswerReplan(h, PlanOf(("Current", overlap ? ["AC1", "AC3"] : ["AC1"]),
+            ("Later", ["AC2", "AC3"])),
+            Replanned("""{"solvable":false,"reason":"Unexpected planner dispatch."}"""));
+        h.Commands.On(Build, timeout ? FakeCommand.Timeout() : FakeCommand.Fail(1));
+
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
-        Assert.Empty(await ReplanExecutions(h.Store, run.Id));
+
+        Assert.DoesNotContain(h.Runner.Requests, IsReplan);
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        var decisions = await h.Store.ListReplansAsync(run.Id);
+        Assert.DoesNotContain(executions, e => e.Stage is "replan" or TaskRecoveryDecision.BlockedPairStage);
+        Assert.Empty(decisions);
+        Assert.Equal(new ReplanBudget(0, true), ReplanBudget.Read(executions, decisions, 1, h.Config.EffectiveMaxReplans));
+        var tasks = await h.Store.ListTasksAsync(run.Id);
+        Assert.Equal([(1, 1, TaskState.Failed), (2, 1, TaskState.Pending)], tasks.Select(t => (t.Number, t.Plan, t.State)));
+        Assert.Equal(overlap, tasks[0].Criteria.Intersect(tasks[1].Criteria).Any());
+        Assert.All(tasks, t => Assert.Null(t.CommitSha));
         Assert.Empty(h.Workspaces.CommitMessages);
-        Assert.Contains(BuildFailed, await ReasonOf(h, run.Id));
+        Assert.DoesNotContain("reset", h.Workspaces.Calls);
+        Assert.Equal([Build, Build, Build, Build], h.Commands.CommandLines);
+        Assert.Equal(2, executions.Count(e => e.Stage == "implement-repair"));
+        var summary = timeout ? "build did not finish within 15 minutes." : BuildFailed;
+        Assert.Equal($"Task 1 of 2 'Current' did not succeed after 2 attempts: {summary}", await ReasonOf(h, run.Id));
+        var feedback = (await h.Store.ListFeedbackAsync(run.Id, "implement", 1)).Last().Feedback;
+        Assert.Equal(("build", timeout ? "timeout" : "exit-code", summary), (feedback.Source, feedback.Reason, feedback.Summary));
+        var lastAttempt = Assert.Single(executions, e => e is { Stage: "implement", Attempt: 2, State: ExecutionState.Failed });
+        Assert.Contains(await SystemLines(h.Store, lastAttempt), line => line.StartsWith(
+            timeout ? "verify build: timed out" : "verify build: failed with exit code 1", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -582,12 +625,11 @@ public partial class RunSchedulerTests
     [InlineData(8, 4, 3, "Use at most 6 tasks.")]
     public async Task The_limit_named_is_maxTasks_minus_done_at_least_one(int maxTasks, int taskCount, int failing, string expected)
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1, maxTasks: maxTasks);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1, maxTasks: maxTasks);
         var plan = Enumerable.Range(1, taskCount)
             .Select(i => ($"Task{i}", i == taskCount ? new[] { "AC1", "AC2", "AC3" } : i == failing ? ["AC3"] : Array.Empty<string>())).ToArray();
-        AnswerReplan(h, PlanOf(plan), Replanned("""{"solvable":false,"reason":"No."}"""));
-        // The tasks before the failing one pass; the failing one fails every attempt.
-        h.Commands.On(Build, [.. Enumerable.Repeat(FakeCommand.Pass(), failing - 1), FakeCommand.Fail(1)]);
+        AnswerReviewReplan(h, PlanOf(plan), (_, _) => Task.FromResult(Replanned("""{"solvable":false,"reason":"No."}""")),
+            failingTasks: [failing]);
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
@@ -600,15 +642,14 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task Stop_during_the_re_plan_stops_the_run()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        AnswerReplan(h, ThreeTasks, async (_, ct) =>
+        AnswerReviewReplan(h, ThreeTasks, async (_, ct) =>
         {
             started.TrySetResult();
             await Task.Delay(Timeout.Infinite, ct);
             return SplitInTwo;
         });
-        FailTaskTwo(h);
 
         var run = await h.SubmitRepoRunAsync();
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));

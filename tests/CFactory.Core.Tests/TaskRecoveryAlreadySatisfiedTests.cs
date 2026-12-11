@@ -217,7 +217,7 @@ public sealed class TaskRecoveryAlreadySatisfiedTests
                 else answer = """{"alreadySatisfied":true,"evidence":[{"criterion":"AC1","file":"evidence.txt","line":1,"observation":"exists","verification":"check","verificationFile":"existing.test","verificationLine":1,"command":"verify"}]}""";
             }
             else if (request.Role == "review")
-                answer = secondImplementations == 0 ? Pass : """{"summary":"unresolved","findings":[{"severity":"must","criterion":"AC1","file":"unfinished.txt","line":1,"problem":"Required behavior is incomplete"}]}""";
+                answer = secondImplementations == 0 ? Pass : """{"summary":"unresolved","findings":[{"severity":"must","criterion":"AC1","criterionEvidence":{"kind":"defect","trigger":"The unfinished behavior is used","failure":"The required behavior is incomplete"},"file":"unfinished.txt","line":1,"problem":"Required behavior is incomplete"}]}""";
             return Task.FromResult(new AgentResult(true, null, 1, 1, answer));
         };
         var run = await h.FailAsync(RunState.Failed);

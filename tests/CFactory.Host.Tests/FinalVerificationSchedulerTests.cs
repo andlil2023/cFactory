@@ -145,7 +145,7 @@ public sealed class FinalVerificationSchedulerTests
                   {"id":"AC2","text":"Required unit test","check":"test","verification":{"risk":"failure","existingEvidence":"unknown","gaps":"PBI requires unit test","level":"unit","ownership":"Deliver"}}
                 ],"gaps":[],"tasks":[{"title":"Deliver","description":"Deliver behavior and verification","criteria":["AC1","AC2"]}]}
                 """ : call.Request.Role == "review" ? """
-                {"summary":"missing test","findings":[{"severity":"must","criterion":"AC2","problem":"The required unit test is absent"}]}
+                {"summary":"missing test","findings":[{"severity":"must","criterion":"AC2","problem":"The required unit test is absent","criterionEvidence":{"kind":"test-gap","trigger":"The required unit boundary is exercised","failure":"The required behavior is unverified","inspection":{"result":"no-tests-found","searched":"unit test fixtures","missing":"No unit test verifies the behavior"}}}]}
                 """ : null));
         var run = await h.Scheduler.SubmitAsync("text", "title", "Existing integration behavior must remain. Add the behavior and a unit test.", "r", h.Repo.Path);
         await h.StartAndWait(run.Id, RunState.Failed);

@@ -251,7 +251,8 @@ public sealed partial class SqliteRunStore : IReliabilityReader, IScorecardPanel
                 };
                 if (severity is null) return null;
                 findings.Add(new(severity.Value, finding.Rule, finding.File, finding.Line, finding.Problem, finding.Fix,
-                    finding.Criterion, finding.Origin) { History = finding.History });
+                    finding.Criterion, finding.Origin) { History = finding.History, CriterionEvidence = finding.CriterionEvidence,
+                        CriterionDemotionReason = finding.CriterionDemotionReason, Grounding = finding.Grounding });
             }
             return findings;
         }

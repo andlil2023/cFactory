@@ -1,11 +1,6 @@
-using System.Diagnostics;
 using System.Text.Json;
-using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Core.Tests;
-using CFactory.Storage;
-using CFactory.Workspaces;
-using Microsoft.Data.Sqlite;
 
 namespace CFactory.Host.Tests;
 
@@ -85,24 +80,48 @@ public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
     }
 
     [Theory]
-    [InlineData("green", "replace", true)]
-    [InlineData("final-failure", "replace", true)]
-    public async Task Automatic_replan_retains_only_verified_work_and_cleans_up_without_replacements(
-        string verification, string outcome, bool acceptedTask)
+    [InlineData("check", "verify")]
+    [InlineData("check-more", "second-check")]
+    public async Task Verification_failure_preserves_the_uncommitted_candidate_but_does_not_make_it_resumable(
+        string command, string check)
     {
-        await using var h = new Harness(maxReplans: 1, verify: verification != "no-checks", twoBlockers: true);
-        if (verification != "no-checks")
-            h.Config.Repos["r"].Verify.Add(new() { Name = "second-check", Command = "check-more" });
-        if (verification is "final-failure" or "last-check-failure")
-            h.Commands.On(verification == "final-failure" ? "check" : "check-more",
-                FakeCommand.Pass(), FakeCommand.Pass(), FakeCommand.Fail(1), FakeCommand.Pass());
+        await using var h = new Harness(maxReplans: 1);
+        h.Config.Repos["r"].Verify.Add(new() { Name = "second-check", Command = "check-more" });
+        // The accepted task and the first attempt at the partial task pass both checks.
+        h.Commands.On(command, FakeCommand.Pass(), FakeCommand.Pass(), FakeCommand.Fail(1));
+
+        var run = await h.FailAsync();
+
+        Assert.StartsWith($"Task 2 of 3 'Partial' did not succeed after 2 attempts: {check} failed with exit code 1.", run.FailureReason);
+        Assert.DoesNotContain(h.Runner.Requests, r => r.Role == "investigate" && r.Prompt.Contains("<recovery_evidence>"));
+        Assert.Empty(await h.Store.ListReplansAsync(run.Id));
+        var tasks = await h.Store.ListTasksAsync(run.Id);
+        Assert.Equal([TaskState.Done, TaskState.Failed, TaskState.Pending], tasks.Select(t => t.State));
+        Assert.Null(tasks[1].CommitSha);
+        Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Task == 2);
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.DoesNotContain(executions, e => e.Stage is "replan" or "replan-blocked-pair");
+        var failed = Assert.Single(executions, e => e is { Stage: "implement", Task: 2, Attempt: 2, State: ExecutionState.Failed });
+        Assert.Null(await h.Store.GetTaskCheckpointAsync(run.Id, tasks[1].Plan, tasks[1].Number, failed.Id));
+        var path = run.WorktreePath!;
+        Assert.Equal(tasks[0].CommitSha, Harness.Git(path, "rev-parse", "HEAD"));
+        Assert.Equal("accepted\n", File.ReadAllText(Path.Combine(path, "accepted.txt")));
+        Assert.Equal("partial 2\n", File.ReadAllText(Path.Combine(path, "seed.txt")));
+        Assert.Equal("untracked 2\n", File.ReadAllText(Path.Combine(path, "partial.txt")));
+        Assert.False(File.Exists(Path.Combine(path, "following.txt")));
+    }
+
+    [Fact]
+    public async Task Review_exhaustion_replan_retains_verified_work_and_rechecks_replacements()
+    {
+        await using var h = new Harness(maxReplans: 1, twoBlockers: true);
+        h.Config.Repos["r"].Verify.Add(new() { Name = "second-check", Command = "check-more" });
         var original = h.Runner.Handler!;
         string? replanPrompt = null;
         string? head = null;
         var replacementPrompts = new List<string>();
-        var replacing = false;
-        var checksAtDispatch = 0;
         var decisions = 0;
+        var checksAtDispatch = 0;
         h.Runner.Handler = async (call, index, ct) =>
         {
             var request = call.Request;
@@ -112,120 +131,72 @@ public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
                 head = Harness.Git(request.WorkingDirectory, "rev-parse", "HEAD");
                 Assert.Equal("partial 2\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "seed.txt")));
                 Assert.Equal("untracked 2\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "partial.txt")));
-                Assert.Equal(acceptedTask, File.Exists(Path.Combine(request.WorkingDirectory, "accepted.txt")));
-                replacing = true;
-                if (outcome == "tampered") File.WriteAllText(Path.Combine(request.WorkingDirectory, "seed.txt"), "not what was verified");
+                Assert.Equal("accepted\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "accepted.txt")));
                 var review = (await h.Store.ListReviewsAsync(1)).Last(r => !r.Approved);
                 var ids = new[] { $"R{review.ExecutionId}-B1", $"R{review.ExecutionId}-B2" };
-                var split = verification is "green" or "no-checks";
                 // The first proposal silently drops the second current blocker. Correction must name it.
-                decisions++;
-                if (verification == "green" && outcome == "replace" && decisions == 1)
-                    return new AgentResult(true, null, 1, 1, JsonSerializer.Serialize(new { solvable = true, planChange = "ownership",
-                        reason = "Assign one fix", tasks = new[] { new { title = "Only one", criteria = new[] { "AC1" }, blockerIds = ids[..1] } } }));
-                var json = outcome switch
+                var tasks = ++decisions == 1
+                    ? new[] { new { title = "Only one", criteria = new[] { "AC1" }, blockerIds = ids[..1] } }
+                    : new[] { new { title = "Replacement", criteria = new[] { "AC1" }, blockerIds = ids[..1] },
+                        new { title = "Later", criteria = new[] { "AC1" }, blockerIds = ids[1..] } };
+                return new AgentResult(true, null, 1, 1, JsonSerializer.Serialize(new
                 {
-                    "unchanged" => JsonSerializer.Serialize(new { solvable = true, planChange = "scope", reason = "Retry.",
-                        tasks = new[] { new { title = "Renamed", criteria = new[] { "AC1" }, blockerIds = ids },
-                            new { title = "Renamed again", criteria = new[] { "AC1" }, blockerIds = Array.Empty<string>() } } }),
-                    "unsolvable" => """{"solvable":false,"reason":"Which deployment is authoritative?"}""",
-                    "empty" => """{"solvable":true,"reason":"committed code meets AC1","tasks":[],"met":["AC1"]}""",
-                    _ => JsonSerializer.Serialize(new { solvable = true, planChange = "ownership", reason = "Separate implementation and edge-case evidence.",
-                        tasks = new[] { new { title = "Replacement", criteria = new[] { "AC1" }, blockerIds = split ? ids[..1] : ids },
-                            new { title = "Later", criteria = split ? new[] { "AC1" } : Array.Empty<string>(), blockerIds = split ? ids[1..] : Array.Empty<string>() } } })
-                };
-                return new AgentResult(true, null, 1, 1, json);
+                    solvable = true, planChange = "ownership", reason = "Separate implementation and edge-case evidence.", tasks
+                }));
             }
-            if (replacing && request.Role == "implement")
+            if (decisions > 0 && request.Role == "implement")
             {
                 replacementPrompts.Add(request.Prompt);
                 if (replacementPrompts.Count == 1)
                 {
-                    var retained = verification == "green";
-                    Assert.Equal(retained ? "partial 2\n" : "base\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "seed.txt")));
-                    Assert.Equal(retained, File.Exists(Path.Combine(request.WorkingDirectory, "partial.txt")));
-                    if (retained) Assert.Equal("untracked 2\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "partial.txt")));
+                    Assert.Equal("partial 2\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "seed.txt")));
+                    Assert.Equal("untracked 2\n", File.ReadAllText(Path.Combine(request.WorkingDirectory, "partial.txt")));
                     Assert.Equal(head, Harness.Git(request.WorkingDirectory, "rev-parse", "HEAD"));
                     checksAtDispatch = h.Commands.Requests.Count;
                 }
                 File.WriteAllText(Path.Combine(request.WorkingDirectory, $"replacement-{replacementPrompts.Count}.txt"), "done\n");
                 return new AgentResult(true, null, 1, 1, "done");
             }
-            if (replacing && request.Role == "review")
+            if (decisions > 0 && request.Role == "review")
                 return new AgentResult(true, null, 1, 1, request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal)
                     ? """{"summary":"accepted","criteria":[{"id":"AC1","met":true,"reason":"proof"}],"findings":[]}""" : Pass);
-            if (!acceptedTask && request.Role == "investigate")
-                return new AgentResult(true, null, 1, 1,
-                    """{"summary":"S","criteria":[{"id":"AC1","text":"works","check":"review"}],"gaps":[],"tasks":[{"title":"Partial","criteria":["AC1"]}]}""");
             return await original(call, index, ct);
         };
 
-        var expected = outcome == "replace" ? RunState.Succeeded : RunState.Failed;
-        var run = await h.FailAsync(expected);
+        var run = await h.FailAsync(RunState.Succeeded);
         Assert.NotNull(replanPrompt);
-        if (acceptedTask)
-            Assert.Equal((await h.Store.ListTasksAsync(run.Id)).First(t => t.Number == 1).CommitSha, head);
-        if (outcome == "tampered")
-        {
-            Assert.Contains("checkpoint is stale", run.FailureReason);
-            Assert.Contains("Open blockers:", run.FailureReason);
-            Assert.Empty(replacementPrompts);
-            Assert.Empty(await h.Store.ListReplansAsync(run.Id));
-            return;
-        }
-        if (outcome is "empty" or "unchanged")
-        {
-            if (outcome == "unchanged") Assert.Contains("unchanged obligations and owners", replanPrompt);
-            Assert.Contains("Open blockers:", run.FailureReason);
-            Assert.Equal(2, (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Stage == "replan"));
-            Assert.Empty(await h.Store.ListReplansAsync(run.Id));
-            Assert.Empty(replacementPrompts);
-            Assert.True(File.Exists(Path.Combine(run.WorktreePath!, "partial.txt")));
-            return;
-        }
-        if (outcome == "unsolvable")
-        {
-            Assert.Contains("Which deployment is authoritative?", run.FailureReason);
-            Assert.Contains("Open blockers:", run.FailureReason);
-            Assert.Empty(Harness.Git(run.WorktreePath!, "status", "--porcelain", "--untracked-files=all"));
-            Assert.Equal(head, Harness.Git(run.WorktreePath!, "rev-parse", "HEAD"));
-            Assert.Equal("base\n", File.ReadAllText(Path.Combine(run.WorktreePath!, "seed.txt")));
-            Assert.False(File.Exists(Path.Combine(run.WorktreePath!, "partial.txt")));
-            return;
-        }
+        var tasks = await h.Store.ListTasksAsync(run.Id);
+        Assert.Equal(tasks[0].CommitSha, head);
         Assert.Equal(2, replacementPrompts.Count);
         Assert.DoesNotContain("<replan_handoff>", replacementPrompts[1]);
-        if (verification != "no-checks") Assert.True(h.Commands.Requests.Count >= checksAtDispatch + 4);
-        var reviews = (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Task == 2 && r.Reviewer is null).OrderBy(r => r.ExecutionId).ToList();
+        Assert.True(h.Commands.Requests.Count >= checksAtDispatch + 4);
+        var reviews = await h.Store.ListReviewsAsync(run.Id);
+        var originalReviews = reviews.Where(r => r.Task == 2 && r.Reviewer is null).OrderBy(r => r.ExecutionId).ToArray();
+        Assert.Equal(2, originalReviews.Length);
         foreach (var task in new[] { 4, 5 })
-            Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task == task && r.Reviewer is null);
-        if (verification == "green")
+            Assert.Contains(reviews, r => r.Task == task && r.Reviewer is null);
+        foreach (var prompt in new[] { replanPrompt, replacementPrompts[0] })
         {
-            Assert.Equal(2, reviews.Count);
-            foreach (var prompt in new[] { replanPrompt!, replacementPrompts[0] })
-            {
-                Assert.Contains("uncommitted work", prompt);
-                Assert.Contains("seed.txt", prompt);
-                Assert.Contains("partial.txt", prompt);
-                Assert.Contains($"R{reviews[^1].ExecutionId}-B1", prompt);
-                Assert.DoesNotContain("changes were discarded", prompt);
-                Assert.DoesNotContain("will not survive that reset", prompt);
-            }
-            var evidence = replanPrompt!.Split("<recovery_evidence>")[1].Split("</recovery_evidence>")[0];
-            Assert.DoesNotContain($"R{reviews[0].ExecutionId}-B1", evidence);
-            Assert.DoesNotContain("advice only", evidence);
-            for (var i = 0; i < 2; i++)
-            {
-                var own = $"R{reviews[^1].ExecutionId}-B{i + 1}";
-                Assert.Contains(own, replacementPrompts[i]);
-                Assert.DoesNotContain($"R{reviews[^1].ExecutionId}-B{2 - i}", replacementPrompts[i]);
-                Assert.Equal(own, Assert.Single((await h.Store.ListTasksAsync(run.Id))[3 + i].AssignedBlockers!).Id);
-            }
-            Assert.Equal(2, decisions);
-            Assert.Contains($"unassigned blockers: R{reviews[^1].ExecutionId}-B2", replanPrompt);
-            Assert.Contains("If you return replacement tasks", replanPrompt);
-            Assert.Contains("Plan only the remaining work", replanPrompt);
+            Assert.Contains("uncommitted work", prompt);
+            Assert.Contains("seed.txt", prompt);
+            Assert.Contains("partial.txt", prompt);
+            Assert.Contains($"R{originalReviews[^1].ExecutionId}-B1", prompt);
+            Assert.DoesNotContain("changes were discarded", prompt);
+            Assert.DoesNotContain("will not survive that reset", prompt);
         }
-        else Assert.DoesNotContain("<replan_handoff>", replacementPrompts[0]);
+        var evidence = replanPrompt.Split("<recovery_evidence>")[1].Split("</recovery_evidence>")[0];
+        Assert.DoesNotContain($"R{originalReviews[0].ExecutionId}-B1", evidence);
+        Assert.DoesNotContain("advice only", evidence);
+        for (var i = 0; i < 2; i++)
+        {
+            var own = $"R{originalReviews[^1].ExecutionId}-B{i + 1}";
+            Assert.Contains(own, replacementPrompts[i]);
+            Assert.DoesNotContain($"R{originalReviews[^1].ExecutionId}-B{2 - i}", replacementPrompts[i]);
+            Assert.Equal(own, Assert.Single(tasks[3 + i].AssignedBlockers!).Id);
+        }
+        Assert.Equal(2, decisions);
+        Assert.Contains($"unassigned blockers: R{originalReviews[^1].ExecutionId}-B2", replanPrompt);
+        Assert.Contains("If you return replacement tasks", replanPrompt);
+        Assert.Contains("Plan only the remaining work", replanPrompt);
     }
 }

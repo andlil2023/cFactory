@@ -29,7 +29,7 @@ public partial class RunSchedulerTests
         ]);
         await h.Store.SetTaskDoneAsync(run.Id, 2, FirstSha, ["similar.cs"]);
         await h.Store.SetTaskDoneAsync(run.Id, 3, FirstSha, ["replacement.cs"]);
-        var finding = new ReviewFinding(RuleSeverity.Must, "rule", "file.cs", 7, "matching", "assert it", "AC1");
+        var finding = new ReviewFinding(RuleSeverity.Must, "rule", "file.cs", 7, "matching", "assert it", "AC1") { Grounding = "regression" };
         var decoy = finding with { Problem = "decoy" };
         await h.Store.AddReviewAsync(run.Id, new Review(1, 9001, false, "matching", [], [finding], Task: 1));
         await h.Store.AddReviewAsync(run.Id, new Review(1, 9002, false, "similar task", [], [decoy], Task: 2));

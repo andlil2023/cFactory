@@ -141,6 +141,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var repairLines = finalFix ? null : RepairLineMap.Read(repairDelta);
         var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff.Full, previous, context.Specification, context.Scope, repairDelta,
             claims is null ? attempt.FinalText : null, firstOrdinaryReview: !finalFix && !repair, ordinaryRepair: !finalFix && repair);
+        if (!finalFix && prior is not null) prompt += ReviewPrompt.LegacyRecheckInstructions(prior);
         if (context.TaskTestEvidence.Count > 0)
         {
             var readCurrent = TestImpactInputs.ReadCurrent(workspace.Path);
@@ -190,18 +191,19 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 "put priorBlockerId and unresolved.trigger/failure in the finding itself, using a blocker ID from the linked source review in task_repair_claims (not a superseded review). " +
                 ReviewPrompt.RepairFindingLocation + " " +
                 "For a new blocker, cite the unmet in-scope criterion or supplied rule, or substantiate a repair regression with regression.trigger/failure. " +
+                "Criterion-only findings and recurrences require a current applicable criterion and valid criterionEvidence as described above, in addition to the prior link and current case for a recurrence. " +
                 "Report late or otherwise ungrounded observations as should findings; a supplied rule's configured severity still wins. " +
                 "Do not block an otherwise correct repair on checklist formatting, " +
                 "or on a stronger assertion in a test that already proves the required behavior. " +
                 "A complete handoff does not imply approval.\n<task_repair_claims>\n" + json + "\n</task_repair_claims>\n\n" + ReviewPrompt.EndSentence;
         }
 
-        var criteria = finalFix ? [] : ApplicableCriteria(context.Specification, context.Scope);
+        var criteria = ApplicableCriterionChecks(context.Specification, context.Scope);
         async Task<ReviewVerdict?> ParseAsync(CheckAgentRun result) => finalFix
             ? ReviewVerdict.ParseFinalFix(result.FinalText, rules, repair, diff.Repair is not null)
             : prior is not null
                 ? await ReviewVerdict.ParseRepairAsync(result.FinalText, rules, criteria, prior, repairLines, diff.CountPostImageLinesAsync, ct)
-                : ReviewVerdict.Parse(result.FinalText, rules, criteria);
+                : ReviewVerdict.ParseFirst(result.FinalText, rules, ApplicableCriterionChecks(context.Specification, context.Scope));
 
         var review = await ReviewAsync(services, prompt, rules, ct);
         var verdict = await ParseAsync(review);
@@ -224,6 +226,14 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         await services.WriteAsync("system", $"review: {outcome} ({blocking} blocking, {advisory} advisory)");
         return verdict.Approved ? null : ReviewFeedback.Create(attempt.Number, verdict, changed, review.ExecutionId) with
         { FactoryVerification = !finalFix && context.TaskNumber is not null ? context.VerifyResults.ToArray() : null };
+    }
+
+    private static IReadOnlyDictionary<string, CriterionCheck> ApplicableCriterionChecks(Specification? specification, TaskScope? scope)
+    {
+        var ids = ApplicableCriteria(specification, scope).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return (specification?.Criteria ?? []).Where(c => c.Check != CriterionCheck.Manual && ids.Contains(c.Id))
+            .GroupBy(c => c.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Check, StringComparer.OrdinalIgnoreCase);
     }
 
     private static IReadOnlyCollection<string> ApplicableCriteria(Specification? specification, TaskScope? scope)

@@ -957,8 +957,8 @@ public sealed class AutomaticFinalReviewRepairTests
                     Interlocked.Increment(ref taskReviews) == 1 || !retryPasses
                          ? """
                            {"summary":"Task feedback","findings":[
-                           {"severity":"must","criterion":"AC2","problem":"First problem","fix":"Exercise the repaired path for an empty order"},
-                           {"severity":"must","criterion":"AC2","problem":"Second problem","fix":"Exercise the repaired path for a populated order"}]}
+                           {"severity":"must","criterion":"AC2","problem":"First problem","fix":"Exercise the repaired path for an empty order","criterionEvidence":{"kind":"defect","trigger":"Repair an empty order","failure":"The repaired path fails for an empty order"}},
+                           {"severity":"must","criterion":"AC2","problem":"Second problem","fix":"Exercise the repaired path for a populated order","criterionEvidence":{"kind":"defect","trigger":"Repair a populated order","failure":"The repaired path fails for a populated order"}}]}
                            """
                          : Pass);
             var result = await answer(call, index, ct);

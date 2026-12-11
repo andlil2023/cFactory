@@ -124,9 +124,9 @@ public abstract class TaskRecoveryTestBase
                     {
                         _partialReviews++;
                         var findings = new List<object> {
-                            new { severity = "must", criterion = "AC1", file = "seed.txt", line = 1, problem = _partialReviews == 1 ? "old blocker" : "remaining blocker", fix = "Prove the missing case" },
+                            new { severity = "must", criterion = "AC1", criterionEvidence = new { kind = "defect", trigger = "Partial implementation is used", failure = "Required behavior fails" }, file = "seed.txt", line = 1, problem = _partialReviews == 1 ? "old blocker" : "remaining blocker", fix = "Prove the missing case" },
                             new { severity = "should", file = "seed.txt", line = 2, problem = "advice only", fix = "optional" } };
-                        if (twoBlockers) findings.Add(new { severity = "must", criterion = "AC1", file = "seed.txt", line = 1,
+                        if (twoBlockers) findings.Add(new { severity = "must", criterion = "AC1", criterionEvidence = new { kind = "defect", trigger = "The edge case occurs", failure = "Required behavior fails" }, file = "seed.txt", line = 1,
                             problem = $"Missing edge case {_partialReviews}", fix = "Cover edge case" });
                         response = JsonSerializer.Serialize(new { summary = "rejected case", findings });
                     }

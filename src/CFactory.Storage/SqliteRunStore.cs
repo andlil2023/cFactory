@@ -28,7 +28,10 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
 
     private sealed record StoredFinding(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
         string? Criterion = null, string? Origin = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? History = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? History = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OrdinaryCriterionEvidence? CriterionEvidence = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CriterionDemotionReason = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Grounding = null);
 
     private sealed record StoredCriterion(string Id, string Text, string? Source, string Check, string? How,
         VerificationPlan? Verification = null);
@@ -518,7 +521,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             cmd.Parameters.AddWithValue("$rules", JsonSerializer.Serialize(review.Rules));
             cmd.Parameters.AddWithValue("$findings", JsonSerializer.Serialize(
                 review.Findings.Select(f => new StoredFinding(f.Severity.ToString().ToLowerInvariant(),
-                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.Origin, f.History)), FindingJson));
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.Origin, f.History,
+                    f.CriterionEvidence, f.CriterionDemotionReason, f.Grounding)), FindingJson));
             cmd.Parameters.AddWithValue("$now", Now());
             cmd.Parameters.AddWithValue("$task", (object?)review.Task ?? DBNull.Value);
             try { return (long)(await cmd.ExecuteScalarAsync())!; }
@@ -555,7 +559,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         {
             var findings = forDisplay ? ReadDisplayFindings(Text(r, 5)) : JsonSerializer.Deserialize<StoredFinding[]>(r.GetString(5), FindingJson)!
                 .Select(f => new ReviewFinding(Enum.Parse<RuleSeverity>(f.Severity, ignoreCase: true),
-                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.Origin) { History = f.History })
+                    f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.Origin) { History = f.History,
+                        CriterionEvidence = f.CriterionEvidence, CriterionDemotionReason = f.CriterionDemotionReason, Grounding = f.Grounding })
                 .ToList();
             DateTimeOffset? recordedAt = forDisplay
                 ? (DateTimeOffset.TryParse(Text(r, 6), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) ? at : null)

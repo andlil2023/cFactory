@@ -126,10 +126,9 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task A_re_plan_keeps_the_blocked_task_blocked()
     {
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1, dependencies: ServerApiDependency);
-        AnswerReplan(h, BlockingPlan(("First", "AC1", null), ("Second", "AC2,AC3", null), ("Third", "AC3", "serverAPI")),
-            Replanned("""{"solvable":true,"reason":"Split.","tasks":[{"title":"Split A","description":"A.","criteria":["AC2"]},{"title":"Third","description":"Do Third.","criteria":["AC3"],"blockedOn":"serverAPI","blockedReason":"Not published yet"}]}"""));
-        FailTaskTwo(h);
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1, dependencies: ServerApiDependency);
+        AnswerReviewReplan(h, BlockingPlan(("First", "AC1", null), ("Second", "AC2,AC3", null), ("Third", "AC3", "serverAPI")),
+            Replanned("""{"solvable":true,"reason":"Split.","planChange":"scope","tasks":[{"title":"Split A","description":"A.","criteria":["AC2"],"blockerIds":["CURRENT-BLOCKER"]},{"title":"Third","description":"Do Third.","criteria":["AC3"],"blockedOn":"serverAPI","blockedReason":"Not published yet"}]}"""));
 
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Blocked);

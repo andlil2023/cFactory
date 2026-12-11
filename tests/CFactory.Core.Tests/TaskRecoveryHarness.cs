@@ -76,11 +76,11 @@ internal sealed class TaskRecoveryHarness : IAsyncDisposable
                 {
                     _partialReviews++;
                     response = JsonSerializer.Serialize(new { summary = "rejected case", findings = new object[] {
-                        new { severity = "must", criterion = "AC1", file = "seed.txt", line = 1, problem = _partialReviews == 1 ? "old blocker" : "remaining blocker", fix = "Prove the missing case" },
+                        new { severity = "must", criterion = "AC1", criterionEvidence = new { kind = "defect", trigger = "Partial implementation is used", failure = "The required behavior fails" }, file = "seed.txt", line = 1, problem = _partialReviews == 1 ? "old blocker" : "remaining blocker", fix = "Prove the missing case" },
                         new { severity = "should", file = "seed.txt", line = 2, problem = "advice only", fix = "optional" },
-                        new { severity = "must", criterion = "AC1", file = "seed.txt", line = 1, problem = $"Missing edge case {_partialReviews}", fix = "Cover edge case" } } });
+                        new { severity = "must", criterion = "AC1", criterionEvidence = new { kind = "defect", trigger = "The edge case is used", failure = "The required behavior fails" }, file = "seed.txt", line = 1, problem = $"Missing edge case {_partialReviews}", fix = "Cover edge case" } } });
                 }
-                else response = _title == "Partial" ? """{"summary":"rejected","findings":[{"severity":"must","criterion":"AC1","file":"seed.txt","line":1,"problem":"blocker","fix":"prove it"}]}"""
+                else response = _title == "Partial" ? """{"summary":"rejected","findings":[{"severity":"must","criterion":"AC1","criterionEvidence":{"kind":"defect","trigger":"Partial implementation is used","failure":"The required behavior fails"},"file":"seed.txt","line":1,"problem":"blocker","fix":"prove it"}]}"""
                     : """{"summary":"passed","findings":[]}""";
             }
             return Task.FromResult(new AgentResult(success, success ? null : "provider connection interrupted", 1, 1, response));

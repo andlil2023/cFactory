@@ -5,7 +5,13 @@ public sealed record ReviewFinding(RuleSeverity Severity, string? Rule, string? 
 {
     /// <summary>Factory-owned history annotation, when this is a later review.</summary>
     public string? History { get; init; }
+    public OrdinaryCriterionEvidence? CriterionEvidence { get; init; }
+    public string? CriterionDemotionReason { get; init; }
+    public string? Grounding { get; init; }
 }
+
+public sealed record OrdinaryCriterionInspection(string Result, IReadOnlyList<string>? InspectedTests, string? Searched, string Missing);
+public sealed record OrdinaryCriterionEvidence(string Kind, string Trigger, string Failure, OrdinaryCriterionInspection? Inspection = null);
 
 /// <summary>
 /// Rules: ids of the rules the reviewer was given. At is set by the store. Criteria: the per-criterion results of a

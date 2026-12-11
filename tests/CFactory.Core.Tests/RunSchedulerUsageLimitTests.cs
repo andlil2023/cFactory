@@ -172,14 +172,10 @@ public partial class RunSchedulerTests
     public async Task A_limited_replan_pauses_the_run_and_the_replan_is_repeated()
     {
         var time = new FakeTimeProvider(LimitNow);
-        await using var h = new Harness(verify: BuildAndTest, maxReplans: 1, time: time);
-        var replans = -1;
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1, time: time);
         h.Workspaces.ChangedFiles = [["pass.cs"]];
-        AnswerReplan(h, ThreeTasks, (_, _) => Task.FromResult(Interlocked.Increment(ref replans) == 0 ? Limited() : SplitInTwo),
+        AnswerReviewReplan(h, ThreeTasks, (index, _) => Task.FromResult(index == 0 ? Limited() : SplitInTwo),
             (_, _) => Task.FromResult(new AgentResult(true, null, 0, 0, "last pass")));
-        // Task 2 fails its three attempts; after the pause its last attempt is checked again, and fails again.
-        h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Fail(1), FakeCommand.Fail(1),
-            FakeCommand.Pass());
 
         var run = await h.SubmitRepoRunAsync();
         await WaitForPausesAsync(h, run.Id, 1);
@@ -211,10 +207,14 @@ public partial class RunSchedulerTests
         Assert.Equal(1, h.Workspaces.Calls.Count(c => c == "create"));
         var requests = RequestsOf(h, "implement");
         using var history = History(requests[4].Prompt);
-        Assert.Equal("last pass", history.RootElement.GetProperty("finalText").GetString());
+        Assert.Contains("last pass", history.RootElement.GetProperty("finalText").GetString());
         Assert.Equal(new[] { "pass.cs" }, history.RootElement.GetProperty("paths").EnumerateArray().Select(p => p.GetProperty("path").GetString()));
         Assert.DoesNotContain(HistoryStart, requests[5].Prompt);
-        Assert.All(h.Runner.Requests.Where(IsReplan), r => Assert.DoesNotContain(HistoryStart, r.Prompt));
+        foreach (var request in h.Runner.Requests.Where(IsReplan))
+        {
+            using var replanHistory = History(request.Prompt);
+            Assert.Contains("last pass", replanHistory.RootElement.GetProperty("finalText").GetString());
+        }
     }
 
     [Fact]
