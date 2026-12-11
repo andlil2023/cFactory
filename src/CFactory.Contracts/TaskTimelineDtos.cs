@@ -7,7 +7,17 @@ public enum TaskTimelineEventKind { OuterImplement, VerificationRepair, ReviewDi
 /// <summary>Exactly one payload by Kind. A feedback event with an unreadable payload still has a row ID.</summary>
 public sealed record TaskTimelineEventDto(TaskTimelineEventKind Kind, long Id, DateTimeOffset? At, int? Attempt,
     ExecutionDto? Execution = null, AttemptFeedbackDto? Feedback = null, long? FeedbackReviewExecutionId = null,
-    TaskTimelineReviewDto? Review = null);
+    TaskTimelineReviewDto? Review = null)
+{
+    public TaskAttemptProgressDto? Progress { get; init; }
+}
+
+/// <summary>Local evidence for an outer attempt including its inner repairs. Missing evidence is unknown.</summary>
+public sealed record TaskAttemptProgressDto(bool? Prepared, string Dispatch, IReadOnlyList<string> PriorFindingIds,
+    IReadOnlyList<string> ReportedBlockedIds, string Candidate, IReadOnlyList<TaskPassChecksDto> RecordedChecks,
+    string? ReviewVerdict);
+public sealed record TaskPassChecksDto(long FeedbackId, int Passed, int Failed);
+public sealed record TaskFindingOwnerDto(string FindingId, int? LatestPlanOwner, long? SourceReviewId);
 
 public sealed record TaskTimelineReviewDto(long Id, long ExecutionId, DateTimeOffset? At, int? Attempt,
     string? Reviewer, int? Round, string? Verdict, string Summary, IReadOnlyList<ReviewFindingDto>? Findings);
@@ -27,4 +37,8 @@ public sealed record TaskTimelineDto(TaskTimelineQuery Target, string Title, int
     IReadOnlyList<TaskTimelineEventDto> Events, IReadOnlyList<ExecutionDto> ReplanDispatches,
     IReadOnlyList<TaskTimelineReplanDto> ReplanDecisions, IReadOnlyList<TaskTimelineRetryDto> OperatorRetries,
     IReadOnlyList<TaskTimelineRoutingDto> PanelRouting, IReadOnlyList<TaskTimelineReviewDto> PanelReviews,
-    TaskTimelineSatisfactionDto? AlreadySatisfied = null);
+    TaskTimelineSatisfactionDto? AlreadySatisfied = null)
+{
+    public IReadOnlyList<TaskFindingOwnerDto>? FindingOwners { get; init; }
+    public string? CommittedCandidate { get; init; }
+}

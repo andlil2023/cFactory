@@ -58,7 +58,7 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
             testResults = lookup is not null,
         }, onOutput, ct, check, request.RunTrackedQuickCheck, lookup);
         return result.Success && string.IsNullOrWhiteSpace(result.FinalText)
-            ? result with { Success = false, Error = "Pi stopped without a complete final answer." }
+            ? result with { Success = false, Error = "Pi stopped without a complete final answer.", FailureOrigin = AgentFailureOrigin.Worker }
             : result;
     }
 
@@ -184,7 +184,12 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
             }
             var message = root.Deserialize<WorkerMessage>(Json);
             if (message is { Type: "output", Kind: "text" or "tool" or "error" or "system", Text: not null })
-                await onOutput(new AgentOutput(message.Kind, message.Text));
+                await onOutput(new AgentOutput(message.Kind, message.Text) { ToolOutcome = (message.Kind, message.ToolOutcome) switch
+                {
+                    ("error", "lookup-miss") => WorkspaceToolOutcome.LookupMiss,
+                    ("error", "edit-denied") => WorkspaceToolOutcome.EditDenied,
+                    _ => null
+                } });
             else if (message is { Type: "result", Success: not null })
                 result = ToResult(message);
             else throw new JsonException();
@@ -310,11 +315,20 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
             "incomplete" => "Pi stopped without a complete final answer.",
             "runtime" => "Pi worker requires Node.js 22.19 or newer.",
             "request" => "Pi worker rejected the request.",
-            _ => "Pi could not complete the OpenAI request. Check provider availability and the Pi setup.",
+            "provider" => "Pi could not complete the OpenAI request. Check provider availability and the Pi setup.",
+            _ => "Pi returned an unrecognized failure. Check the worker and host versions.",
         };
         return new AgentResult(m.Success == true, error, Math.Max(m.InputTokens ?? 0, 0), Math.Max(m.OutputTokens ?? 0, 0),
             m.Success == true ? m.FinalText : null, m.Success == false && m.Error == "rate-limit", m.LimitResetsAt,
-            new ExecutionUsage(m.CacheWriteTokens, m.CacheReadTokens, null, m.Turns, null));
+            new ExecutionUsage(m.CacheWriteTokens, m.CacheReadTokens, null, m.Turns, null))
+        {
+            FailureOrigin = m.Success == true ? null : m.Error switch
+            {
+                "auth" or "model" or "quota" or "rate-limit" or "provider" => AgentFailureOrigin.Provider,
+                "workspace" or "incomplete" or "runtime" or "request" => AgentFailureOrigin.Worker,
+                _ => AgentFailureOrigin.Unknown
+            }
+        };
     }
 
     private static void KillTree(Process process)
@@ -324,9 +338,9 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
         catch (Win32Exception) { }
     }
 
-    private static AgentResult Failure(string error) => new(false, error, 0, 0);
+    private static AgentResult Failure(string error) => new(false, error, 0, 0) { FailureOrigin = AgentFailureOrigin.Worker };
 
     private sealed record WorkerMessage(string? Type, string? Kind, string? Text, bool? Success, string? Error, string? Model,
         string? FinalText, int? InputTokens, int? OutputTokens, int? CacheWriteTokens, int? CacheReadTokens, int? Turns,
-        DateTimeOffset? LimitResetsAt);
+        DateTimeOffset? LimitResetsAt, string? ToolOutcome);
 }

@@ -59,7 +59,9 @@ export function observeSession(emit) {
         } else if (ev.type === "tool_execution_end" && ev.isError) {
             // The tools already keep native errors and absolute paths out of their messages (see workspace.mjs).
             const reason = toolFailure(ev.result);
-            emit({ type: "output", kind: "error", text: "Tool could not complete the request: " + ev.toolName + (reason ? ": " + reason : "") });
+            const outcome = ev.result?.details?.outcome;
+            emit({ type: "output", kind: "error", ...(outcome === "lookup-miss" || outcome === "edit-denied" ? { toolOutcome: outcome } : {}),
+                text: "Tool could not complete the request: " + ev.toolName + (reason ? ": " + reason : "") });
         } else if (ev.type === "auto_retry_start") {
             flush();
             const reason = providerFailure(ev.errorMessage);

@@ -63,11 +63,12 @@ public class StepsTests
             [new ExpectedArea("src/a.txt", "Why.")]);
 
     private const string VerificationGuidance =
-        "Do not consider the implementation complete while compiler, build or test failures remain. " +
-        "Fix failures caused by your changes; do not disable checks or weaken tests to hide them. " +
-        "If you cannot run commands, the factory will verify your edits and return failures for repair. ";
+        "Implement the behavior you own; use existing evidence where sufficient and add the tests or other proof that are missing. " +
+        "Missing implementation or a missing required test is work to do, not a blocker. " +
+        "The factory runs configured checks after handoff; report what you changed, not a pass you did not observe. " +
+        "Fix known failures without disabling checks or weakening tests. If outside help is necessary, name the unavailable dependency, permission or decision and what would unblock the work. ";
 
-    private const string SharedReviewGuidance = " Before editing, identify the behavior this task owns, which test or observation proves it, and what belongs to later tasks. Check your change against the same blocking rubric as review: " + ReviewPrompt.MustCases;
+    private const string SharedReviewGuidance = " Before handoff, check the change you made against the review rubric: " + ReviewPrompt.MustCases;
 
     [Fact]
     public void Without_a_specification_the_implementer_still_gets_the_review_rubric()
@@ -587,7 +588,11 @@ public class StepsTests
         var run = NewRun(repo: "r");
         var implement = Assert.Single(selector.For(run).OfType<TaskLoopStep>()).Implement;
 
-        var prompt = implement.BuildPrompt(Context(run), []);
+        var context = Context(run);
+        context.Scope = ScopeFor();
+        context.Specification = SpecFor();
+        var prompt = implement.BuildPrompt(context, []);
+        Assert.DoesNotContain("\"alreadySatisfied\"", prompt);
         Assert.Contains("Factory-run task checks using test-impact selection: solution-tests.", prompt);
         Assert.DoesNotContain("- solution-tests: dotnet test", prompt);
         Assert.Equal(ordinaryCheck, prompt.Contains("- core-tests: dotnet test Core.Tests.csproj", StringComparison.Ordinal));

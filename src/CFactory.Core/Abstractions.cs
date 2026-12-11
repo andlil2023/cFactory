@@ -20,10 +20,19 @@ public sealed record AgentRequest(string Role, string Model, string Prompt, stri
     public Func<string, int, CancellationToken, Task<string>>? ReadTestResults { get; init; }
     public IReadOnlyList<string> AllowedCommands { get; init; } = AllowedCommands ?? [];
 }
-public sealed record AgentOutput(string Kind, string Text);
+public enum WorkspaceToolOutcome { LookupMiss, EditDenied }
+public sealed record AgentOutput(string Kind, string Text)
+{
+    // Optional worker metadata on error events; never inferred from agent-authored text.
+    public WorkspaceToolOutcome? ToolOutcome { get; init; }
+}
+public enum AgentFailureOrigin { Provider, Worker, Unknown }
 /// <summary>FinalText: the agent’s authoritative final answer when it succeeded, else null.</summary>
 public sealed record AgentResult(bool Success, string? Error, int InputTokens, int OutputTokens, string? FinalText = null,
-    bool UsageLimited = false, DateTimeOffset? LimitResetsAt = null, ExecutionUsage? Usage = null);
+    bool UsageLimited = false, DateTimeOffset? LimitResetsAt = null, ExecutionUsage? Usage = null)
+{
+    public AgentFailureOrigin? FailureOrigin { get; init; }
+}
 
 /// <summary>The usage of a result event beyond the token sums; null means unknown, never 0.</summary>
 public sealed record ExecutionUsage(int? CacheCreationTokens, int? CacheReadTokens, decimal? CostUsd, int? Turns, long? ApiDurationMs);

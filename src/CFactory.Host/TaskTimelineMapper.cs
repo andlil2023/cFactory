@@ -19,6 +19,7 @@ internal static class TaskTimelineMapper
         if (await reader.LoadTaskTimelineAsync(query.RunId, query.TaskNumber) is not { } stored) return null;
         var events = new List<TaskTimelineEventDto>();
         var seenReviewAttempts = new HashSet<int>();
+        var progress = new TaskFeedbackProgress(stored);
         foreach (var execution in stored.TaskExecutions.OrderBy(e => e.Id))
         {
             int? attempt = execution.Attempt > 0 ? execution.Attempt : null;
@@ -33,7 +34,9 @@ internal static class TaskTimelineMapper
                     attempt is int n && !seenReviewAttempts.Add(n) ? TaskTimelineEventKind.RepeatReviewDispatch : TaskTimelineEventKind.ReviewDispatch,
                 _ => TaskTimelineEventKind.OtherExecution,
             };
-            events.Add(new(kind, execution.Id, execution.StartedAt, attempt, Execution: mapper.ToDto(execution)));
+            events.Add(new(kind, execution.Id, execution.StartedAt, attempt, Execution: mapper.ToDto(execution))
+            { Progress = kind == TaskTimelineEventKind.OuterImplement && execution.Role == "implement" && stored.Task.FixRound is null
+                ? progress.For(execution) : null });
         }
         foreach (var row in stored.Feedback)
         {
@@ -58,7 +61,7 @@ internal static class TaskTimelineMapper
             stored.ReadSatisfaction() is { } satisfaction
                 ? new(satisfaction.ReviewExecutionId, satisfaction.Candidate,
                     [.. satisfaction.Proposal.Select(ToDto)], [.. satisfaction.IndependentEvidence.Select(ToDto)])
-                : null);
+                : null) { FindingOwners = progress.Owners(), CommittedCandidate = task.State == TaskState.Done ? task.CommitSha : null };
     }
 
     private static TaskTimelineCriterionEvidenceDto ToDto(RecordedCriterionEvidence e) => new(e.Criterion, e.File, e.Line,

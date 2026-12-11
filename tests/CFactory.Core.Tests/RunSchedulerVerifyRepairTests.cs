@@ -33,6 +33,9 @@ public partial class RunSchedulerTests
         {
             Assert.DoesNotContain("<task_review_checklist>", r.Prompt);
             Assert.DoesNotContain("<task_review_unavailable>", r.Prompt);
+            Assert.Contains("Missing implementation or a missing required test is work to do", r.Prompt);
+            Assert.Contains("The factory runs configured checks after handoff", r.Prompt);
+            Assert.Contains("name the unavailable dependency, permission or decision", r.Prompt);
         });
         var requests = h.Runner.Requests.Skip(1).ToList();
         Assert.Equal(2, requests.Count);

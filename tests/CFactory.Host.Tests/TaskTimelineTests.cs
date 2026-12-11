@@ -217,6 +217,102 @@ public sealed class TaskTimelineTests
     }
 
     [Fact]
+    public async Task Repair_progress_separates_handoff_candidate_verification_and_replacement_owner()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var store = factory.Store;
+        var run = await factory.SeedRunAsync(RunState.Stopped, repo: "repo");
+        var draft = new TaskDraft("Original", "work", ["AC1"], []);
+        var task = Assert.Single(await store.AddTasksAsync(run.Id, 1, [draft]));
+        var first = await store.AddExecutionAsync(run.Id, "implement", "implement", "model", 1, task.Number);
+        var reject = await store.AddExecutionAsync(run.Id, "review", "review", "model", 1, task.Number);
+        var finding = new ReviewFinding(RuleSeverity.Must, null, null, null, "Missing activation", "Connect the subscriber", "AC1");
+        var sourceReviewId = await store.AddReviewAsync(run.Id, new(1, reject.Id, false, "not implemented", [], [finding], Task: task.Number));
+        await store.FinishExecutionAsync(reject.Id, ExecutionState.Succeeded, 1, 1, null);
+        await store.AddFeedbackAsync(run.Id, "implement", AttemptFeedback.Create(1, "review", "review-rejected", "rejected", "", ["a.cs"]) with
+            { ReviewExecutionId = reject.Id, FactoryVerification = [new("unit", true, 0, TimeSpan.Zero)] }, task.Number);
+        await store.FinishExecutionAsync(first.Id, ExecutionState.Failed, 1, 1, "rejected");
+        var later = await store.AddExecutionAsync(run.Id, "implement", "implement", "model", 2, task.Number);
+        await ((IRequestPolicyStore)store).SaveRequestPolicyAsync(new(later.Id, true, RequestDispatchEvidence.RunnerReturned, null, []));
+        var id = $"R{reject.Id}-B1";
+        await store.AddFeedbackAsync(run.Id, "implement", AttemptFeedback.Create(2, ReviewCheck.HandoffSource, ReviewCheck.BlockedHandoffReason,
+            "blocked", "untrusted explanation", ["a.cs"]) with { ReviewExecutionId = reject.Id, BlockedComparison = "changed", BlockedIds = [id] }, task.Number);
+        await store.FinishExecutionAsync(later.Id, ExecutionState.Failed, 1, 1, "blocked");
+        var replacements = await store.ReplacePendingTasksAsync(run.Id, 2, [new("Fixture", "set up", [], []),
+            draft with { Title = "Activation", AssignedBlockers = [new(id, finding)] }]);
+        var owner = Assert.Single(replacements, t => t.Title == "Activation");
+        var timeline = (await factory.Http.GetFromJsonAsync<TaskTimelineDto>($"/api/runs/{run.Id}/tasks/{task.Number}/timeline"))!;
+        Assert.Equal(new(id, owner.Number, sourceReviewId), Assert.Single(timeline.FindingOwners!));
+        var before = Assert.Single(timeline.Events, e => e.Execution?.Id == first.Id).Progress!;
+        Assert.Null(before.Prepared);
+        Assert.Equal("unknown", before.Dispatch);
+        Assert.Equal(1, Assert.Single(before.RecordedChecks).Passed);
+        Assert.Equal("rejected", before.ReviewVerdict);
+        var after = Assert.Single(timeline.Events, e => e.Execution?.Id == later.Id).Progress!;
+        Assert.True(after.Prepared);
+        Assert.Equal("runner returned locally", after.Dispatch);
+        Assert.Equal([id], after.PriorFindingIds);
+        Assert.Equal([id], after.ReportedBlockedIds);
+        Assert.Contains("changed since previous", after.Candidate);
+        Assert.Empty(after.RecordedChecks); // Don't attribute the preceding green pass to this candidate.
+        Assert.Null(after.ReviewVerdict);
+
+        using var context = new BunitContext();
+        var state = new FactoryStateStore();
+        state.SetConnected("factory", new("test", []));
+        context.Services.AddSingleton(state);
+        context.Services.AddSingleton<ITaskTimelineSource>(new FixedSource(timeline));
+        var page = context.Render<TaskTimeline>(p => p.Add(c => c.RunId, run.Id).Add(c => c.TaskNumber, task.Number));
+        Assert.Contains($"task #{owner.Number}", page.Find($"a[href='/runs/{run.Id}/tasks/{owner.Number}']").TextContent);
+        var view = page.Find($"#execution-{later.Id} .feedback-progress").TextContent;
+        Assert.Contains(id, view);
+        Assert.Contains("runner returned locally", view);
+        Assert.Contains("checks in attempt feedback: unknown", view);
+        Assert.Contains("Individual finding resolution is not recorded", view);
+
+        var fixedOuter = await store.AddExecutionAsync(run.Id, "implement", "implement", "model", 1, owner.Number);
+        var approval = await store.AddExecutionAsync(run.Id, "review", "review", "model", 1, owner.Number);
+        await store.AddReviewAsync(run.Id, new(1, approval.Id, true, "approved", [], [], Task: owner.Number));
+        await store.FinishExecutionAsync(approval.Id, ExecutionState.Succeeded, 1, 1, null);
+        await store.FinishExecutionAsync(fixedOuter.Id, ExecutionState.Succeeded, 1, 1, null);
+        await store.SetTaskDoneAsync(run.Id, owner.Number, "candidate-b", ["a.cs"]);
+        var fixedTask = (await factory.Http.GetFromJsonAsync<TaskTimelineDto>($"/api/runs/{run.Id}/tasks/{owner.Number}/timeline"))!;
+        var approved = Assert.Single(fixedTask.Events, e => e.Execution?.Id == fixedOuter.Id).Progress!;
+        Assert.Equal([id], approved.PriorFindingIds);
+        Assert.Equal("approved", approved.ReviewVerdict);
+        Assert.Equal("candidate-b", fixedTask.CommittedCandidate);
+        Assert.Equal("unknown", approved.Dispatch); // A later approval does not manufacture a missing receipt.
+        Assert.Empty(approved.RecordedChecks);
+    }
+
+    [Fact]
+    public async Task Reused_attempt_number_does_not_transfer_evidence_between_outer_executions()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var store = factory.Store;
+        var run = await factory.SeedRunAsync(RunState.Stopped, repo: "repo");
+        var task = Assert.Single(await store.AddTasksAsync(run.Id, 1, [new("Repair", "work", [], [])]));
+        var interrupted = await store.AddExecutionAsync(run.Id, "implement", "implement", "model", 1, task.Number);
+        await ((IRequestPolicyStore)store).SaveRequestPolicyAsync(new(interrupted.Id, true, RequestDispatchEvidence.IntentRecorded, null, []));
+        await store.FinishExecutionAsync(interrupted.Id, ExecutionState.Limited, 0, 0, null);
+        var resumed = await store.AddExecutionAsync(run.Id, "implement", "implement", "model", 1, task.Number);
+        await store.AddFeedbackAsync(run.Id, "implement", AttemptFeedback.Create(1, "verify", "exit-code", "failed", "", ["a.cs"]) with
+            { FactoryVerification = [new("unit", false, 1, TimeSpan.Zero)] }, task.Number);
+        var timeline = (await factory.Http.GetFromJsonAsync<TaskTimelineDto>($"/api/runs/{run.Id}/tasks/{task.Number}/timeline"))!;
+        var outer = timeline.Events.Where(e => e.Kind == TaskTimelineEventKind.OuterImplement).ToArray();
+        Assert.Equal(2, outer.Length);
+        Assert.Contains("dispatch unconfirmed", Assert.Single(outer, e => e.Id == interrupted.Id).Progress!.Dispatch);
+        Assert.Equal("unknown", Assert.Single(outer, e => e.Id == resumed.Id).Progress!.Dispatch);
+        Assert.All(outer, e => { Assert.Empty(e.Progress!.RecordedChecks); Assert.Equal("unknown", e.Progress.Candidate); });
+        Assert.Single(timeline.Events, e => e.Feedback?.Reason == "exit-code"); // Remains visible as a task-level event.
+    }
+
+    private sealed class FixedSource(TaskTimelineDto timeline) : ITaskTimelineSource
+    {
+        public Task<TaskTimelineDto?> GetTaskTimelineAsync(TaskTimelineQuery query, long connectionGeneration, CancellationToken cancellationToken) => Task.FromResult<TaskTimelineDto?>(timeline);
+    }
+
+    [Fact]
     public async Task Lookup_does_not_read_another_tasks_rows_or_coerce_fractional_identity()
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);

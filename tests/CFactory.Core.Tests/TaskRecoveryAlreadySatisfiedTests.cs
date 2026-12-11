@@ -43,7 +43,11 @@ public sealed class TaskRecoveryAlreadySatisfiedTests
                     File.WriteAllText(Path.Combine(request.WorkingDirectory, "evidence.txt"), "behavior exists\n");
                     File.WriteAllText(Path.Combine(request.WorkingDirectory, "existing.test"), "test behavior\n");
                 }
-                else answer = claim;
+                else
+                {
+                    Assert.Contains("\"alreadySatisfied\"", request.Prompt);
+                    answer = claim;
+                }
             }
             else if (request.Role == "review")
             {

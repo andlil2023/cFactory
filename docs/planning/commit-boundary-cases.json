@@ -16,6 +16,21 @@
       "expectedEvidence": [{"criterion":"AC1","condition":"Submit one valid v2 document and one missing its required field to the standalone validator, and review the importer call sites/configuration against the prior revision","expected":"The valid document is accepted and the malformed document rejected; the existing importer remains unwired to v2 and its legacy path is unchanged"},{"criterion":"AC2","condition":"Import a valid v2 document and a representative legacy-format document; compare imported values with the v2 fixture's expected values and the legacy import's pre-change baseline","expected":"The v2 import contains all expected values and the legacy import matches its pre-change baseline; successful return alone is insufficient"}]
     },
     {
+      "name": "restart-fixture-before-import-activation",
+      "limit": 2,
+      "required": ["AC1"],
+      "known": ["AC1"],
+      "workItem": "An importer currently appends a row for every delivery. AC1: redelivery of an import ID after restart must preserve its original row rather than append a duplicate; distinct IDs must still import normally. Existing tests use an in-memory importer and never reopen the real store. The configured importer-tests command can exercise the production importer against a disposable store.",
+      "tasks": [
+        { "title": "Exercise the existing importer across restart", "description": "Use importer-tests to import A, close the store, reopen the same database with a fresh production importer and import B. Read back both rows and their values. This establishes that the fixture crosses a real persistence boundary without changing production behavior. It makes no claim about redelivery. The next task owns that behavior and its proof.", "criteria": [], "areas": ["tests/importer"] },
+        { "title": "Make redelivery idempotent on the importer path", "description": "Implement duplicate handling in the importer and store together. Extend the working restart fixture under importer-tests: redeliver the same ID with a distinguishable value after reopen. Keep the distinct-ID control. A store-only check would not prove the importer uses it.", "criteria": ["AC1"], "areas": ["src/importer", "src/store", "tests/importer"], "evidence": {"criterion": "AC1", "condition": "Import A, restart, redeliver A with a different value, then import B through the production importer", "expected": "Exactly two rows remain: A retains its original value and B is present"} }
+      ],
+      "expectedTitles": ["Exercise the existing importer across restart", "Make redelivery idempotent on the importer path"],
+      "expectedCriteria": [[], ["AC1"]],
+      "evidence": ["AC1"],
+      "expectedEvidence": [null, {"criterion":"AC1","condition":"Import A, restart, redeliver A with a different value, then import B through the production importer","expected":"Exactly two rows remain: A retains its original value and B is present"}]
+    },
+    {
       "name": "writer-reader-atomic",
       "limit": 1,
       "required": ["AC1", "AC2"],

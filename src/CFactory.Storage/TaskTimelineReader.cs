@@ -25,8 +25,35 @@ public sealed partial class SqliteRunStore : ITaskTimelineReader
         foreach (var execution in routingExecutions)
             routing.Add(new(execution.Id, await ReadTimelineRoutingAsync(conn, execution)));
 
+        var relevant = taskReviews.SelectMany(r => r.BlockerIds).Concat((task.AssignedBlockers ?? []).Select(b => b.Id)).ToHashSet();
+        var (plan, owners) = await ReadTimelineOwnersAsync(conn, runId, relevant);
         return new(task, taskExecutions, feedback, taskReviews, dispatches, replans, retries, routing,
-            panelReviews, satisfactionReviews);
+            panelReviews, satisfactionReviews) { LatestPlan = plan, LatestAssignments = owners,
+            ImplementationReceipts = await ReadRequestPoliciesAsync(runId, taskNumber) };
+    }
+
+    // Read only identities from the latest plan; never fetch other tasks' transcripts or finding text.
+    private static async Task<(int? Plan, Dictionary<string, int[]> Owners)> ReadTimelineOwnersAsync(
+        SqliteConnection conn, long runId, HashSet<string> relevant)
+    {
+        if (relevant.Count == 0) return (null, new());
+        await using var cmd = Cmd(conn, """
+            SELECT t.plan, t.number, CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.id') END
+            FROM tasks t LEFT JOIN json_each(CASE WHEN json_valid(t.assigned_blockers) THEN t.assigned_blockers END) j
+            ON t.state <> 'Replaced'
+            WHERE t.run_id = $run AND t.plan = (SELECT MAX(plan) FROM tasks WHERE run_id = $run)
+            ORDER BY t.number
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        int? plan = null;
+        var owners = new List<(string Id, int Task)>();
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            plan = reader.GetInt32(0);
+            if (reader.GetValue(2) is string id && relevant.Contains(id)) owners.Add((id, reader.GetInt32(1)));
+        }
+        return (plan, owners.GroupBy(o => o.Id).ToDictionary(g => g.Key, g => g.Select(o => o.Task).Distinct().ToArray()));
     }
 
     private static async Task<PlanTask?> ReadTimelineTaskAsync(SqliteConnection conn, long runId, int taskNumber)

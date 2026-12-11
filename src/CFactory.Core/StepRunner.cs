@@ -417,6 +417,14 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             }
 
             if (feedback is null) return null;
+            // A lookup miss supplies a concrete next action, not permission to pass an unchanged tree.
+            // Use at most one remaining ordinary attempt for it; persisted feedback survives host restart.
+            if (final && step is ImplementStep && feedback.Reason == NoChangesCheck.LookupMissReason &&
+                context.FixRound is null && context.TaskNumber is { } lookupTask && attempt < maxAttempts)
+            {
+                var history = await store.ListFeedbackAsync(runId, step.Name, lookupTask);
+                if (history.Count(entry => entry.Feedback.Reason == NoChangesCheck.LookupMissReason) == 1) final = false;
+            }
             // No-change is normally terminal. A task with its own unresolved review work has actionable
             // feedback even before its first review; let its ordinary implementation retry within budget.
             if (final && step is ImplementStep && feedback.Reason == "no-changes" && context.FixRound is null
@@ -537,6 +545,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             var result = await runner.RunAsync(prepared.Request, async line =>
             {
                 await WriteAsync(runId, execution.Id, line.Kind, line.Text);
+                if (line is { Kind: "error", ToolOutcome: { } observed })
+                    await WriteAsync(runId, execution.Id, "workspace-tool-outcome", observed.ToString());
                 output.Add(line);
             }, ct);
             agentClock.Stop();
@@ -560,8 +570,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 return value;
             }
             error = result.Error;
-            providerFailure = true;
-            failureKind = "provider failure";
+            // Older runners supplied no origin; retain their existing checkpoint behavior.
+            providerFailure = result.FailureOrigin is null or AgentFailureOrigin.Provider;
+            failureKind = providerFailure ? "provider failure" : result.FailureOrigin == AgentFailureOrigin.Worker ? "worker failure" : "unknown failure";
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
