@@ -599,7 +599,9 @@ public partial class RunSchedulerTests
 
             var specification = (await h.Store.GetSpecificationAsync(run.Id))!;
             Assert.Equal(CriterionCheck.Test, Assert.Single(specification.Criteria).Check);
-            Assert.Equal(GapSeverity.Blocking, Assert.Single(specification.Gaps).Severity);
+            var gap = Assert.Single(specification.Gaps);
+            Assert.Equal(GapSeverity.Blocking, gap.Severity);
+            Assert.Equal("AC1", gap.Criterion);
             Assert.Contains("This repository has no verify commands", h.Runner.Requests[0].Prompt);
         }
 
