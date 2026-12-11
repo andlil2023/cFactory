@@ -108,6 +108,40 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Ordinary_review_repair_retries_no_change_with_review_blocker_feedback()
+    {
+        await using var h = new Harness(review: true, investigate: false, maxAttempts: 3);
+        h.Workspaces.ChangedFiles = [["a.cs"]];
+        h.Workspaces.Snapshots = ["A", "B"];
+        h.Runner.Handler = (call, index, _) =>
+        {
+            if (index == 0) return Task.FromResult(Ok);
+            if (index == 1) return Task.FromResult(Reject);
+            if (index == 2) return Task.FromResult(Ok);
+            h.Workspaces.ChangedFiles = [[]];
+            return Task.FromResult(CompleteRepairClaims(call.Request, Ok));
+        };
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        var implements = await Implements(h.Store, run.Id);
+        Assert.Equal(3, implements.Count);
+        Assert.Equal(3, implements[^1].Attempt);
+        Assert.Equal(implements[1].Task, implements[^1].Task);
+        var retry = h.Runner.Requests[4];
+        Assert.Equal("implement", retry.Role);
+        Assert.Contains("without changing any file", retry.Prompt);
+        var review = Assert.Single(await Reviews(h.Store, run.Id));
+        var blockerId = $"R{review.Id}-B1";
+        Assert.Contains(blockerId, retry.Prompt);
+        var failedRun = (await h.Store.GetRunAsync(run.Id))!;
+        Assert.Contains("without changing any file", failedRun.FailureReason);
+        Assert.Contains($"attempt {implements[^1].Attempt}", failedRun.FailureReason);
+        var priorAttempts = retry.Prompt.Split("<previous_attempts>")[1].Split("</previous_attempts>")[0];
+        Assert.Contains("without changing any file", priorAttempts);
+        Assert.Contains("\"attempt\": 1", priorAttempts);
+    }
+
+    [Fact]
     public async Task Inner_verification_repair_final_text_is_gated_not_the_outer_claim()
     {
         await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest, maxAttempts: 2,

@@ -417,6 +417,15 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             }
 
             if (feedback is null) return null;
+            // No-change is normally terminal. A task with its own unresolved review work has actionable
+            // feedback even before its first review; let its ordinary implementation retry within budget.
+            if (final && step is ImplementStep && feedback.Reason == "no-changes" && context.FixRound is null
+                && context.TaskNumber is { } blockedTask && attempt < maxAttempts
+                && (context.Scope?.Task.AssignedBlockers is { Count: > 0 }
+                    || TaskReviewHandoff.Resolve(blockedTask,
+                        (await store.ListFeedbackAsync(runId, step.Name, blockedTask)).Select(f => f.Feedback).ToArray(),
+                        await store.ListReviewsAsync(runId))?.Review is not null))
+                final = false;
             // A final rejection is not retried, however many attempts are left.
             if (final) return new AgentStepEnd($"Step '{step.Name}' stopped after attempt {attempt}: {feedback.Summary}", feedback, attempt, true, ChangedFiles: rejectedPaths);
             if (attempt >= maxAttempts)
