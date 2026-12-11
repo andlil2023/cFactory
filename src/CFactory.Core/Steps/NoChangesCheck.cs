@@ -6,6 +6,8 @@ namespace CFactory.Core;
 /// </summary>
 public sealed class NoChangesCheck(IWorkspaceProvider workspaces, IRunStore store, bool allowSatisfaction = false) : IAttemptCheck
 {
+    internal const string LookupMissReason = "no-edit-after-lookup-miss";
+    internal const string EditDeniedReason = "no-edit-after-denial";
     public const string Summary = "The agent finished without changing any file.";
     public const string UnchangedSummary = "The agent finished without changing any file since the previous attempt.";
 
@@ -50,17 +52,28 @@ public sealed class NoChangesCheck(IWorkspaceProvider workspaces, IRunStore stor
             await store.SetTaskExplanationAsync(context.Run.Id, task, Details(attempt.Output));
             return null;
         }
-        if (context.FixRound is null && attempt.Output.Any(o => o.Kind == "error"))
+        var errors = attempt.Output.Where(o => o.Kind == "error").ToArray();
+        if (errors.Length > 0)
+        {
+            // Never use agent prose (or an old worker's error text) as evidence for recovery.
+            if (errors.All(o => o.ToolOutcome == WorkspaceToolOutcome.LookupMiss))
+                return AttemptFeedback.Create(attempt.Number, "implement", LookupMissReason,
+                    "The implementer returned without edits after a workspace lookup missed a path.",
+                    "Locate the target with workspace_list or workspace_search, read the matching file, and implement the assigned change. " +
+                    "A missing path alone does not establish that the workspace is unavailable.\n" + Details(attempt.Output), []);
+            if (errors.All(o => o.ToolOutcome is WorkspaceToolOutcome.LookupMiss or WorkspaceToolOutcome.EditDenied))
+                return AttemptFeedback.Create(attempt.Number, "implement", EditDeniedReason,
+                    "No files changed; a workspace edit or write was denied. Check the target against worktree policy and permissions.", Details(attempt.Output), []);
             return AttemptFeedback.Create(attempt.Number, "already-satisfied", "tool-failure",
                 "A clean task reported a tool or provider error; its satisfaction cannot be established.", Details(attempt.Output), []);
+        }
         if (allowSatisfaction && context.FixRound is null && context.TaskNumber is { } ordinaryTask &&
             context.Scope is { } scope && context.Specification is { } specification &&
             !string.IsNullOrWhiteSpace(context.Run.CommitSha ?? workspace.BaseCommit) && workspaces is IWorkspaceCandidateValidator candidate &&
-            store is IAlreadySatisfiedStore && !attempt.Output.Any(o => o.Kind == "error"))
+            store is IAlreadySatisfiedStore)
         {
             var ids = scope.Task.Criteria.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            var validIds = ids.Length > 0 && ids.All(id => specification.Criteria.Any(c =>
-                c.Check != CriterionCheck.Manual && c.Id.Equals(id, StringComparison.OrdinalIgnoreCase)));
+            var validIds = AlreadySatisfiedClaim.HasVerifiableCriteria(ids, specification);
             var prior = await store.ListFeedbackAsync(context.Run.Id, "implement", ordinaryTask);
             // Operator retry can replace a failed task with a new number. Never lose an unresolved ordinary review
             // merely because feedback is task-scoped; without an authoritative resolution this path fails closed.

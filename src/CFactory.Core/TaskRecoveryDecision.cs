@@ -8,6 +8,8 @@ internal enum RecoveryTrigger { None, ReviewExhaustion, ChangedBlockedPair }
 internal sealed record TaskRecoveryDecision(string Outcome, RecoveryTrigger Trigger, string[] Overlap, AssignedBlocker[] Blockers)
 {
     internal const string BlockedPairStage = "replan-blocked-pair";
+    // Recovery planning needs all owners' findings. The terminal reason describes only the failed task.
+    private IReadOnlyList<AssignedBlocker> TaskBlockers { get; init; } = [];
     internal string? RepairDelta { get; init; }
     internal IReadOnlyList<string>? ReportedBlockedIds { get; init; }
 
@@ -21,6 +23,7 @@ internal sealed record TaskRecoveryDecision(string Outcome, RecoveryTrigger Trig
         // An unresolvable feedback link cannot be repaired by assigning IDs from some other verdict.
         var current = AssignedBlocker.FromReview(final is { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.SourceUnavailable } ? null : latest);
         var remaining = TaskPlan.Current(tasks).Where(t => t.State != TaskState.Done && t.Number != failed.Number).ToArray();
+        var owned = current.Concat(failed.AssignedBlockers ?? []).DistinctBy(b => b.Id).ToArray();
         var blockers = current.Concat(remaining.Append(failed).SelectMany(t => t.AssignedBlockers ?? []))
             .DistinctBy(b => b.Id).ToArray();
         // A shared criterion is context for an eligible decision, not evidence that the plan caused the failure.
@@ -32,7 +35,9 @@ internal sealed record TaskRecoveryDecision(string Outcome, RecoveryTrigger Trig
             { Reason: "exit-code" or "timeout" } => "verification failure",
             { Source: ReviewCheck.HandoffSource } => "implementation handoff failure",
             { Source: "test-impact" } => "verification evidence gap",
-            { Reason: "tool-failure" } => "tool failure",
+            { Reason: NoChangesCheck.LookupMissReason } => "no edit after lookup miss",
+            { Reason: NoChangesCheck.EditDeniedReason } => "no edit after denied write",
+            { Reason: "tool-failure" } => "unclassified tool or provider error on a clean task",
             { Reason: "no-changes" or "unverified" } => "no change; satisfaction unknown",
             _ => "unknown failure"
         };
@@ -52,9 +57,9 @@ internal sealed record TaskRecoveryDecision(string Outcome, RecoveryTrigger Trig
             else if (stored is { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason,
                 BlockedComparison: "changed", BlockedRepairDelta.Length: > 0, BlockedIds.Count: > 0, ReviewExecutionId: { } source }
                 && linked?.ExecutionId == source && latest?.ExecutionId == source && stored.BlockedIds.All(id => current.Any(b => b.Id == id)))
-                return new(outcome, RecoveryTrigger.ChangedBlockedPair, overlap, blockers) { RepairDelta = stored.BlockedRepairDelta, ReportedBlockedIds = stored.BlockedIds };
+                return new(outcome, RecoveryTrigger.ChangedBlockedPair, overlap, blockers) { RepairDelta = stored.BlockedRepairDelta, ReportedBlockedIds = stored.BlockedIds, TaskBlockers = owned };
         }
-        return new(outcome, trigger, overlap, blockers);
+        return new(outcome, trigger, overlap, blockers) { TaskBlockers = owned };
     }
 
     // A renamed retry with the same obligations is not a new plan. For a review dispute we need
@@ -78,8 +83,8 @@ internal sealed record TaskRecoveryDecision(string Outcome, RecoveryTrigger Trig
         return false;
     }
 
-    internal string Outstanding => Blockers.Length == 0 ? "" : " Open blockers: " +
-        string.Join("; ", Blockers.Select(b => $"{b.Id}: {b.Finding.Problem}"));
+    internal string Outstanding => TaskBlockers.Count == 0 ? "" : " Open blockers: " +
+        string.Join("; ", TaskBlockers.Select(b => $"{b.Id}: {b.Finding.Problem}"));
 
     internal string Instructions(IReadOnlyList<VerifyResult> verification) =>
         "Exhaustion is not evidence that the plan is wrong. Return a replacement only for a concrete change. Changing a title or simply retrying the same obligations is not a plan change. When blockers are open include top-level planChange (scope, ordering, prerequisite or ownership); explain why that change addresses the evidence in reason. Otherwise return solvable:false with the specific operator decision needed. " +

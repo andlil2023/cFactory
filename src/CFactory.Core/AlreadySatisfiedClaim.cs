@@ -27,6 +27,10 @@ public sealed record SatisfactionRecord(long ReviewExecutionId, string Candidate
 
 internal static class AlreadySatisfiedClaim
 {
+    internal static bool HasVerifiableCriteria(IReadOnlyCollection<string> ids, Specification specification) =>
+        ids.Count > 0 && ids.All(id => specification.Criteria.Any(c =>
+            c.Check != CriterionCheck.Manual && c.Id.Equals(id, StringComparison.OrdinalIgnoreCase)));
+
     // Bounded input; accepting a claim never establishes that the cited behavior actually holds.
     public static IReadOnlyList<SatisfactionEvidence>? Parse(string? text, IReadOnlyCollection<string> criteria, bool review)
     {

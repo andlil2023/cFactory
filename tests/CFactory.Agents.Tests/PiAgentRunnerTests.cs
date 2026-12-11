@@ -56,6 +56,24 @@ public sealed partial class PiAgentRunnerTests : IDisposable
         Assert.Null(result.Usage?.CostUsd);
     }
 
+    [Fact]
+    public async Task Worker_tool_outcomes_are_optional_allowlisted_error_metadata()
+    {
+        using var messages = new StringReader("""
+            {"type":"output","kind":"error","text":"a","toolOutcome":"lookup-miss"}
+            {"type":"output","kind":"error","text":"b","toolOutcome":"edit-denied"}
+            {"type":"output","kind":"error","text":"c","toolOutcome":"future-value"}
+            {"type":"output","kind":"error","text":"lookup-miss"}
+            {"type":"output","kind":"text","text":"e","toolOutcome":"lookup-miss"}
+            {"type":"result","success":false,"error":"provider"}
+            """);
+        var outputs = new List<AgentOutput>();
+        var result = await PiAgentRunner.PumpMessagesAsync(messages, TextWriter.Null,
+            o => { outputs.Add(o); return Task.CompletedTask; }, null, default);
+        Assert.Equal([WorkspaceToolOutcome.LookupMiss, WorkspaceToolOutcome.EditDenied, null, null, null], outputs.Select(o => o.ToolOutcome));
+        Assert.Equal(AgentFailureOrigin.Provider, result!.FailureOrigin);
+    }
+
     [NodeFact]
     public async Task Readiness_checks_models_and_classifies_temporary_limits_only()
     {
@@ -78,6 +96,7 @@ public sealed partial class PiAgentRunnerTests : IDisposable
         Assert.False(result.Success);
         Assert.DoesNotContain("private debug value", result.Error);
         Assert.Contains("without a result", result.Error);
+        Assert.Equal(AgentFailureOrigin.Worker, result.FailureOrigin);
 
         runner = await FakeAsync("console.log('not JSON');");
         result = await runner.RunAsync(Request(), _ => Task.CompletedTask, CancellationToken.None);

@@ -98,17 +98,21 @@ public sealed partial class SqliteRunStore
         }
     }
 
-    public async Task<IReadOnlyList<RequestPolicyReceipt>> ListRequestPoliciesAsync(long runId)
+    public Task<IReadOnlyList<RequestPolicyReceipt>> ListRequestPoliciesAsync(long runId) => ReadRequestPoliciesAsync(runId, null);
+
+    private async Task<IReadOnlyList<RequestPolicyReceipt>> ReadRequestPoliciesAsync(long runId, int? implementationTask)
     {
         await using var conn = await OpenAsync();
         await using var cmd = Cmd(conn, """
             SELECT p.execution_id, p.prepared, p.dispatch, p.policy_revision, p.included_rules, p.reviewer, p.review_round
             FROM executions e JOIN request_policy_receipts p ON p.execution_id = e.id
             WHERE e.run_id = $run AND e.role <> 'factory' AND p.format_version = $version
+              AND ($task IS NULL OR (e.task = $task AND e.stage = 'implement' AND e.role = 'implement'))
             ORDER BY e.id
             """);
         cmd.Parameters.AddWithValue("$run", runId);
         cmd.Parameters.AddWithValue("$version", RequestPolicyVersion);
+        cmd.Parameters.AddWithValue("$task", (object?)implementationTask ?? DBNull.Value);
         var receipts = new List<RequestPolicyReceipt>();
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())

@@ -14,17 +14,19 @@ const noFollow = process.platform === "win32" ? 0 : (fs.constants.O_NOFOLLOW ?? 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const pathParam = Type.String({ minLength: 1, maxLength: 1024, description: "Path relative to the worktree, using / separators." });
 
-class ToolError extends Error {}
-const fail = message => { throw new ToolError(message); };
+class ToolError extends Error {
+    constructor(message, causeCode) { super(message); this.causeCode = causeCode; }
+}
+const fail = (message, causeCode) => { throw new ToolError(message, causeCode); };
 
 function components(name) {
     if (typeof name !== "string" || !name || name.length > 1024)
-        fail("Use a worktree-relative path.");
+        fail("Use a worktree-relative path.", "path-policy");
     const parts = name.split(/[\\/]/);
     if (parts.some(part => !part || part === "." || part === ".." || /[:*?"<>|\x00-\x1f]/.test(part)
         || /[. ]$/.test(part) || specialDevice.test(part.split(".")[0].trimEnd())
         || protectedNames.has(part.toLowerCase()) || part.toLowerCase().startsWith(".env.")))
-        fail("Path is not an allowed worktree-relative path.");
+        fail("Path is not an allowed worktree-relative path.", "path-policy");
     return parts;
 }
 
@@ -59,14 +61,14 @@ export function createWorkspace(cwd, workerArea) {
             }
             if (!entry) {
                 if (create && leaf) return current;
-                fail("Path does not exist.");
+                fail("Path does not exist.", "missing");
             }
             if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile()))
-                fail("Links and special files are not allowed.");
+                fail("Links and special files are not allowed.", "path-policy");
             if (entry.isFile() && (Number(entry.nlink) !== 1 || !leaf))
-                fail("Hard links and non-directory parent paths are not allowed.");
+                fail("Hard links and non-directory parent paths are not allowed.", "path-policy");
             const real = fs.realpathSync.native(current);
-            if (!contained(root, real) || real === root) fail("Path escapes the worktree.");
+            if (!contained(root, real) || real === root) fail("Path escapes the worktree.", "path-policy");
             // Recheck the canonical name as well (e.g. Windows short-name aliases).
             components(path.relative(root, real));
             if (leaf && onLeaf) onLeaf(entry);
@@ -315,7 +317,14 @@ function tool(name, description, parameters, run) {
             try { text = await run(args) || "(no matches)"; }
             catch (error) {
                 // Never relay raw native errors, which can contain absolute paths.
-                throw new Error(error instanceof ToolError ? error.message : "Could not complete the worktree operation.");
+                const message = error instanceof ToolError ? error.message : "Could not complete the worktree operation.";
+                const discovery = ["workspace_read", "workspace_search", "workspace_list"].includes(name);
+                const editing = name === "workspace_edit" || name === "workspace_write";
+                const denied = error instanceof ToolError ? error.causeCode === "path-policy" : ["EACCES", "EPERM", "EROFS"].includes(error?.code);
+                const outcome = discovery && error instanceof ToolError && error.causeCode === "missing" ? "lookup-miss"
+                    : editing && denied ? "edit-denied" : undefined;
+                if (outcome) return { isError: true, content: [{ type: "text", text: message }], details: { outcome } };
+                throw new Error(message);
             }
             return { content: [{ type: "text", text }], details: {} };
         },

@@ -9,7 +9,7 @@ public sealed class PlanningRuleDispatchTests
     private const string Both = "both-planners-marker";
     private const string Initial = "initial-only-marker";
     private const string Replacement = "replacement-only-marker";
-    private const string CommitBoundaryRuleMarker = "compare plausible commit boundaries";
+    private const string CommitBoundaryRuleMarker = "What can the implementer demonstrate before activation?";
     private const string Reject = """{"summary":"blocked","findings":[{"severity":"must","criterion":"AC2","criterionEvidence":{"kind":"defect","trigger":"The behavior is used","failure":"The required result is missing"},"file":"a.cs","line":1,"problem":"missing behavior","fix":"repair"}]}""";
     private const string Stop = """{"solvable":false,"reason":"Need an operator decision"}""";
     private static bool IsReplacement(AgentRequest r) => r.Role == "investigate" && r.Prompt.Contains("<previous_attempts>", StringComparison.Ordinal);
@@ -63,7 +63,15 @@ public sealed class PlanningRuleDispatchTests
             var requests = h.Runner.Requests.Where(r => r.WorkingDirectory == tree).ToArray();
             var initial = Assert.Single(requests, r => r.Role == "investigate" && !IsReplacement(r));
             var replacement = Assert.Single(requests, IsReplacement);
-            Assert.All(new[] { initial, replacement }, r => { Assert.Equal("investigate", r.Role); Assert.Equal(ToolProfile.WorktreeRead, r.Tools); Assert.Contains(CommitBoundaryRuleMarker, r.Prompt, StringComparison.Ordinal); });
+            var snapshot = await h.Store.GetRuleSnapshotAsync(run.Id);
+            Assert.NotNull(snapshot);
+            var guidance = Assert.Single(snapshot.Definitions.Rules, rule => rule.Id == "commit-boundaries").Text;
+            Assert.Contains(CommitBoundaryRuleMarker, guidance, StringComparison.Ordinal);
+            Assert.All(new[] { initial, replacement }, r => {
+                Assert.Equal("investigate", r.Role);
+                Assert.Equal(ToolProfile.WorktreeRead, r.Tools);
+                Assert.Contains(guidance, r.Prompt, StringComparison.Ordinal);
+            });
             Assert.Single(await h.Store.ListReplansAsync(run.Id));
             Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Title == "Replacement fixture-free task");
             var applies = run.Id == included.Id;

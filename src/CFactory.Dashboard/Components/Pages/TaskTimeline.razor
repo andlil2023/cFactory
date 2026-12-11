@@ -68,6 +68,33 @@ else
                 }
             </section>
         }
+        @if (timeline.CommittedCandidate is { } commit)
+        {
+            <p>Recorded task commit: <code>@commit</code></p>
+        }
+        @if (timeline.FindingOwners is { Count: > 0 } owners)
+        {
+            <h3>Review finding ownership</h3>
+            <p>R identifies the source review execution. Ownership is not a resolution verdict.</p>
+            <ul>
+                @foreach (var owner in owners)
+                {
+                    <li>
+                        @if (owner.SourceReviewId is long source)
+                        {
+                            <a href="@($"#review-{source}")">@owner.FindingId</a>
+                        }
+                        else { <text>@owner.FindingId</text> }
+                        · Latest-plan owner:
+                        @if (owner.LatestPlanOwner is int number)
+                        {
+                            <a href="@($"/runs/{RunId}/tasks/{number}")">task #@number</a>
+                        }
+                        else { <text>unknown</text> }
+                    </li>
+                }
+            </ul>
+        }
         <h3>Task evidence</h3>
         <p>Execution timestamps describe individual intervals, which can overlap. Only outer implement executions represent outer attempts.</p>
         @if (timeline.Events.Count == 0)
@@ -84,6 +111,22 @@ else
                         @if (entry.Execution is { } execution)
                         {
                             <p>Execution #@execution.Id · @execution.Stage · @execution.State · Finished: @Timestamp(execution.FinishedAt)</p>
+                            @if (entry.Progress is { } progress)
+                            {
+                                <details class="feedback-progress">
+                                    <summary>Feedback and progress</summary>
+                                    <p>Prior or assigned finding IDs: @(progress.PriorFindingIds.Count > 0 ? string.Join(", ", progress.PriorFindingIds) : "none recorded")</p>
+                                    <p>Request prepared: @(progress.Prepared switch { true => "yes", false => "no", _ => "unknown" }); dispatch: @progress.Dispatch. A receipt does not prove model comprehension.</p>
+                                    <p>IDs reported blocked in the handoff: @(progress.ReportedBlockedIds.Count > 0 ? string.Join(", ", progress.ReportedBlockedIds) : "none recorded")</p>
+                                    <p>Candidate: @progress.Candidate</p>
+                                    @if (progress.RecordedChecks.Count == 0) { <p>Factory checks in attempt feedback: unknown.</p> }
+                                    @foreach (var pass in progress.RecordedChecks)
+                                    {
+                                        <p>Factory checks on feedback #@pass.FeedbackId: @pass.Passed passed, @pass.Failed failed.</p>
+                                    }
+                                    <p>Latest task review on this attempt: @(progress.ReviewVerdict ?? "unknown"). Individual finding resolution is not recorded.</p>
+                                </details>
+                            }
                             @if (!string.IsNullOrEmpty(execution.Error))
                             {
                                 <p>@execution.Error</p>

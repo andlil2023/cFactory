@@ -143,7 +143,9 @@ test("search selects files, recursively searches directories and reports valid m
         assert.equal((await tool.execute("id", { query: "absent", path: name })).content[0].text, "(no matches)");
     }
     assert.equal((await tool.execute("id", { query: "a.b", path: "src/a.txt" })).content[0].text, "src/a.txt:2: A.B");
-    await assert.rejects(tool.execute("id", { query: "x", path: "missing" }), /Path does not exist/);
+    const missing = await tool.execute("id", { query: "x", path: "missing" });
+    assert.equal(missing.isError, true);
+    assert.match(missing.content[0].text, /Path does not exist/);
     await assert.rejects(tool.execute("id", { query: "x", path: ".git" }), /not an allowed/);
 });
 
@@ -203,7 +205,8 @@ test("search reports safe requested-root failures through the tool", async t => 
             return true;
         });
     }
-    await rejects({ path: "missing" }, /does not exist/i);
+    const missing = await tool.execute("id", { query: "contents-secret", path: "missing-private-path" });
+    assert.deepEqual(missing, { isError: true, content: [{ type: "text", text: "Path does not exist." }], details: { outcome: "lookup-miss" } });
     await rejects({ path: ".git" }, /not an allowed/i);
     await rejects({ path: "file/child" }, /non-directory parent/i);
     for (const [method, target, arg] of [["openSync", "file", "file"], ["opendirSync", "folder", "folder"], ["statSync", "file", "file"], ["lstatSync", "folder", "folder"]]) {
@@ -586,6 +589,36 @@ test("only the final completed message is returned, and usage includes cache exa
     assert.equal(observer.result([first]).error, "incomplete");
     assert.equal(observer.result([{ ...last, stopReason: "length" }]).error, "incomplete");
     assert.deepEqual(output.map(e => e.text), ["live", "workspace_read"]);
+});
+
+test("workspace failures carry an allowlisted outcome, never the requested path or contents", async t => {
+    const { cwd } = fixture(t);
+    const tools = workspaceTools("edit", cwd);
+    const output = [];
+    const observer = observeSession(ev => output.push(ev));
+    for (const [name, args, expected] of [
+        ["workspace_read", { path: "missing-private-file" }, "lookup-miss"],
+        ["workspace_write", { path: ".git/private-file", content: "private-content" }, "edit-denied"],
+    ]) {
+        const result = await tools.find(tool => tool.name === name).execute("id", args);
+        assert.equal(result.isError, true);
+        observer.event({ type: "tool_execution_end", toolName: name, isError: result.isError, args, result });
+        assert.equal(output.at(-1).kind, "error"); // Old hosts must still see an error.
+        assert.equal(output.at(-1).toolOutcome, expected);
+        assert.doesNotMatch(JSON.stringify(output.at(-1)), /private-file|private-content/);
+    }
+    const result = await tools.find(tool => tool.name === "workspace_search").execute("id", { query: "absent" });
+    observer.event({ type: "tool_execution_end", toolName: "workspace_search", isError: false, result });
+    assert.equal(output.length, 2);
+
+    const write = tools.find(tool => tool.name === "workspace_write");
+    const denied = t.mock.method(fs, "openSync", () => { throw Object.assign(new Error(`private OS error ${cwd}`), { code: "EACCES" }); });
+    try {
+        const result = await write.execute("id", { path: "allowed.txt", content: "private-content" });
+        assert.equal(result.isError, true);
+        assert.deepEqual(result.details, { outcome: "edit-denied" });
+        assert.doesNotMatch(JSON.stringify(result), /private|allowed\.txt/);
+    } finally { denied.mock.restore(); }
 });
 
 test("a failed tool logs the reason the tool gave, on one bounded line", () => {

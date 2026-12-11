@@ -657,6 +657,26 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
+    public async Task Failed_prerequisite_does_not_inherit_the_next_owners_failure_reason()
+    {
+        await using var h = new Harness(startLoop: false);
+        var original = await SeedNeedingClarificationAsync(h, new TaskDraft("Original", "replace me", ["AC1"], []));
+        var run = (await h.Scheduler.ProceedAsync(original.Id))!;
+        await h.Store.ReplaceTasksAsync(run.Id, 2, [1], [new("Prerequisite", "establish fixture", [], []),
+            new("Activation", "wire it", ["AC1"], [], AssignedBlockers: [new("R70-B1", new(RuleSeverity.Must, null, null, null, "Missing activation", null))])]);
+        h.Runner.Script(Ok);
+        h.Workspaces.ChangedFiles = [[]];
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        var reason = (await h.Store.GetRunAsync(run.Id))!.FailureReason;
+        Assert.Contains("Prerequisite", reason);
+        Assert.DoesNotContain("R70-B1", reason);
+        var owner = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Title == "Activation");
+        Assert.Equal(TaskState.Pending, owner.State);
+        Assert.Equal("R70-B1", Assert.Single(owner.AssignedBlockers!).Id);
+    }
+
+    [Fact]
     public async Task Replacement_with_assigned_blockers_retries_clean_no_change_attempt()
     {
         await using var h = new Harness(startLoop: false, review: true, maxAttempts: 2, maxReplans: 0);
