@@ -123,7 +123,10 @@ public static class BenchFormatter
         {
             output.WriteLine("The configurations differ:");
             foreach (var d in c.Differences)
-                output.WriteLine($"  {d.Field}: {d.Value ?? "(none)"} (was {d.Other ?? "(none)"})");
+            {
+                var missing = d.Field is "maxNewTasksPerReplan" or "maxReplacedTasksPerRun" ? "-" : "(none)";
+                output.WriteLine($"  {d.Field}: {d.Value ?? missing} (was {d.Other ?? missing})");
+            }
         }
 
         output.WriteLine();

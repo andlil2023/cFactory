@@ -329,6 +329,53 @@ public sealed class BenchCliTests : IDisposable
         Assert.Equal(1, (await RunCliAsync(factory, "bench", "report", "2", "--compare", "77")).Exit);
     }
 
+    [Theory]
+    [InlineData(1, 10, 3, 10, "  maxNewTasksPerReplan: 1 (was 3)")]
+    [InlineData(1, 10, 1, 12, "  maxReplacedTasksPerRun: 10 (was 12)")]
+    [InlineData(1, 10, 3, 12, "  maxNewTasksPerReplan: 1 (was 3)|  maxReplacedTasksPerRun: 10 (was 12)")]
+    [InlineData(1, 10, 1, 10, "")]
+    [InlineData(null, null, 0, 0, "  maxNewTasksPerReplan: - (was 0)|  maxReplacedTasksPerRun: - (was 0)")]
+    [InlineData(0, 0, null, null, "  maxNewTasksPerReplan: 0 (was -)|  maxReplacedTasksPerRun: 0 (was -)")]
+    [InlineData(null, null, null, null, "")]
+    public async Task Compare_reports_independent_caps_and_preserves_unknowns(int? newCap, int? replacedCap,
+        int? otherNewCap, int? otherReplacedCap, string expected)
+    {
+        await using var factory = await StartWithCasesAsync("alpha");
+        const string legacy = """{"models":{},"reviewers":[],"maxAttempts":5,"maxTasks":10,"maxReplans":2,"rulesHash":"old","version":"old"}""";
+        async Task<long> SaveAsync(int? n, int? r)
+        {
+            var json = System.Text.Json.Nodes.JsonNode.Parse(legacy)!.AsObject();
+            if (n.HasValue) json["maxNewTasksPerReplan"] = n.Value;
+            if (r.HasValue) json["maxReplacedTasksPerRun"] = r.Value;
+            return (await ((IBenchStore)factory.Store).CreateBenchAsync(null, 1, json.ToJsonString(), [])).Id;
+        }
+        var id = await SaveAsync(newCap, replacedCap);
+        var otherId = await SaveAsync(otherNewCap, otherReplacedCap);
+        var result = await RunCliAsync(factory, "bench", "report", id.ToString(), "--compare", otherId.ToString());
+        Assert.Equal(0, result.Exit);
+        var section = result.Out.Split("Per case in both", StringSplitOptions.None)[0]
+            .Split("Compared with benchmark", StringSplitOptions.None)[1];
+        var rows = section.Split('\n').Select(line => line.TrimEnd('\r'))
+            .Where(line => line.StartsWith("  max", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(expected.Length == 0 ? [] : expected.Split('|'), rows);
+        if (expected.Length == 0) Assert.Contains("The configurations do not differ.", section);
+        else Assert.Contains("The configurations differ:", section);
+
+        var comparison = await factory.Http.GetFromJsonAsync<BenchCompareDto>($"/api/bench/{id}/compare/{otherId}");
+        Assert.NotNull(comparison);
+        var expectedDifferences = new List<BenchConfigDifferenceDto>();
+        if (newCap != otherNewCap)
+            expectedDifferences.Add(new("maxNewTasksPerReplan", newCap?.ToString(), otherNewCap?.ToString()));
+        if (replacedCap != otherReplacedCap)
+            expectedDifferences.Add(new("maxReplacedTasksPerRun", replacedCap?.ToString(), otherReplacedCap?.ToString()));
+        Assert.Equal(expectedDifferences, comparison.Differences);
+        var saved = (await ((IBenchStore)factory.Store).GetBenchAsync(id))!;
+        var otherSaved = (await ((IBenchStore)factory.Store).GetBenchAsync(otherId))!;
+        var coreDifferences = BenchReport.ConfigDifferences(BenchConfigSnapshot.FromJson(saved.ConfigJson),
+            BenchConfigSnapshot.FromJson(otherSaved.ConfigJson));
+        Assert.Equal(expectedDifferences, coreDifferences.Select(d => new BenchConfigDifferenceDto(d.Field, d.Value, d.Other)));
+    }
+
     [Fact]
     public async Task Bench_endpoints_answer_404_for_an_unknown_benchmark()
     {
