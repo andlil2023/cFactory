@@ -6,6 +6,44 @@ namespace CFactory.Core.Tests;
 public sealed class TaskRecoveryReplanTests
 {
     [Fact]
+    public async Task Replacement_limit_survives_database_reopen_and_retry_on_the_same_run()
+    {
+        await using var h = new TaskRecoveryHarness(replanScenario: true, maxReplans: 4, maxReplacedTasksPerRun: 2);
+        var failed = await h.FailAsync(); // Two unreadable planner answers, no accepted replan or replaced rows.
+        var previous = (await h.Store.ListExecutionsAsync(failed.Id)).Where(e => e.Stage == "replan").Select(e => e.Id).ToArray();
+        Assert.Equal(2, previous.Length);
+        await h.ReopenAsync();
+        await h.Scheduler.RetryAsync(failed.Id, null); // Replaces the failed and pending tasks; reaches 2 exactly.
+        await h.ReopenAsync();
+        h.Start();
+        await h.Notifier.WaitForRunStateAsync(failed.Id, RunState.Failed);
+        Assert.Contains("maxReplacedTasksPerRun 2", (await h.Store.GetRunAsync(failed.Id))!.FailureReason);
+        Assert.Equal(previous, (await h.Store.ListExecutionsAsync(failed.Id)).Where(e => e.Stage == "replan").Select(e => e.Id));
+        Assert.Equal(2, (await h.Store.ListTasksAsync(failed.Id)).Count(t => t.State == TaskState.Replaced));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(TaskRecoveryMode.Clean)]
+    [InlineData(TaskRecoveryMode.Resume)]
+    public async Task Crossing_replacement_limit_refuses_retry_before_reset_or_task_changes(TaskRecoveryMode? mode)
+    {
+        await using var h = new TaskRecoveryHarness(maxReplacedTasksPerRun: 1);
+        var failed = await h.FailAsync();
+        var source = await h.RequestAsync(failed);
+        await h.ReopenAsync();
+        var before = (await h.Store.ListTasksAsync(failed.Id)).Select(t => (t.Number, t.State)).ToArray();
+        var path = Path.Combine(failed.WorktreePath!, "seed.txt");
+        Assert.Equal("partial 2\n", File.ReadAllText(path));
+        var refusal = await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.RetryAsync(failed.Id, null,
+            mode is null ? null : source with { Mode = mode.Value }));
+        Assert.Contains("maxReplacedTasksPerRun 1", refusal.Message);
+        Assert.Equal(before, (await h.Store.ListTasksAsync(failed.Id)).Select(t => (t.Number, t.State)));
+        Assert.Equal("partial 2\n", File.ReadAllText(path));
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(failed.Id), e => e.Stage == "retry");
+    }
+
+    [Fact]
     public async Task Unreadable_decision_consumes_one_lifetime_slot_across_reopen_and_operator_retry()
     {
         await using var h = new TaskRecoveryHarness(replanScenario: true, maxReplans: 1);

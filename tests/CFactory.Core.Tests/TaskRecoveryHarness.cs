@@ -31,7 +31,7 @@ internal sealed class TaskRecoveryHarness : IAsyncDisposable
 
     public FactoryConfig Config => _config;
 
-    public TaskRecoveryHarness(bool replanScenario = false, int maxReplans = 0, bool verify = true)
+    public TaskRecoveryHarness(bool replanScenario = false, int maxReplans = 0, bool verify = true, int? maxReplacedTasksPerRun = null)
     {
         var repo = Path.Combine(Root, "repo");
         Directory.CreateDirectory(repo);
@@ -39,6 +39,7 @@ internal sealed class TaskRecoveryHarness : IAsyncDisposable
         _config = new FactoryConfig { MaxAttempts = 2, MaxReplans = maxReplans, MaxVerifyRepairs = 0,
             Repos = new() { ["r"] = new RepoConfig { Path = repo, BaseBranch = "main", Verify = verify ? [new() { Name = "verify", Command = "check" }] : [] } },
             Reviewers = [new() { Name = "acceptance" }] };
+        if (maxReplacedTasksPerRun is { } cap) _config = _config with { MaxReplacedTasksPerRun = cap };
         Store = new(Database, TimeProvider.System);
         Runner.Handler = (call, _, _) =>
         {

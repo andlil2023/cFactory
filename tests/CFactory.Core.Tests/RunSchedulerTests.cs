@@ -48,7 +48,7 @@ public partial class RunSchedulerTests
             TimeProvider? time = null, Action<string>? log = null, int? usageLimitWaitMinutes = null,
             List<ReviewerConfig>? reviewers = null, int? maxReviewRounds = null, IBenchGrader? grader = null,
             List<ExternalDependency>? dependencies = null, bool selfVerify = true, PiConfig? pi = null, int maxVerifyRepairs = 0,
-            int? maxNewTasksPerReplan = null)
+            int? maxNewTasksPerReplan = null, int? maxReplacedTasksPerRun = null)
         {
             seed?.Invoke(Store);
             var config = new FactoryConfig
@@ -72,6 +72,7 @@ public partial class RunSchedulerTests
             if (maxReplans is { } replans) config = config with { MaxReplans = replans };
             if (maxTasks is { } tasks) config = config with { MaxTasks = tasks };
             if (maxNewTasksPerReplan is { } cap) config = config with { MaxNewTasksPerReplan = cap };
+            if (maxReplacedTasksPerRun is { } replaced) config = config with { MaxReplacedTasksPerRun = replaced };
             if (reviewModel is not null) config.Models["review"] = reviewModel;
             if (usageLimitWaitMinutes is { } wait) config = config with { UsageLimitWaitMinutes = wait };
             if (reviewers is not null) config = config with { Reviewers = reviewers };
