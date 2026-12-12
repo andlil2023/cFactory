@@ -622,8 +622,8 @@ public partial class RunSchedulerTests
 
     [Theory]
     [InlineData(3, 3, 2, "Use at most 2 tasks.")]
-    [InlineData(8, 4, 3, "Use at most 6 tasks.")]
-    public async Task The_limit_named_is_maxTasks_minus_done_at_least_one(int maxTasks, int taskCount, int failing, string expected)
+    [InlineData(8, 4, 3, "Use at most 3 tasks.")]
+    public async Task The_limit_named_is_the_lesser_of_remaining_capacity_and_the_proposal_cap(int maxTasks, int taskCount, int failing, string expected)
     {
         await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1, maxTasks: maxTasks);
         var plan = Enumerable.Range(1, taskCount)

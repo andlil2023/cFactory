@@ -62,6 +62,20 @@ public sealed class ConfigLoaderTests : IDisposable
     public void Negative_verification_repairs_are_refused() =>
         Assert.Equal("maxVerifyRepairs must be at least 0.", Reason("""{ "maxVerifyRepairs": -1 }"""));
 
+    [Theory]
+    [InlineData("{}", 3)]
+    [InlineData("{\"maxNewTasksPerReplan\":0}", 0)]
+    [InlineData("{\"maxNewTasksPerReplan\":6}", 6)]
+    public void Replacement_proposal_cap_is_read(string json, int expected)
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), json);
+        Assert.Equal(expected, ConfigLoader.Load(_directory).MaxNewTasksPerReplan);
+    }
+
+    [Fact]
+    public void Negative_replacement_proposal_cap_is_refused() =>
+        Assert.Equal("maxNewTasksPerReplan must be at least 0.", Reason("""{ "maxNewTasksPerReplan": -1 }"""));
+
     [Fact]
     public void PrSyncMinutes_defaults_to_60_when_missing()
     {

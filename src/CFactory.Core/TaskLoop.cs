@@ -294,7 +294,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                     .Replace("</", "<\\/", StringComparison.Ordinal) + "\n</replan_handoff>";
         }
         var replanner = new ReplanStep(store, workspaces, tasks, failed, feedback,
-            Math.Max(1, config.EffectiveMaxTasks - done), tasks.Max(t => t.Plan) + 1, dependencies, decision, handoff, checkpoint, changedFiles);
+            Math.Max(1, config.EffectiveMaxTasks - done), config.MaxNewTasksPerReplan,
+            tasks.Max(t => t.Plan) + 1, dependencies, decision, handoff, checkpoint, changedFiles);
 
         StepEnd? end;
         context.TaskNumber = failed.Number;
@@ -318,11 +319,13 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             await ShowRunAsync(context);
         }
         // The re-planner's agent failed, or putting the new plan in place did.
-        if (end is not null) return end;
+        if (end is not null && !(end.State == RunState.Failed && replanner.Result is { Solvable: false })) return end;
         if (replanner.GoesOn) return null;
         var reason = replanner.Result!.Reason;
+        // A cleanup error after persisting a terminal decision must not replace the decision's reason.
+        var cleanup = end is null ? "" : $"; {end.Reason}";
         return new StepEnd(RunState.Failed,
-            $"{label} failed and cannot be solved by a new plan: {(reason.Length > MaxReason ? reason[..MaxReason] : reason)}");
+            $"{label} failed and cannot be solved by a new plan: {(reason.Length > MaxReason ? reason[..MaxReason] : reason)}{cleanup}");
     }
 
     /// <summary>Null when the current plan has one task and the run was never re-planned: the prompts are then unchanged.</summary>
@@ -387,7 +390,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
     /// the worktree to its last commit while its execution is still running.
     /// </summary>
     private sealed class ReplanStep(IRunStore store, IWorkspaceProvider workspaces, IReadOnlyList<PlanTask> tasks,
-        PlanTask failed, IReadOnlyList<AttemptFeedback> feedback, int limit, int plan,
+        PlanTask failed, IReadOnlyList<AttemptFeedback> feedback, int remainingCapacity, int proposalCap, int plan,
         IReadOnlyList<ExternalDependency>? dependencies, TaskRecoveryDecision decision, string? handoff, WorkspaceCheckpoint? checkpoint, IReadOnlyList<string> changedFiles) : IJudgedAgentStep, IPreparesJudgedPrompt
     {
         private int _unreadable;
@@ -412,7 +415,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         public PreparedPrompt PreparePrompt(RunContext context)
         {
             var rules = context.Run.Repo is { } repo ? context.Rules.ForReplan(repo, changedFiles) : [];
-            var text = ReplanPrompt.Build(context.Run, context.Specification, tasks, failed, feedback, limit, dependencies, _rejection, handoff,
+            var text = ReplanPrompt.Build(context.Run, context.Specification, tasks, failed, feedback,
+                Math.Min(remainingCapacity, proposalCap), dependencies, _rejection, handoff,
                 decision.Instructions(context.VerifyResults) + (decision.Trigger == RecoveryTrigger.ReviewExhaustion
                     ? context.RejectedPassHistory is { } history && history.Task == failed.Number ? history.History
                         : "\nImplementation pass history unavailable."
@@ -438,11 +442,23 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             // Manual criteria need no task, as in the investigation.
             IReadOnlyList<string> mustCover = [.. context.Specification?.Criteria
                 .Where(c => c.Check != CriterionCheck.Manual).Select(c => c.Id) ?? []];
-            var result = ReplanResult.Parse(finalText, criteria, mustCover, coveredByDone, limit,
+            // Validate the proposal before classifying its size. A parser limit here would turn a
+            // policy decision into an unreadable answer whenever both numeric limits are exceeded.
+            var result = ReplanResult.Parse(finalText, criteria, mustCover, coveredByDone, int.MaxValue,
                 [.. dependencies?.Select(d => d.Name) ?? []], waits, decision, out var rejection);
             if (result is not null && !decision.ChangesScope(failed, tasks, result))
             {
                 rejection = "unchanged obligations and owners: return a concrete plan change or an operator question";
+                result = null;
+            }
+            else if (result is { Solvable: true } && result.Tasks.Count > proposalCap)
+            {
+                result = new ReplanResult(false,
+                    $"Proposed {result.Tasks.Count} new tasks, exceeding maxNewTasksPerReplan {proposalCap}.", [], []);
+            }
+            else if (result is not null && result.Tasks.Count > remainingCapacity)
+            {
+                rejection = $"task plan not valid: plan has {result.Tasks.Count} tasks, more than maxTasks {remainingCapacity}";
                 result = null;
             }
             if (result is null)

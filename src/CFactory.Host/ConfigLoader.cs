@@ -41,6 +41,7 @@ public static class ConfigLoader
         if (config.MaxActiveRuns < 1) return "maxActiveRuns must be at least 1.";
         if (config.MaxAttempts < 1) return "maxAttempts must be at least 1.";
         if (config.MaxVerifyRepairs < 0) return "maxVerifyRepairs must be at least 0.";
+        if (config.MaxNewTasksPerReplan < 0) return "maxNewTasksPerReplan must be at least 0.";
         if (config.PrSyncMinutes < 0) return "prSyncMinutes must be at least 0.";
         if (config.AgentBackend == AgentBackends.Pi)
         {

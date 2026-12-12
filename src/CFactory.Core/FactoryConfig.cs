@@ -89,6 +89,8 @@ public sealed record FactoryConfig
     public int MaxVerifyRepairs { get; init; } = 3;
     /// <summary>The most tasks a plan may hold.</summary>
     public int MaxTasks { get; init; } = 8;
+    /// <summary>Maximum new tasks in a single replacement proposal (not the initial plan).</summary>
+    public int MaxNewTasksPerReplan { get; init; } = 3;
     /// <summary>Lifetime recovery decisions per run ID, including failed/unreadable decisions; retry does not reset this limit.</summary>
     public int MaxReplans { get; init; } = 1;
     /// <summary>MaxTasks, at least 1.</summary>
