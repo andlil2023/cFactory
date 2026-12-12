@@ -76,6 +76,20 @@ public sealed class ConfigLoaderTests : IDisposable
     public void Negative_replacement_proposal_cap_is_refused() =>
         Assert.Equal("maxNewTasksPerReplan must be at least 0.", Reason("""{ "maxNewTasksPerReplan": -1 }"""));
 
+    [Theory]
+    [InlineData("{}", 10)]
+    [InlineData("{\"maxReplacedTasksPerRun\":0}", 0)]
+    [InlineData("{\"maxReplacedTasksPerRun\":20}", 20)]
+    public void Lifetime_replacement_cap_is_read(string json, int expected)
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), json);
+        Assert.Equal(expected, ConfigLoader.Load(_directory).MaxReplacedTasksPerRun);
+    }
+
+    [Fact]
+    public void Negative_lifetime_replacement_cap_is_refused() =>
+        Assert.Equal("maxReplacedTasksPerRun must be at least 0.", Reason("""{ "maxReplacedTasksPerRun": -1 }"""));
+
     [Fact]
     public void PrSyncMinutes_defaults_to_60_when_missing()
     {

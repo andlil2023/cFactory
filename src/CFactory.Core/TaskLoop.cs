@@ -152,8 +152,11 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         var previousPair = executions.Where(e => e.Stage == TaskRecoveryDecision.BlockedPairStage).MaxBy(e => e.Id);
         var pairUsed = decision.Trigger == RecoveryTrigger.ChangedBlockedPair && previousPair is not null &&
             !(previousPair.Task == running.Number && previousPair.State == ExecutionState.Limited);
-        var dispatch = decision.Trigger != RecoveryTrigger.None && budget.Available && !pairUsed;
-        var gate = pairUsed ? " Changed-pair recovery already used." : decision.Trigger == RecoveryTrigger.ChangedBlockedPair
+        // Check the existing decision gates first; the replacement cap does not consume a planner slot.
+        var eligible = decision.Trigger != RecoveryTrigger.None && budget.Available && !pairUsed;
+        var replacementRefusal = eligible ? ReplacedTaskBudget.ForReplan(tasks, config.MaxReplacedTasksPerRun) : null;
+        var dispatch = eligible && replacementRefusal is null;
+        var gate = replacementRefusal is not null ? $" {replacementRefusal}" : pairUsed ? " Changed-pair recovery already used." : decision.Trigger == RecoveryTrigger.ChangedBlockedPair
             ? dispatch ? " Dispatching changed-pair recovery." : " Skipped changed-pair recovery: lifetime budget exhausted."
             : implemented?.Rejection?.BlockedComparison is { } comparison ? $" Skipped changed-pair recovery: comparison {comparison}." : "";
         if (executions.LastOrDefault(e => e.Task == running.Number && e.State == ExecutionState.Failed) is { } terminal)
@@ -190,7 +193,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                 }
             }
             await CaptureCheckpointAsync(context, running, implemented, ct);
-            var diagnostic = pairUsed ? gate : decision.Trigger != RecoveryTrigger.None ? $" Lifetime replan budget exhausted ({budget.Consumed}/{config.EffectiveMaxReplans})." : "";
+            var diagnostic = pairUsed || replacementRefusal is not null ? gate : decision.Trigger != RecoveryTrigger.None ? $" Lifetime replan budget exhausted ({budget.Consumed}/{config.EffectiveMaxReplans})." : "";
             return StepEnd.FailedWith(failure.Reason + diagnostic + decision.Outstanding);
         }
         // An agent error, a review without a verdict, a tampered worktree or a failed commit is not a problem of the

@@ -194,10 +194,12 @@ public partial class RunSchedulerTests
         Assert.Equal("retry: from the start. Note: try again", line.Text);
     }
 
-    [Fact]
-    public async Task Retry_of_a_run_with_every_task_done_logs_final_verification_only()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(10)]
+    public async Task Retry_of_a_run_with_every_task_done_logs_final_verification_only(int cap)
     {
-        await using var h = new Harness(startLoop: false);
+        await using var h = new Harness(startLoop: false, maxReplacedTasksPerRun: cap);
         var run = await SeedEndedRunAsync(h, RunState.Failed, "verify failed", TaskState.Done, TaskState.Done);
 
         await h.Scheduler.RetryAsync(run.Id, null);

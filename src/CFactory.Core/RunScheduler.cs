@@ -292,6 +292,12 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             if (run.Branch is not null && run.WorktreePath is null)
                 throw new ProceedRefusedException($"The worktree of run #{runId} was removed by clean. It cannot be retried.");
 
+            var tasks = await store.ListTasksAsync(runId);
+            var latestPlan = tasks.Count == 0 ? 0 : tasks.Max(t => t.Plan);
+            var latest = tasks.Where(t => t.Plan == latestPlan).OrderBy(t => t.Number).ToList();
+            var replacesTasks = latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked));
+            if (replacesTasks) ReplacedTaskBudget.RequireRetryFits(tasks, latestPlan, config.MaxReplacedTasksPerRun);
+
             if (run.WorktreePath is not null)
             {
                 try
@@ -305,9 +311,6 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 }
             }
 
-            var tasks = await store.ListTasksAsync(runId);
-            var latestPlan = tasks.Count == 0 ? 0 : tasks.Max(t => t.Plan);
-            var latest = tasks.Where(t => t.Plan == latestPlan).OrderBy(t => t.Number).ToList();
             var open = latest.Count(t => t.State is not (TaskState.Done or TaskState.Replaced));
             var finalFailure = repo.TestImpact is not null && open == 0
                 ? (await store.ListExecutionsAsync(runId)).LastOrDefault(e => e.Stage == "final-verification" && e.State == ExecutionState.Failed)
@@ -341,7 +344,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                             Evidence: failed.Count == 0 ? null
                                 : new TaskEvidence("", "final-suite failure", "the listed tests pass") { RequiredTests = failed })]);
                 }
-                else if (latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked)))
+                else if (replacesTasks)
                 {
                     var (replaceNumbers, drafts) = TaskRecoveryPlan.Replacements(latest, run, note, await store.ListReviewsAsync(runId));
                     await store.ReplaceTasksAsync(runId, latestPlan, replaceNumbers, drafts);
@@ -389,6 +392,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             if (await TaskRecoveryPlan.SourceAsync(store, run) != request.Source)
                 throw new ProceedRefusedException("The recovery source is stale or does not match the failed task/execution.");
             var source = request.Source;
+            ReplacedTaskBudget.RequireRetryFits(await store.ListTasksAsync(runId), source.Plan, config.MaxReplacedTasksPerRun);
             var claim = await claims.TryClaimTaskRecoveryAsync(runId, source.Plan, source.TaskNumber, source.ExecutionId)
                 ?? throw new ProceedRefusedException("The failed attempt is already claimed or handled.");
             try
