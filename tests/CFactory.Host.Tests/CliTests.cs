@@ -677,7 +677,7 @@ public class CliTests
     public async Task Shutdown_with_lost_connection_and_refused_health_check_reports_shutting_down()
     {
         using var server = new SilentServer(close: true);
-        var refused = TestPorts.Free();
+        using var reserved = TestPorts.ReserveRefused(out var refused);
         var (result, created) = await RunWithClientPortsAsync(DirectoryForPort(refused), ["shutdown"],
             call => call == 1 ? server.Port : refused);
         Assert.Equal(0, result.Exit);

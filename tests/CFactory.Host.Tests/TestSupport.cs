@@ -58,6 +58,25 @@ public sealed class FakeDashboardLauncher(string? warning = null) : IDashboardLa
 
 public static class TestPorts
 {
+    // Hold the endpoint without listening: connect must be refused and another
+    // process (or an outgoing client socket) cannot claim the port mid-test.
+    public static Socket ReserveRefused(out int port)
+    {
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            socket.ExclusiveAddressUse = true;
+            socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            port = ((IPEndPoint)socket.LocalEndPoint!).Port;
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
     public static int Free()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
