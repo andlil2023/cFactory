@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Net.Http.Json;
+using System.Text.Json;
 using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Core.Tests;
+using CFactory.Storage;
 
 namespace CFactory.Host.Tests;
 
@@ -203,6 +205,52 @@ public sealed class BenchCliTests : IDisposable
         Assert.Contains("Total:", report.Out);
         Assert.Contains("Items with error: 0", report.Out);
         Assert.Equal(1, (await RunCliAsync(factory, "bench", "report", "99")).Exit);
+    }
+
+    // The test owns state, so closing the writer cannot delete the database before the reader opens it.
+    private async Task<long> CreatePersistedBenchmarkAsync(FactoryConfig config)
+    {
+        await using var store = new SqliteRunStore(Path.Combine(state, "factory.db"), TimeProvider.System);
+        await store.InitializeAsync();
+        var service = new BenchService((IBenchStore)store, config, new CFactory.Workspaces.GitWorkspaceProvider(), state);
+        return (await service.StartAsync(null, 1, null, CancellationToken.None)).Bench.Id;
+    }
+
+    [Fact]
+    public async Task Report_api_and_cli_use_the_original_configuration_after_reopening()
+    {
+        AddCase("alpha", CaseMd());
+        var repos = new Dictionary<string, RepoConfig> { ["cfactory"] = new RepoConfig { Path = repo } };
+        var id = await CreatePersistedBenchmarkAsync(new FactoryConfig { Repos = repos, MaxAttempts = 5 });
+        var reopened = new FactoryConfig
+        {
+            Repos = repos, MaxAttempts = 9, ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free(),
+        };
+        reopened.Save(ConfigLoader.ConfigPath(state));
+
+        await using var store = new SqliteRunStore(Path.Combine(state, "factory.db"), TimeProvider.System);
+        await store.InitializeAsync();
+        await using var app = FactoryApp.Build(reopened, store, new FakeAgentRunner { Hold = true },
+            new FakeWorkspaceProvider(), new FakeCommandRunner(), [], Path.Combine(state, "work"), state);
+        await app.StartAsync();
+        try
+        {
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{reopened.ApiPort}") };
+            using var json = JsonDocument.Parse(await http.GetStringAsync($"/api/bench/{id}"));
+            Assert.Equal(5, json.RootElement.GetProperty("config").GetProperty("maxAttempts").GetInt32());
+
+            var stdout = new StringWriter();
+            var stderr = new StringWriter();
+            var context = new CliContext(state, stdout, stderr, new FakeDashboardLauncher(),
+                _ => new FakeAgentRunner(), _ => new CFactory.Workspaces.GitWorkspaceProvider(), TimeProvider.System);
+            Assert.Equal(0, await Commands.RunAsync(["bench", "report", id.ToString()], context));
+            Assert.Equal("", stderr.ToString());
+            Assert.Contains("maxAttempts 5,", stdout.ToString());
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
     }
 
     [Fact]
