@@ -13,7 +13,8 @@ public sealed record BenchReviewerDto(string Name, string Model, string? PromptF
 /// <summary>The configuration a benchmark started with.</summary>
 public sealed record BenchConfigDto(IReadOnlyDictionary<string, string> Models, IReadOnlyList<BenchReviewerDto> Reviewers,
     int MaxAttempts, int MaxTasks, int MaxReplans, string RulesHash, string Version,
-    string AgentBackend = "claude-code", string? Provider = null, int MaxVerifyRepairs = 0);
+    string AgentBackend = "claude-code", string? Provider = null, int MaxVerifyRepairs = 0,
+    int? MaxNewTasksPerReplan = null, int? MaxReplacedTasksPerRun = null);
 
 /// <summary>Result is null until known; RunState is the state of the item's run.</summary>
 public sealed record BenchItemDto(string Case, int Iteration, long RunId, string? RunState, string? Result);

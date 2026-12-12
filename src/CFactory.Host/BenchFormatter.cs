@@ -12,7 +12,8 @@ public static class BenchMapper
 
     public static BenchConfigDto ToDto(BenchConfigSnapshot c) =>
         new(new Dictionary<string, string>(c.Models), c.Reviewers.Select(r => new BenchReviewerDto(r.Name, r.Model, r.PromptFile)).ToList(),
-            c.MaxAttempts, c.MaxTasks, c.MaxReplans, c.RulesHash, c.Version, c.AgentBackend, c.Provider, c.MaxVerifyRepairs);
+            c.MaxAttempts, c.MaxTasks, c.MaxReplans, c.RulesHash, c.Version, c.AgentBackend, c.Provider, c.MaxVerifyRepairs,
+            c.MaxNewTasksPerReplan, c.MaxReplacedTasksPerRun);
 
     public static BenchReportDto ToDto(BenchReport r) =>
         new(r.Bench.Id, r.Bench.Label, r.Bench.K, r.Bench.CreatedAt, r.Bench.FinishedAt, ToDto(r.Config),
@@ -157,6 +158,7 @@ public static class BenchFormatter
         output.WriteLine("  reviewers: " + (c.Reviewers.Count == 0 ? "-"
             : string.Join(", ", c.Reviewers.Select(r => $"{r.Name} ({r.Model}, prompt {r.PromptFile ?? "built-in"})"))));
         output.WriteLine(Inv($"  maxAttempts {c.MaxAttempts}, maxVerifyRepairs {c.MaxVerifyRepairs}, maxTasks {c.MaxTasks}, maxReplans {c.MaxReplans}"));
+        output.WriteLine($"  maxNewTasksPerReplan {c.MaxNewTasksPerReplan?.ToString(CultureInfo.InvariantCulture) ?? "-"}, maxReplacedTasksPerRun {c.MaxReplacedTasksPerRun?.ToString(CultureInfo.InvariantCulture) ?? "-"}");
         output.WriteLine($"  rules and prompts hash: {c.RulesHash}");
         output.WriteLine($"  factory version: {c.Version}");
     }

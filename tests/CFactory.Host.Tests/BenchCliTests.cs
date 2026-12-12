@@ -248,10 +248,21 @@ public sealed class BenchCliTests : IDisposable
     {
         AddCase("alpha", CaseMd());
         var repos = new Dictionary<string, RepoConfig> { ["cfactory"] = new RepoConfig { Path = repo } };
-        var id = await CreatePersistedBenchmarkAsync(new FactoryConfig { Repos = repos, MaxAttempts = 5 });
+        var id = await CreatePersistedBenchmarkAsync(new FactoryConfig
+        {
+            Repos = repos, MaxAttempts = 5, MaxNewTasksPerReplan = 0, MaxReplacedTasksPerRun = 7,
+        });
+        long legacyId;
+        await using (var writer = new SqliteRunStore(Path.Combine(state, "factory.db"), TimeProvider.System))
+        {
+            await writer.InitializeAsync();
+            const string legacy = """{"models":{},"reviewers":[],"maxAttempts":5,"maxTasks":10,"maxReplans":2,"rulesHash":"old","version":"old"}""";
+            legacyId = (await ((IBenchStore)writer).CreateBenchAsync("legacy", 1, legacy, [])).Id;
+        }
         var reopened = new FactoryConfig
         {
-            Repos = repos, MaxAttempts = 9, ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free(),
+            Repos = repos, MaxAttempts = 9, MaxNewTasksPerReplan = 4, MaxReplacedTasksPerRun = 8,
+            ApiPort = TestPorts.Free(), DashboardPort = TestPorts.Free(),
         };
         reopened.Save(ConfigLoader.ConfigPath(state));
 
@@ -264,7 +275,14 @@ public sealed class BenchCliTests : IDisposable
         {
             using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{reopened.ApiPort}") };
             using var json = JsonDocument.Parse(await http.GetStringAsync($"/api/bench/{id}"));
-            Assert.Equal(5, json.RootElement.GetProperty("config").GetProperty("maxAttempts").GetInt32());
+            var config = json.RootElement.GetProperty("config");
+            Assert.Equal(5, config.GetProperty("maxAttempts").GetInt32());
+            Assert.Equal(0, config.GetProperty("maxNewTasksPerReplan").GetInt32());
+            Assert.Equal(7, config.GetProperty("maxReplacedTasksPerRun").GetInt32());
+            using var legacyJson = JsonDocument.Parse(await http.GetStringAsync($"/api/bench/{legacyId}"));
+            var legacyConfig = legacyJson.RootElement.GetProperty("config");
+            foreach (var name in new[] { "maxNewTasksPerReplan", "maxReplacedTasksPerRun" })
+                Assert.True(!legacyConfig.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null);
 
             var stdout = new StringWriter();
             var stderr = new StringWriter();
@@ -273,6 +291,13 @@ public sealed class BenchCliTests : IDisposable
             Assert.Equal(0, await Commands.RunAsync(["bench", "report", id.ToString()], context));
             Assert.Equal("", stderr.ToString());
             Assert.Contains("maxAttempts 5,", stdout.ToString());
+            Assert.Contains("maxNewTasksPerReplan 0, maxReplacedTasksPerRun 7", stdout.ToString());
+
+            stdout.GetStringBuilder().Clear();
+            stderr.GetStringBuilder().Clear();
+            Assert.Equal(0, await Commands.RunAsync(["bench", "report", legacyId.ToString()], context));
+            Assert.Equal("", stderr.ToString());
+            Assert.Contains("maxNewTasksPerReplan -, maxReplacedTasksPerRun -", stdout.ToString());
         }
         finally
         {
