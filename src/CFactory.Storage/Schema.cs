@@ -134,6 +134,9 @@ internal static class Schema
             ON external_completion_revisions(run_id, id);
         """;
 
+    // Legacy decisions carry no snapshot; never backfill them from current configuration.
+    public const string UpgradeToV29 = "ALTER TABLE replans ADD COLUMN limits_json TEXT NULL;";
+
     public const string RequestPolicies = """
         CREATE TABLE IF NOT EXISTS request_policy_receipts (
             execution_id INTEGER PRIMARY KEY REFERENCES executions(id),

@@ -210,7 +210,7 @@ else
                 @foreach (var item in timeline.ReplanDecisions)
                 {
                     var decision = item.Decision;
-                    <li>Plan @decision.Plan · after task #@decision.FailedTask · execution #@item.ExecutionId · @Timestamp(decision.At) · @(decision.Solvable ? "Solvable" : "Not solvable") · @decision.Reason</li>
+                    <li>Plan @decision.Plan · after task #@decision.FailedTask · execution #@item.ExecutionId · @Timestamp(decision.At) · @(decision.Solvable ? "Solvable" : "Not solvable") · @decision.Reason · @RunFormat.DecisionLimits(decision)</li>
                 }
             </ul>
         }

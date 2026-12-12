@@ -102,6 +102,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             if (current < 27) await ExecAsync(conn, Schema.UpgradeToV27 + "\nPRAGMA user_version = 27;");
             if (current < 28) await ExecAsync(conn, Schema.UpgradeToV28 + "\nPRAGMA user_version = 28;");
 
+            if (current < 29) await ExecAsync(conn, Schema.UpgradeToV29 + "\nPRAGMA user_version = 29;");
+
             // Install the snapshot table and record its run boundary in the same write transaction.
             await ExecAsync(conn, Schema.RuleSnapshots);
             await ExecAsync(conn, Schema.RequestPolicies);
@@ -1182,8 +1184,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         {
             await using var cmd = Cmd(conn,
                 """
-                INSERT INTO replans (run_id, plan, failed_task, execution_id, solvable, reason, met, created_at)
-                VALUES ($run, $plan, $failed, $execution, $solvable, $reason, $met, $now)
+                INSERT INTO replans (run_id, plan, failed_task, execution_id, solvable, reason, met, created_at, limits_json)
+                VALUES ($run, $plan, $failed, $execution, $solvable, $reason, $met, $now, $limits)
                 """);
             cmd.Parameters.AddWithValue("$run", runId);
             cmd.Parameters.AddWithValue("$plan", replan.Plan);
@@ -1192,6 +1194,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             cmd.Parameters.AddWithValue("$solvable", replan.Solvable ? 1 : 0);
             cmd.Parameters.AddWithValue("$reason", replan.Reason);
             cmd.Parameters.AddWithValue("$met", JsonSerializer.Serialize(replan.Met, FindingJson));
+            cmd.Parameters.AddWithValue("$limits", replan.Limits is null ? DBNull.Value : JsonSerializer.Serialize(replan.Limits, FindingJson));
             cmd.Parameters.AddWithValue("$now", Now());
             try { await cmd.ExecuteNonQueryAsync(); }
             catch (SqliteException e) when (e.SqliteErrorCode == 19)
@@ -1207,7 +1210,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         await using var conn = await OpenAsync();
         await using var cmd = Cmd(conn,
             """
-            SELECT plan, failed_task, execution_id, solvable, reason, met, created_at FROM replans
+            SELECT plan, failed_task, execution_id, solvable, reason, met, created_at, limits_json FROM replans
             WHERE run_id = $run ORDER BY rowid
             """);
         cmd.Parameters.AddWithValue("$run", runId);
@@ -1215,7 +1218,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync())
             list.Add(new Replan(r.GetInt32(0), r.GetInt32(1), r.GetInt64(2), r.GetInt64(3) != 0, r.GetString(4),
-                JsonSerializer.Deserialize<string[]>(r.GetString(5), FindingJson)!, ParseTime(r.GetString(6))));
+                JsonSerializer.Deserialize<string[]>(r.GetString(5), FindingJson)!, ParseTime(r.GetString(6)),
+                r.IsDBNull(7) ? null : JsonSerializer.Deserialize<ReplanLimits>(r.GetString(7), FindingJson)));
         return list;
     }
 

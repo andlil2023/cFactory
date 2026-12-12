@@ -40,7 +40,8 @@ public sealed class DtoMapper
     private static SatisfactionEvidenceDto SatisfactionEvidence(SatisfactionEvidence e) =>
         new(e.Criterion, e.File, e.Line, e.Observation, e.Verification, e.VerificationFile, e.VerificationLine, e.Command);
 
-    public ReplanDto ToDto(Replan r) => new(r.Plan, r.FailedTask, r.Solvable, r.Reason, r.Met, r.At);
+    public ReplanDto ToDto(Replan r) => new(r.Plan, r.FailedTask, r.Solvable, r.Reason, r.Met, r.At,
+        r.Limits is { } limits ? new(limits.MaxNewTasksPerReplan, limits.MaxReplacedTasksPerRun) : null);
 
     public OutputEventDto ToDto(OutputEvent o) => new(o.ExecutionId, o.Seq, o.At, o.Kind, o.Text);
 

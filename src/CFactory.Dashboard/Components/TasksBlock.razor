@@ -46,6 +46,7 @@
                     <p class="task-replan">@(replan.Solvable
                         ? $"Re-planned after task {replan.FailedTask} failed: {replan.Reason}"
                         : $"Re-plan after task {replan.FailedTask} failed: cannot be solved: {replan.Reason}")</p>
+                    <p class="task-replan-limits">@RunFormat.DecisionLimits(replan)</p>
                     @if (replan.Met.Count > 0)
                     {
                         <p class="task-replan">Already met: @string.Join(' ', replan.Met)</p>

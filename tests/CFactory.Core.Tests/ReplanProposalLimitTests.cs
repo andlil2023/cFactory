@@ -34,6 +34,7 @@ public partial class RunSchedulerTests
         var row = Assert.Single(await h.Store.ListReplansAsync(run.Id));
         Assert.False(row.Solvable);
         Assert.Empty(row.Met);
+        Assert.Equal(new ReplanLimits(expectedCap, h.Config.MaxReplacedTasksPerRun), row.Limits);
         Assert.Contains($"{proposed} new tasks", row.Reason);
         Assert.Contains($"maxNewTasksPerReplan {expectedCap}", row.Reason);
         var reason = await ReasonOf(h, run.Id);
