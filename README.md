@@ -208,6 +208,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `maxAttempts` | `3` | Attempts per agent step, at least 1. For the implement step they are counted per task |
 | `maxVerifyRepairs` | `3` | File-editing repair passes for failed verification within each implementation attempt; 0 disables them |
 | `maxTasks` | `8` | The most tasks a plan may hold, at least 1. See "Tasks" |
+| `maxNewTasksPerReplan` | `3` | Maximum new tasks in one replacement proposal; does not limit the initial plan. `0` allows no new tasks |
 | `maxReplans` | `1` | How many times one run may be re-planned, at least 0. `0` turns re-planning off |
 | `maxReviewRounds` | `3` | Maximum final review-panel rounds, at least 1; includes manual and automatic send-backs |
 | `autoFinalReviewRepair` | `false` | Factory-wide opt-in to one automatic final-panel repair per run. See "Automatic final-review repair" |
@@ -782,6 +783,8 @@ The factory can request a read-only recovery decision (investigator model) in ei
 - Consecutive blocked repair handoffs report the same authoritative blocker IDs and factory evidence shows a changed candidate (`replan-blocked-pair`). Identical or unavailable comparisons do not qualify. This path can be used at most once per run and uses the same lifetime budget.
 
 Renaming tasks or retrying the same obligations with the same owners is not a plan change. A solvable decision must explain the change, retain required criterion coverage and blocked dependencies, and give every current blocker exactly one task owner (including outstanding assignments on tasks being replaced). With open blockers the response identifies the `planChange` and lists each task's `blockerIds`. The factory stores the actual findings with their owners and includes them in the replacement task prompts. Historical findings are not new assignments. Manual deployment/measurement obligations stay in the specification; do not mark them met or let them prevent a code fix. If a concrete change cannot be justified, the replanner should say `solvable:false` and name the operator decision needed. No replacement starts. Outstanding blockers are shown on failure.
+
+An otherwise valid replacement proposal above `maxNewTasksPerReplan` ends the run with a non-solvable replan naming the proposed count and cap. The planner gets no correction for that decision, even if the proposal also exceeds remaining plan capacity. A capacity-only violation or an invalid proposal still follows the ordinary correction path.
 
 **Budget:** `maxReplans` (default 1; 0 disables) limits decisions over the **entire run ID**, across tasks, restart, clean retry and checkpoint resume. Each task's first replan execution reserves one slot; its single unreadable-answer correction shares that slot. Failed, stopped, interrupted and twice-unreadable decisions still consume it, even without an accepted plan. A usage-limited dispatch can continue the same task's reservation, not fund a different task. Legacy execution history counts from the beginning of the run; a legacy replan record without a matching execution also counts. The current configured limit applies to this history. There is no per-run reset command; explicitly submitting a new run creates a new budget and leaves the old audit trail intact.
 
