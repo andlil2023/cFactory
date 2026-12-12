@@ -49,7 +49,8 @@ public abstract class TaskRecoveryTestBase
         private string _title = "";
         private readonly bool _providerFailure;
 
-        public Harness(bool providerFailure = false, bool immediate = false, int maxReplans = 0, bool verify = true, bool twoBlockers = false, int maxAttempts = 2)
+        public Harness(bool providerFailure = false, bool immediate = false, int maxReplans = 0, bool verify = true, bool twoBlockers = false, int maxAttempts = 2,
+            int maxNewTasksPerReplan = 3, int maxReplacedTasksPerRun = 10)
         {
             _providerFailure = providerFailure;
             Directory.CreateDirectory(Repo);
@@ -78,6 +79,7 @@ public abstract class TaskRecoveryTestBase
             Git(Root, "clone", "--quiet", "--bare", Repo, origin);
             Git(Repo, "remote", "add", "origin", origin);
             Config = new FactoryConfig { MaxAttempts = maxAttempts, MaxReplans = maxReplans, MaxVerifyRepairs = 0,
+                MaxNewTasksPerReplan = maxNewTasksPerReplan, MaxReplacedTasksPerRun = maxReplacedTasksPerRun,
                 Repos = new() { ["r"] = new RepoConfig { Path = Repo, BaseBranch = "main", Verify = verify ? [new() { Name = "verify", Command = "check" }] : [] } },
                 Reviewers = [new() { Name = "acceptance" }] };
             Store = new(Database, TimeProvider.System);

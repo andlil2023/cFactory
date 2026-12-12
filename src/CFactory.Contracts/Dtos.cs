@@ -93,7 +93,9 @@ public sealed record SatisfactionEvidenceDto(string Criterion, string File, int 
 public sealed record SatisfactionDto(long ReviewExecutionId, string Candidate, IReadOnlyList<SatisfactionEvidenceDto> Proposal,
     IReadOnlyList<SatisfactionEvidenceDto> IndependentEvidence);
 
-public sealed record ReplanDto(int Plan, int FailedTask, bool Solvable, string Reason, IReadOnlyList<string> Met, DateTimeOffset At);
+public sealed record ReplanLimitsDto(int MaxNewTasksPerReplan, int MaxReplacedTasksPerRun);
+public sealed record ReplanDto(int Plan, int FailedTask, bool Solvable, string Reason, IReadOnlyList<string> Met, DateTimeOffset At,
+    ReplanLimitsDto? Limits = null);
 
 public sealed record OutputEventDto(long ExecutionId, int Seq, DateTimeOffset At, string Kind, string Text);
 

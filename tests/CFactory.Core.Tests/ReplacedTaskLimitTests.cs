@@ -17,7 +17,9 @@ public partial class RunSchedulerTests
         await h.Notifier.WaitForRunStateAsync(run.Id, failReplacement ? RunState.Failed : RunState.Succeeded);
 
         Assert.Single(h.Runner.Requests, IsReplan);
-        Assert.True(Assert.Single(await h.Store.ListReplansAsync(run.Id)).Solvable);
+        var decision = Assert.Single(await h.Store.ListReplansAsync(run.Id));
+        Assert.True(decision.Solvable);
+        Assert.Equal(new ReplanLimits(3, 1), decision.Limits);
         var tasks = await h.Store.ListTasksAsync(run.Id);
         Assert.Equal(3, Assert.Single(tasks, t => t.State == TaskState.Replaced).Number);
         Assert.Equal(2, tasks.Count(t => t.Plan == 2));

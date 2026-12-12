@@ -156,7 +156,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         var eligible = decision.Trigger != RecoveryTrigger.None && budget.Available && !pairUsed;
         var replacementRefusal = eligible ? ReplacedTaskBudget.ForReplan(tasks, config.MaxReplacedTasksPerRun) : null;
         var dispatch = eligible && replacementRefusal is null;
-        var gate = replacementRefusal is not null ? $" {replacementRefusal}" : pairUsed ? " Changed-pair recovery already used." : decision.Trigger == RecoveryTrigger.ChangedBlockedPair
+        var gate = replacementRefusal is not null ? $" No replan dispatched. {replacementRefusal}" : pairUsed ? " Changed-pair recovery already used." : decision.Trigger == RecoveryTrigger.ChangedBlockedPair
             ? dispatch ? " Dispatching changed-pair recovery." : " Skipped changed-pair recovery: lifetime budget exhausted."
             : implemented?.Rejection?.BlockedComparison is { } comparison ? $" Skipped changed-pair recovery: comparison {comparison}." : "";
         if (executions.LastOrDefault(e => e.Task == running.Number && e.State == ExecutionState.Failed) is { } terminal)
@@ -297,7 +297,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                     .Replace("</", "<\\/", StringComparison.Ordinal) + "\n</replan_handoff>";
         }
         var replanner = new ReplanStep(store, workspaces, tasks, failed, feedback,
-            Math.Max(1, config.EffectiveMaxTasks - done), config.MaxNewTasksPerReplan,
+            Math.Max(1, config.EffectiveMaxTasks - done), new ReplanLimits(config.MaxNewTasksPerReplan, config.MaxReplacedTasksPerRun),
             tasks.Max(t => t.Plan) + 1, dependencies, decision, handoff, checkpoint, changedFiles);
 
         StepEnd? end;
@@ -393,7 +393,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
     /// the worktree to its last commit while its execution is still running.
     /// </summary>
     private sealed class ReplanStep(IRunStore store, IWorkspaceProvider workspaces, IReadOnlyList<PlanTask> tasks,
-        PlanTask failed, IReadOnlyList<AttemptFeedback> feedback, int remainingCapacity, int proposalCap, int plan,
+        PlanTask failed, IReadOnlyList<AttemptFeedback> feedback, int remainingCapacity, ReplanLimits limits, int plan,
         IReadOnlyList<ExternalDependency>? dependencies, TaskRecoveryDecision decision, string? handoff, WorkspaceCheckpoint? checkpoint, IReadOnlyList<string> changedFiles) : IJudgedAgentStep, IPreparesJudgedPrompt
     {
         private int _unreadable;
@@ -419,7 +419,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         {
             var rules = context.Run.Repo is { } repo ? context.Rules.ForReplan(repo, changedFiles) : [];
             var text = ReplanPrompt.Build(context.Run, context.Specification, tasks, failed, feedback,
-                Math.Min(remainingCapacity, proposalCap), dependencies, _rejection, handoff,
+                Math.Min(remainingCapacity, limits.MaxNewTasksPerReplan), dependencies, _rejection, handoff,
                 decision.Instructions(context.VerifyResults) + (decision.Trigger == RecoveryTrigger.ReviewExhaustion
                     ? context.RejectedPassHistory is { } history && history.Task == failed.Number ? history.History
                         : "\nImplementation pass history unavailable."
@@ -454,10 +454,10 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                 rejection = "unchanged obligations and owners: return a concrete plan change or an operator question";
                 result = null;
             }
-            else if (result is { Solvable: true } && result.Tasks.Count > proposalCap)
+            else if (result is { Solvable: true } && result.Tasks.Count > limits.MaxNewTasksPerReplan)
             {
                 result = new ReplanResult(false,
-                    $"Proposed {result.Tasks.Count} new tasks, exceeding maxNewTasksPerReplan {proposalCap}.", [], []);
+                    $"Proposed {result.Tasks.Count} new tasks, exceeding maxNewTasksPerReplan {limits.MaxNewTasksPerReplan}.", [], []);
             }
             else if (result is not null && result.Tasks.Count > remainingCapacity)
             {
@@ -480,7 +480,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             ct.ThrowIfCancellationRequested();
             if (checkpoint is not null)
                 await ((IWorkspaceCheckpointProvider)workspaces).ValidateCheckpointAsync(context.Workspace!, checkpoint, ct);
-            await store.AddReplanAsync(context.Run.Id, new Replan(plan, failed.Number, executionId, solvable, result.Reason, result.Met));
+            await store.AddReplanAsync(context.Run.Id, new Replan(plan, failed.Number, executionId, solvable, result.Reason, result.Met, Limits: limits));
             Result = result;
             if (!solvable)
             {

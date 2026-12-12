@@ -215,13 +215,13 @@ public sealed class ExternalCompletionTests : IDisposable
         if (fromVersion is 24 or 27) await ExecuteAsync("DROP TABLE external_completion_revisions;");
         if (fromVersion is 24 or 25)
             await ExecuteAsync("ALTER TABLE tasks DROP COLUMN assigned_blockers; DROP TABLE final_verification_outcomes; DROP TABLE final_verification_invocations; DROP TABLE final_verification_enrollments; DROP TABLE pass_history;");
-        if (fromVersion != 0) await ExecuteAsync($"PRAGMA user_version = {fromVersion};");
+        if (fromVersion != 0) await ExecuteAsync($"ALTER TABLE replans DROP COLUMN limits_json; PRAGMA user_version = {fromVersion};");
 
         await using var reopened = Store();
         for (var i = 0; i < 2; i++)
         {
             await reopened.InitializeAsync();
-            Assert.Equal(28L, await UserVersionAsync());
+            Assert.Equal(29L, await UserVersionAsync());
             var history = await HistoryAsync(reopened, run.Id);
             Assert.Equal(preview is not null, history.Reported);
             Assert.Equal(preview, history.Latest);

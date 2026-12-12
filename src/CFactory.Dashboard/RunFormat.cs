@@ -8,6 +8,10 @@ public static class RunFormat
 {
     public const string None = "—";
 
+    public static string DecisionLimits(ReplanDto decision) => decision.Limits is { } limits
+        ? $"Decision limits: {limits.MaxNewTasksPerReplan} new tasks per proposal; {limits.MaxReplacedTasksPerRun} replaced tasks per run"
+        : "Decision limits: not recorded";
+
     private static readonly NumberFormatInfo Grouped = new()
     {
         NumberGroupSeparator = " ",

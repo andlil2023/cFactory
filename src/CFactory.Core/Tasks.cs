@@ -47,9 +47,12 @@ public sealed record PlanTask(int Number, int Plan, string Title, string Descrip
         ? SatisfactionRecord.Decode(Explanation) : null;
 }
 
+/// <summary>Configured churn limits that governed this decision, independent of later configuration changes.</summary>
+public sealed record ReplanLimits(int MaxNewTasksPerReplan, int MaxReplacedTasksPerRun);
+
 /// <summary>Plan: the plan it produced, or would have produced. Met: ids of the criteria already met. At is set by the store.</summary>
 public sealed record Replan(int Plan, int FailedTask, long ExecutionId, bool Solvable, string Reason,
-    IReadOnlyList<string> Met, DateTimeOffset At = default);
+    IReadOnlyList<string> Met, DateTimeOffset At = default, ReplanLimits? Limits = null);
 
 /// <summary>
 /// What the agents of one task are told. Plan is the current plan in order. Replan is the run's latest re-plan,

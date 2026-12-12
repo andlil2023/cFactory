@@ -94,6 +94,7 @@ public class TasksBlockTests : BunitContext
     {
         var cut = RenderBlock([Task(1, "Failed")], [Replan(1, solvable: false, reason: "no way")]);
 
+        Assert.Equal("Decision limits: not recorded", cut.Find(".task-replan-limits").TextContent);
         Assert.Equal(["Re-plan after task 1 failed: cannot be solved: no way"], cut.FindAll(".task-replan").Select(l => l.TextContent));
     }
 
