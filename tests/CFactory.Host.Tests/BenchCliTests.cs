@@ -216,6 +216,33 @@ public sealed class BenchCliTests : IDisposable
         return (await service.StartAsync(null, 1, null, CancellationToken.None)).Bench.Id;
     }
 
+    [Theory]
+    [InlineData(0, 7)]
+    [InlineData(2, 0)]
+    public async Task Start_persists_both_replan_caps_as_numbers_after_reopening(int newTasks, int replacedTasks)
+    {
+        AddCase("alpha", CaseMd());
+        var config = new FactoryConfig
+        {
+            Repos = new() { ["cfactory"] = new RepoConfig { Path = repo } },
+            MaxNewTasksPerReplan = newTasks,
+            MaxReplacedTasksPerRun = replacedTasks,
+        };
+        var id = await CreatePersistedBenchmarkAsync(config);
+
+        await using var store = new SqliteRunStore(Path.Combine(state, "factory.db"), TimeProvider.System);
+        await store.InitializeAsync();
+        var bench = await ((IBenchStore)store).GetBenchAsync(id);
+        Assert.NotNull(bench);
+        using var json = JsonDocument.Parse(bench.ConfigJson);
+        var newCap = json.RootElement.GetProperty("maxNewTasksPerReplan");
+        var replacedCap = json.RootElement.GetProperty("maxReplacedTasksPerRun");
+        Assert.Equal(JsonValueKind.Number, newCap.ValueKind);
+        Assert.Equal(newTasks, newCap.GetInt32());
+        Assert.Equal(JsonValueKind.Number, replacedCap.ValueKind);
+        Assert.Equal(replacedTasks, replacedCap.GetInt32());
+    }
+
     [Fact]
     public async Task Report_api_and_cli_use_the_original_configuration_after_reopening()
     {
