@@ -62,7 +62,11 @@ public class FactoryClientTests
     [Fact]
     public async Task Refused_connection_is_not_running_and_not_healthy()
     {
-        using var client = new FactoryClient(TestPorts.Free());
+        using var reserved = TestPorts.ReserveRefused(out var port);
+        // A competing listener must not be able to invalidate the refusal fixture.
+        using var contender = new TcpListener(IPAddress.Loopback, port);
+        Assert.Throws<SocketException>(() => contender.Start());
+        using var client = new FactoryClient(port);
         await Assert.ThrowsAsync<FactoryNotRunningException>(() => client.ListRunsAsync());
         Assert.False(await client.IsHealthyAsync());
     }
