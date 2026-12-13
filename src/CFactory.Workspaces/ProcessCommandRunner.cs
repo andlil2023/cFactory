@@ -130,6 +130,10 @@ public sealed class ProcessCommandRunner(TimeProvider clock) : ISeparatedCommand
         if (request.Env is not null)
             foreach (var (key, value) in request.Env) psi.Environment[key] = value;
 
+        // Only a factory-created final command channel may set this path; ignore inherited/configured values.
+        psi.Environment.Remove(CommandRequest.FinalTrxVariable);
+        if (request.FinalTrxPath is { } trx) psi.Environment[CommandRequest.FinalTrxVariable] = trx;
+
         // The working directory is the worktree: programs the command starts by bare name are never taken from it.
         psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
         return psi;

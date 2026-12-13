@@ -5,7 +5,11 @@ namespace CFactory.Core;
 /// expanded) set on the started process only; null means none. RequireDirectExecutable permits only a resolved executable, not a shell shim.
 /// </summary>
 public sealed record CommandRequest(string FileName, IReadOnlyList<string> Args, string WorkingDirectory, TimeSpan Timeout,
-    IReadOnlyDictionary<string, string>? Env = null, bool RequireDirectExecutable = false);
+    IReadOnlyDictionary<string, string>? Env = null, bool RequireDirectExecutable = false)
+{
+    public const string FinalTrxVariable = "CFACTORY_FINAL_TRX_PATH";
+    public string? FinalTrxPath { get; internal init; }
+}
 
 /// <summary>ExitCode is null when the command timed out (and was killed).</summary>
 public sealed record CommandResult(int? ExitCode, bool TimedOut, TimeSpan Duration);

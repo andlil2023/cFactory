@@ -63,7 +63,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var end = await new TaskLoop(store, this, workspaces, config, notify).RunAsync(loop, context, ct);
         if (end is not null) return end;
         if (loop.FinalVerificationCommands is { } commands)
-            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, notify, ct);
+        {
+            var pilot = context.Run.Repo is { } name && config.TryGetRepo(name, out _, out var repo) && repo.TestImpact is not null;
+            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, pilot, notify, ct);
+        }
         return null;
     }
 

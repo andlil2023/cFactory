@@ -356,6 +356,10 @@ public sealed class ConfigLoaderTests : IDisposable
             VerifyReason("""[ { "name": "build", "command": "dotnet", "env": { "": "x" } } ]"""));
 
     [Fact]
+    public void Final_trx_path_is_reserved_case_insensitively() =>
+        Assert.Contains("reserved for final TRX capture", VerifyReason("""[ { "name":"test", "command":"run", "env": { "cfactory_final_trx_path":"stale" } } ]"""));
+
+    [Fact]
     public void An_env_variable_name_with_equals_is_refused() =>
         Assert.Equal("repos.cfactory.verify 'build' env variable 'A=B': the name must not contain '='.",
             VerifyReason("""[ { "name": "build", "command": "dotnet", "env": { "A=B": "x" } } ]"""));

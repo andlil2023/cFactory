@@ -49,6 +49,9 @@ public sealed record VerifyCommand
     public string Command { get; init; } = "";
     public List<string> Args { get; init; } = [];
     public int TimeoutMinutes { get; init; } = 30;
+    /// <summary>Request a private, per-command TRX report during enrolled pilot final verification only.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CaptureFinalTrx { get; init; }
     /// <summary>Environment variables set on the started process only; values may use %NAME% of the factory's environment.</summary>
     public Dictionary<string, string> Env { get; init; } = [];
 }

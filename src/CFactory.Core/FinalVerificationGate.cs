@@ -30,7 +30,7 @@ internal static class FinalVerificationGate
     }
 
     internal static async Task<StepEnd?> ExecuteAsync(IRunStore store, IWorkspaceProvider workspaces,
-        ICommandRunner commands, RunContext context, Func<Func<IRunNotifier, Task>, Task> notify, CancellationToken ct)
+        ICommandRunner commands, RunContext context, bool pilot, Func<Func<IRunNotifier, Task>, Task> notify, CancellationToken ct)
     {
         var suite = await CommandsAsync(store, context.Run.Id);
         if (suite is null) return null;
@@ -54,9 +54,10 @@ internal static class FinalVerificationGate
             {
                 ct.ThrowIfCancellationRequested();
                 var command = suite[i];
+                using var trx = pilot && command.CaptureFinalTrx ? FinalCommandTrx.TryCreate(context.WorkingDirectory) : null;
                 var request = new CommandRequest(command.Command, command.Args, context.WorkingDirectory,
                     TimeSpan.FromMinutes(command.TimeoutMinutes), command.Env.ToDictionary(p => p.Key,
-                        p => Environment.ExpandEnvironmentVariables(p.Value)));
+                        p => Environment.ExpandEnvironmentVariables(p.Value))) { FinalTrxPath = trx?.Path };
                 var started = System.Diagnostics.Stopwatch.StartNew();
                 var lines = 0;
                 var captured = new List<string>();
@@ -79,8 +80,11 @@ internal static class FinalVerificationGate
                 }
                 var outcome = result.TimedOut ? FinalVerificationOutcome.TimedOut : result.ExitCode == 0
                     ? FinalVerificationOutcome.Passed : FinalVerificationOutcome.Failed;
+                var evidence = outcome == FinalVerificationOutcome.Failed && result.ExitCode is not null ? trx?.ReadFailure() : null;
+                if (evidence is not null)
+                    evidence = evidence with { FailedTests = [.. evidence.FailedTests.Concat(FinalRunMisses.FailedTests(captured)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
                 await history.AddFinalVerificationOutcomeAsync(invocation, new(i, command.Name, outcome,
-                    result.TimedOut ? null : result.ExitCode, result.Duration));
+                    result.TimedOut ? null : result.ExitCode, result.Duration), evidence);
                 if (outcome != FinalVerificationOutcome.Passed)
                 {
                     await TryRecordMissesAsync(store, run.Id, execution.Id, captured, notify);

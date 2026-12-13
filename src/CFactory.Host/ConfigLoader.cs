@@ -199,6 +199,8 @@ public static class ConfigLoader
             {
                 var where = $"repos.{repo}.verify '{command.Name}' env variable '{variable}'";
                 if (string.IsNullOrEmpty(variable)) return $"repos.{repo}.verify '{command.Name}' env variable name must not be empty.";
+                if (string.Equals(variable, CommandRequest.FinalTrxVariable, StringComparison.OrdinalIgnoreCase))
+                    return $"{where}: reserved for final TRX capture.";
                 if (variable.Contains('=')) return $"{where}: the name must not contain '='.";
                 if (value is null) return $"{where}: the value must not be null.";
             }
