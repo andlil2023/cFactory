@@ -116,13 +116,14 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Upgrade_does_not_expose_a_truncated_legacy_event()
+    public async Task Upgrade_scrubs_a_truncated_event_without_shadowing_the_previous_readable_report()
     {
         long execution, invocation;
         await using (var s = Open())
         {
             await s.InitializeAsync();
             (invocation, execution) = await Fail(s, await Run(s));
+            await s.AppendOutputAsync(execution, "test-impact-misses", """{"selected":[],"trimmed":[],"unselected":["T.M"]}""");
             await s.AppendOutputAsync(execution, "test-impact-misses", """{"commandDiagnostic":["private marker"]""");
             using var conn = new SqliteConnection($"Data Source={Database}");
             await conn.OpenAsync();
@@ -132,9 +133,12 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
         }
         await using var reopened = Open();
         await reopened.InitializeAsync();
-        var output = Assert.Single(await reopened.ListOutputAsync(execution));
-        Assert.DoesNotContain("private marker", output.Text);
-        Assert.NotNull(FinalRunMisses.Read(output.Text));
+        var events = await reopened.ListOutputAsync(execution);
+        Assert.Equal(2, events.Count);
+        Assert.DoesNotContain(events, e => e.Text.Contains("private marker"));
+        var latestReadable = events.Select(e => FinalRunMisses.Read(e.Text)).LastOrDefault(r => r is not null);
+        Assert.Equal(["T.M"], latestReadable!.Unselected);
+        Assert.Null(FinalRunMisses.Read(events.Last().Text));
         Assert.Null(await reopened.ReadFinalCommandEvidenceAsync(invocation, 1));
     }
 

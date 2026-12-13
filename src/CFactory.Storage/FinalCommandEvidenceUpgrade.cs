@@ -88,7 +88,8 @@ public sealed partial class SqliteRunStore
         using var doc = ObjectOrNull(text);
         // The dashboard sends event text verbatim. If we cannot parse and scrub it, never
         // leave its original bytes in public history. A valid ordinary report remains untouched.
-        const string unavailable = """{"selected":[],"trimmed":[],"unselected":[],"unavailable":true}""";
+        // JSON null preserves the event but is skipped by readers choosing the last readable report.
+        const string unavailable = "null";
         if (doc is null || ClassificationNames(doc) is null) return unavailable;
         try
         {
