@@ -90,6 +90,10 @@ public sealed record BenchReport(BenchRun Bench, BenchConfigSnapshot Config, IRe
             b.MaxTasks.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Add("maxReplans", a.MaxReplans.ToString(System.Globalization.CultureInfo.InvariantCulture),
             b.MaxReplans.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Add("maxNewTasksPerReplan", a.MaxNewTasksPerReplan?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            b.MaxNewTasksPerReplan?.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Add("maxReplacedTasksPerRun", a.MaxReplacedTasksPerRun?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            b.MaxReplacedTasksPerRun?.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Add("rulesHash", a.RulesHash, b.RulesHash);
         Add("version", a.Version, b.Version);
         return result;
