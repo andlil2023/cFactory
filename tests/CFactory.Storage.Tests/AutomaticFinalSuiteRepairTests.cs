@@ -36,6 +36,138 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
         return (id, e.Id);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Upgrade_scopes_legacy_evidence_to_the_failed_outcome(bool privateTable)
+    {
+        long invocation, execution;
+        await using (var s = Open())
+        {
+            await s.InitializeAsync();
+            (invocation, execution) = await Fail(s, await Run(s));
+            await s.AppendOutputAsync(execution, "test-impact-misses", privateTable
+                ? """{"selected":[],"trimmed":[],"unselected":["T.M"]}"""
+                : """{"selected":[],"trimmed":[],"unselected":["T.M"],"commandDiagnostic":["actual: violet"]}""");
+            using var conn = new SqliteConnection($"Data Source={Database}");
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DROP TABLE final_command_repair_inputs; PRAGMA user_version=30;";
+            if (privateTable)
+            {
+                cmd.CommandText += """
+                    CREATE TABLE final_verification_failure_excerpts(invocation_id INTEGER, position INTEGER, lines_json TEXT);
+                    INSERT INTO final_verification_failure_excerpts VALUES ($id,1,'["actual: violet"]');
+                    """;
+                cmd.Parameters.AddWithValue("$id", invocation);
+            }
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await using var reopened = Open();
+        await reopened.InitializeAsync();
+        var input = await reopened.ReadFinalCommandEvidenceAsync(invocation, 1);
+        Assert.Equal(["actual: violet"], input!.Diagnostic);
+        Assert.Equal(["T.M"], input.FailedTests);
+        Assert.Null(await reopened.ReadFinalCommandEvidenceAsync(invocation, 0));
+        Assert.DoesNotContain("commandDiagnostic", Assert.Single(await reopened.ListOutputAsync(execution)).Text);
+    }
+
+    [Theory]
+    [InlineData("duplicate-field")]
+    [InlineData("two-reports")]
+    [InlineData("two-failures")]
+    [InlineData("oversize")]
+    public async Task Upgrade_scrubs_but_does_not_attribute_invalid_or_ambiguous_embedded_evidence(string reason)
+    {
+        long invocation, execution;
+        await using (var s = Open())
+        {
+            await s.InitializeAsync();
+            (invocation, execution) = await Fail(s, await Run(s));
+            var diagnostic = reason == "oversize" ? new string('x', 2001) : "one";
+            var report = "{\"selected\":[],\"commandDiagnostic\":[\"" + diagnostic + "\"]" +
+                (reason == "duplicate-field" ? ",\"commandDiagnostic\":[\"other\"]}" : "}");
+            await s.AppendOutputAsync(execution, "test-impact-misses", report);
+            if (reason == "two-reports") await s.AppendOutputAsync(execution, "test-impact-misses", report);
+            using var conn = new SqliteConnection($"Data Source={Database}");
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DROP TABLE final_command_repair_inputs; PRAGMA user_version=30;";
+            if (reason == "two-failures")
+            {
+                cmd.CommandText += "UPDATE final_verification_outcomes SET outcome='Failed',exit_code=2 WHERE invocation_id=$id AND position=0";
+                cmd.Parameters.AddWithValue("$id", invocation);
+            }
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await using var reopened = Open();
+        await reopened.InitializeAsync();
+        Assert.Null(await reopened.ReadFinalCommandEvidenceAsync(invocation, 0));
+        Assert.Null(await reopened.ReadFinalCommandEvidenceAsync(invocation, 1));
+        Assert.All(await reopened.ListOutputAsync(execution), e => Assert.Equal("{\"selected\":[]}", e.Text));
+    }
+
+    [Theory]
+    [InlineData("passed")]
+    [InlineData("no-exit")]
+    [InlineData("zero-exit")]
+    [InlineData("too-many-lines")]
+    [InlineData("too-long")]
+    [InlineData("multiline")]
+    public async Task Rejects_invalid_evidence_without_an_outcome(string reason)
+    {
+        await using var s = Open();
+        await s.InitializeAsync();
+        var run = await Run(s);
+        var e = await s.AddExecutionAsync(run, "final-verification", "factory", "");
+        var id = await s.StartFinalVerificationAsync(run, "A", e.Id);
+        var outcome = new FinalVerificationCommandOutcome(0, "build",
+            reason == "passed" ? FinalVerificationOutcome.Passed : FinalVerificationOutcome.Failed,
+            reason == "no-exit" ? null : reason is "passed" or "zero-exit" ? 0 : 1, TimeSpan.Zero);
+        string[] lines = reason switch { "too-many-lines" => [.. Enumerable.Repeat("x", 101)],
+            "too-long" => [new string('x', 2001)], "multiline" => ["a\nb"], _ => ["error"] };
+        await Assert.ThrowsAsync<ArgumentException>(() => s.AddFinalVerificationOutcomeAsync(id, outcome, new(lines, false, [])));
+        Assert.Empty(Assert.Single(await s.ListFinalVerificationsAsync(run)).Outcomes);
+        Assert.Null(await s.ReadFinalCommandEvidenceAsync(id, 0));
+    }
+
+    [Fact]
+    public async Task Failure_input_and_outcome_are_one_write_and_empty_is_not_missing_after_reopen()
+    {
+        long invocation, later;
+        await using (var s = Open())
+        {
+            await s.InitializeAsync();
+            var run = await Run(s);
+            var e = await s.AddExecutionAsync(run, "final-verification", "factory", "");
+            invocation = await s.StartFinalVerificationAsync(run, "A", e.Id);
+            var failure = new FinalVerificationCommandOutcome(1, "suite", FinalVerificationOutcome.Failed, 1, TimeSpan.Zero);
+            var silent = new FinalCommandEvidence([], false, []);
+            using var conn = new SqliteConnection($"Data Source={Database}");
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "CREATE TRIGGER reject_input BEFORE INSERT ON final_command_repair_inputs BEGIN SELECT RAISE(ABORT,'input refused'); END";
+            await cmd.ExecuteNonQueryAsync();
+            await Assert.ThrowsAsync<SqliteException>(() => s.AddFinalVerificationOutcomeAsync(invocation, failure, silent));
+            Assert.Empty(Assert.Single(await s.ListFinalVerificationsAsync(run)).Outcomes);
+            cmd.CommandText = "DROP TRIGGER reject_input";
+            await cmd.ExecuteNonQueryAsync();
+            await s.AddFinalVerificationOutcomeAsync(invocation, failure, silent);
+            await s.FinishExecutionAsync(e.Id, ExecutionState.Failed, 0, 0, "suite failed");
+            e = await s.AddExecutionAsync(run, "final-verification", "factory", "");
+            later = await s.StartFinalVerificationAsync(run, "B", e.Id);
+            await s.AddFinalVerificationOutcomeAsync(later, failure, new(["actual: later"], false, ["Later.Check"]));
+        }
+        await using var reopened = Open();
+        await reopened.InitializeAsync();
+        Assert.Empty((await reopened.ReadFinalCommandEvidenceAsync(invocation, 1))!.Diagnostic);
+        Assert.Null(await reopened.ReadFinalCommandEvidenceAsync(invocation, 0));
+        var next = await reopened.ReadFinalCommandEvidenceAsync(later, 1);
+        Assert.Equal(["actual: later"], next!.Diagnostic);
+        Assert.Equal(["Later.Check"], next.FailedTests);
+        Assert.Null(await reopened.ReadFinalCommandEvidenceAsync(later, 0));
+    }
+
     [Fact]
     public async Task Competing_writers_allocate_once_and_second_failure_after_restart_cannot_allocate()
     {
@@ -160,7 +292,7 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
                 DROP TRIGGER final_suite_capture_boundary; DROP TRIGGER final_suite_invalidate_run;
                 DROP TRIGGER final_suite_invalidate_insert;
                 DROP TRIGGER final_suite_invalidate_update; DROP TRIGGER final_suite_invalidate_delete;
-                DROP TABLE final_suite_task_boundaries; PRAGMA user_version=29;
+                DROP TABLE final_command_repair_inputs; DROP TABLE final_suite_task_boundaries; PRAGMA user_version=29;
                 """;
             await cmd.ExecuteNonQueryAsync();
             run = await Run(s);

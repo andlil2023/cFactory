@@ -16,10 +16,19 @@ public enum FinalVerificationOutcome { Passed, Failed, TimedOut, Cancelled }
 public sealed record FinalVerificationCommandOutcome(int Position, string Name, FinalVerificationOutcome Outcome, int? ExitCode, TimeSpan Duration);
 public sealed record FinalVerificationInvocation(long Id, long RunId, string CandidateSha, long ExecutionId, bool Completed, IReadOnlyList<FinalVerificationCommandOutcome> Outcomes);
 
+/// <summary>Private input for a repair, separate from the public command outcome and output history.</summary>
+public sealed record FinalCommandEvidence(IReadOnlyList<string> Diagnostic, bool IsExcerpt, IReadOnlyList<string> FailedTests)
+{
+    public const int MaxLines = 100;
+}
+
 public interface IFinalVerificationStore
 {
     Task<long> StartFinalVerificationAsync(long runId, string candidateSha, long executionId);
-    Task AddFinalVerificationOutcomeAsync(long invocationId, FinalVerificationCommandOutcome outcome);
+    Task AddFinalVerificationOutcomeAsync(long invocationId, FinalVerificationCommandOutcome outcome,
+        FinalCommandEvidence? evidence = null);
+    /// <summary>Null means not recorded; an empty Diagnostic list means a recorded silent failure.</summary>
+    Task<FinalCommandEvidence?> ReadFinalCommandEvidenceAsync(long invocationId, int position);
     Task CompleteFinalVerificationAsync(long invocationId);
     Task<IReadOnlyList<FinalVerificationInvocation>> ListFinalVerificationsAsync(long runId);
     Task<FinalVerificationInvocation?> FindFinalVerificationPassAsync(long runId, string candidateSha);
