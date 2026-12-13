@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CFactory.Core;
 
 namespace CFactory.Storage;
@@ -25,24 +26,53 @@ public sealed partial class SqliteRunStore
         });
     }
 
-    public Task AddFinalVerificationOutcomeAsync(long invocationId, FinalVerificationCommandOutcome outcome) => WriteAsync(async conn =>
+    public Task AddFinalVerificationOutcomeAsync(long invocationId, FinalVerificationCommandOutcome outcome,
+        FinalCommandEvidence? evidence = null) => WriteAsync(async conn =>
     {
         ArgumentNullException.ThrowIfNull(outcome);
         if (outcome.Position < 0 || outcome.Duration < TimeSpan.Zero || !Enum.IsDefined(outcome.Outcome)) throw new ArgumentException("Invalid outcome.", nameof(outcome));
+        if (evidence is not null && (outcome.Outcome != FinalVerificationOutcome.Failed || outcome.ExitCode is null or 0
+            || evidence.Diagnostic is null || evidence.FailedTests is null || evidence.FailedTests.Any(t => t is null)
+            || evidence.Diagnostic.Count > FinalCommandEvidence.MaxLines || evidence.Diagnostic.Any(l => !ValidDiagnosticLine(l))))
+            throw new ArgumentException("Expected bounded evidence from a failed command.", nameof(evidence));
+        using var tx = conn.BeginTransaction();
         await using var cmd = Cmd(conn, """
             INSERT INTO final_verification_outcomes(invocation_id,position,name,outcome,exit_code,duration_ticks)
             SELECT $id,$position,$name,$outcome,$exit,$duration WHERE EXISTS
               (SELECT 1 FROM final_verification_invocations i JOIN executions e ON e.id=i.execution_id WHERE i.id=$id AND i.completed=0 AND e.state='Running' AND e.finished_at IS NULL);
             """);
         cmd.Parameters.AddWithValue("$id", invocationId);
+        cmd.Transaction = tx;
         cmd.Parameters.AddWithValue("$position", outcome.Position);
         cmd.Parameters.AddWithValue("$name", outcome.Name);
         cmd.Parameters.AddWithValue("$outcome", outcome.Outcome.ToString());
         cmd.Parameters.AddWithValue("$exit", (object?)outcome.ExitCode ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$duration", outcome.Duration.Ticks);
         if (await cmd.ExecuteNonQueryAsync() != 1) throw new InvalidOperationException("Invocation is missing or completed.");
+        if (evidence is not null)
+        {
+            await using var write = Cmd(conn, "INSERT INTO final_command_repair_inputs(invocation_id,position,evidence_json) VALUES($id,$pos,$data)");
+            write.Transaction = tx;
+            write.Parameters.AddWithValue("$id", invocationId);
+            write.Parameters.AddWithValue("$pos", outcome.Position);
+            write.Parameters.AddWithValue("$data", JsonSerializer.Serialize(evidence));
+            await write.ExecuteNonQueryAsync();
+        }
+        tx.Commit();
         return true;
     });
+
+    private static bool ValidDiagnosticLine(string? line) => line is { Length: <= VerifyCommandCheck.MaxLineLength }
+        && !line.AsSpan().ContainsAny('\r', '\n');
+
+    public async Task<FinalCommandEvidence?> ReadFinalCommandEvidenceAsync(long invocationId, int position)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, "SELECT evidence_json FROM final_command_repair_inputs WHERE invocation_id=$id AND position=$pos");
+        cmd.Parameters.AddWithValue("$id", invocationId);
+        cmd.Parameters.AddWithValue("$pos", position);
+        return await cmd.ExecuteScalarAsync() is string json ? JsonSerializer.Deserialize<FinalCommandEvidence>(json) : null;
+    }
 
     public Task CompleteFinalVerificationAsync(long invocationId) => WriteAsync(async conn =>
     {
