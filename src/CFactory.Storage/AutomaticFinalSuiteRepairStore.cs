@@ -1,0 +1,68 @@
+using CFactory.Core;
+using Microsoft.Data.Sqlite;
+
+namespace CFactory.Storage;
+
+public sealed partial class SqliteRunStore : IAutomaticFinalSuiteRepairStore
+{
+    private const string SuiteRepairStage = "automatic-final-suite-repair";
+
+    public Task<AutomaticFinalSuiteRepairResult> AllocateAutomaticFinalSuiteRepairAsync(long runId, int plan,
+        string candidateSha, long invocationId, int commandPosition, TaskDraft repair) => WriteAsync(async conn =>
+    {
+        // Serialize the check and both inserts across store instances, not just this process's writer lock.
+        using var tx = conn.BeginTransaction(deferred: false);
+        SqliteCommand Command(string sql)
+        {
+            var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("$run", runId);
+            return cmd;
+        }
+        using var used = Command("SELECT 1 FROM executions WHERE run_id=$run AND stage=$stage AND role='factory' LIMIT 1");
+        used.Parameters.AddWithValue("$stage", SuiteRepairStage);
+        if (await used.ExecuteScalarAsync() is not null) return new AutomaticFinalSuiteRepairResult(AutomaticFinalSuiteRepairStatus.AlreadyAllocated);
+
+        using var source = Command("""
+            SELECT e.id FROM final_suite_task_boundaries b
+            JOIN final_verification_invocations i ON i.id=b.invocation_id AND i.run_id=b.run_id
+            JOIN runs r ON r.id=i.run_id
+            JOIN final_verification_enrollments s ON s.run_id=r.id
+            JOIN executions e ON e.id=i.execution_id AND e.run_id=r.id
+            JOIN final_verification_outcomes o ON o.invocation_id=i.id AND o.position=$position
+            WHERE b.run_id=$run AND b.plan=$plan AND b.invocation_id=$invocation
+              AND r.state='Running' AND r.commit_sha=$sha AND i.candidate_sha=$sha AND i.completed=0
+              AND e.stage='final-verification' AND e.role='factory' AND e.task IS NULL AND e.state='Failed' AND e.finished_at IS NOT NULL
+              AND o.outcome='Failed' AND o.exit_code<>0
+              AND (SELECT COUNT(*) FROM final_verification_outcomes WHERE invocation_id=i.id)=$position+1
+              AND NOT EXISTS (SELECT 1 FROM final_verification_outcomes p WHERE p.invocation_id=i.id AND
+                  (p.position>$position OR p.name IS NOT json_extract(s.commands_json,'$['||p.position||'].Name') OR
+                   (p.position<$position AND (p.outcome<>'Passed' OR p.exit_code IS NOT 0))))
+            """);
+        source.Parameters.AddWithValue("$plan", plan);
+        source.Parameters.AddWithValue("$sha", candidateSha);
+        source.Parameters.AddWithValue("$position", commandPosition);
+        source.Parameters.AddWithValue("$invocation", invocationId);
+        if (repair.BlockedOn is not null || repair.FixRound is not null || await source.ExecuteScalarAsync() is not long failedExecution)
+            return new AutomaticFinalSuiteRepairResult(AutomaticFinalSuiteRepairStatus.InvalidSource);
+
+        var task = (await WriteTaskRowsAsync(conn, tx, runId, plan, [repair], false, null, false)).Single();
+        var now = Now();
+        using var marker = Command("""
+            INSERT INTO executions(run_id,stage,role,model,state,started_at,finished_at)
+            VALUES ($run,$stage,'factory','factory','Succeeded',$now,$now) RETURNING id
+            """);
+        marker.Parameters.AddWithValue("$stage", SuiteRepairStage);
+        marker.Parameters.AddWithValue("$now", now);
+        var id = (long)(await marker.ExecuteScalarAsync())!;
+        using var audit = Command("INSERT INTO output_events(execution_id,seq,at,kind,text) VALUES ($id,1,$now,$kind,$text)");
+        audit.Parameters.AddWithValue("$id", id);
+        audit.Parameters.AddWithValue("$now", now);
+        audit.Parameters.AddWithValue("$kind", SuiteRepairStage);
+        audit.Parameters.AddWithValue("$text", $"Final-verification execution {failedExecution}, invocation {invocationId}, command position {commandPosition}, repair task {task}");
+        await audit.ExecuteNonQueryAsync();
+        await tx.CommitAsync();
+        return new AutomaticFinalSuiteRepairResult(AutomaticFinalSuiteRepairStatus.Allocated, task, id);
+    });
+}

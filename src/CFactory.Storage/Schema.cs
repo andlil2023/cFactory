@@ -137,6 +137,33 @@ internal static class Schema
     // Legacy decisions carry no snapshot; never backfill them from current configuration.
     public const string UpgradeToV29 = "ALTER TABLE replans ADD COLUMN limits_json TEXT NULL;";
 
+    // Only the latest eligible task boundary is needed. A task may finish again on the
+    // same SHA and plan; neither timestamps nor comparing those two fields establishes freshness.
+    // No backfill: legacy invocations cannot prove a decision-time task boundary.
+    public const string UpgradeToV30 = """
+        CREATE TABLE IF NOT EXISTS final_suite_task_boundaries (
+            run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+            invocation_id INTEGER NOT NULL UNIQUE REFERENCES final_verification_invocations(id),
+            plan INTEGER NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS final_suite_capture_boundary AFTER INSERT ON final_verification_invocations
+        BEGIN
+            DELETE FROM final_suite_task_boundaries WHERE run_id=NEW.run_id;
+            INSERT INTO final_suite_task_boundaries(run_id, invocation_id, plan)
+                SELECT NEW.run_id, NEW.id, MAX(plan) FROM tasks WHERE run_id=NEW.run_id
+                HAVING EXISTS (SELECT 1 FROM runs WHERE id=NEW.run_id AND state='Running' AND commit_sha=NEW.candidate_sha)
+                   AND EXISTS (SELECT 1 FROM tasks WHERE run_id=NEW.run_id AND state='Done')
+                   AND NOT EXISTS (SELECT 1 FROM tasks WHERE run_id=NEW.run_id
+                       AND plan=(SELECT MAX(plan) FROM tasks WHERE run_id=NEW.run_id) AND state NOT IN ('Done','Replaced'));
+        END;
+        CREATE TRIGGER IF NOT EXISTS final_suite_invalidate_insert AFTER INSERT ON tasks
+        BEGIN DELETE FROM final_suite_task_boundaries WHERE run_id=NEW.run_id; END;
+        CREATE TRIGGER IF NOT EXISTS final_suite_invalidate_update AFTER UPDATE ON tasks
+        BEGIN DELETE FROM final_suite_task_boundaries WHERE run_id=OLD.run_id; END;
+        CREATE TRIGGER IF NOT EXISTS final_suite_invalidate_delete AFTER DELETE ON tasks
+        BEGIN DELETE FROM final_suite_task_boundaries WHERE run_id=OLD.run_id; END;
+        """;
+
     public const string RequestPolicies = """
         CREATE TABLE IF NOT EXISTS request_policy_receipts (
             execution_id INTEGER PRIMARY KEY REFERENCES executions(id),
