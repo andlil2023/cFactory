@@ -110,6 +110,41 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
         Assert.DoesNotContain(await s.ListExecutionsAsync(run), e => e.Stage == Stage);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Returning_to_same_run_state_and_sha_does_not_revive_a_failure(bool requeue)
+    {
+        long run, stale;
+        await using (var s = Open())
+        {
+            await s.InitializeAsync();
+            run = await Run(s);
+            stale = (await Fail(s, run)).Invocation;
+            if (requeue)
+            {
+                await s.SetRunStateAsync(run, RunState.Failed);
+                await s.SetRunStateAsync(run, RunState.Queued);
+                await s.SetRunStateAsync(run, RunState.Running);
+            }
+            else
+            {
+                await s.SetRunCommitAsync(run, "B", []);
+                await s.SetRunCommitAsync(run, "A", []);
+            }
+        }
+        await using var reopened = Open();
+        await reopened.InitializeAsync();
+        var rejected = await reopened.AllocateAutomaticFinalSuiteRepairAsync(run, 1, "A", stale, 1, Repair);
+        Assert.Equal(AutomaticFinalSuiteRepairStatus.InvalidSource, rejected.Status);
+        Assert.Single(await reopened.ListTasksAsync(run));
+        Assert.DoesNotContain(await reopened.ListExecutionsAsync(run), e => e.Stage == Stage);
+
+        var fresh = await Fail(reopened, run);
+        var accepted = await reopened.AllocateAutomaticFinalSuiteRepairAsync(run, 1, "A", fresh.Invocation, 1, Repair);
+        Assert.Equal(AutomaticFinalSuiteRepairStatus.Allocated, accepted.Status);
+    }
+
     [Fact]
     public async Task Upgrade_preserves_old_failures_without_manufacturing_an_eligible_boundary()
     {
@@ -122,7 +157,8 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
             await conn.OpenAsync();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                DROP TRIGGER final_suite_capture_boundary; DROP TRIGGER final_suite_invalidate_insert;
+                DROP TRIGGER final_suite_capture_boundary; DROP TRIGGER final_suite_invalidate_run;
+                DROP TRIGGER final_suite_invalidate_insert;
                 DROP TRIGGER final_suite_invalidate_update; DROP TRIGGER final_suite_invalidate_delete;
                 DROP TABLE final_suite_task_boundaries; PRAGMA user_version=29;
                 """;

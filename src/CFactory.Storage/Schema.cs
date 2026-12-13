@@ -156,6 +156,9 @@ internal static class Schema
                    AND NOT EXISTS (SELECT 1 FROM tasks WHERE run_id=NEW.run_id
                        AND plan=(SELECT MAX(plan) FROM tasks WHERE run_id=NEW.run_id) AND state NOT IN ('Done','Replaced'));
         END;
+        CREATE TRIGGER IF NOT EXISTS final_suite_invalidate_run AFTER UPDATE OF state, commit_sha ON runs
+        WHEN (OLD.state='Running' AND NEW.state<>'Running') OR NEW.commit_sha IS NOT OLD.commit_sha
+        BEGIN DELETE FROM final_suite_task_boundaries WHERE run_id=OLD.id; END;
         CREATE TRIGGER IF NOT EXISTS final_suite_invalidate_insert AFTER INSERT ON tasks
         BEGIN DELETE FROM final_suite_task_boundaries WHERE run_id=NEW.run_id; END;
         CREATE TRIGGER IF NOT EXISTS final_suite_invalidate_update AFTER UPDATE ON tasks
