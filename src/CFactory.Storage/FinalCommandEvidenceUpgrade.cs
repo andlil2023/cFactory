@@ -26,8 +26,7 @@ public sealed partial class SqliteRunStore
         {
             using var report = ObjectOrNull(eventJson);
             using var privateLines = linesJson is null ? null : JsonDocument.Parse(linesJson);
-            var embedded = report?.RootElement.EnumerateObject().Where(p => p.NameEquals("commandDiagnostic")).ToArray();
-            var lines = privateLines?.RootElement ?? (embedded is { Length: 1 } ? embedded[0].Value : default);
+            var lines = privateLines?.RootElement ?? EmbeddedLines(report);
             if (lines.ValueKind != JsonValueKind.Array || lines.GetArrayLength() > FinalCommandEvidence.MaxLines) return null;
             var diagnostic = new List<string>();
             foreach (var item in lines.EnumerateArray())
@@ -35,16 +34,40 @@ public sealed partial class SqliteRunStore
                 if (item.ValueKind != JsonValueKind.String || item.GetString() is not { } s || !ValidDiagnosticLine(s)) return null;
                 diagnostic.Add(s);
             }
-            var tests = new SortedSet<string>(StringComparer.Ordinal);
-            if (report is not null)
-                foreach (var p in report.RootElement.EnumerateObject())
-                    if (p.Name is "selected" or "trimmed" or "unselected" && p.Value.ValueKind == JsonValueKind.Array)
-                        foreach (var t in p.Value.EnumerateArray())
-                            if (t.ValueKind == JsonValueKind.String) tests.Add(t.GetString()!);
-            return JsonSerializer.Serialize(new FinalCommandEvidence(diagnostic, true, [.. tests]));
+            // Classifications came from a separate execution-level report. Corrupt names do not
+            // invalidate independently keyed and validated command lines.
+            return JsonSerializer.Serialize(new FinalCommandEvidence(diagnostic, true, ClassificationNames(report) ?? []));
         }
         catch (JsonException) { return null; }
         catch (InvalidOperationException) { return null; } // Invalid escaped UTF-16 in an old JSON string.
+    }
+
+    private static JsonElement EmbeddedLines(JsonDocument? report)
+    {
+        var fields = report?.RootElement.EnumerateObject().Where(p => p.NameEquals("commandDiagnostic")).ToArray();
+        return fields is { Length: 1 } ? fields[0].Value : default;
+    }
+
+    private static string[]? ClassificationNames(JsonDocument? report)
+    {
+        if (report is null) return null;
+        try
+        {
+            var names = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var p in report.RootElement.EnumerateObject())
+            {
+                if (p.Name is not ("selected" or "trimmed" or "unselected")) continue;
+                if (p.Value.ValueKind != JsonValueKind.Array) return null;
+                foreach (var item in p.Value.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String) return null;
+                    names.Add(item.GetString()!);
+                }
+            }
+            return [.. names];
+        }
+        catch (InvalidOperationException) { return null; } // Includes unpaired escaped surrogates.
+        catch (JsonException) { return null; }
     }
 
     private static JsonDocument? ObjectOrNull(string? text)
@@ -63,14 +86,23 @@ public sealed partial class SqliteRunStore
     private static string? WithoutPrivateField(string text)
     {
         using var doc = ObjectOrNull(text);
-        if (doc is null || !doc.RootElement.TryGetProperty("commandDiagnostic", out _)) return null;
-        using var bytes = new MemoryStream();
-        using (var json = new Utf8JsonWriter(bytes))
+        // The dashboard sends event text verbatim. If we cannot parse and scrub it, never
+        // leave its original bytes in public history. A valid ordinary report remains untouched.
+        const string unavailable = """{"selected":[],"trimmed":[],"unselected":[],"unavailable":true}""";
+        if (doc is null || ClassificationNames(doc) is null) return unavailable;
+        try
         {
-            json.WriteStartObject();
-            foreach (var p in doc.RootElement.EnumerateObject()) if (!p.NameEquals("commandDiagnostic")) p.WriteTo(json);
-            json.WriteEndObject();
+            if (!doc.RootElement.TryGetProperty("commandDiagnostic", out _)) return null;
+            using var bytes = new MemoryStream();
+            using (var json = new Utf8JsonWriter(bytes))
+            {
+                json.WriteStartObject();
+                foreach (var p in doc.RootElement.EnumerateObject()) if (!p.NameEquals("commandDiagnostic")) p.WriteTo(json);
+                json.WriteEndObject();
+            }
+            return Encoding.UTF8.GetString(bytes.ToArray());
         }
-        return Encoding.UTF8.GetString(bytes.ToArray());
+        catch (InvalidOperationException) { return unavailable; }
+        catch (JsonException) { return unavailable; }
     }
 }

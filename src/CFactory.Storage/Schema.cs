@@ -176,13 +176,14 @@ internal static class Schema
             FOREIGN KEY (invocation_id, position) REFERENCES final_verification_outcomes(invocation_id, position)
         );
 
-        -- One failed outcome and one classification: otherwise the embedded excerpt's owner is unknown.
+        -- Both failure and timeout produce an execution-level miss report. Attribute it only
+        -- when its sole possible source is the nonzero failed command.
         INSERT INTO final_command_repair_inputs(invocation_id,position,evidence_json)
         SELECT i.id,f.position,cf_embedded_evidence(o.text)
         FROM final_verification_invocations i
-        JOIN final_verification_outcomes f ON f.invocation_id=i.id AND f.outcome='Failed'
+        JOIN final_verification_outcomes f ON f.invocation_id=i.id AND f.outcome IN ('Failed','TimedOut')
         JOIN output_events o ON o.execution_id=i.execution_id AND o.kind='test-impact-misses'
-        GROUP BY i.id HAVING count(*)=1 AND f.exit_code<>0 AND cf_embedded_evidence(o.text) IS NOT NULL;
+        GROUP BY i.id HAVING count(*)=1 AND f.outcome='Failed' AND f.exit_code<>0 AND cf_embedded_evidence(o.text) IS NOT NULL;
         """;
 
     public const string ImportLegacyPrivateExcerpts = """
@@ -190,7 +191,7 @@ internal static class Schema
         SELECT x.invocation_id,x.position,cf_private_evidence(x.lines_json,(
             SELECT o.text FROM output_events o WHERE o.execution_id=i.execution_id AND o.kind='test-impact-misses'
             GROUP BY o.execution_id HAVING count(*)=1 AND
-                (SELECT count(*) FROM final_verification_outcomes WHERE invocation_id=i.id AND outcome='Failed')=1))
+                (SELECT count(*) FROM final_verification_outcomes WHERE invocation_id=i.id AND outcome IN ('Failed','TimedOut'))=1))
         FROM final_verification_failure_excerpts x JOIN final_verification_invocations i ON i.id=x.invocation_id
         JOIN final_verification_outcomes f ON f.invocation_id=i.id AND f.position=x.position AND f.outcome='Failed'
         WHERE f.exit_code<>0 AND cf_private_evidence(x.lines_json,NULL) IS NOT NULL

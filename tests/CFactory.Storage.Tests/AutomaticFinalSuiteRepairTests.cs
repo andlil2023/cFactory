@@ -37,16 +37,19 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Upgrade_scopes_legacy_evidence_to_the_failed_outcome(bool privateTable)
+    [InlineData(true, "normal")]
+    [InlineData(false, "normal")]
+    [InlineData(true, "invalid-name")]
+    [InlineData(true, "timed-out-sibling")]
+    public async Task Upgrade_scopes_legacy_evidence_to_the_failed_outcome(bool privateTable, string layout)
     {
         long invocation, execution;
         await using (var s = Open())
         {
             await s.InitializeAsync();
             (invocation, execution) = await Fail(s, await Run(s));
-            await s.AppendOutputAsync(execution, "test-impact-misses", privateTable
+            await s.AppendOutputAsync(execution, "test-impact-misses", layout == "invalid-name"
+                ? """{"selected":["T.M","\uD800"]}""" : privateTable
                 ? """{"selected":[],"trimmed":[],"unselected":["T.M"]}"""
                 : """{"selected":[],"trimmed":[],"unselected":["T.M"],"commandDiagnostic":["actual: violet"]}""");
             using var conn = new SqliteConnection($"Data Source={Database}");
@@ -60,6 +63,8 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
                     INSERT INTO final_verification_failure_excerpts VALUES ($id,1,'["actual: violet"]');
                     """;
                 cmd.Parameters.AddWithValue("$id", invocation);
+                if (layout == "timed-out-sibling")
+                    cmd.CommandText += "UPDATE final_verification_outcomes SET outcome='TimedOut',exit_code=NULL WHERE invocation_id=$id AND position=0";
             }
             await cmd.ExecuteNonQueryAsync();
         }
@@ -67,7 +72,7 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
         await reopened.InitializeAsync();
         var input = await reopened.ReadFinalCommandEvidenceAsync(invocation, 1);
         Assert.Equal(["actual: violet"], input!.Diagnostic);
-        Assert.Equal(["T.M"], input.FailedTests);
+        Assert.Equal(layout == "normal" ? new[] { "T.M" } : [], input.FailedTests);
         Assert.Null(await reopened.ReadFinalCommandEvidenceAsync(invocation, 0));
         Assert.DoesNotContain("commandDiagnostic", Assert.Single(await reopened.ListOutputAsync(execution)).Text);
     }
@@ -76,6 +81,7 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
     [InlineData("duplicate-field")]
     [InlineData("two-reports")]
     [InlineData("two-failures")]
+    [InlineData("timed-out-sibling")]
     [InlineData("oversize")]
     public async Task Upgrade_scrubs_but_does_not_attribute_invalid_or_ambiguous_embedded_evidence(string reason)
     {
@@ -93,9 +99,11 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
             await conn.OpenAsync();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "DROP TABLE final_command_repair_inputs; PRAGMA user_version=30;";
-            if (reason == "two-failures")
+            if (reason is "two-failures" or "timed-out-sibling")
             {
-                cmd.CommandText += "UPDATE final_verification_outcomes SET outcome='Failed',exit_code=2 WHERE invocation_id=$id AND position=0";
+                cmd.CommandText += "UPDATE final_verification_outcomes SET outcome=$state,exit_code=$exit WHERE invocation_id=$id AND position=0";
+                cmd.Parameters.AddWithValue("$state", reason == "two-failures" ? "Failed" : "TimedOut");
+                cmd.Parameters.AddWithValue("$exit", reason == "two-failures" ? 2 : DBNull.Value);
                 cmd.Parameters.AddWithValue("$id", invocation);
             }
             await cmd.ExecuteNonQueryAsync();
@@ -105,6 +113,29 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
         Assert.Null(await reopened.ReadFinalCommandEvidenceAsync(invocation, 0));
         Assert.Null(await reopened.ReadFinalCommandEvidenceAsync(invocation, 1));
         Assert.All(await reopened.ListOutputAsync(execution), e => Assert.Equal("{\"selected\":[]}", e.Text));
+    }
+
+    [Fact]
+    public async Task Upgrade_does_not_expose_a_truncated_legacy_event()
+    {
+        long execution, invocation;
+        await using (var s = Open())
+        {
+            await s.InitializeAsync();
+            (invocation, execution) = await Fail(s, await Run(s));
+            await s.AppendOutputAsync(execution, "test-impact-misses", """{"commandDiagnostic":["private marker"]""");
+            using var conn = new SqliteConnection($"Data Source={Database}");
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DROP TABLE final_command_repair_inputs; PRAGMA user_version=30";
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await using var reopened = Open();
+        await reopened.InitializeAsync();
+        var output = Assert.Single(await reopened.ListOutputAsync(execution));
+        Assert.DoesNotContain("private marker", output.Text);
+        Assert.NotNull(FinalRunMisses.Read(output.Text));
+        Assert.Null(await reopened.ReadFinalCommandEvidenceAsync(invocation, 1));
     }
 
     [Theory]
