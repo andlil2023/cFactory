@@ -84,6 +84,20 @@ public sealed class ProcessCommandRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Ordinary_process_cannot_receive_an_inherited_or_configured_final_trx_path()
+    {
+        const string key = CommandRequest.FinalTrxVariable;
+        var previous = Environment.GetEnvironmentVariable(key);
+        try
+        {
+            Environment.SetEnvironmentVariable(key, "not-factory-owned");
+            Assert.Equal($"%{key}%", await EchoAsync(key, null));
+            Assert.Equal($"%{key}%", await EchoAsync(key, new() { [key] = "not-factory-owned-either" }));
+        }
+        finally { Environment.SetEnvironmentVariable(key, previous); }
+    }
+
+    [Fact]
     public async Task Env_cannot_override_the_current_directory_safety_setting() =>
         Assert.Equal("1", await EchoAsync("NoDefaultCurrentDirectoryInExePath",
             new() { ["NoDefaultCurrentDirectoryInExePath"] = "0" }));
