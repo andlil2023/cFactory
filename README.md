@@ -42,6 +42,8 @@ npm test
 
 These tests make no live model calls and need no provider sign-in, unlike running the factory with Pi below. Installing the SDK and public npm dependencies still requires network access.
 
+Before enabling automatic repair of a failed final command, also run the [plain-text repair release gate](tests/gates/CFactory.PlainTextGate.Tests/README.md). It checks the actual implementation requests and is separate from the shipped-behavior CI suite.
+
 ## Install
 
 From the repository root:

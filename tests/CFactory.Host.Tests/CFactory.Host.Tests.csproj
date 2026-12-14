@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <InternalsVisibleTo Include="CFactory.PlainTextGate.Tests" />
     <Compile Include="..\CFactory.Workspaces.Tests\TempRepo.cs" Link="Workspaces\TempRepo.cs" />
   </ItemGroup>
 
