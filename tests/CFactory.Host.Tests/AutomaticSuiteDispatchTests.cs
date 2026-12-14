@@ -273,6 +273,9 @@ public sealed class AutomaticSuiteDispatchTests
     [InlineData("absolute-unmapped")]
     [InlineData("absolute-codebase")]
     [InlineData("absolute-storage")]
+    [InlineData("sibling-codebase")]
+    [InlineData("sibling-storage")]
+    [InlineData("exact-codebase-folded-storage")]
     public async Task Task_glob_cannot_establish_the_TRX_producer(string mode)
     {
         await using var h = Pilot(structured: true);
@@ -281,8 +284,12 @@ public sealed class AutomaticSuiteDispatchTests
         var releaseDir = Path.Combine(tree, "tests", "App.Tests", "bin", "Release", "net10.0");
         var release = Path.Combine(Directory.CreateDirectory(releaseDir).FullName, Path.GetFileName(debug));
         File.Copy(debug, release);
-        var hasMappedPath = mode is "absolute-codebase" or "absolute-storage";
-        var finalDll = hasMappedPath ? debug : release;
+        // The scripted final runner uses literal path spellings: this exercises a case-sensitive
+        // Windows parent without requiring the test process to change the host directory's flags.
+        var sibling = Path.Combine(h.Root, "trees", "Run-1", Path.GetRelativePath(tree, debug));
+        var hasMappedPath = mode is "absolute-codebase" or "exact-codebase-folded-storage";
+        var finalDll = mode == "sibling-codebase" ? sibling :
+            hasMappedPath || mode is "absolute-storage" or "sibling-storage" ? debug : release;
         h.Repo.Verify[1] = h.Repo.Verify[1] with { Args = ["test", finalDll] };
         await h.Open();
         var edits = 0;
@@ -291,9 +298,10 @@ public sealed class AutomaticSuiteDispatchTests
             return Task.FromResult(new AgentResult(true, null, 1, 1, call.Request.Role == "review" ? """{"summary":"pass","findings":[]}""" : null));
         };
         var basename = Path.GetFileName(finalDll);
-        var code = mode switch { "assembly" => null, "absolute-codebase" or "absolute-unmapped" => finalDll,
+        var code = mode switch { "assembly" => null, "absolute-codebase" or "absolute-unmapped" or "sibling-codebase" or "sibling-storage" or "exact-codebase-folded-storage" => finalDll,
             "relative-only" => Path.GetRelativePath(tree, debug), _ => basename };
-        var storage = mode switch { "absolute-storage" => finalDll, "two-filenames" or "absolute-codebase" => basename, _ => null };
+        var storage = mode switch { "absolute-storage" or "sibling-codebase" => debug, "sibling-storage" => sibling,
+            "exact-codebase-folded-storage" => debug.ToLowerInvariant(), "two-filenames" or "absolute-codebase" => basename, _ => null };
         static string Attr(string key, string? value) => value is null ? "" : $"{key}=\"{System.Security.SecurityElement.Escape(value)}\"";
         var selected = new List<string>();
         var finals = new List<string>();
@@ -313,7 +321,8 @@ public sealed class AutomaticSuiteDispatchTests
         var run = await h.Submit();
         var terminal = await Settle(h, run.Id);
         Assert.Equal(hasMappedPath ? RunState.Succeeded : RunState.Failed, terminal.State);
-        Assert.Equal(hasMappedPath ? new[] { debug, debug } : [release], finals);
+        Assert.Equal(hasMappedPath ? new[] { debug, debug } : [finalDll], finals);
+        Assert.Equal(hasMappedPath ? 2 : 1, (await h.Store.ListTasksAsync(run.Id)).Count);
         Assert.Equal(hasMappedPath ? new[] { debug } : [], selected);
         Assert.Equal(hasMappedPath ? 2 : 1, edits);
         Assert.Equal(hasMappedPath ? 1 : 0, (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Stage == Stage));

@@ -1,34 +1,30 @@
 namespace CFactory.Core;
 
-/// <summary>VSTest may report the file in UnitTest.storage, TestMethod.codeBase, or an assembly-qualified class.
-/// Resolve only against the factory's already-discovered test binaries. Conflicting or absent hints are not proof.</summary>
+/// <summary>Bind the case-preserving TRX codeBase to a binary already discovered in the worktree.
+/// No path supplied by a checker is opened or resolved against an assumed working directory.</summary>
 internal sealed record FinalTrxProducer(string? Storage, string? CodeBase, string? Assembly)
 {
     internal string? ResolvePath(TestImpact.ResolvedAssemblies map, string worktree)
     {
+        if (CodeBase is null) return null;
         static string Normal(string p) => p.Replace(Path.DirectorySeparatorChar, '/');
-        bool Matches(string path)
+        var code = Normal(CodeBase);
+        // The mapped paths are absolute. Windows can host case-sensitive directories; do not
+        // use filesystem-default case comparison, even if a second locator appears to agree.
+        var file = map.TestAssemblies.FirstOrDefault(p => Normal(p) == code);
+        if (file is null) return null;
+        var name = Path.GetFileNameWithoutExtension(file);
+        if (Assembly is not null && !string.Equals(Assembly, name, StringComparison.OrdinalIgnoreCase)) return null;
+
+        var relative = RepairTestMethod.RelativeDll(worktree, file);
+        if (Storage is not null)
         {
-            // The final checker may run outside the task glob or change directories. The map
-            // supplies absolute paths: require one such literal locator, not a unique filename,
-            // assembly, or suffix. Do not resolve a path supplied by a checker against our cwd.
-            var absolute = Normal(path);
-            if (!(CodeBase is not null && Normal(CodeBase) == absolute) &&
-                !(Storage is not null && Normal(Storage) == absolute)) return false;
-            var name = Path.GetFileNameWithoutExtension(path);
-            if (Assembly is not null && !string.Equals(Assembly, name, StringComparison.OrdinalIgnoreCase)) return false;
-            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            bool FileMatches(string? hint)
-            {
-                if (hint is null) return true;
-                var value = Normal(hint);
-                return value.Equals(absolute, comparison) || value.Equals(Normal(Path.GetRelativePath(worktree, path)), comparison)
-                    || value.Equals(Path.GetFileName(path), comparison);
-            }
-            return FileMatches(Storage) && FileMatches(CodeBase);
+            // VSTest can lowercase storage. It can corroborate an exact codeBase, never
+            // establish identity or override codeBase. Other casing differences are conflicts.
+            var storage = Normal(Storage);
+            bool Agrees(string expected) => storage == expected || storage == expected.ToLowerInvariant();
+            if (!Agrees(code) && !Agrees(relative) && !Agrees(Path.GetFileName(file))) return null;
         }
-        // Even a located producer cannot authorize verification against a different, preferred copy.
-        var matches = map.TestAssemblies.Concat(map.Duplicates.Select(d => d.Duplicate)).Where(Matches).Take(2).ToArray();
-        return matches is [var file] && map.TestAssemblies.Contains(file) ? RepairTestMethod.RelativeDll(worktree, file) : null;
+        return relative;
     }
 }
