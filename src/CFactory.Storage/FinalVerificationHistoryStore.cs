@@ -27,7 +27,7 @@ public sealed partial class SqliteRunStore
     }
 
     public Task AddFinalVerificationOutcomeAsync(long invocationId, FinalVerificationCommandOutcome outcome,
-        FinalCommandEvidence? evidence = null) => WriteAsync(async conn =>
+        FinalCommandEvidence? evidence = null, FinalConsoleSpan? console = null) => WriteAsync(async conn =>
     {
         ArgumentNullException.ThrowIfNull(outcome);
         if (outcome.Position < 0 || outcome.Duration < TimeSpan.Zero || !Enum.IsDefined(outcome.Outcome)) throw new ArgumentException("Invalid outcome.", nameof(outcome));
@@ -35,6 +35,10 @@ public sealed partial class SqliteRunStore
             || evidence.Diagnostic is null || evidence.FailedTests is null || evidence.FailedTests.Any(t => t is null)
             || evidence.Diagnostic.Count > FinalCommandEvidence.MaxLines || evidence.Diagnostic.Any(l => !ValidDiagnosticLine(l))))
             throw new ArgumentException("Expected bounded evidence from a failed command.", nameof(evidence));
+        if (console is not null && (outcome.Outcome != FinalVerificationOutcome.Failed || outcome.ExitCode is null or 0 ||
+            (console.Count == 0 ? console.FirstSeq != 0 || console.LastSeq != 0 :
+             console.Count < 0 || console.FirstSeq <= 0 || console.LastSeq - (long)console.FirstSeq + 1 < console.Count)))
+            throw new ArgumentException("Invalid failed command console span.", nameof(console));
         using var tx = conn.BeginTransaction();
         await using var cmd = Cmd(conn, """
             INSERT INTO final_verification_outcomes(invocation_id,position,name,outcome,exit_code,duration_ticks)
@@ -58,6 +62,17 @@ public sealed partial class SqliteRunStore
             write.Parameters.AddWithValue("$data", JsonSerializer.Serialize(evidence));
             await write.ExecuteNonQueryAsync();
         }
+        if (console is not null)
+        {
+            await using var span = Cmd(conn, "INSERT INTO final_command_console_spans(invocation_id,position,first_seq,last_seq,line_count) VALUES($id,$pos,$first,$last,$count)");
+            span.Transaction = tx;
+            span.Parameters.AddWithValue("$id", invocationId);
+            span.Parameters.AddWithValue("$pos", outcome.Position);
+            span.Parameters.AddWithValue("$first", console.FirstSeq);
+            span.Parameters.AddWithValue("$last", console.LastSeq);
+            span.Parameters.AddWithValue("$count", console.Count);
+            await span.ExecuteNonQueryAsync();
+        }
         tx.Commit();
         return true;
     });
@@ -72,6 +87,16 @@ public sealed partial class SqliteRunStore
         cmd.Parameters.AddWithValue("$id", invocationId);
         cmd.Parameters.AddWithValue("$pos", position);
         return await cmd.ExecuteScalarAsync() is string json ? JsonSerializer.Deserialize<FinalCommandEvidence>(json) : null;
+    }
+
+    public async Task<FinalConsoleSpan?> ReadFinalConsoleSpanAsync(long invocationId, int position)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, "SELECT first_seq,last_seq,line_count FROM final_command_console_spans WHERE invocation_id=$id AND position=$pos");
+        cmd.Parameters.AddWithValue("$id", invocationId);
+        cmd.Parameters.AddWithValue("$pos", position);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        return await reader.ReadAsync() ? new(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2)) : null;
     }
 
     public Task CompleteFinalVerificationAsync(long invocationId) => WriteAsync(async conn =>

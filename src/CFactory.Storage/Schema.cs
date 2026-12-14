@@ -167,6 +167,15 @@ internal static class Schema
         BEGIN DELETE FROM final_suite_task_boundaries WHERE run_id=OLD.run_id; END;
         """;
 
+    public const string UpgradeToV32 = """
+        CREATE TABLE IF NOT EXISTS final_command_console_spans (
+            invocation_id INTEGER NOT NULL, position INTEGER NOT NULL,
+            first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, line_count INTEGER NOT NULL,
+            PRIMARY KEY(invocation_id,position),
+            FOREIGN KEY(invocation_id,position) REFERENCES final_verification_outcomes(invocation_id,position)
+        );
+        """;
+
     public const string UpgradeToV31 = """
         CREATE TABLE IF NOT EXISTS final_command_repair_inputs (
             invocation_id INTEGER NOT NULL,

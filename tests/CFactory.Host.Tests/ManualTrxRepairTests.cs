@@ -29,6 +29,9 @@ public sealed class ManualTrxRepairTests
     [InlineData("missing")]
     [InlineData("malformed")]
     [InlineData("disabled")]
+    [InlineData("silent")]
+    [InlineData("disabled-moved")]
+    [InlineData("missing-row")]
     public async Task Manual_retry_after_reopen_uses_its_enrolled_command_report_or_existing_text(string mode)
     {
         await using var h = new Harness(false);
@@ -40,7 +43,7 @@ public sealed class ManualTrxRepairTests
         h.Config = h.Config with { Repos = new() { ["r"] = h.Repo with {
             Path = Path.Combine(h.Root, "repo"),
             Verify = [new() { Name = "guard", Command = "dotnet", Args = ["test", "Guard.slnx"] },
-                      new() { Name = "consumer", Command = "check", Args = ["consumer"], CaptureFinalTrx = mode != "disabled" }],
+                      new() { Name = "consumer", Command = "check", Args = ["consumer"], CaptureFinalTrx = !mode.StartsWith("disabled") }],
             TestImpact = new() { Replaces = ["guard"], TestAssemblies = ["tests/*/bin/Debug/net10.0/*.Tests.dll"] }
         } } };
         Directory.CreateDirectory(h.Repo.Path);
@@ -53,7 +56,7 @@ public sealed class ManualTrxRepairTests
         var filters = new List<string>();
         const string expected = "Expected: amber-widget", actual = "Actual: violet-widget", secret = "ignored stack content";
         h.Commands.On("dotnet test Guard.slnx", FakeCommand.Pass(earlier));
-        h.Commands.On("check consumer", FakeCommand.Pass(), mode == "timeout" ? FakeCommand.Timeout(console) : FakeCommand.Fail(7, console), FakeCommand.Pass());
+        h.Commands.On("check consumer", FakeCommand.Pass(), mode == "timeout" ? FakeCommand.Timeout(console) : FakeCommand.Fail(7, mode == "silent" ? [] : [console]), FakeCommand.Pass());
         h.Commands.OnRun = req => {
             var args = req.Args.ToList();
             if (theory && args.IndexOf("--settings") is var index && index >= 0)
@@ -65,7 +68,7 @@ public sealed class ManualTrxRepairTests
                     <TestDefinitions><UnitTest id="row"><TestMethod className="{fixture}" name="{method}"/></UnitTest></TestDefinitions></TestRun>
                     """);
             }
-            if (req.FinalTrxPath is not { } path || mode == "missing") return;
+            if (req.FinalTrxPath is not { } path || mode is "missing" or "silent" or "missing-row") return;
             File.WriteAllText(path, mode == "malformed" ? "incomplete" : $"""
                 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
                 <UnitTestResult testId="row" testName="{display}" outcome="Failed"><Output><ErrorInfo><Message>{expected}
@@ -84,7 +87,7 @@ public sealed class ManualTrxRepairTests
         var requests = h.Commands.Requests.Where(c => c.FileName == "check").ToArray();
         Assert.Equal(2, requests.Length);
         Assert.Null(requests[0].FinalTrxPath); // same verify entry at task time
-        Assert.Equal(mode != "disabled", requests[1].FinalTrxPath is not null);
+        Assert.Equal(!mode.StartsWith("disabled"), requests[1].FinalTrxPath is not null);
         Assert.False(File.Exists(requests[1].FinalTrxPath));
         Assert.All(h.Commands.Requests.Where(c => c.FileName == "dotnet"), c => Assert.Null(c.FinalTrxPath));
         Assert.DoesNotContain(await h.Store.ListOutputAsync(before.ExecutionId), o => o.Text.Contains(expected) || o.Text.Contains(secret));
@@ -95,14 +98,24 @@ public sealed class ManualTrxRepairTests
         Assert.Null(await h.Store.ReadFinalCommandEvidenceAsync(before.Id, 0));
         var stored = await h.Store.ReadFinalCommandEvidenceAsync(before.Id, 1);
         Assert.Equal(theory || mode is "valid" or "moved-candidate" or "superseded-execution", stored is not null);
-        if (mode == "moved-candidate") await h.Store.SetRunCommitAsync(run.Id, "other-sha", []);
+        if (mode is "moved-candidate" or "disabled-moved") await h.Store.SetRunCommitAsync(run.Id, "other-sha", []);
+        if (mode == "missing-row")
+        {
+            using var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(h.Root, "runs.db")}");
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM output_events WHERE execution_id=$id AND kind='verify' AND text=$text";
+            cmd.Parameters.AddWithValue("$id", before.ExecutionId);
+            cmd.Parameters.AddWithValue("$text", console);
+            Assert.Equal(1, await cmd.ExecuteNonQueryAsync());
+        }
         if (mode == "superseded-execution")
         {
             var next = await h.Store.AddExecutionAsync(run.Id, "final-verification", "factory", "");
             await h.Store.FinishExecutionAsync(next.Id, ExecutionState.Stopped, 0, 0, null);
         }
         await h.Scheduler.RetryAsync(run.Id, null);
-        if (mode is "moved-candidate" or "superseded-execution")
+        if (mode is "moved-candidate" or "disabled-moved" or "superseded-execution" or "missing-row")
         {
             Assert.Single(await h.Store.ListTasksAsync(run.Id));
             var retry = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "retry");
@@ -129,7 +142,14 @@ public sealed class ManualTrxRepairTests
             Assert.DoesNotContain(earlier, prompt);
             Assert.Equal([test], task.RootElement.GetProperty("evidence").GetProperty("requiredTests").EnumerateArray().Select(e => e.GetString()));
         }
-        else Assert.Contains(console, description);
+        else if (mode == "timeout") Assert.Contains(console, description);
+        else
+        {
+            Assert.Contains("Failed final verification check: consumer (exit code 7)", description);
+            Assert.DoesNotContain(earlier, prompt);
+            if (mode != "silent") Assert.Contains(console, description);
+            else Assert.Contains("no console output", description);
+        }
         var after = (await h.Store.ListFinalVerificationsAsync(run.Id)).Last();
         Assert.Equal("candidate-after-retry", after.CandidateSha);
         Assert.NotEqual(before.CandidateSha, after.CandidateSha);
