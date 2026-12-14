@@ -25,7 +25,7 @@ public sealed class AutomaticSuiteDispatchTests
         Directory.CreateDirectory(built);
         File.WriteAllText(Path.Combine(project, "App.Tests.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
         File.Copy(typeof(FinalCommandTrxTests).Assembly.Location, Path.Combine(built, "App.Tests.dll"));
-        h.Config = h.Config with { AutoFinalSuiteRepair = true, Repos = new() { ["r"] = h.Repo with {
+        h.Config = h.Config with { Repos = new() { ["r"] = h.Repo with {
             Path = Path.Combine(h.Root, "repo"),
             Verify = [new() { Name = "guard", Command = "dotnet", Args = ["test", "Guard.slnx"] },
                       new() { Name = "consumer", Command = "dotnet", Args = ["test", "Suite.slnx"], CaptureFinalTrx = structured }],

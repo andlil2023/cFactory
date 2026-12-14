@@ -214,7 +214,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `maxReplacedTasksPerRun` | `10` | Maximum task rows that can become `Replaced` across the whole run, including operator retries |
 | `maxReplans` | `1` | How many times one run may be re-planned, at least 0. `0` turns re-planning off |
 | `maxReviewRounds` | `3` | Maximum final review-panel rounds, at least 1; includes manual and automatic send-backs |
-| `autoFinalSuiteRepair` | `false` | Factory-wide opt-in to one automatic repair per run for an enrolled test-impact pilot final command’s nonzero exit. See [final-command repair](docs/final-trx-pilot.md). |
+| `autoFinalSuiteRepair` | `true` | Allow one automatic repair per run for an eligible failed final command in a test-impact pilot. Set to `false` for manual retry only. See [final-command repair](docs/final-trx-pilot.md). |
 | `autoFinalReviewRepair` | `false` | Factory-wide opt-in to one automatic final-panel repair per run. See "Automatic final-review repair" |
 | `usageLimitWaitMinutes` | `30` | How long a run stays paused after a usage limit when the backend gives no reset time, at least 1. See "Usage limit" |
 | `worktreeRoot` | `null` | Where worktrees are created, below |
@@ -376,6 +376,8 @@ Set `"finalVerification": true` on a repository to enroll newly submitted, proce
 Enrollment atomically persists the original ordered commands, argument boundaries, timeouts and unexpanded environment templates with the run. Removing the option or changing `verify` later does not remove that run's obligation. After successful task-loop exhaustion, the factory runs those original requests in a distinct taskless `final-verification` execution, bound to the recorded clean candidate commit. Failed or blocked tasks cannot start it. Candidate validation requires the registered Git workspace, matching branch/HEAD, and a clean index and worktree; unsupported or uncertain identity fails closed.
 
 Success, panel dispatch (including an empty panel), and manual acceptance require a completed passing invocation for that exact clean candidate. Task verification, self-checks, panel approval and manual acceptance cannot replace it. A committed panel repair or developer send-back requires a fresh full pass; an unchanged candidate may reuse its existing pass. Panel patches and paths come from fixed base/candidate commits, not live edits. Reviewer evidence contains candidate/invocation identity, ordered commands and outcomes, not environment dictionaries, expansion metadata or command output.
+
+For test-impact pilots only, an eligible nonzero exit can start [one automatic repair](docs/final-trx-pilot.md) by default. To keep manual-only handling after upgrading, set `"autoFinalSuiteRepair": false` in the top-level `config.json` before starting the new host.
 
 A failed, timed-out or interrupted invocation never counts as a pass. Stop/restart retains its history. `cfactory retry <id>` after an interruption runs the original enrolled suite from its first command on the same recorded candidate, without repeating completed task implementation or commits. A dirty or moved candidate is refused rather than silently enrolled as a different revision. Correct the workspace before retrying; manual acceptance cannot waive this gate.
 
@@ -615,7 +617,7 @@ The first round runs the repository's enabled reviewers. Acceptance is eligible 
 
 ### Automatic final-review repair
 
-Automatic repair is **off by default**. Missing configuration, including older config files, and `false` keep the manual behavior below. To enable it, merge these top-level keys into `config.json` and restart the factory:
+Automatic repair of **final-panel findings** is off by default. Missing configuration, including older config files, and `false` keep the manual behavior below. To enable it, merge these top-level keys into `config.json` and restart the factory:
 
 ```json
 {

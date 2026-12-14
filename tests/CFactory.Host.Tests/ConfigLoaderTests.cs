@@ -33,6 +33,24 @@ public sealed class ConfigLoaderTests : IDisposable
         Assert.Equal(enabled, ConfigLoader.Load(_directory).AutoFinalReviewRepair);
     }
 
+    [Theory]
+    [InlineData(null, true, false)]
+    [InlineData("{}", true, false)]
+    [InlineData("""{"autoFinalReviewRepair":true}""", true, true)]
+    [InlineData("""{"autoFinalSuiteRepair":true}""", true, false)]
+    [InlineData("""{"autoFinalSuiteRepair":false}""", false, false)]
+    [InlineData("""{"autoFinalSuiteRepair":false,"autoFinalReviewRepair":true}""", false, true)]
+    public void Final_command_repair_defaults_on_and_respects_saved_opt_out(string? json, bool suite, bool review)
+    {
+        var path = ConfigLoader.ConfigPath(_directory);
+        if (json is not null) File.WriteAllText(path, json);
+        var loaded = ConfigLoader.Load(_directory);
+        Assert.Equal((suite, review), (loaded.AutoFinalSuiteRepair, loaded.AutoFinalReviewRepair));
+        loaded.Save(path);
+        var reopened = ConfigLoader.Load(_directory);
+        Assert.Equal((suite, review), (reopened.AutoFinalSuiteRepair, reopened.AutoFinalReviewRepair));
+    }
+
     private ConfigInvalidException LoadInvalid(string json)
     {
         File.WriteAllText(ConfigLoader.ConfigPath(_directory), json);
