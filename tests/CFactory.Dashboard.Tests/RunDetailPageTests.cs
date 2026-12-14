@@ -2047,7 +2047,11 @@ public class RunDetailPageTests : BunitContext
     {
         _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
         _source.Detail = Detail(run) with { Recovery = recovery };
-        return RenderDetail(7);
+        var cut = RenderDetail(7);
+        // The snapshot parses in the background. Let its render settle before
+        // locating action buttons, so bUnit does not dispatch to a stale DOM node.
+        cut.WaitForAssertion(() => Assert.Equal("snapshot", cut.Find(".snapshot p").TextContent));
+        return cut;
     }
 
     private static string[] Buttons(IRenderedComponent<RunDetail> cut) =>
