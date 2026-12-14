@@ -39,10 +39,11 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
             var repair = context.Scope?.Task.Evidence?.FinalSuiteRepair;
             if (repair?.RequiredPassingMethods is { Count: > 0 } required)
             {
-                var passed = context.TaskTestEvidence.SelectMany(e => e.Results).GroupBy(r => r.Method, StringComparer.Ordinal)
-                    .Where(g => g.All(r => r.Outcome == SelectedTestOutcome.Passed)).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
-                if (required.FirstOrDefault(name => !passed.Contains(name)) is { } missing)
-                    return StepResult.Fail($"No passing task verification row for required final-suite method '{missing}'.");
+                var passed = context.TaskTestEvidence.SelectMany(e => e.Results).Where(r => r.SelectedAssembly is not null)
+                    .GroupBy(r => new RepairTestMethod(r.SelectedAssembly!, r.Method))
+                    .Where(g => g.All(r => r.Outcome == SelectedTestOutcome.Passed)).Select(g => g.Key).ToHashSet();
+                if (required.FirstOrDefault(method => !passed.Contains(method)) is { } missing)
+                    return StepResult.Fail($"No passing task verification row for '{missing.Method}' in '{missing.Assembly}'.");
             }
             files = await workspaces.ChangedFilesAsync(workspace, ct);
             if (repair is not null && (run.CommitSha != repair.SourceCandidate || files.Count == 0))
@@ -72,7 +73,10 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
                 await write("system", "Fix task changed nothing; no commit");
                 return StepResult.Ok;
             }
-            sha = await workspaces.CommitAllAsync(workspace, BuildMessage(run, context.Scope), ct);
+            var message = BuildMessage(run, context.Scope);
+            sha = repair is null ? await workspaces.CommitAllAsync(workspace, message, ct)
+                : workspaces is IWorkspaceRepairCommitter guarded ? await guarded.CommitRepairAsync(workspace, repair.SourceCandidate, message, ct)
+                : throw new WorkspaceException("Cannot commit on the expected final-suite repair parent.");
             if (repair?.SourceCandidate == sha) return StepResult.Fail("Final-suite repair did not produce a new candidate.");
         }
         catch (WorkspaceException ex)

@@ -1,6 +1,8 @@
 using System.Text.Json;
 using CFactory.Core;
 using CFactory.Core.Tests;
+using CFactory.Workspaces;
+using CFactory.Workspaces.Tests;
 using Harness = CFactory.Host.Tests.FinalVerificationSchedulerTests.Harness;
 
 namespace CFactory.Host.Tests;
@@ -39,16 +41,24 @@ public sealed class AutomaticSuiteDispatchTests
     [InlineData(false, false, null)]
     [InlineData(true, true, "skipped")]
     [InlineData(true, false, "removed")]
+    [InlineData(true, false, "namesake")]
     public async Task Repair_request_uses_only_failed_command_and_rechecks_original_enrollment(bool passRepair, bool structured, string? badProof)
     {
         await using var h = Pilot(structured);
+        if (badProof == "namesake")
+        {
+            var other = Path.Combine(h.Root, "trees", "run-1", "tests", "Other.Tests");
+            File.Copy(Directory.GetFiles(h.Root, "App.Tests.dll", SearchOption.AllDirectories).Single(),
+                Path.Combine(Directory.CreateDirectory(Path.Combine(other, "bin", "Debug", "net10.0")).FullName, "Other.Tests.dll"));
+            File.WriteAllText(Path.Combine(other, "Other.Tests.csproj"), "<Project />");
+        }
         await h.Open();
         var edits = 0;
         h.Agents.Handler = (call, _, _) => {
             if (call.Request.Role == "implement")
             {
                 h.Workspaces.Inner.CommitSha = $"candidate-{++edits}";
-                if (edits == 2 && badProof == "removed")
+                if (edits == 2 && badProof is "removed" or "namesake")
                     File.Copy(typeof(CFactory.Contracts.BenchStartRequest).Assembly.Location, Directory.GetFiles(h.Root, "App.Tests.dll", SearchOption.AllDirectories).Single(), true);
             }
             return Task.FromResult(new AgentResult(true, null, 1, 1,
@@ -65,6 +75,7 @@ public sealed class AutomaticSuiteDispatchTests
             var index = args.IndexOf("--settings");
             if (index >= 0)
             {
+                if (badProof == "namesake") Assert.EndsWith("Other.Tests.dll", args[1]);
                 filters.Add(System.Xml.Linq.XDocument.Load(args[index + 1]).Descendants("TestCaseFilter").Single().Value);
                 File.WriteAllText(Path.Combine(args[args.IndexOf("--results-directory") + 1], "selected.trx"), $"""
                     <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
@@ -82,7 +93,8 @@ public sealed class AutomaticSuiteDispatchTests
         };
         h.Commands.On(Suite, FakeCommand.Fail(1, structured ? ["quiet exit"] : output), FakeCommand.Pass());
         var run = await h.Submit();
-        await h.StartAndWait(run.Id, passRepair && badProof is null ? RunState.Succeeded : RunState.Failed);
+        var terminal = await Settle(h, run.Id);
+        Assert.Equal(passRepair && badProof is null ? RunState.Succeeded : RunState.Failed, terminal.State);
         var implementations = h.Agents.Requests.Where(r => r.Role == "implement").ToArray();
         Assert.Equal(2, implementations.Length);
         var prompt = implementations[1].Prompt;
@@ -96,7 +108,15 @@ public sealed class AutomaticSuiteDispatchTests
         Assert.Contains(Expected, description);
         Assert.Contains(Actual, description);
         Assert.DoesNotContain(Earlier, prompt);
-        Assert.Equal([Test], task.RootElement.GetProperty("evidence").GetProperty("requiredTests").EnumerateArray().Select(e => e.GetString()));
+        var names = task.RootElement.GetProperty("evidence").GetProperty("requiredTests").EnumerateArray().Select(e => e.GetString()).ToList();
+        if (structured || !passRepair) Assert.Equal([Test], names);
+        else
+        {
+            Assert.Contains("Failed " + Test, description);
+            Assert.Empty(names); // the full excerpt already delivered this label
+        }
+        Assert.False(task.RootElement.GetProperty("evidence").TryGetProperty("finalSuiteRepair", out _));
+        if (badProof == "namesake") Assert.Contains("App.Tests", terminal.FailureReason);
         var invocations = await h.Store.ListFinalVerificationsAsync(run.Id);
         if (badProof is not null)
         {
@@ -137,6 +157,129 @@ public sealed class AutomaticSuiteDispatchTests
             Assert.Contains($"execution {marker.Id}", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
             Assert.Contains("already used", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
             Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == Stage);
+        }
+    }
+
+    private static Task<Run> Settle(Harness h, long id)
+    {
+        var ended = new TaskCompletionSource<Run>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Notifier.OnRunChanged = r => { if (r.Id == id && r.State is RunState.Failed or RunState.Succeeded or RunState.Stopped or RunState.ReviewFailed) ended.TrySetResult(r); };
+        h.Start();
+        return ended.Task.WaitAsync(h.Notifier.WaitTimeout);
+    }
+
+    [Fact]
+    public async Task Deliverable_console_labels_share_the_actual_request_budget_without_losing_identities()
+    {
+        await using var h = Pilot();
+        await h.Open();
+        var names = Enumerable.Range(0, 60).Select(i => $"Inventory.{new string('y', 270)}_{i}").ToArray();
+        var rows = names.Select(n => $"Failed {n} [1 ms]").ToArray();
+        var source = rows.ToHashSet(StringComparer.Ordinal);
+        h.Commands.On(Suite, FakeCommand.Fail(1, rows), FakeCommand.Pass());
+        var edits = 0;
+        h.Agents.Handler = (call, _, _) =>
+        {
+            if (call.Request.Role == "implement") h.Workspaces.Inner.CommitSha = $"candidate-{++edits}";
+            return Task.FromResult(new AgentResult(true, null, 1, 1, call.Request.Role == "review" ? """{"summary":"pass","findings":[]}""" : null));
+        };
+        var run = await h.Submit();
+        Assert.Equal(RunState.Succeeded, (await Settle(h, run.Id)).State);
+        var request = h.Agents.Requests.Where(r => r.Role == "implement").Last().Prompt;
+        var start = request.IndexOf("<task>", StringComparison.Ordinal) + 6;
+        using var task = JsonDocument.Parse(request[start..request.IndexOf("</task>", start, StringComparison.Ordinal)]);
+        var active = task.RootElement;
+        var excerpt = active.GetProperty("description").GetString()!.Split('\n').Where(source.Contains).ToArray();
+        var required = active.GetProperty("evidence").GetProperty("requiredTests").EnumerateArray().Select(e => e.GetString()!).ToArray();
+        Assert.False(active.GetProperty("evidence").TryGetProperty("finalSuiteRepair", out _));
+        Assert.Equal(names.Order(), FinalRunMisses.FailedTests(excerpt).Union(required).Order());
+        Assert.InRange(excerpt.Length + required.Length, 1, 100);
+        Assert.InRange(string.Join('\n', excerpt.Concat(required)).Length, 1, 30000);
+    }
+
+    [Theory]
+    [InlineData(1, 32000)]
+    [InlineData(70, 550)]
+    [InlineData(101, 12)]
+    public async Task Unrepresentable_failed_labels_never_reach_a_worker_or_spend_the_allowance(int count, int width)
+    {
+        await using var h = Pilot();
+        await h.Open();
+        var rows = Enumerable.Range(0, count).Select(i => $"Failed Inventory.{new string('x', width)}_{i} [1 ms]").ToArray();
+        h.Commands.On(Suite, FakeCommand.Fail(1, rows));
+        var run = await h.Submit();
+        var terminal = await Settle(h, run.Id);
+        Assert.Equal(1, h.Agents.Requests.Count(r => r.Role == "implement"));
+        Assert.Equal(RunState.Failed, terminal.State);
+        Assert.Contains("consumer", terminal.FailureReason);
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == Stage);
+        Assert.Equal(1, Assert.Single(await h.Store.ListFinalVerificationsAsync(run.Id)).Outcomes.Last().ExitCode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reopened_automatic_repair_is_bound_to_the_failed_git_parent(bool moveBranch)
+    {
+        using var repo = new TempRepo("catalog.txt");
+        await using var h = new Harness(false);
+        var project = Path.Combine(repo.Path, "App.Tests");
+        var dll = Path.Combine(Directory.CreateDirectory(Path.Combine(project, "bin")).FullName, "App.Tests.dll");
+        File.WriteAllText(Path.Combine(project, "App.Tests.csproj"), "<Project />");
+        File.Copy(typeof(CFactory.Contracts.BenchStartRequest).Assembly.Location, dll);
+        repo.Git("add", "-f", "App.Tests");
+        repo.Git("commit", "-m", "add local fixture");
+        repo.Git("remote", "add", "origin", repo.Path);
+        h.Config = h.Config with { AutoFinalSuiteRepair = true, Repos = new() { ["r"] = h.Repo with {
+            Path = repo.Path, BaseBranch = "main", Verify = [new() { Name = "consumer", Command = "dotnet", Args = ["test", "Suite.slnx"] }],
+            TestImpact = new() { Replaces = ["consumer"], TestAssemblies = ["App.Tests/bin/*.Tests.dll"] }
+        } } };
+        await h.Open(new GitWorkspaceProvider());
+        var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var edits = 0;
+        h.Agents.Handler = async (call, _, ct) =>
+        {
+            if (call.Request.Role == "implement")
+            {
+                if (++edits == 2) { dispatched.TrySetResult(); await Task.Delay(Timeout.Infinite, ct); }
+                File.WriteAllText(Path.Combine(call.Request.WorkingDirectory, "catalog.txt"), "failed candidate");
+            }
+            return new AgentResult(true, null, 1, 1, null);
+        };
+        h.Commands.On(Suite, FakeCommand.Fail(1, Actual), FakeCommand.Pass());
+        var run = await h.Submit();
+        var settled = Settle(h, run.Id);
+        if (await Task.WhenAny(dispatched.Task, settled) == settled) Assert.Fail((await settled).FailureReason ?? "no repair dispatched");
+        await dispatched.Task;
+        Assert.True(await h.Scheduler.StopAsync(run.Id));
+        Assert.Equal(RunState.Stopped, (await settled).State);
+        var source = Assert.Single(await h.Store.ListFinalVerificationsAsync(run.Id)).CandidateSha;
+        var path = (await h.Store.GetRunAsync(run.Id))!.WorktreePath!;
+        Assert.Equal(source, TempRepo.Run(path, "rev-parse", "HEAD"));
+        await h.Close();
+        if (moveBranch) TempRepo.Run(path, "commit", "--allow-empty", "-m", "external movement while stopped");
+        var beforeRetry = TempRepo.Run(path, "rev-parse", "HEAD");
+        await h.Open(new GitWorkspaceProvider());
+        h.Agents.Handler = (call, _, _) =>
+        {
+            if (call.Request.Role == "implement") File.WriteAllText(Path.Combine(path, "catalog.txt"), "repair");
+            return Task.FromResult(new AgentResult(true, null, 1, 1, null));
+        };
+        Assert.NotNull(await h.Scheduler.RetryAsync(run.Id, null));
+        var result = await Settle(h, run.Id);
+        Assert.Equal(moveBranch ? RunState.Failed : RunState.Succeeded, result.State);
+        Assert.Equal(moveBranch ? 0 : 1, h.Agents.Requests.Count(r => r.Role == "implement"));
+        Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == Stage);
+        if (moveBranch)
+        {
+            Assert.Equal(beforeRetry, TempRepo.Run(path, "rev-parse", "HEAD"));
+            Assert.Contains("parent", result.FailureReason);
+            Assert.Single(await h.Store.ListFinalVerificationsAsync(run.Id));
+        }
+        else
+        {
+            Assert.Equal(source, TempRepo.Run(path, "rev-parse", "HEAD^"));
+            Assert.True((await h.Store.ListFinalVerificationsAsync(run.Id)).Last().Completed);
         }
     }
 

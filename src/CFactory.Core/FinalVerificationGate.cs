@@ -97,7 +97,15 @@ internal static class FinalVerificationGate
                 {
                     await TryRecordMissesAsync(store, run.Id, execution.Id, captured, notify);
                     if (autoRepair && pilot && outcome == FinalVerificationOutcome.Failed && result.ExitCode is not null and not 0)
-                        failure = new(tasks.Max(t => t.Plan), run.CommitSha!, execution.Id, invocation, i, FinalRunMisses.FailedTests(captured), trxMethod);
+                    {
+                        var names = FinalRunMisses.FailedTests(captured);
+                        // Raw console may exceed public row retention. Do not copy overflow into
+                        // the worker task indirectly through its selection labels.
+                        var retained = FinalRunMisses.FailedTests(captured.Take(VerifyCommandCheck.MaxStoredLines)
+                            .Select(l => l.Length > VerifyCommandCheck.MaxLineLength ? l[..VerifyCommandCheck.MaxLineLength] : l));
+                        failure = new(tasks.Max(t => t.Plan), run.CommitSha!, execution.Id, invocation, i, names, trxMethod,
+                            names.SequenceEqual(retained, StringComparer.Ordinal));
+                    }
                     throw new WorkspaceException($"Final verification '{command.Name}' {outcome}.");
                 }
             }

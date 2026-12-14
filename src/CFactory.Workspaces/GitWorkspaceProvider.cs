@@ -53,7 +53,7 @@ namespace CFactory.Workspaces;
 /// </list>
 /// </remarks>
 public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspaceProvider, IFreshOriginWorkspaceProvider,
-    IWorkspaceCheckpointProvider, IWorkspaceCandidateValidator, IWorkspaceCommittedSnapshot
+    IWorkspaceCheckpointProvider, IWorkspaceCandidateValidator, IWorkspaceCommittedSnapshot, IWorkspaceRepairCommitter
 {
     /// <summary>An empty folder used as <c>core.hooksPath</c>, so no hook from anywhere runs.</summary>
     private const string NoHooksFolder = "cfactory-no-hooks";
@@ -474,6 +474,44 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         var output = await RunInWorktreeAsync(workspace,
             ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all"], ct);
         return ParseStatus(output);
+    }
+
+    public async Task VerifyRepairHeadAsync(Workspace workspace, string parent, CancellationToken ct)
+    {
+        using var locked = await LockRepoAsync(workspace.RepoPath, ct);
+        await VerifyRepairHeadLockedAsync(workspace, parent, ct);
+    }
+
+    private async Task VerifyRepairHeadLockedAsync(Workspace ws, string parent, CancellationToken ct)
+    {
+        Verify(ws, ct);
+        var heads = (await git.RunCheckedAsync(ws.Path, [.. WorktreeOptions(ws), "--no-replace-objects"],
+            ["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"], ct)).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (heads.Length != 2 || heads[0] != parent || heads[1] != "refs/heads/" + ws.Branch)
+            throw new WorkspaceException("Final-suite repair branch or parent changed.");
+    }
+
+    public async Task<string> CommitRepairAsync(Workspace workspace, string parent, string message, CancellationToken ct)
+    {
+        using var locked = await LockRepoAsync(workspace.RepoPath, ct);
+        await VerifyRepairHeadLockedAsync(workspace, parent, ct);
+        var options = new List<string>(WorktreeOptions(workspace)) { "--no-replace-objects" };
+        await git.RunCheckedAsync(workspace.Path, options, ["add", "-A"], ct);
+        if (await FindNewGitlinkAsync(workspace, ct) is { } gitlink)
+        {
+            await RunInWorktreeAsync(workspace, ["reset", "--quiet"], ct);
+            throw NestedRepository(gitlink);
+        }
+        var tree = (await git.RunCheckedAsync(workspace.Path, options, ["write-tree"], ct)).Trim();
+        if (tree == (await git.RunCheckedAsync(workspace.Path, options, ["rev-parse", parent + "^{tree}"], ct)).Trim())
+            throw new WorkspaceException("nothing to commit.");
+        // Do not let git commit re-read HEAD to choose a parent. Publish the exact child only if
+        // the named run branch still has its expected value, even if an external writer ignored our lock.
+        var child = (await git.RunCheckedAsync(workspace.Path, options, ["commit-tree", tree, "-p", parent, "-m", message], ct)).Trim();
+        await VerifyRepairHeadLockedAsync(workspace, parent, ct);
+        await git.RunCheckedAsync(workspace.Path, options, ["update-ref", "--no-deref", "refs/heads/" + workspace.Branch, child, parent], ct);
+        await VerifyRepairHeadLockedAsync(workspace, child, CancellationToken.None);
+        return child;
     }
 
     public async Task<string> CommitAllAsync(Workspace workspace, string message, CancellationToken ct)

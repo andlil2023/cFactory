@@ -1,14 +1,19 @@
 namespace CFactory.Core;
 
 /// <summary>
-/// Validates that a registered workspace is still the clean committed candidate recorded by the factory.
-/// Implementations must reject unknown identity or cleanliness rather than treating it as a pass.
-/// This capability is separate from the live worktree status and checkpoint APIs.
+/// Reads an immutable committed snapshot rather than the live worktree.
 /// </summary>
 public interface IWorkspaceCommittedSnapshot
 {
     Task<string> DiffAtCommitAsync(Workspace workspace, string commit, CancellationToken ct);
     Task<IReadOnlyList<string>> ChangedFilesAtCommitAsync(Workspace workspace, string commit, CancellationToken ct);
+}
+
+/// <summary>Bind repair edits to the registered branch and an explicit, immutable parent commit.</summary>
+public interface IWorkspaceRepairCommitter
+{
+    Task VerifyRepairHeadAsync(Workspace workspace, string parent, CancellationToken ct);
+    Task<string> CommitRepairAsync(Workspace workspace, string parent, string message, CancellationToken ct);
 }
 
 public interface IWorkspaceCandidateValidator

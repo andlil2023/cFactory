@@ -48,6 +48,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         return await RunStepAsync(step, context, ct);
     }
 
+    private Task VerifyRepairHeadAsync(RunContext context, CancellationToken ct) =>
+        context.Scope?.Task.Evidence?.FinalSuiteRepair is not { } repair ? Task.CompletedTask :
+        workspaces is IWorkspaceRepairCommitter guarded && context.Workspace is { } ws
+            ? guarded.VerifyRepairHeadAsync(ws, repair.SourceCandidate, ct)
+            : throw new WorkspaceException("Cannot verify the final-suite repair parent before dispatch.");
+
     private async Task<StepEnd?> RunStepAsync(IStep step, RunContext context, CancellationToken ct) => step switch
     {
         TaskLoopStep loop => await RunLoopAsync(loop, context, ct),
@@ -335,6 +341,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         }
                         if (step is ImplementStep && precedingPass is not null)
                             prompt += precedingPass;
+                        if (step is ImplementStep) await VerifyRepairHeadAsync(context, ct);
                         var trackedCheck = checks?.BindTracked(context.Workspace ?? throw new InvalidOperationException("No implementation worktree."));
                         return new PreparedAgentRequest(new AgentRequest(step.Role, model, prompt,
                             context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes)
@@ -374,6 +381,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             prompt += reviewHandoff;
                             if (context.Workspace is not null)
                                 prompt += precedingPass;
+                            await VerifyRepairHeadAsync(context, ct);
                             var repaired = await services.RunPreparedAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
                                 prepared with { Text = prompt }, repairStep.Notes(context), ct);
                             if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);

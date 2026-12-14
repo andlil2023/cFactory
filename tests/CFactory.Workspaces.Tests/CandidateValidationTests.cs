@@ -6,6 +6,24 @@ namespace CFactory.Workspaces.Tests;
 /// </summary>
 public sealed class CandidateValidationTests : GitWorkspaceTestBase
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Repair_commit_refuses_a_moved_head_or_a_different_branch_at_the_same_sha(bool moveHead)
+    {
+        var ws = await CreateRun1Async();
+        string Git(params string[] args) => TempRepo.Run(ws.Path, args);
+        var parent = Git("rev-parse", "HEAD");
+        await provider.VerifyRepairHeadAsync(ws, parent, default);
+        if (moveHead) Git("commit", "--allow-empty", "-m", "move after dispatch");
+        else Git("checkout", "-b", "other-branch");
+        var before = Git("rev-parse", ws.Branch);
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "attempted repair");
+        await ThrowsWorkspaceAsync(() => provider.CommitRepairAsync(ws, parent, "repair", default));
+        Assert.Equal(before, Git("rev-parse", ws.Branch));
+        Assert.Equal(before, Git("rev-parse", "HEAD"));
+    }
+
     [Fact]
     public async Task Repeated_validation_of_an_unchanged_candidate_starts_few_git_processes()
     {

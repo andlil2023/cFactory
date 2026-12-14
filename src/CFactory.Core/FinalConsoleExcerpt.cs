@@ -29,9 +29,9 @@ internal static partial class FinalConsoleExcerpt
         }
     }
 
-    internal static string Select(IReadOnlyList<string> lines)
+    internal static string Select(IReadOnlyList<string> lines, int maxLines = FinalCommandEvidence.MaxLines, int maxCharacters = MaxCharacters)
     {
-        if (lines.Count <= FinalCommandEvidence.MaxLines && lines.Sum(s => (long)s.Length + 1) <= MaxCharacters + 1L)
+        if (lines.Count <= maxLines && lines.Sum(s => (long)s.Length + 1) <= maxCharacters + 1L)
             return string.Join('\n', lines);
 
         var blocks = new List<Block>();
@@ -72,7 +72,7 @@ internal static partial class FinalConsoleExcerpt
             blocks.Add(block);
         }
 
-        int remaining = FinalCommandEvidence.MaxLines, characters = MaxCharacters + 1; // charge one LF per line, refund the last
+        int remaining = maxLines, characters = maxCharacters + 1; // charge one LF per line, refund the last
         var chosen = new bool[lines.Count];
         // Among unstructured records of equal confidence prefer the less repetitive form.
         // Frequency affects ordering only; every distinct numeric payload still competes for its own slot.

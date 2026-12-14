@@ -13,7 +13,7 @@ public interface IAutomaticFinalSuiteRepairStore
 
 // Created only on the command-return path; never inferred from an exception string or a previous run attempt.
 internal sealed record FailedFinalCommand(int Plan, string Sha, long Execution, long Invocation, int Position,
-    IReadOnlyList<string> FailedTests, string? TrxMethod);
+    IReadOnlyList<string> FailedTests, string? TrxMethod, bool NamesRetained);
 
 public enum AutomaticFinalSuiteRepairStatus { Allocated, AlreadyAllocated, InvalidSource }
 

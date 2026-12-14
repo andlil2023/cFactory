@@ -30,7 +30,8 @@ public sealed record TaskEvidence(string Criterion, string Condition, string Exp
     public FinalSuiteRepairObligation? FinalSuiteRepair { get; init; }
 }
 
-public sealed record FinalSuiteRepairObligation(string SourceCandidate, IReadOnlyList<string> RequiredPassingMethods);
+public sealed record RepairTestMethod(string Assembly, string Method);
+public sealed record FinalSuiteRepairObligation(string SourceCandidate, IReadOnlyList<RepairTestMethod> RequiredPassingMethods);
 
 /// <summary>
 /// A task as a plan proposes it, before the store gives it a number. BlockedOn: the name of the external dependency the
