@@ -265,6 +265,64 @@ public sealed class AutomaticSuiteDispatchTests
         Assert.Equal([new RepairTestMethod("tests/App.Tests/bin/Debug/net10.0/App.Tests.dll", Test)], repair.Evidence!.FinalSuiteRepair!.RequiredPassingMethods);
     }
 
+    [Theory]
+    [InlineData("filename")]
+    [InlineData("assembly")]
+    [InlineData("two-filenames")]
+    [InlineData("relative-only")]
+    [InlineData("absolute-unmapped")]
+    [InlineData("absolute-codebase")]
+    [InlineData("absolute-storage")]
+    public async Task Task_glob_cannot_establish_the_TRX_producer(string mode)
+    {
+        await using var h = Pilot(structured: true);
+        var tree = Path.Combine(h.Root, "trees", "run-1");
+        var debug = Directory.GetFiles(tree, "App.Tests.dll", SearchOption.AllDirectories).Single();
+        var releaseDir = Path.Combine(tree, "tests", "App.Tests", "bin", "Release", "net10.0");
+        var release = Path.Combine(Directory.CreateDirectory(releaseDir).FullName, Path.GetFileName(debug));
+        File.Copy(debug, release);
+        var hasMappedPath = mode is "absolute-codebase" or "absolute-storage";
+        var finalDll = hasMappedPath ? debug : release;
+        h.Repo.Verify[1] = h.Repo.Verify[1] with { Args = ["test", finalDll] };
+        await h.Open();
+        var edits = 0;
+        h.Agents.Handler = (call, _, _) => {
+            if (call.Request.Role == "implement") h.Workspaces.Inner.CommitSha = $"candidate-{++edits}";
+            return Task.FromResult(new AgentResult(true, null, 1, 1, call.Request.Role == "review" ? """{"summary":"pass","findings":[]}""" : null));
+        };
+        var basename = Path.GetFileName(finalDll);
+        var code = mode switch { "assembly" => null, "absolute-codebase" or "absolute-unmapped" => finalDll,
+            "relative-only" => Path.GetRelativePath(tree, debug), _ => basename };
+        var storage = mode switch { "absolute-storage" => finalDll, "two-filenames" or "absolute-codebase" => basename, _ => null };
+        static string Attr(string key, string? value) => value is null ? "" : $"{key}=\"{System.Security.SecurityElement.Escape(value)}\"";
+        var selected = new List<string>();
+        var finals = new List<string>();
+        h.Commands.OnRun = req => {
+            var args = req.Args.ToList();
+            var isFinal = req.FinalTrxPath is not null;
+            if (!isFinal && !args.Contains("--settings")) return;
+            if (isFinal) finals.Add(args[1]); else selected.Add(args[1]);
+            var outcome = isFinal && finals.Count == 1 ? "Failed" : isFinal && !hasMappedPath ? "NotExecuted" : "Passed";
+            File.WriteAllText(req.FinalTrxPath ?? Path.Combine(args[args.IndexOf("--results-directory") + 1], "selected.trx"), $"""
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
+                <UnitTestResult testId="id" testName="{Test}" outcome="{outcome}"><Output><ErrorInfo><Message>missing widget</Message></ErrorInfo></Output></UnitTestResult></Results>
+                <TestDefinitions><UnitTest id="id" {Attr("storage", isFinal ? storage : null)}><TestMethod {Attr("codeBase", isFinal ? code : args[1])} className="{typeof(FinalCommandTrxTests).FullName}, App.Tests" name="{nameof(FinalCommandTrxTests.Unsupported_report_is_not_repair_evidence)}"/></UnitTest></TestDefinitions></TestRun>
+                """);
+        };
+        h.Commands.On("dotnet test " + finalDll, FakeCommand.Fail(1, "quiet failure"), FakeCommand.Pass());
+        var run = await h.Submit();
+        var terminal = await Settle(h, run.Id);
+        Assert.Equal(hasMappedPath ? RunState.Succeeded : RunState.Failed, terminal.State);
+        Assert.Equal(hasMappedPath ? new[] { debug, debug } : [release], finals);
+        Assert.Equal(hasMappedPath ? new[] { debug } : [], selected);
+        Assert.Equal(hasMappedPath ? 2 : 1, edits);
+        Assert.Equal(hasMappedPath ? 1 : 0, (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Stage == Stage));
+        var source = (await h.Store.ListFinalVerificationsAsync(run.Id)).First();
+        Assert.Equal(("consumer", (int?)1), (source.Outcomes.Last().Name, source.Outcomes.Last().ExitCode));
+        var evidence = await h.Store.ReadFinalCommandEvidenceAsync(source.Id, 1);
+        Assert.Equal([Test], evidence!.FailedTests); // valid diagnostic evidence, but not necessarily a producer path
+    }
+
     private static Task<Run> Settle(Harness h, long id)
     {
         var ended = new TaskCompletionSource<Run>(TaskCreationOptions.RunContinuationsAsynchronously);
