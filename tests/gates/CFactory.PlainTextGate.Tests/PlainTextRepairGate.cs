@@ -169,10 +169,12 @@ public sealed class PlainTextRepairGate
                       new() { Name = "two", Command = "dotnet", Args = ["test", "Second.slnx"] }],
             TestImpact = new() { Replaces = ["one", "two"], TestAssemblies = ["tests/*/bin/Debug/net10.0/*.Tests.dll"] }
         } } };
-        // Exercise the configured scheduler as shipped. On older baselines the switch is unknown and ignored;
-        // that is intentionally observed as missing automatic dispatch, not simulated by calling RetryAsync.
-        var config = JsonSerializer.SerializeToNode(h.Config)!.AsObject();
-        config["AutoFinalSuiteRepair"] = automatic;
-        h.Config = config.Deserialize<FactoryConfig>()!;
+        // Use the on-disk default on the automatic arm, and the operator's opt-out on the manual arm.
+        var config = JsonSerializer.SerializeToNode(h.Config, JsonSerializerOptions.Web)!.AsObject();
+        if (automatic) config.Remove("autoFinalSuiteRepair");
+        else config["autoFinalSuiteRepair"] = false;
+        var path = Path.Combine(h.Root, "config.json");
+        File.WriteAllText(path, config.ToJsonString());
+        h.Config = FactoryConfig.Load(path);
     }
 }
