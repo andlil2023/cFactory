@@ -12,6 +12,10 @@ internal sealed class FinalCommandTrx : IDisposable
     private FinalCommandTrx(FileStream input) => this.input = input;
     internal string Path => input.Name;
 
+    // Read from the same supported result as the method, never from a later workspace report.
+    // These private hints are matched against the source map; no path from XML is opened.
+    internal FinalTrxProducer? Producer { get; private set; }
+
     internal static FinalCommandTrx? TryCreate(string worktree, string? tempRoot = null)
     {
         string? ownedPath = null;
@@ -73,7 +77,8 @@ internal sealed class FinalCommandTrx : IDisposable
                 definitions.Elements(ns + "UnitTest").Where(d =>
                     string.Equals((string?)d.Attribute("id"), id, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray() is not [var definition] ||
                 Only(definition, ns + "TestMethod") is not { } method) return null;
-            var fixture = ((string?)method.Attribute("className"))?.Split(',', 2)[0].Trim();
+            var qualified = ((string?)method.Attribute("className"))?.Split(',', 2);
+            var fixture = qualified?[0].Trim();
             var member = (string?)method.Attribute("name");
             if (string.IsNullOrWhiteSpace(fixture) || string.IsNullOrWhiteSpace(member)) return null;
             var required = fixture + "." + member;
@@ -92,6 +97,8 @@ internal sealed class FinalCommandTrx : IDisposable
                 if (line.Length > VerifyCommandCheck.MaxLineLength || lines.Count == FinalCommandEvidence.MaxLines) return null;
                 lines.Add(line);
             }
+            Producer = new((string?)definition.Attribute("storage"), (string?)method.Attribute("codeBase"),
+                qualified is [_, var assembly] ? assembly.Split(',', 2)[0].Trim() : null);
             return new FinalCommandEvidence(lines, true, [required]);
         }
         catch (Exception ex) when (ex is XmlException or IOException or UnauthorizedAccessException) { return null; }

@@ -279,6 +279,30 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Capacity_counts_carried_completed_work_and_refusal_preserves_the_allocation_boundary()
+    {
+        long run, invocation;
+        await using (var s = Open())
+        {
+            await s.InitializeAsync();
+            run = await Run(s);
+            await s.AddTasksAsync(run, 2, [new("remaining task", "", [], [])]);
+            await s.SetTaskDoneAsync(run, 2, "B", []);
+            await s.SetRunCommitAsync(run, "B", []);
+            (invocation, _) = await Fail(s, run, "B");
+            var denied = await s.AllocateAutomaticFinalSuiteRepairAsync(run, 2, "B", invocation, 1, Repair, 2, default);
+            Assert.Equal(AutomaticFinalSuiteRepairStatus.PlanAtCapacity, denied.Status);
+            Assert.Equal(2, (await s.ListTasksAsync(run)).Count);
+            Assert.DoesNotContain(await s.ListExecutionsAsync(run), e => e.Stage == Stage);
+        }
+        await using var reopened = Open();
+        await reopened.InitializeAsync();
+        var result = await reopened.AllocateAutomaticFinalSuiteRepairAsync(run, 2, "B", invocation, 1, Repair, 3, default);
+        Assert.Equal(AutomaticFinalSuiteRepairStatus.Allocated, result.Status);
+        Assert.Single(await reopened.ListExecutionsAsync(run), e => e.Stage == Stage);
+    }
+
+    [Fact]
     public async Task Competing_writers_allocate_once_and_second_failure_after_restart_cannot_allocate()
     {
         long run, execution, invocation;

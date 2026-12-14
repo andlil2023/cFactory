@@ -90,8 +90,9 @@ public sealed record FactoryConfig
     public int MaxAttempts { get; init; } = 3;
     /// <summary>Verification repair passes within each implementation attempt; 0 disables repairs.</summary>
     public int MaxVerifyRepairs { get; init; } = 3;
+    public const int DefaultMaxTasks = 8;
     /// <summary>The most tasks a plan may hold.</summary>
-    public int MaxTasks { get; init; } = 8;
+    public int MaxTasks { get; init; } = DefaultMaxTasks;
     /// <summary>Maximum new tasks in a single replacement proposal (not the initial plan).</summary>
     public int MaxNewTasksPerReplan { get; init; } = 3;
     /// <summary>Maximum task rows marked Replaced across all plans of one run.</summary>

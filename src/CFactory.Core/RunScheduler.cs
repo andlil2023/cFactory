@@ -955,6 +955,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                             index--; // Re-enter this task loop. No direct dispatch or bypass of its checks/panel.
                             continue;
                         }
+                        if (allocation?.Status == AutomaticFinalSuiteRepairStatus.PlanAtCapacity)
+                            end = end with { Reason = end.Reason + $" No repair task allocated: plan is at maxTasks ({config.EffectiveMaxTasks})." };
                         if (allocation?.Status == AutomaticFinalSuiteRepairStatus.AlreadyAllocated)
                             end = end with { Reason = end.Reason + $" Automatic final-suite repair was already used (execution {allocation.ExecutionId})." };
                     }
@@ -1044,14 +1046,22 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             var names = input.Failed.ToHashSet(StringComparer.Ordinal);
             confirmed = [.. map.Tests.Where(t => names.Contains(t.FullyQualifiedName))
                 .Select(t => new RepairTestMethod(t.Assembly, t.FullyQualifiedName)).Distinct()];
-            if (failure.TrxMethod is { } method && !confirmed.Any(t => t.Method == method)) return null;
+            if (failure.TrxMethod is { } method)
+            {
+                var producer = failure.TrxProducer?.Resolve(assemblies, context.WorkingDirectory);
+                if (producer is null || !confirmed.Contains(new RepairTestMethod(producer, method))) return null;
+                // With a known TRX producer, a namesake is not itself a failed test unless
+                // the console also identified that ambiguous name.
+                if (!failure.FailedTests.Contains(method))
+                    confirmed = [.. confirmed.Where(t => t.Method != method || t.Assembly == producer)];
+            }
         }
         var evidence = task.Evidence ?? new TaskEvidence("", "final-suite failure", "the enrolled suite passes");
         task = task with { Evidence = evidence with { FinalSuiteRepair = new(failure.Sha, confirmed) } };
         // A failing command may move HEAD or leave edits. Never hand that workspace to an implementer.
         await FinalVerificationGate.ValidateAsync(workspaces, run, context.Workspace, ct);
         ct.ThrowIfCancellationRequested();
-        return await allocator.AllocateAutomaticFinalSuiteRepairAsync(run.Id, failure.Plan, failure.Sha, failure.Invocation, failure.Position, task, ct);
+        return await allocator.AllocateAutomaticFinalSuiteRepairAsync(run.Id, failure.Plan, failure.Sha, failure.Invocation, failure.Position, task, config.EffectiveMaxTasks, ct);
     }
 
     private async Task<(string Text, IReadOnlyList<string> Failed)?> FinalDiagnosticsAsync(Run run, long executionId, FailedFinalCommand? automatic = null)

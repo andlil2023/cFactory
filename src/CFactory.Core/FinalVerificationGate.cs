@@ -103,7 +103,7 @@ internal static class FinalVerificationGate
                         // the worker task indirectly through its selection labels.
                         var retained = FinalRunMisses.FailedTests(captured.Take(VerifyCommandCheck.MaxStoredLines)
                             .Select(l => l.Length > VerifyCommandCheck.MaxLineLength ? l[..VerifyCommandCheck.MaxLineLength] : l));
-                        failure = new(tasks.Max(t => t.Plan), run.CommitSha!, execution.Id, invocation, i, names, trxMethod,
+                        failure = new(tasks.Max(t => t.Plan), run.CommitSha!, execution.Id, invocation, i, names, trxMethod, trx?.Producer,
                             names.SequenceEqual(retained, StringComparer.Ordinal));
                     }
                     throw new WorkspaceException($"Final verification '{command.Name}' {outcome}.");

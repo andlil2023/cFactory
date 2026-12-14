@@ -42,6 +42,11 @@ public sealed class AutomaticSuiteDispatchTests
     [InlineData(true, true, "skipped")]
     [InlineData(true, false, "removed")]
     [InlineData(true, false, "namesake")]
+    [InlineData(true, true, "outside-map")]
+    [InlineData(true, true, "other-copy")]
+    [InlineData(true, true, "no-producer")]
+    [InlineData(true, true, "conflicting-storage")]
+    [InlineData(true, true, "qualified-outside-map")]
     public async Task Repair_request_uses_only_failed_command_and_rechecks_original_enrollment(bool passRepair, bool structured, string? badProof)
     {
         await using var h = Pilot(structured);
@@ -84,18 +89,34 @@ public sealed class AutomaticSuiteDispatchTests
                     """);
             }
             if (req.FinalTrxPath is { } path)
+            {
+                var dll = Directory.GetFiles(h.Root, "App.Tests.dll", SearchOption.AllDirectories).Single();
+                var origin = badProof switch { "outside-map" => "External.Tests.dll", "other-copy" => Path.Combine(h.Root, "other", "App.Tests.dll"), _ => dll };
+                var storage = badProof == "conflicting-storage" ? "Other.Tests.dll" : origin;
+                var storageAttr = badProof == "no-producer" ? "" : $"storage=\"{System.Security.SecurityElement.Escape(storage)}\"";
+                var codeAttr = badProof == "no-producer" ? "" : $"codeBase=\"{System.Security.SecurityElement.Escape(origin)}\"";
+                var qualifier = badProof == "qualified-outside-map" ? ", Other.Tests, Version=1.0.0.0" : "";
                 File.WriteAllText(path, $"""
                     <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
                     <UnitTestResult testId="row" testName="{display}" outcome="Failed"><Output><ErrorInfo><Message>{Expected}
                     {Actual}</Message></ErrorInfo></Output></UnitTestResult></Results>
-                    <TestDefinitions><UnitTest id="row"><TestMethod className="{typeof(FinalCommandTrxTests).FullName}" name="{nameof(FinalCommandTrxTests.Unsupported_report_is_not_repair_evidence)}"/></UnitTest></TestDefinitions></TestRun>
+                    <TestDefinitions><UnitTest id="row" {storageAttr}><TestMethod {codeAttr} className="{typeof(FinalCommandTrxTests).FullName}{qualifier}" name="{nameof(FinalCommandTrxTests.Unsupported_report_is_not_repair_evidence)}"/></UnitTest></TestDefinitions></TestRun>
                     """);
+            }
         };
         h.Commands.On(Suite, FakeCommand.Fail(1, structured ? ["quiet exit"] : output), FakeCommand.Pass());
         var run = await h.Submit();
         var terminal = await Settle(h, run.Id);
         Assert.Equal(passRepair && badProof is null ? RunState.Succeeded : RunState.Failed, terminal.State);
         var implementations = h.Agents.Requests.Where(r => r.Role == "implement").ToArray();
+        if (badProof is "outside-map" or "other-copy" or "no-producer" or "conflicting-storage" or "qualified-outside-map")
+        {
+            Assert.Single(implementations);
+            Assert.Empty(filters);
+            Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == Stage);
+            Assert.Equal(1, Assert.Single(await h.Store.ListFinalVerificationsAsync(run.Id)).Outcomes.Last().ExitCode);
+            return;
+        }
         Assert.Equal(2, implementations.Length);
         var prompt = implementations[1].Prompt;
         var start = prompt.IndexOf("<task>", StringComparison.Ordinal) + "<task>".Length;
@@ -141,6 +162,8 @@ public sealed class AutomaticSuiteDispatchTests
         var executions = await h.Store.ListExecutionsAsync(run.Id);
         var marker = Assert.Single(executions, e => e.Stage == Stage && e.Role == "factory");
         var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Title == "Repair final-suite failure");
+        if (structured)
+            Assert.Equal([new RepairTestMethod("App.Tests", Test)], repair.Evidence!.FinalSuiteRepair!.RequiredPassingMethods);
         var source = invocations[0];
         Assert.Equal(ExecutionState.Failed, executions.Single(e => e.Id == source.ExecutionId).State);
         Assert.Contains($"execution {source.ExecutionId}, invocation {source.Id}, command position 1, repair task {repair.Number}", Assert.Single(await h.Store.ListOutputAsync(marker.Id)).Text);
@@ -168,15 +191,20 @@ public sealed class AutomaticSuiteDispatchTests
         return ended.Task.WaitAsync(h.Notifier.WaitTimeout);
     }
 
-    [Fact]
-    public async Task Deliverable_console_labels_share_the_actual_request_budget_without_losing_identities()
+    [Theory]
+    [InlineData(60, 270, false)]
+    [InlineData(20, 1437, false)] // Exactly 1,450 characters per name, 29,299 characters of headers.
+    [InlineData(20, 1437, true)]
+    [InlineData(100, 30, true)]
+    public async Task Deliverable_console_labels_share_the_actual_request_budget_without_losing_identities(int count, int width, bool flood)
     {
         await using var h = Pilot();
         await h.Open();
-        var names = Enumerable.Range(0, 60).Select(i => $"Inventory.{new string('y', 270)}_{i}").ToArray();
+        var names = Enumerable.Range(0, count).Select(i => $"Inventory.{new string('y', width)}_{i:D2}").ToArray();
         var rows = names.Select(n => $"Failed {n} [1 ms]").ToArray();
-        var source = rows.ToHashSet(StringComparer.Ordinal);
-        h.Commands.On(Suite, FakeCommand.Fail(1, rows), FakeCommand.Pass());
+        var transcript = flood ? rows.Concat(Enumerable.Repeat("ordinary progress", 110)).ToArray() : rows;
+        var source = transcript.ToHashSet(StringComparer.Ordinal);
+        h.Commands.On(Suite, FakeCommand.Fail(1, transcript), FakeCommand.Pass());
         var edits = 0;
         h.Agents.Handler = (call, _, _) =>
         {
@@ -192,9 +220,44 @@ public sealed class AutomaticSuiteDispatchTests
         var excerpt = active.GetProperty("description").GetString()!.Split('\n').Where(source.Contains).ToArray();
         var required = active.GetProperty("evidence").GetProperty("requiredTests").EnumerateArray().Select(e => e.GetString()!).ToArray();
         Assert.False(active.GetProperty("evidence").TryGetProperty("finalSuiteRepair", out _));
+        if (count == 20)
+        {
+            Assert.Equal(29299, string.Join('\n', rows).Length);
+            Assert.Equal(rows, excerpt.Where(s => s.StartsWith("Failed ", StringComparison.Ordinal)));
+            Assert.Empty(required);
+        }
+        var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Title == "Repair final-suite failure");
+        Assert.Equal(names.Order(), repair.Evidence!.RequiredTests!.Order());
         Assert.Equal(names.Order(), FinalRunMisses.FailedTests(excerpt).Union(required).Order());
         Assert.InRange(excerpt.Length + required.Length, 1, 100);
         Assert.InRange(string.Join('\n', excerpt.Concat(required)).Length, 1, 30000);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Automatic_task_requires_one_remaining_plan_slot(int maxTasks)
+    {
+        await using var h = Pilot();
+        h.Config = h.Config with { MaxTasks = maxTasks };
+        await h.Open();
+        var edits = 0;
+        h.Agents.Handler = (call, _, _) => {
+            if (call.Request.Role == "implement") h.Workspaces.Inner.CommitSha = $"candidate-{++edits}";
+            return Task.FromResult(new AgentResult(true, null, 1, 1, call.Request.Role == "review" ? """{"summary":"pass","findings":[]}""" : null));
+        };
+        h.Commands.On(Suite, FakeCommand.Fail(1, Actual), FakeCommand.Pass());
+        var run = await h.Submit();
+        var settled = await Settle(h, run.Id);
+        Assert.Equal(maxTasks == 1 ? RunState.Failed : RunState.Succeeded, settled.State);
+        Assert.Equal(maxTasks, edits);
+        Assert.Equal(maxTasks, (await h.Store.ListTasksAsync(run.Id)).Count);
+        Assert.Equal(maxTasks - 1, (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Stage == Stage));
+        if (maxTasks == 1)
+        {
+            Assert.Contains("consumer", settled.FailureReason);
+            Assert.Contains("maxTasks", settled.FailureReason);
+        }
     }
 
     [Theory]

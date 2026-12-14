@@ -8,7 +8,11 @@ public sealed partial class SqliteRunStore : IAutomaticFinalSuiteRepairStore
     private const string SuiteRepairStage = IAutomaticFinalSuiteRepairStore.Stage;
 
     public Task<AutomaticFinalSuiteRepairResult> AllocateAutomaticFinalSuiteRepairAsync(long runId, int plan,
-        string candidateSha, long invocationId, int commandPosition, TaskDraft repair, CancellationToken ct = default) => WriteAsync(async conn =>
+        string candidateSha, long invocationId, int commandPosition, TaskDraft repair, CancellationToken ct = default) =>
+        AllocateAutomaticFinalSuiteRepairAsync(runId, plan, candidateSha, invocationId, commandPosition, repair, FactoryConfig.DefaultMaxTasks, ct);
+
+    public Task<AutomaticFinalSuiteRepairResult> AllocateAutomaticFinalSuiteRepairAsync(long runId, int plan,
+        string candidateSha, long invocationId, int commandPosition, TaskDraft repair, int maxTasks, CancellationToken ct) => WriteAsync(async conn =>
     {
         // Serialize the check and both inserts across store instances, not just this process's writer lock.
         ct.ThrowIfCancellationRequested();
@@ -47,6 +51,12 @@ public sealed partial class SqliteRunStore : IAutomaticFinalSuiteRepairStore
         source.Parameters.AddWithValue("$invocation", invocationId);
         if (repair.BlockedOn is not null || repair.FixRound is not null || await source.ExecuteScalarAsync() is not long failedExecution)
             return new AutomaticFinalSuiteRepairResult(AutomaticFinalSuiteRepairStatus.InvalidSource);
+
+        // Replans carry forward completed tasks; replaced history is not another active slot.
+        using var capacity = Command("SELECT COUNT(*) FROM tasks WHERE run_id=$run AND (state='Done' OR (plan=$plan AND state<>'Replaced'))");
+        capacity.Parameters.AddWithValue("$plan", plan);
+        if ((long)(await capacity.ExecuteScalarAsync())! >= maxTasks)
+            return new AutomaticFinalSuiteRepairResult(AutomaticFinalSuiteRepairStatus.PlanAtCapacity);
 
         var task = (await WriteTaskRowsAsync(conn, tx, runId, plan, [repair], false, null, false)).Single();
         var now = Now();
