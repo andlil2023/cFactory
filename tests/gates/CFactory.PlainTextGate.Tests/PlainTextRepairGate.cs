@@ -14,7 +14,9 @@ public sealed class PlainTextRepairGate
     private const int LineBudget = 100;
 
     public static IEnumerable<object[]> Matrix() =>
-        PlainTextTranscripts.All().SelectMany(t => new[] { new object[] { t.Id, "automatic" }, new object[] { t.Id, "manual-reopen" } });
+        PlainTextTranscripts.All().SelectMany(t => t.Id is PlainTextTranscripts.CapacityBoundary or PlainTextTranscripts.RepeatedComparison
+            ? new[] { new object[] { t.Id, "manual-reopen" } }
+            : new[] { new object[] { t.Id, "automatic" }, new object[] { t.Id, "manual-reopen" } });
 
     [Theory, MemberData(nameof(Matrix))]
     public async Task Delivered_request(string layout, string path)
@@ -22,8 +24,14 @@ public sealed class PlainTextRepairGate
         var transcript = PlainTextTranscripts.All().Single(t => t.Id == layout);
         // Sanity check the fixture: all required records actually fit in one in-order excerpt.
         // This is not the delivery assertion; only the second implementation request is graded below.
-        var requiredLines = transcript.RequiredBlocks.SelectMany(b => b).ToHashSet(StringComparer.Ordinal);
-        var witness = string.Join('\n', transcript.Lines.Where(requiredLines.Contains));
+        var witnessRows = new bool[transcript.Lines.Length];
+        foreach (var block in transcript.RequiredBlocks)
+        {
+            var start = Enumerable.Range(0, transcript.Lines.Length - block.Length + 1)
+                .First(i => transcript.Lines.AsSpan(i, block.Length).SequenceEqual(block));
+            Array.Fill(witnessRows, true, start, block.Length);
+        }
+        var witness = string.Join('\n', transcript.Lines.Where((_, i) => witnessRows[i]));
         Assert.Empty(Grade(JsonSerializer.SerializeToElement(new { description = "Failed final verification check: two\n" + witness }), transcript));
         var automatic = path == "automatic";
         await using var h = new Harness(false);

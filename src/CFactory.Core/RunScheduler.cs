@@ -1033,15 +1033,15 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         {
             var rows = details.Where(o => o.Kind == "verify" && o.Seq >= console.FirstSeq && o.Seq <= console.LastSeq).OrderBy(o => o.Seq).ToList();
             if (rows.Count != console.Count) return null; // Never replace missing attributed rows with execution-wide output.
-            text = rows.Count == 0 ? "(no console output)" : string.Join("\n", rows.Select(o => o.Text));
+            text = rows.Count == 0 ? "(no console output)" : FinalConsoleExcerpt.Select(rows.Select(o => o.Text).ToArray());
         }
         else
         {
             // Legacy failures and timeouts lack an attributable span. Preserve the existing manual retry, without labeling its text as scoped.
             header = null;
             text = string.Join("\n", details.Where(o => o.Kind != "test-impact-misses").Select(o => o.Text));
+            if (text.Length > FinalConsoleExcerpt.MaxCharacters) text = text[^FinalConsoleExcerpt.MaxCharacters..];
         }
-        if (text.Length > 30000) text = text[^30000..];
         var misses = details.Where(o => o.Kind == "test-impact-misses").Select(o => FinalRunMisses.Read(o.Text)).OfType<FinalRunMissReport>().LastOrDefault();
         return (header + text, misses is null ? [] : [.. misses.Selected.Concat(misses.Trimmed).Concat(misses.Unselected).Order(StringComparer.Ordinal)]);
     }
