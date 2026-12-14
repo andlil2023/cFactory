@@ -7,6 +7,7 @@ internal sealed record Transcript(string Id, string[] Lines, params string[][] R
 internal static class PlainTextTranscripts
 {
     internal const string CapacityBoundary = "distinct-errors-at-capacity";
+    internal const string RepeatedComparison = "repeated-split-comparison";
 
     internal static IEnumerable<Transcript> All()
     {
@@ -49,6 +50,9 @@ internal static class PlainTextTranscripts
         var full = Enumerable.Range(1, 91).Select(i => $"error reading inventory: absent key {i}.")
             .Concat(Enumerable.Range(1, 9).Select(i => $"error missing required item {i}.")).ToArray();
         yield return new(CapacityBoundary, ["Error recovery case 1 passed", .. full], full);
+
+        string[] distinct = ["Expected:", "red", "Actual:", "blue"], repeated = ["Expected:", "1", "Actual:", "2"];
+        yield return new(RepeatedComparison, [.. distinct, .. Enumerable.Range(1, 25).SelectMany(_ => repeated)], distinct, repeated);
 
         yield return new("numbered-inventory", [.. inventory, .. Enumerable.Range(1, 150).Select(i => $"Error monitor heartbeat {i}")], inventory);
     }

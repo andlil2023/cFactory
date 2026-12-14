@@ -43,6 +43,14 @@ public sealed class FinalConsoleExcerptTests
     }
 
     [Fact]
+    public void Final_value_is_part_of_verbatim_block_identity()
+    {
+        string[] distinct = ["Expected:", "1", "Actual:", " 2"], repeated = ["Expected:", "1", "Actual:", "2"];
+        var excerpt = FinalConsoleExcerpt.Select([.. distinct, .. Enumerable.Range(1, 25).SelectMany(_ => repeated)]);
+        Assert.Equal(distinct.Concat(Enumerable.Range(1, 24).SelectMany(_ => repeated)), excerpt.Split('\n'));
+    }
+
+    [Fact]
     public void Many_comparisons_fit_as_whole_pairs_not_one_oversized_block()
     {
         var lines = Enumerable.Range(1, 110).SelectMany(i => new[] { $"Expected: {i}", $"Actual: {i + 1}" }).ToArray();

@@ -60,9 +60,9 @@ def main():
     print(f"gate controls: {len(controls)} passed")
     shared = {layout for layout, path in matrix if path == "automatic"}
     manual = {layout for layout, path in matrix if path == "manual-reopen"}
-    boundary = "distinct-errors-at-capacity"
-    if len(shared) != 12 or boundary in shared or manual != shared | {boundary}:
-        sys.exit(f"Incomplete gate: expected 12 paired layouts and the manual capacity boundary, found {len(matrix)} rows.")
+    manual_only = {"distinct-errors-at-capacity", "repeated-split-comparison"}
+    if len(shared) != 12 or shared & manual_only or manual != shared | manual_only:
+        sys.exit(f"Incomplete gate: expected 12 paired and two manual-only layouts, found {len(matrix)} rows.")
     for path, totals in counts.items():
         print(f"{path}: " + ", ".join(f"{key}={totals[key]}" for key in sorted(totals)))
     return int(result.returncode != 0 or any(v != "Passed" for v in matrix.values()))

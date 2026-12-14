@@ -11,13 +11,31 @@ internal static partial class FinalConsoleExcerpt
     private enum Band { Diagnostic, ErrorWithDetail, BareError, Context, Progress, Repeat }
     private readonly record struct Block(int Start, int Length, int Characters, Band Band);
 
+    private sealed class VerbatimBlockComparer(IReadOnlyList<string> lines) : IEqualityComparer<Block>
+    {
+        public bool Equals(Block a, Block b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+                if (!StringComparer.Ordinal.Equals(lines[a.Start + i], lines[b.Start + i])) return false;
+            return true;
+        }
+
+        public int GetHashCode(Block b)
+        {
+            var hash = new HashCode();
+            for (int i = 0; i < b.Length; i++) hash.Add(lines[b.Start + i], StringComparer.Ordinal);
+            return hash.ToHashCode();
+        }
+    }
+
     internal static string Select(IReadOnlyList<string> lines)
     {
         if (lines.Count <= FinalCommandEvidence.MaxLines && lines.Sum(s => (long)s.Length + 1) <= MaxCharacters + 1L)
             return string.Join('\n', lines);
 
         var blocks = new List<Block>();
-        var seenErrors = new HashSet<string>(StringComparer.Ordinal);
+        var seenDiagnostics = new HashSet<Block>(new VerbatimBlockComparer(lines));
         for (int i = 0; i < lines.Count;)
         {
             var start = i++;
@@ -46,12 +64,12 @@ internal static partial class FinalConsoleExcerpt
             else
                 band = Band.Context;
 
-            // Duplicate standalone diagnostics can fill leftover space, but not displace distinct causes.
-            // Never collapse numeric payloads or deduplicate labels inside an assertion block.
-            if (band < Band.Context && i == start + 1 && !seenErrors.Add(lines[start])) band = Band.Repeat;
             var chars = 0;
             for (var j = start; j < i; j++) chars += lines[j].Length + 1;
-            blocks.Add(new(start, i - start, chars, band));
+            var block = new Block(start, i - start, chars, band);
+            // Demote only an exact repeat of the whole record, never a shared label or numeric shape.
+            if (band < Band.Context && !seenDiagnostics.Add(block)) block = block with { Band = Band.Repeat };
+            blocks.Add(block);
         }
 
         int remaining = FinalCommandEvidence.MaxLines, characters = MaxCharacters + 1; // charge one LF per line, refund the last
