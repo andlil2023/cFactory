@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Core.Tests;
@@ -23,7 +24,7 @@ public sealed class PlainTextRepairGate
         // This is not the delivery assertion; only the second implementation request is graded below.
         var requiredLines = transcript.RequiredBlocks.SelectMany(b => b).ToHashSet(StringComparer.Ordinal);
         var witness = string.Join('\n', transcript.Lines.Where(requiredLines.Contains));
-        Assert.Empty(Grade("Failed final verification check: two\n" + witness, transcript));
+        Assert.Empty(Grade(JsonSerializer.SerializeToElement(new { description = "Failed final verification check: two\n" + witness }), transcript));
         var automatic = path == "automatic";
         await using var h = new Harness(false);
         Configure(h, automatic);
@@ -40,6 +41,13 @@ public sealed class PlainTextRepairGate
                 call.Request.Role == "review" ? """{"summary":"pass","findings":[]}""" : null));
         };
         RecordRequests();
+        var rerunCalls = new List<(long ExecutionId, CommandRequest Request)>();
+        h.Commands.OnRun = request =>
+        {
+            if (prompts.Count == 2 && h.Workspaces.Inner.CommitSha == RepairSha &&
+                h.Notifier.Executions.LastOrDefault() is { Stage: "final-verification", State: ExecutionState.Running } execution)
+                rerunCalls.Add((execution.Id, request));
+        };
         h.Commands.On("dotnet test First.slnx", FakeCommand.Pass(Earlier), FakeCommand.Pass());
         h.Commands.On("dotnet test Second.slnx", FakeCommand.Fail(1, transcript.Lines), FakeCommand.Pass());
         var run = await h.Submit();
@@ -69,13 +77,14 @@ public sealed class PlainTextRepairGate
         Assert.True(prompts.Count == 2,
             $"delivery: expected one repair implementation request after the initial one; got {prompts.Count - 1}. " +
             $"Run ended {settled.State} ({settled.FailureReason}). Attribution, inclusion and line budget not graded.");
-        var description = RepairDescription(prompts[1]);
-        var defects = Grade(description, transcript);
+        var defects = Grade(ActiveTask(prompts[1]), transcript);
         if (settled.State != RunState.Succeeded) defects.Add($"rerun: ended {settled.State} ({settled.FailureReason})");
         var history = await h.Store.ListFinalVerificationsAsync(run.Id);
         if (history.Count != 2 || history[1].CandidateSha != RepairSha || !history[1].Completed ||
             !history[1].Outcomes.Select(o => (o.Name, o.Outcome)).SequenceEqual(new[] { ("one", FinalVerificationOutcome.Passed), ("two", FinalVerificationOutcome.Passed) }))
             defects.Add("rerun: no independent pass of both enrolled commands on the repair candidate");
+        if (history.Count != 2 || !ReranSuite(rerunCalls.Where(c => c.ExecutionId == history[1].ExecutionId).Select(c => c.Request).ToList()))
+            defects.Add("rerun: expected the final command runner to receive First.slnx then Second.slnx on candidate B");
         var executions = await h.Store.ListExecutionsAsync(run.Id);
         if (executions.Count(e => e.Stage == "automatic-final-suite-repair" && e.Role == "factory") != (automatic ? 1 : 0) ||
             executions.Count(e => e.Stage == "retry" && e.Role == "factory") != (automatic ? 0 : 1))
@@ -83,23 +92,39 @@ public sealed class PlainTextRepairGate
         Assert.True(defects.Count == 0, string.Join(Environment.NewLine, defects));
     }
 
-    private static List<string> Grade(string description, Transcript transcript)
+    internal static bool ReranSuite(IReadOnlyList<CommandRequest> calls) => calls is
+        [{ FileName: "dotnet", Args: ["test", "First.slnx"] }, { FileName: "dotnet", Args: ["test", "Second.slnx"] }];
+
+    private static IEnumerable<string> TaskStrings(JsonElement field) => field.ValueKind switch
+    {
+        JsonValueKind.String => [field.GetString()!],
+        JsonValueKind.Object => field.EnumerateObject().SelectMany(p => TaskStrings(p.Value)),
+        JsonValueKind.Array => field.EnumerateArray().SelectMany(TaskStrings),
+        _ => []
+    };
+
+    internal static List<string> Grade(JsonElement task, Transcript transcript)
     {
         var defects = new List<string>();
-        if (!description.Contains("check: two", StringComparison.Ordinal)) defects.Add("identity: failed check two not identified");
-        if (description.Contains(Earlier, StringComparison.Ordinal)) defects.Add("attribution: included output of passing check one");
-        var lines = description.ReplaceLineEndings("\n").Split('\n');
+        var lines = task.GetProperty("description").GetString()!.ReplaceLineEndings("\n").Split('\n');
+        var all = TaskStrings(task).SelectMany(s => s.ReplaceLineEndings("\n").Split('\n')).ToArray();
+        const string header = @"(?:^|\. +)(?:Repair )?failed final verification check:\s*";
+        const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        if (all.Sum(l => Regex.Count(l, @"\bfailed final verification check:", options)) != 1 ||
+            !lines.Any(l => Regex.IsMatch(l, header + @"two(?: \(exit code 1\)\.(?: .*)?)?$", options)))
+            defects.Add("identity: expected a unique failed-check header naming two");
+        if (all.Any(l => l.Contains(Earlier, StringComparison.Ordinal))) defects.Add("attribution: included output of passing check one");
         foreach (var block in transcript.RequiredBlocks)
             if (!Enumerable.Range(0, Math.Max(0, lines.Length - block.Length + 1)).Any(i => lines.AsSpan(i, block.Length).SequenceEqual(block)))
                 defects.Add($"inclusion: missing or broken verbatim block beginning '{block[0]}' ({block.Length} line(s))");
         // Count verbatim command-output rows on the wire, including repetitions, not task instructions or the JSON wrapper.
         var emitted = transcript.Lines.Append(Earlier).ToHashSet(StringComparer.Ordinal);
-        var records = lines.Count(emitted.Contains);
+        var records = all.Count(emitted.Contains);
         if (records > LineBudget) defects.Add($"budget: {records} verbatim output lines delivered, maximum {LineBudget}");
         return defects;
     }
 
-    private static string RepairDescription(string request)
+    private static JsonElement ActiveTask(string request)
     {
         const string tag = "<task>";
         var start = request.IndexOf(tag, StringComparison.Ordinal);
@@ -109,7 +134,7 @@ public sealed class PlainTextRepairGate
         Assert.True(end >= start, "delivery: incomplete task block");
         using var task = JsonDocument.Parse(request[start..end]);
         Assert.Equal("Repair final-suite failure", task.RootElement.GetProperty("title").GetString());
-        return task.RootElement.GetProperty("description").GetString()!;
+        return task.RootElement.Clone();
     }
 
     private static Task<Run> StartAndSettle(Harness h, long id)
