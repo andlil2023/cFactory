@@ -418,11 +418,18 @@ public class RunDetailPageTests : BunitContext
     private static RunDetailDto Detail(RunDto run, string snapshot = "snapshot", params OutputEventDto[] output) =>
         new(run, snapshot, [], output);
 
-    private IRenderedComponent<RunDetail> RenderDetail(long id)
+    private IRenderedComponent<RunDetail> RenderDetail(long id, bool waitForSnapshot = true)
     {
         var cut = Render<RunDetail>(p => p.Add(c => c.Id, id));
         if (_source.Gate is null && (_source.Details.ContainsKey(id) || _source.Detail?.Run.Id == id))
-            cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-detail-section='snapshot']")));
+            cut.WaitForAssertion(() =>
+            {
+                Assert.Single(cut.FindAll("[data-detail-section='snapshot'] .snapshot"));
+                // Avoid interacting with bUnit's DOM while the background parse is
+                // applying its render. Tests of that overlap explicitly opt out.
+                if (waitForSnapshot)
+                    Assert.Empty(cut.FindAll("[data-detail-section='snapshot'] .snapshot [role='status']"));
+            });
         return cut;
     }
 
@@ -662,7 +669,7 @@ public class RunDetailPageTests : BunitContext
         _source.Detail = Detail(run, "## Heading\n\n- **item**\n\n```\n# code\n```");
         try
         {
-            var cut = RenderDetail(7);
+            var cut = RenderDetail(7, waitForSnapshot: false);
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var toggle = Disclosure(cut, "snapshot");
             var id = toggle.GetAttribute("aria-controls");
@@ -681,6 +688,49 @@ public class RunDetailPageTests : BunitContext
                 Assert.Equal("item", rendered.QuerySelector("ul li strong")!.TextContent);
                 Assert.Contains("# code", rendered.QuerySelector("pre code")!.TextContent);
             });
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Policy_click_while_snapshot_parses_takes_effect_once_and_persists()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Services.AddSingleton<Func<string, MarkdownDocument>>(_ => text =>
+        {
+            started.TrySetResult();
+            release.Task.GetAwaiter().GetResult();
+            return Markdown.Parse(text);
+        });
+        var run = Run(7, "Succeeded");
+        _source.Detail = Detail(run, "# Snapshot");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        var reads = 0;
+        _source.PolicyReader = (_, _) =>
+        {
+            reads++;
+            return Task.FromResult<RunPolicyDetailDto?>(null);
+        };
+        try
+        {
+            var cut = RenderDetail(7, waitForSnapshot: false);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var toggle = Disclosure(cut, "request-policy");
+            Assert.Equal("false", toggle.GetAttribute("aria-expanded"));
+            await toggle.ClickAsync(new Microsoft.AspNetCore.Components.Web.MouseEventArgs());
+            Assert.Equal(1, reads);
+            Assert.Equal("true", Disclosure(cut, "request-policy").GetAttribute("aria-expanded"));
+            Assert.Single(cut.FindAll(".policy-evidence"));
+
+            release.TrySetResult();
+            cut.WaitForAssertion(() => Assert.Equal("Snapshot", cut.Find(".snapshot h1").TextContent));
+            Assert.Equal(1, reads);
+            Assert.Equal("true", Disclosure(cut, "request-policy").GetAttribute("aria-expanded"));
+            Assert.Single(cut.FindAll(".policy-evidence"));
         }
         finally
         {
