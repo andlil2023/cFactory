@@ -3,6 +3,8 @@ using CFactory.Contracts;
 using CFactory.Dashboard;
 using CFactory.Dashboard.Components;
 using CFactory.Dashboard.Components.Pages;
+using Markdig;
+using Markdig.Syntax;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace CFactory.Dashboard.Tests;
@@ -645,6 +647,86 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public async Task Snapshot_disclosure_shows_loading_until_background_parse_completes()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Services.AddSingleton<Func<string, MarkdownDocument>>(_ => text =>
+        {
+            started.TrySetResult();
+            release.Task.GetAwaiter().GetResult();
+            return Markdown.Parse(text);
+        });
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "## Heading\n\n- **item**\n\n```\n# code\n```");
+        try
+        {
+            var cut = RenderDetail(7);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var toggle = Disclosure(cut, "snapshot");
+            var id = toggle.GetAttribute("aria-controls");
+            toggle.Click();
+            var panel = cut.Find($"#{id}");
+            Assert.False(panel.HasAttribute("hidden"));
+            Assert.Equal("true", Disclosure(cut, "snapshot").GetAttribute("aria-expanded"));
+            Assert.Contains("Loading snapshot", panel.QuerySelector("[role=status]")!.TextContent);
+            Assert.DoesNotContain("## Heading", panel.TextContent);
+            Assert.DoesNotContain("```", panel.TextContent);
+            release.TrySetResult();
+            cut.WaitForAssertion(() =>
+            {
+                var rendered = cut.Find($"#{id}");
+                Assert.Equal("Heading", rendered.QuerySelector("h2")!.TextContent);
+                Assert.Equal("item", rendered.QuerySelector("ul li strong")!.TextContent);
+                Assert.Contains("# code", rendered.QuerySelector("pre code")!.TextContent);
+            });
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Snapshot_discards_a_late_parse_after_text_changes()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Services.AddSingleton<Func<string, MarkdownDocument>>(_ => text =>
+        {
+            if (text == "# Old")
+            {
+                started.TrySetResult();
+                release.Task.GetAwaiter().GetResult();
+            }
+            var document = Markdown.Parse(text);
+            if (text == "# Old") completed.TrySetResult();
+            return document;
+        });
+        try
+        {
+            var cut = Render<SnapshotMarkdown>(p => p.Add(c => c.Text, "# Old"));
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cut.Render(p => p.Add(c => c.Text, "# New"));
+            cut.WaitForAssertion(() => Assert.Equal("New", cut.Find("h1").TextContent));
+            var renders = cut.RenderCount;
+            release.TrySetResult();
+            await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cut.WaitForAssertion(() =>
+            {
+                Assert.True(cut.RenderCount > renders);
+                Assert.Equal("New", cut.Find("h1").TextContent);
+            });
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
     public void Detail_snapshot_renders_markdown_and_keeps_html_inert_in_accessible_disclosure()
     {
         var run = Run(7);
@@ -659,6 +741,7 @@ public class RunDetailPageTests : BunitContext
         var contentId = toggle.GetAttribute("aria-controls");
         Assert.True(cut.Find($"#{contentId}").HasAttribute("hidden"));
         toggle.Click();
+        cut.WaitForAssertion(() => Assert.NotNull(cut.Find($"#{contentId}").QuerySelector("h2")));
         var panel = cut.Find($"#{contentId}");
         Assert.Equal("true", Disclosure(cut, "snapshot").GetAttribute("aria-expanded"));
         Assert.False(panel.HasAttribute("hidden"));
@@ -690,6 +773,7 @@ public class RunDetailPageTests : BunitContext
         var toggle = Disclosure(cut, "snapshot");
         var id = toggle.GetAttribute("aria-controls");
         toggle.Click();
+        cut.WaitForAssertion(() => Assert.NotNull(cut.Find($"#{id}").QuerySelector("blockquote h2")));
         var panel = cut.Find($"#{id}");
         Assert.Equal("Acceptance", panel.QuerySelector("blockquote h2")!.TextContent);
         Assert.Equal("changes", panel.QuerySelector("blockquote ul > li strong")!.TextContent);
@@ -713,6 +797,7 @@ public class RunDetailPageTests : BunitContext
         var toggle = Disclosure(cut, "snapshot");
         var id = toggle.GetAttribute("aria-controls");
         toggle.Click();
+        cut.WaitForAssertion(() => Assert.NotNull(cut.Find($"#{id}").QuerySelector("p")));
         var panel = cut.Find($"#{id}");
         Assert.Contains("readable label", panel.TextContent);
         Assert.Empty(panel.QuerySelectorAll("a"));
@@ -723,13 +808,17 @@ public class RunDetailPageTests : BunitContext
     {
         var run = Run(7);
         _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
-        _source.Detail = Detail(run, "First paragraph, with punctuation & more.\n\nSecond paragraph: still readable!");
+        _source.Detail = Detail(run, "First paragraph, with punctuation & more.\n\nResearch &amp; development. Contact <ops@example.org> today.");
         var cut = RenderDetail(7);
         var toggle = Disclosure(cut, "snapshot");
         var id = toggle.GetAttribute("aria-controls");
         toggle.Click();
-        var paragraphs = cut.Find($"#{id}").QuerySelectorAll("p");
-        Assert.Equal(new[] { "First paragraph, with punctuation & more.", "Second paragraph: still readable!" }, paragraphs.Select(p => p.TextContent));
+        cut.WaitForAssertion(() =>
+        {
+            var panel = cut.Find($"#{id}");
+            Assert.Equal(new[] { "First paragraph, with punctuation & more.", "Research & development. Contact ops@example.org today." }, panel.QuerySelectorAll("p").Select(p => p.TextContent));
+            Assert.Empty(panel.QuerySelectorAll("a"));
+        });
     }
 
     [Fact]
@@ -3058,7 +3147,7 @@ public class RunDetailPageTests : BunitContext
         cut.Find("[data-detail-section='request-policy'] button").Click();
         Assert.Contains(captured ? "captured inventory is empty" : "Captured policy unknown or unavailable",
             cut.Find(".policy-evidence").TextContent);
-        Assert.Equal("original PBI", cut.Find(".snapshot").TextContent);
+        cut.WaitForAssertion(() => Assert.Equal("original PBI", cut.Find(".snapshot").TextContent));
     }
 
     [Fact]
@@ -3083,10 +3172,10 @@ public class RunDetailPageTests : BunitContext
         try
         {
             var token = await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal("PBI A", cut.Find(".snapshot").TextContent);
+            cut.WaitForAssertion(() => Assert.Equal("PBI A", cut.Find(".snapshot").TextContent));
             cut.Render(p => p.Add(c => c.Id, 8));
             Assert.True(token.IsCancellationRequested);
-            cut.WaitForAssertion(() => Assert.Equal("PBI B", cut.Find(".snapshot").TextContent));
+            cut.WaitForAssertion(() => Assert.Equal("PBI B", cut.Find(".snapshot p").TextContent));
         }
         finally
         {

@@ -11,16 +11,24 @@ namespace CFactory.Dashboard.Components;
 public sealed class SnapshotMarkdown : ComponentBase
 {
     [Parameter] public string Text { get; set; } = "";
+    [Inject] private IServiceProvider Services { get; set; } = default!;
     private string? _parsedText;
     private MarkdownDocument? _document;
+    private int _generation;
 
-    protected override void OnParametersSet()
+    protected override async Task OnParametersSetAsync()
     {
-        if (_document is null || _parsedText != Text)
-        {
-            _parsedText = Text;
-            _document = Markdown.Parse(Text ?? "");
-        }
+        var text = Text ?? "";
+        if (_parsedText == text) return;
+
+        _parsedText = text;
+        _document = null;
+        var generation = ++_generation;
+        var parser = Services.GetService(typeof(Func<string, MarkdownDocument>)) as Func<string, MarkdownDocument>
+            ?? (source => Markdown.Parse(source));
+        var document = await Task.Run(() => parser(text));
+        if (generation == _generation)
+            _document = document;
     }
 
     protected override void BuildRenderTree(RenderTreeBuilder builder)
@@ -29,6 +37,13 @@ public sealed class SnapshotMarkdown : ComponentBase
         builder.AddAttribute(1, "class", "snapshot");
         if (_document is not null)
             foreach (var block in _document) RenderBlock(builder, block);
+        else
+        {
+            builder.OpenElement(2, "span");
+            builder.AddAttribute(3, "role", "status");
+            builder.AddContent(4, "Loading snapshot…");
+            builder.CloseElement();
+        }
         builder.CloseElement();
     }
 
@@ -102,6 +117,12 @@ public sealed class SnapshotMarkdown : ComponentBase
                     // Markdig retains the complete tag here; inline source spans are
                     // not reliably populated unless source tracking is enabled.
                     b.AddContent(5, html.Tag);
+                    break;
+                case AutolinkInline autolink:
+                    b.AddContent(5, autolink.Url);
+                    break;
+                case HtmlEntityInline entity:
+                    b.AddContent(5, entity.Transcoded.ToString());
                     break;
                 case CodeInline code:
                     b.OpenElement(2, "code");
