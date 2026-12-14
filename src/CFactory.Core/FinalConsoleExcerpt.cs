@@ -29,8 +29,10 @@ internal static partial class FinalConsoleExcerpt
         }
     }
 
-    internal static string Select(IReadOnlyList<string> lines)
+    internal static string Select(IReadOnlyList<string> lines, IReadOnlyList<string>? failedNames = null)
     {
+        // Automatic callers verified the retained lines contain every failed name. A fitting
+        // transcript already carries all of them and needs no additional worker labels.
         if (lines.Count <= FinalCommandEvidence.MaxLines && lines.Sum(s => (long)s.Length + 1) <= MaxCharacters + 1L)
             return string.Join('\n', lines);
 
@@ -72,7 +74,11 @@ internal static partial class FinalConsoleExcerpt
             blocks.Add(block);
         }
 
-        int remaining = FinalCommandEvidence.MaxLines, characters = MaxCharacters + 1; // charge one LF per line, refund the last
+        // Reserve a standalone worker label for every identity not yet represented by a header.
+        // When an entire block is selected it replaces those labels; each name is refunded once.
+        var pending = failedNames is { Count: > 0 } ? failedNames.ToHashSet(StringComparer.Ordinal) : null;
+        int remaining = FinalCommandEvidence.MaxLines - (pending?.Count ?? 0);
+        int characters = MaxCharacters + 1 - (pending?.Sum(n => n.Length + 1) ?? 0); // one LF per record, refund last
         var chosen = new bool[lines.Count];
         // Among unstructured records of equal confidence prefer the less repetitive form.
         // Frequency affects ordering only; every distinct numeric payload still competes for its own slot.
@@ -83,11 +89,15 @@ internal static partial class FinalConsoleExcerpt
                      .ThenBy(b => forms.TryGetValue(b.Start, out var form) ? frequencies[form] : 0)
                      .ThenByDescending(b => b.Start))
         {
-            if (b.Length > remaining || b.Characters > characters) continue;
+            string[]? covered = pending is { Count: > 0 } ? lines.Skip(b.Start).Take(b.Length)
+                .Select(FinalRunMisses.FailedTest).OfType<string>().Where(pending.Contains).Distinct(StringComparer.Ordinal).ToArray() : null;
+            int cost = b.Length - (covered?.Length ?? 0), chars = b.Characters - (covered?.Sum(n => n.Length + 1) ?? 0);
+            if (cost > remaining || chars > characters) continue;
             Array.Fill(chosen, true, b.Start, b.Length);
-            remaining -= b.Length;
-            characters -= b.Characters;
-            if (remaining == 0) break;
+            if (covered is not null) pending!.ExceptWith(covered);
+            remaining -= cost;
+            characters -= chars;
+            if (remaining == 0 && pending is not { Count: > 0 }) break;
         }
         return string.Join('\n', lines.Where((_, i) => chosen[i]));
     }

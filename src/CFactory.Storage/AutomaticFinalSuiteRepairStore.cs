@@ -5,12 +5,17 @@ namespace CFactory.Storage;
 
 public sealed partial class SqliteRunStore : IAutomaticFinalSuiteRepairStore
 {
-    private const string SuiteRepairStage = "automatic-final-suite-repair";
+    private const string SuiteRepairStage = IAutomaticFinalSuiteRepairStore.Stage;
 
     public Task<AutomaticFinalSuiteRepairResult> AllocateAutomaticFinalSuiteRepairAsync(long runId, int plan,
-        string candidateSha, long invocationId, int commandPosition, TaskDraft repair) => WriteAsync(async conn =>
+        string candidateSha, long invocationId, int commandPosition, TaskDraft repair, CancellationToken ct = default) =>
+        AllocateAutomaticFinalSuiteRepairAsync(runId, plan, candidateSha, invocationId, commandPosition, repair, FactoryConfig.DefaultMaxTasks, ct);
+
+    public Task<AutomaticFinalSuiteRepairResult> AllocateAutomaticFinalSuiteRepairAsync(long runId, int plan,
+        string candidateSha, long invocationId, int commandPosition, TaskDraft repair, int maxTasks, CancellationToken ct) => WriteAsync(async conn =>
     {
         // Serialize the check and both inserts across store instances, not just this process's writer lock.
+        ct.ThrowIfCancellationRequested();
         using var tx = conn.BeginTransaction(deferred: false);
         SqliteCommand Command(string sql)
         {
@@ -20,9 +25,9 @@ public sealed partial class SqliteRunStore : IAutomaticFinalSuiteRepairStore
             cmd.Parameters.AddWithValue("$run", runId);
             return cmd;
         }
-        using var used = Command("SELECT 1 FROM executions WHERE run_id=$run AND stage=$stage AND role='factory' LIMIT 1");
+        using var used = Command("SELECT id FROM executions WHERE run_id=$run AND stage=$stage AND role='factory' ORDER BY id LIMIT 1");
         used.Parameters.AddWithValue("$stage", SuiteRepairStage);
-        if (await used.ExecuteScalarAsync() is not null) return new AutomaticFinalSuiteRepairResult(AutomaticFinalSuiteRepairStatus.AlreadyAllocated);
+        if (await used.ExecuteScalarAsync() is long prior) return new AutomaticFinalSuiteRepairResult(AutomaticFinalSuiteRepairStatus.AlreadyAllocated, ExecutionId: prior);
 
         using var source = Command("""
             SELECT e.id FROM final_suite_task_boundaries b
@@ -47,6 +52,12 @@ public sealed partial class SqliteRunStore : IAutomaticFinalSuiteRepairStore
         if (repair.BlockedOn is not null || repair.FixRound is not null || await source.ExecuteScalarAsync() is not long failedExecution)
             return new AutomaticFinalSuiteRepairResult(AutomaticFinalSuiteRepairStatus.InvalidSource);
 
+        // Replans carry forward completed tasks; replaced history is not another active slot.
+        using var capacity = Command("SELECT COUNT(*) FROM tasks WHERE run_id=$run AND (state='Done' OR (plan=$plan AND state<>'Replaced'))");
+        capacity.Parameters.AddWithValue("$plan", plan);
+        if ((long)(await capacity.ExecuteScalarAsync())! >= maxTasks)
+            return new AutomaticFinalSuiteRepairResult(AutomaticFinalSuiteRepairStatus.PlanAtCapacity);
+
         var task = (await WriteTaskRowsAsync(conn, tx, runId, plan, [repair], false, null, false)).Single();
         var now = Now();
         using var marker = Command("""
@@ -62,6 +73,7 @@ public sealed partial class SqliteRunStore : IAutomaticFinalSuiteRepairStore
         audit.Parameters.AddWithValue("$kind", SuiteRepairStage);
         audit.Parameters.AddWithValue("$text", $"Final-verification execution {failedExecution}, invocation {invocationId}, command position {commandPosition}, repair task {task}");
         await audit.ExecuteNonQueryAsync();
+        ct.ThrowIfCancellationRequested(); // Also covers a stop while queued behind an independent SQLite writer.
         await tx.CommitAsync();
         return new AutomaticFinalSuiteRepairResult(AutomaticFinalSuiteRepairStatus.Allocated, task, id);
     });

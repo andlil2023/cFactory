@@ -133,8 +133,9 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         ct.ThrowIfCancellationRequested();
         await SetTaskStateAsync(store, runId, task.Number, TaskState.Failed);
         await TryShowRunAsync(context);
-        // A final-panel fix task is never re-planned: the developer's send back is the plan.
-        if (running.FixRound is not null)
+        // Neither the panel fix nor the single allocated final-suite repair can be replaced by
+        // planner tasks that drop the assigned findings or the failed method's verification obligation.
+        if (running.FixRound is not null || running.Evidence?.FinalSuiteRepair is not null)
         {
             if (implemented is not null) await CaptureCheckpointAsync(context, running, implemented, ct);
             return implemented?.Rejection is not null ? RejectedForGood(tasks, running, scope, implemented)

@@ -505,7 +505,7 @@ public sealed class FinalVerificationSchedulerTests
         internal ScriptedRunner Agents = new();
         private CancellationTokenSource? stop;
         private Task? loop;
-        internal async Task Open()
+        internal async Task Open(IWorkspaceProvider? provider = null)
         {
             Store = new SqliteRunStore(Path.Combine(Root, "runs.db"), TimeProvider.System);
             await Store.InitializeAsync();
@@ -514,8 +514,9 @@ public sealed class FinalVerificationSchedulerTests
             Agents = new ScriptedRunner();
             Agents.Handler = (call, index, ct) => Task.FromResult(new AgentResult(true, null, 1, 1,
                 call.Request.Role == "review" ? "{\"summary\":\"pass\",\"findings\":[]}" : null));
-            var selector = new PipelineSelector(Store, Workspaces, Config, Path.Combine(Root, "trees"), Commands, new RulesLocation(Path.Combine(Root, "rules"), false));
-            Scheduler = new RunScheduler(Store, Agents, selector, Workspaces, Config, Notifier, Root);
+            provider ??= Workspaces;
+            var selector = new PipelineSelector(Store, provider, Config, Path.Combine(Root, "trees"), Commands, new RulesLocation(Path.Combine(Root, "rules"), false));
+            Scheduler = new RunScheduler(Store, Agents, selector, provider, Config, Notifier, Root);
         }
         internal Task<Run> Submit() => Scheduler.SubmitAsync("text", "title", "Implement change", "r", Repo.Path);
         internal void Start() { stop = new(); loop = Scheduler.RunLoopAsync(stop.Token); }
@@ -538,7 +539,7 @@ public sealed class FinalVerificationSchedulerTests
         public async ValueTask DisposeAsync() { await Close(); if (Directory.Exists(Root)) Directory.Delete(Root, true); }
     }
 
-    internal sealed class CandidateWorkspace : IWorkspaceProvider, IWorkspaceCandidateValidator, IWorkspaceCommittedSnapshot
+    internal sealed class CandidateWorkspace : IWorkspaceProvider, IWorkspaceCandidateValidator, IWorkspaceCommittedSnapshot, IWorkspaceRepairCommitter
     {
         internal FakeWorkspaceProvider Inner = new();
         internal bool Dirty;
@@ -558,7 +559,15 @@ public sealed class FinalVerificationSchedulerTests
         public Task<Workspace> OpenAsync(string r, string b, string p, string n, CancellationToken ct) => Inner.OpenAsync(r,b,p,n,ct);
         public Task VerifyAsync(Workspace w, CancellationToken ct) => Inner.VerifyAsync(w,ct);
         public Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace w, CancellationToken ct) => Inner.ChangedFilesAsync(w,ct);
-        public async Task<string> CommitAllAsync(Workspace w, string m, CancellationToken ct) { var sha = await Inner.CommitAllAsync(w,m,ct); AfterCommit?.Invoke(); return sha; }
+        internal string? Head;
+        public Task VerifyRepairHeadAsync(Workspace w, string parent, CancellationToken ct) =>
+            Head == parent ? Task.CompletedTask : throw new WorkspaceException("Final-suite repair parent changed.");
+        public async Task<string> CommitRepairAsync(Workspace w, string parent, string m, CancellationToken ct)
+        {
+            await VerifyRepairHeadAsync(w, parent, ct);
+            return await CommitAllAsync(w,m,ct);
+        }
+        public async Task<string> CommitAllAsync(Workspace w, string m, CancellationToken ct) { var sha = await Inner.CommitAllAsync(w,m,ct); Head = sha; AfterCommit?.Invoke(); return sha; }
         public Task<string> DiffAsync(Workspace w, CancellationToken ct) => Inner.DiffAsync(w,ct);
         public Task<string> DiffFromBaseAsync(Workspace w, CancellationToken ct) => Inner.DiffFromBaseAsync(w,ct);
         public Task ResetAsync(Workspace w, CancellationToken ct) => Inner.ResetAsync(w,ct);

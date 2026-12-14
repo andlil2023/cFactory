@@ -137,7 +137,13 @@ public sealed partial class SqliteRunStore
         {
             if (!invocation.Completed || invocation.CandidateSha != candidateSha || invocation.Outcomes.Count != commands.Count) continue;
             if (invocation.Outcomes.Where((o, i) => o.Position != i || o.Name != commands[i].Name || o.Outcome != FinalVerificationOutcome.Passed || o.ExitCode != 0).Any()) continue;
-            await using var cmd = Cmd(conn, "SELECT COUNT(*) FROM executions WHERE id=$id AND run_id=$run AND stage='final-verification' AND role='factory' AND task IS NULL AND state='Succeeded' AND finished_at IS NOT NULL");
+            // A repair may return to a SHA seen earlier on this run. Only a pass after allocation
+            // proves that the original suite actually ran again, including after a store reopen.
+            await using var cmd = Cmd(conn, """
+                SELECT COUNT(*) FROM executions WHERE id=$id AND run_id=$run AND stage='final-verification'
+                  AND role='factory' AND task IS NULL AND state='Succeeded' AND finished_at IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM executions WHERE run_id=$run AND stage='automatic-final-suite-repair' AND role='factory' AND id>$id)
+                """);
             cmd.Parameters.AddWithValue("$id", invocation.ExecutionId);
             cmd.Parameters.AddWithValue("$run", runId);
             if ((long)(await cmd.ExecuteScalarAsync())! == 1) return invocation;

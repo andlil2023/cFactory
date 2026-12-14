@@ -214,6 +214,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `maxReplacedTasksPerRun` | `10` | Maximum task rows that can become `Replaced` across the whole run, including operator retries |
 | `maxReplans` | `1` | How many times one run may be re-planned, at least 0. `0` turns re-planning off |
 | `maxReviewRounds` | `3` | Maximum final review-panel rounds, at least 1; includes manual and automatic send-backs |
+| `autoFinalSuiteRepair` | `false` | Factory-wide opt-in to one automatic repair per run for an enrolled test-impact pilot final command’s nonzero exit. See [final-command repair](docs/final-trx-pilot.md). |
 | `autoFinalReviewRepair` | `false` | Factory-wide opt-in to one automatic final-panel repair per run. See "Automatic final-review repair" |
 | `usageLimitWaitMinutes` | `30` | How long a run stays paused after a usage limit when the backend gives no reset time, at least 1. See "Usage limit" |
 | `worktreeRoot` | `null` | Where worktrees are created, below |

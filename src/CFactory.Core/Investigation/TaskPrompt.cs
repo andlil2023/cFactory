@@ -35,7 +35,8 @@ public static class TaskPrompt
         description = scope.Task.Description,
         criteria = scope.Task.Criteria,
         areas = scope.Task.Areas,
-        evidence = scope.Task.Evidence,
+        // Storage-only source SHA and assembly-qualified proof obligations are not worker diagnostics.
+        evidence = AutomaticRepairBudget.ForWorker(scope.Task),
         assignedBlockers = scope.Task.AssignedBlockers,
     }, Indented));
 

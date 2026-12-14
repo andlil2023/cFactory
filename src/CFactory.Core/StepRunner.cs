@@ -1,7 +1,7 @@
 namespace CFactory.Core;
 
 /// <summary>How a step ended the run: Failed or NeedsClarification, with the run's reason text.</summary>
-internal sealed record StepEnd(RunState State, string Reason)
+internal sealed record StepEnd(RunState State, string Reason, FailedFinalCommand? FailedCommand = null)
 {
     public static StepEnd? FailedWith(string? reason) => reason is null ? null : new StepEnd(RunState.Failed, reason);
 }
@@ -48,6 +48,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         return await RunStepAsync(step, context, ct);
     }
 
+    private Task VerifyRepairHeadAsync(RunContext context, CancellationToken ct) =>
+        context.Scope?.Task.Evidence?.FinalSuiteRepair is not { } repair ? Task.CompletedTask :
+        workspaces is IWorkspaceRepairCommitter guarded && context.Workspace is { } ws
+            ? guarded.VerifyRepairHeadAsync(ws, repair.SourceCandidate, ct)
+            : throw new WorkspaceException("Cannot verify the final-suite repair parent before dispatch.");
+
     private async Task<StepEnd?> RunStepAsync(IStep step, RunContext context, CancellationToken ct) => step switch
     {
         TaskLoopStep loop => await RunLoopAsync(loop, context, ct),
@@ -65,7 +71,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         if (loop.FinalVerificationCommands is { } commands)
         {
             var pilot = context.Run.Repo is { } name && config.TryGetRepo(name, out _, out var repo) && repo.TestImpact is not null;
-            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, pilot, notify, ct);
+            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, pilot, config.AutoFinalSuiteRepair, notify, ct);
         }
         return null;
     }
@@ -335,6 +341,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         }
                         if (step is ImplementStep && precedingPass is not null)
                             prompt += precedingPass;
+                        if (step is ImplementStep) await VerifyRepairHeadAsync(context, ct);
                         var trackedCheck = checks?.BindTracked(context.Workspace ?? throw new InvalidOperationException("No implementation worktree."));
                         return new PreparedAgentRequest(new AgentRequest(step.Role, model, prompt,
                             context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes)
@@ -374,6 +381,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             prompt += reviewHandoff;
                             if (context.Workspace is not null)
                                 prompt += precedingPass;
+                            await VerifyRepairHeadAsync(context, ct);
                             var repaired = await services.RunPreparedAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
                                 prepared with { Text = prompt }, repairStep.Notes(context), ct);
                             if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);

@@ -24,7 +24,20 @@ public sealed record TaskEvidence(string Criterion, string Condition, string Exp
     // Fully qualified test names the task check always runs, in addition to the diff-based selection.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? RequiredTests { get; init; }
+
+    // A repair obligation created only by the factory; absent on planner tasks and manual retries.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public FinalSuiteRepairObligation? FinalSuiteRepair { get; init; }
 }
+
+// Rebuilds can change a DLL's contents, but another output with the same filename cannot
+// discharge its verification obligation. Store a portable worktree-relative path, not a temp root.
+public sealed record RepairTestMethod(string AssemblyPath, string Method)
+{
+    internal static string RelativeDll(string worktree, string dll) =>
+        Path.GetRelativePath(worktree, dll).Replace(Path.DirectorySeparatorChar, '/');
+}
+public sealed record FinalSuiteRepairObligation(string SourceCandidate, IReadOnlyList<RepairTestMethod> RequiredPassingMethods);
 
 /// <summary>
 /// A task as a plan proposes it, before the store gives it a number. BlockedOn: the name of the external dependency the

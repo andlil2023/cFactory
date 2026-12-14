@@ -13,8 +13,9 @@ public static partial class FinalRunMisses
 
     /// <summary>The failed test names in the output of a final verification command: distinct, ordinal order.</summary>
     public static IReadOnlyList<string> FailedTests(IEnumerable<string> finalVerificationOutputLines) =>
-        [.. finalVerificationOutputLines.Select(l => FailedLine().Match(l)).Where(m => m.Success)
-            .Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+        [.. finalVerificationOutputLines.Select(FailedTest).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+    internal static string? FailedTest(string line) => FailedLine().Match(line) is { Success: true } match ? match.Groups[1].Value : null;
 
     /// <summary>The report of a stored <c>test-impact-misses</c> event, or null when the text is not one.</summary>
     public static FinalRunMissReport? Read(string json)

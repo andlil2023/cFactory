@@ -246,6 +246,63 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Returning_to_a_previously_passing_sha_requires_a_new_pass_after_allocation_and_reopen()
+    {
+        static async Task Pass(SqliteRunStore s, long run)
+        {
+            var e = await s.AddExecutionAsync(run, "final-verification", "factory", "");
+            var invocation = await s.StartFinalVerificationAsync(run, "A", e.Id);
+            await s.AddFinalVerificationOutcomeAsync(invocation, new(0, "build", FinalVerificationOutcome.Passed, 0, TimeSpan.Zero));
+            await s.AddFinalVerificationOutcomeAsync(invocation, new(1, "suite", FinalVerificationOutcome.Passed, 0, TimeSpan.Zero));
+            await s.CompleteFinalVerificationAsync(invocation);
+            await s.FinishExecutionAsync(e.Id, ExecutionState.Succeeded, 0, 0, null);
+        }
+        long run;
+        await using (var s = Open())
+        {
+            await s.InitializeAsync();
+            run = await Run(s);
+            await Pass(s, run);
+            Assert.NotNull(await s.FindFinalVerificationPassAsync(run, "A"));
+            await s.SetRunCommitAsync(run, "B", []);
+            var failure = await Fail(s, run, "B");
+            var allocated = await s.AllocateAutomaticFinalSuiteRepairAsync(run, 1, "B", failure.Invocation, 1, Repair);
+            Assert.Equal(AutomaticFinalSuiteRepairStatus.Allocated, allocated.Status);
+            await s.SetTaskDoneAsync(run, allocated.TaskNumber!.Value, "A", []);
+            await s.SetRunCommitAsync(run, "A", []);
+        }
+        await using var reopened = Open();
+        await reopened.InitializeAsync();
+        Assert.Null(await reopened.FindFinalVerificationPassAsync(run, "A"));
+        await Pass(reopened, run);
+        Assert.Equal((await reopened.ListFinalVerificationsAsync(run)).Last().Id, (await reopened.FindFinalVerificationPassAsync(run, "A"))!.Id);
+    }
+
+    [Fact]
+    public async Task Capacity_counts_carried_completed_work_and_refusal_preserves_the_allocation_boundary()
+    {
+        long run, invocation;
+        await using (var s = Open())
+        {
+            await s.InitializeAsync();
+            run = await Run(s);
+            await s.AddTasksAsync(run, 2, [new("remaining task", "", [], [])]);
+            await s.SetTaskDoneAsync(run, 2, "B", []);
+            await s.SetRunCommitAsync(run, "B", []);
+            (invocation, _) = await Fail(s, run, "B");
+            var denied = await s.AllocateAutomaticFinalSuiteRepairAsync(run, 2, "B", invocation, 1, Repair, 2, default);
+            Assert.Equal(AutomaticFinalSuiteRepairStatus.PlanAtCapacity, denied.Status);
+            Assert.Equal(2, (await s.ListTasksAsync(run)).Count);
+            Assert.DoesNotContain(await s.ListExecutionsAsync(run), e => e.Stage == Stage);
+        }
+        await using var reopened = Open();
+        await reopened.InitializeAsync();
+        var result = await reopened.AllocateAutomaticFinalSuiteRepairAsync(run, 2, "B", invocation, 1, Repair, 3, default);
+        Assert.Equal(AutomaticFinalSuiteRepairStatus.Allocated, result.Status);
+        Assert.Single(await reopened.ListExecutionsAsync(run), e => e.Stage == Stage);
+    }
+
+    [Fact]
     public async Task Competing_writers_allocate_once_and_second_failure_after_restart_cannot_allocate()
     {
         long run, execution, invocation;

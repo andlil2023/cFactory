@@ -4,6 +4,23 @@ namespace CFactory.Core.Tests;
 
 public class FinalCommandTrxTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Folded_storage_cannot_distinguish_two_case_sensitive_producers(bool includeAbsoluteCodeBase)
+    {
+        // Both absolute paths produce the same storage text. ResolvePath needs no filesystem IO.
+        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "case-proof")).ToLowerInvariant();
+        var worktree = Path.Combine(root, "run-1");
+        var mapped = Path.Combine(worktree, "out", "app.tests.dll");
+        var source = Path.Combine(root, "Run-1", "out", "app.tests.dll");
+        var map = new CFactory.Core.TestImpact.ResolvedAssemblies([mapped], [], [], []);
+        Assert.NotEqual(mapped, source);
+        Assert.Equal(mapped, source.ToLowerInvariant());
+        var trx = new FinalTrxProducer(source.ToLowerInvariant(), includeAbsoluteCodeBase ? source : Path.GetFileName(source), "app.tests");
+        Assert.Null(trx.ResolvePath(map, worktree));
+    }
+
     [Fact]
     public void Capture_never_creates_artifacts_inside_candidate()
     {

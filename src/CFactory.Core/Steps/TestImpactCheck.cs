@@ -215,7 +215,13 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             var read = files.Select(f => SelectedTestTrx.Read(replaced.Name, [], f.FullName)).ToArray();
             runnerMs = RunnerMilliseconds(read, process.Duration);
             var actual = read.SelectMany(p => p.Actual).ToList();
-            rows.AddRange(actual);
+            if (context.Scope?.Task.Evidence?.FinalSuiteRepair is not null)
+            {
+                var requested = selected.Select(t => t.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
+                var invokedDll = RepairTestMethod.RelativeDll(context.WorkingDirectory, dll);
+                rows.AddRange(actual.Select(r => requested.Contains(r.Method) ? r with { SelectedDllPath = invokedDll } : r));
+            }
+            else rows.AddRange(actual);
             if (process.ExitCode != 0 && !process.TimedOut &&
                 (actual.Any(a => a.Outcome == SelectedTestOutcome.Failed) || lines.Any(IsSourceDiagnostic)))
                 return; // actionable code or assertion failure
