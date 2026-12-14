@@ -221,7 +221,7 @@ public sealed class ExternalCompletionTests : IDisposable
         for (var i = 0; i < 2; i++)
         {
             await reopened.InitializeAsync();
-            Assert.Equal(31L, await UserVersionAsync());
+            Assert.Equal(32L, await UserVersionAsync());
             var history = await HistoryAsync(reopened, run.Id);
             Assert.Equal(preview is not null, history.Reported);
             Assert.Equal(preview, history.Latest);

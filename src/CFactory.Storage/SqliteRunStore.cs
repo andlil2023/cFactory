@@ -110,6 +110,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 await ExecAsync(conn, "PRAGMA user_version = 31;");
             }
 
+            if (current < 32) await ExecAsync(conn, Schema.UpgradeToV32 + "\nPRAGMA user_version = 32;");
+
             // Install the snapshot table and record its run boundary in the same write transaction.
             await ExecAsync(conn, Schema.RuleSnapshots);
             await ExecAsync(conn, Schema.RequestPolicies);

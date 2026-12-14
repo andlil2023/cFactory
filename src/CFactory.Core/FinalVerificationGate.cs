@@ -60,6 +60,7 @@ internal static class FinalVerificationGate
                         p => Environment.ExpandEnvironmentVariables(p.Value))) { FinalTrxPath = trx?.Path };
                 var started = System.Diagnostics.Stopwatch.StartNew();
                 var lines = 0;
+                int firstSeq = 0, lastSeq = 0;
                 var captured = new List<string>();
                 CommandResult result;
                 try
@@ -69,6 +70,8 @@ internal static class FinalVerificationGate
                         captured.Add(line);
                         if (++lines > VerifyCommandCheck.MaxStoredLines) return;
                         var output = await store.AppendOutputAsync(execution.Id, "verify", line.Length > VerifyCommandCheck.MaxLineLength ? line[..VerifyCommandCheck.MaxLineLength] : line);
+                        if (firstSeq == 0) firstSeq = output.Seq;
+                        lastSeq = output.Seq;
                         await notify(n => n.OutputAppendedAsync(run.Id, output));
                     }, ct);
                 }
@@ -84,7 +87,9 @@ internal static class FinalVerificationGate
                 if (evidence is not null)
                     evidence = evidence with { FailedTests = [.. evidence.FailedTests.Concat(FinalRunMisses.FailedTests(captured)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
                 await history.AddFinalVerificationOutcomeAsync(invocation, new(i, command.Name, outcome,
-                    result.TimedOut ? null : result.ExitCode, result.Duration), evidence);
+                    result.TimedOut ? null : result.ExitCode, result.Duration), evidence,
+                    pilot && outcome == FinalVerificationOutcome.Failed && result.ExitCode is not null and not 0 && evidence is null
+                        ? new(firstSeq, lastSeq, Math.Min(lines, VerifyCommandCheck.MaxStoredLines)) : null);
                 if (outcome != FinalVerificationOutcome.Passed)
                 {
                     await TryRecordMissesAsync(store, run.Id, execution.Id, captured, notify);

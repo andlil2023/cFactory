@@ -22,11 +22,15 @@ public sealed record FinalCommandEvidence(IReadOnlyList<string> Diagnostic, bool
     public const int MaxLines = 100;
 }
 
+/// <summary>Inclusive sequence numbers of the retained verify events for one command; (0,0,0) records silence.</summary>
+public sealed record FinalConsoleSpan(int FirstSeq, int LastSeq, int Count);
+
 public interface IFinalVerificationStore
 {
     Task<long> StartFinalVerificationAsync(long runId, string candidateSha, long executionId);
     Task AddFinalVerificationOutcomeAsync(long invocationId, FinalVerificationCommandOutcome outcome,
-        FinalCommandEvidence? evidence = null);
+        FinalCommandEvidence? evidence = null, FinalConsoleSpan? console = null);
+    Task<FinalConsoleSpan?> ReadFinalConsoleSpanAsync(long invocationId, int position);
     /// <summary>Null means not recorded; an empty Diagnostic list means a recorded silent failure.</summary>
     Task<FinalCommandEvidence?> ReadFinalCommandEvidenceAsync(long invocationId, int position);
     Task CompleteFinalVerificationAsync(long invocationId);

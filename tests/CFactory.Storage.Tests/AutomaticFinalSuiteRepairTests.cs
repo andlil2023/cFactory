@@ -204,6 +204,48 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task V31_console_is_not_backfilled_and_new_silence_is_atomic_and_keyed()
+    {
+        long run, oldId, newId;
+        await using (var s = Open())
+        {
+            await s.InitializeAsync();
+            run = await Run(s);
+            var (id, execution) = await Fail(s, run);
+            oldId = id;
+            await s.AppendOutputAsync(execution, "verify", "unattributable old line");
+            using var conn = new SqliteConnection($"Data Source={Database}");
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DROP TABLE final_command_console_spans; PRAGMA user_version=31;";
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await using (var s = Open())
+        {
+            await s.InitializeAsync();
+            Assert.Null(await s.ReadFinalConsoleSpanAsync(oldId, 1));
+            var e = await s.AddExecutionAsync(run, "final-verification", "factory", "");
+            newId = await s.StartFinalVerificationAsync(run, "B", e.Id);
+            var failure = new FinalVerificationCommandOutcome(1, "suite", FinalVerificationOutcome.Failed, 1, TimeSpan.Zero);
+            using var conn = new SqliteConnection($"Data Source={Database}");
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "CREATE TRIGGER reject_span BEFORE INSERT ON final_command_console_spans BEGIN SELECT RAISE(ABORT,'span refused'); END";
+            await cmd.ExecuteNonQueryAsync();
+            await Assert.ThrowsAsync<SqliteException>(() => s.AddFinalVerificationOutcomeAsync(newId, failure, console: new(0, 0, 0)));
+            Assert.Empty((await s.ListFinalVerificationsAsync(run)).Single(i => i.Id == newId).Outcomes);
+            cmd.CommandText = "DROP TRIGGER reject_span";
+            await cmd.ExecuteNonQueryAsync();
+            await s.AddFinalVerificationOutcomeAsync(newId, failure, console: new(0, 0, 0));
+        }
+        await using var reopened = Open();
+        await reopened.InitializeAsync();
+        Assert.Null(await reopened.ReadFinalConsoleSpanAsync(oldId, 1));
+        Assert.Null(await reopened.ReadFinalConsoleSpanAsync(newId, 0));
+        Assert.Equal(new FinalConsoleSpan(0, 0, 0), await reopened.ReadFinalConsoleSpanAsync(newId, 1));
+    }
+
+    [Fact]
     public async Task Competing_writers_allocate_once_and_second_failure_after_restart_cannot_allocate()
     {
         long run, execution, invocation;
