@@ -333,7 +333,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 if (diagnostics is { } repairInput)
                 {
                     var specification = await store.GetSpecificationAsync(runId);
-                    await store.AddTasksAsync(runId, latestPlan, [FinalRepairTask(repairInput, specification)]);
+                    await store.AddTasksAsync(runId, latestPlan, [FinalRepairTask(repairInput, specification, note)]);
                 }
                 else if (replacesTasks)
                 {
@@ -1018,8 +1018,9 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         }
     }
 
-    private static TaskDraft FinalRepairTask((string Text, IReadOnlyList<string> Failed) input, Specification? specification) =>
+    private static TaskDraft FinalRepairTask((string Text, IReadOnlyList<string> Failed) input, Specification? specification, string? note = null) =>
         new("Repair final-suite failure", "Repair the final-suite failure. Preserve verification; do not weaken tests. " +
+            (string.IsNullOrWhiteSpace(note) ? "" : $"\nOperator retry note:\n{note}\n\n") +
             "Use the actual final verification diagnostics:\n" + input.Text, [.. specification?.Criteria.Select(c => c.Id) ?? []], [],
             Evidence: input.Failed.Count == 0 ? null : new TaskEvidence("", "final-suite failure", "the listed tests pass") { RequiredTests = input.Failed });
 

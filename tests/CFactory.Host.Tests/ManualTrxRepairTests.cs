@@ -114,7 +114,8 @@ public sealed class ManualTrxRepairTests
             var next = await h.Store.AddExecutionAsync(run.Id, "final-verification", "factory", "");
             await h.Store.FinishExecutionAsync(next.Id, ExecutionState.Stopped, 0, 0, null);
         }
-        await h.Scheduler.RetryAsync(run.Id, null);
+        const string note = "Hold the parse open, then check the first click.\nVerify the full suite.";
+        await h.Scheduler.RetryAsync(run.Id, mode is "disabled" or "valid" ? note : null);
         if (mode is "moved-candidate" or "disabled-moved" or "superseded-execution" or "missing-row")
         {
             Assert.Single(await h.Store.ListTasksAsync(run.Id));
@@ -131,6 +132,8 @@ public sealed class ManualTrxRepairTests
         var start = prompt.IndexOf("<task>", StringComparison.Ordinal) + "<task>".Length;
         using var task = JsonDocument.Parse(prompt[start..prompt.IndexOf("</task>", start, StringComparison.Ordinal)]);
         var description = task.RootElement.GetProperty("description").GetString();
+        if (mode is "disabled" or "valid") Assert.Contains(note, description);
+        else Assert.DoesNotContain("Operator retry note:", description);
         Assert.DoesNotContain(secret, prompt);
         if (theory) Assert.Equal(["FullyQualifiedName=" + test], filters);
         if (mode == "valid" || theory)
