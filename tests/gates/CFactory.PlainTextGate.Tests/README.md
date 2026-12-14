@@ -6,7 +6,7 @@ Run from the repository root with its .NET SDK and Python 3 (standard library on
 python tests/gates/CFactory.PlainTextGate.Tests/run.py --trx plain-text-gate.trx
 ```
 
-The TRX argument is optional and saves the **test runner's** results, not a report supplied to the factory. The runner exits nonzero for failures, missing/skipped rows, or an incomplete matrix. For a single layout while debugging, use e.g. `dotnet test tests/gates/CFactory.PlainTextGate.Tests --filter "DisplayName~compiler-before-status"`; that is not a gate pass. This project is deliberately **outside** `CFactory.slnx`: the ordinary CI suite tests shipped behavior; this is a separate, currently red prerequisite for automatic dispatch. Run both before assessing a release.
+The TRX argument is optional and saves the **test runner's** results, not a report supplied to the factory. The runner exits nonzero for failures, missing/skipped rows, or an incomplete matrix. For a single layout while debugging, use e.g. `dotnet test tests/gates/CFactory.PlainTextGate.Tests --filter "DisplayName~compiler-before-status"`; that is not a gate pass. This project is deliberately **outside** `CFactory.slnx`: the ordinary CI suite tests shipped behavior; this separate request-boundary gate runs after the ordinary solution tests in Windows CI. Run both before assessing a release.
 
 ## What one row checks
 
@@ -23,6 +23,6 @@ The 12 paired layouts cover compiler errors before and after passing status line
 
 Four grader controls must pass separately from the 26 receipts: a wrong failed-check label, conflicting headers, passing or excessive output in nested evidence, and a duplicate/wrong-order rerun. Counts are **per row**, not mutually exclusive. `delivery` means no single repair request was available to grade. `identity` or `attribution` means the request didn't label the failed check as expected or copied the passing command's marker. `inclusion` means required evidence is absent or a required block was broken. `budget` means the receipt contained more than 100 verbatim output lines. The TRX contains the per-layout assertions.
 
-On the baseline `e4e83b0`, the original 13 manual rows delivered the required evidence from the correct command but exceeded 100 output lines. The subsequent repeated-assertion case caught a selector that spent its budget on 25 identical blocks. With scoped manual selection all 14 manual rows should pass. Automatic dispatch is still disabled: all 12 automatic rows should report `delivery`, not pass. The full gate therefore continues to exit nonzero.
+On the baseline `e4e83b0`, the original 13 manual rows delivered the required evidence from the correct command but exceeded 100 output lines. The subsequent repeated-assertion case caught a selector that spent its budget on 25 identical blocks. With scoped manual selection all 14 manual rows should pass. Automatic dispatch defaults to off, but the automatic arm explicitly enables it. All 12 automatic receipts must now pass as well; the runner exits zero only for the complete green matrix and controls.
 
 A pass is evidence for these plain-text receipts only. It does not replace the rest of the diagnostic cases, task-time method selection, real checker/worker evidence, restart and cancellation coverage, or the normal review and release checks.

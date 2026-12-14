@@ -1,7 +1,7 @@
 namespace CFactory.Core;
 
 /// <summary>How a step ended the run: Failed or NeedsClarification, with the run's reason text.</summary>
-internal sealed record StepEnd(RunState State, string Reason)
+internal sealed record StepEnd(RunState State, string Reason, FailedFinalCommand? FailedCommand = null)
 {
     public static StepEnd? FailedWith(string? reason) => reason is null ? null : new StepEnd(RunState.Failed, reason);
 }
@@ -65,7 +65,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         if (loop.FinalVerificationCommands is { } commands)
         {
             var pilot = context.Run.Repo is { } name && config.TryGetRepo(name, out _, out var repo) && repo.TestImpact is not null;
-            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, pilot, notify, ct);
+            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, pilot, config.AutoFinalSuiteRepair, notify, ct);
         }
         return null;
     }

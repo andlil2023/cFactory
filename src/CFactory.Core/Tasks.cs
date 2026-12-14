@@ -24,7 +24,13 @@ public sealed record TaskEvidence(string Criterion, string Condition, string Exp
     // Fully qualified test names the task check always runs, in addition to the diff-based selection.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? RequiredTests { get; init; }
+
+    // A repair obligation created only by the factory; absent on planner tasks and manual retries.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public FinalSuiteRepairObligation? FinalSuiteRepair { get; init; }
 }
+
+public sealed record FinalSuiteRepairObligation(string SourceCandidate, IReadOnlyList<string> RequiredPassingMethods);
 
 /// <summary>
 /// A task as a plan proposes it, before the store gives it a number. BlockedOn: the name of the external dependency the

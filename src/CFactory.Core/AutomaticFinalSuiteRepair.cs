@@ -6,9 +6,14 @@ namespace CFactory.Core;
 /// is not an allocation. An AlreadyAllocated result never changes the run or its tasks.</summary>
 public interface IAutomaticFinalSuiteRepairStore
 {
+    const string Stage = "automatic-final-suite-repair";
     Task<AutomaticFinalSuiteRepairResult> AllocateAutomaticFinalSuiteRepairAsync(long runId, int plan,
-        string candidateSha, long invocationId, int commandPosition, TaskDraft repair);
+        string candidateSha, long invocationId, int commandPosition, TaskDraft repair, CancellationToken ct = default);
 }
+
+// Created only on the command-return path; never inferred from an exception string or a previous run attempt.
+internal sealed record FailedFinalCommand(int Plan, string Sha, long Execution, long Invocation, int Position,
+    IReadOnlyList<string> FailedTests, string? TrxMethod);
 
 public enum AutomaticFinalSuiteRepairStatus { Allocated, AlreadyAllocated, InvalidSource }
 

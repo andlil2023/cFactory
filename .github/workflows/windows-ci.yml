@@ -25,6 +25,13 @@ jobs:
       - name: Build and test solution
         run: dotnet test CFactory.slnx --nologo -nodeReuse:false -p:UseSharedCompilation=false
 
+      - name: Install Python for the repair request gate
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check final-command repair requests
+        run: python tests/gates/CFactory.PlainTextGate.Tests/run.py
+
   reliability-report:
     name: Offline reliability report tests
     runs-on: windows-2022

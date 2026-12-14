@@ -36,7 +36,17 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
         string sha;
         try
         {
+            var repair = context.Scope?.Task.Evidence?.FinalSuiteRepair;
+            if (repair?.RequiredPassingMethods is { Count: > 0 } required)
+            {
+                var passed = context.TaskTestEvidence.SelectMany(e => e.Results).GroupBy(r => r.Method, StringComparer.Ordinal)
+                    .Where(g => g.All(r => r.Outcome == SelectedTestOutcome.Passed)).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+                if (required.FirstOrDefault(name => !passed.Contains(name)) is { } missing)
+                    return StepResult.Fail($"No passing task verification row for required final-suite method '{missing}'.");
+            }
             files = await workspaces.ChangedFilesAsync(workspace, ct);
+            if (repair is not null && (run.CommitSha != repair.SourceCandidate || files.Count == 0))
+                return StepResult.Fail("Final-suite repair requires a change on the failed candidate.");
             if (context.VerifiedSatisfaction is { } satisfaction && context.FixRound is null && context.TaskNumber is { } satisfiedTask)
             {
                 if (files.Count != 0 || store is not IAlreadySatisfiedStore satisfiedStore ||
@@ -63,6 +73,7 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
                 return StepResult.Ok;
             }
             sha = await workspaces.CommitAllAsync(workspace, BuildMessage(run, context.Scope), ct);
+            if (repair?.SourceCandidate == sha) return StepResult.Fail("Final-suite repair did not produce a new candidate.");
         }
         catch (WorkspaceException ex)
         {

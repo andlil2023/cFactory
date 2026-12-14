@@ -30,13 +30,14 @@ internal static class FinalVerificationGate
     }
 
     internal static async Task<StepEnd?> ExecuteAsync(IRunStore store, IWorkspaceProvider workspaces,
-        ICommandRunner commands, RunContext context, bool pilot, Func<Func<IRunNotifier, Task>, Task> notify, CancellationToken ct)
+        ICommandRunner commands, RunContext context, bool pilot, bool autoRepair, Func<Func<IRunNotifier, Task>, Task> notify, CancellationToken ct)
     {
         var suite = await CommandsAsync(store, context.Run.Id);
         if (suite is null) return null;
         var history = store as IFinalVerificationStore ?? throw new InvalidOperationException("Final verification history is unavailable.");
         var run = await store.GetRunAsync(context.Run.Id) ?? context.Run;
-        var plan = TaskPlan.Current(await store.ListTasksAsync(run.Id));
+        var tasks = await store.ListTasksAsync(run.Id);
+        var plan = TaskPlan.Current(tasks);
         if (plan.Count == 0 || plan.Any(t => t.State != TaskState.Done))
             return StepEnd.FailedWith("Final verification requires successful task-loop exhaustion.");
         try
@@ -47,6 +48,7 @@ internal static class FinalVerificationGate
         catch (WorkspaceException ex) { return StepEnd.FailedWith(ex.Message); }
         var execution = await store.AddExecutionAsync(run.Id, "final-verification", "factory", "");
         await notify(n => n.ExecutionChangedAsync(execution));
+        FailedFinalCommand? failure = null;
         try
         {
             var invocation = await history.StartFinalVerificationAsync(run.Id, run.CommitSha!, execution.Id);
@@ -84,6 +86,7 @@ internal static class FinalVerificationGate
                 var outcome = result.TimedOut ? FinalVerificationOutcome.TimedOut : result.ExitCode == 0
                     ? FinalVerificationOutcome.Passed : FinalVerificationOutcome.Failed;
                 var evidence = outcome == FinalVerificationOutcome.Failed && result.ExitCode is not null ? trx?.ReadFailure() : null;
+                var trxMethod = evidence?.FailedTests.Single(); // Resolved from testId + definition, never a row display label.
                 if (evidence is not null)
                     evidence = evidence with { FailedTests = [.. evidence.FailedTests.Concat(FinalRunMisses.FailedTests(captured)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
                 await history.AddFinalVerificationOutcomeAsync(invocation, new(i, command.Name, outcome,
@@ -93,6 +96,8 @@ internal static class FinalVerificationGate
                 if (outcome != FinalVerificationOutcome.Passed)
                 {
                     await TryRecordMissesAsync(store, run.Id, execution.Id, captured, notify);
+                    if (autoRepair && pilot && outcome == FinalVerificationOutcome.Failed && result.ExitCode is not null and not 0)
+                        failure = new(tasks.Max(t => t.Plan), run.CommitSha!, execution.Id, invocation, i, FinalRunMisses.FailedTests(captured), trxMethod);
                     throw new WorkspaceException($"Final verification '{command.Name}' {outcome}.");
                 }
             }
@@ -109,7 +114,7 @@ internal static class FinalVerificationGate
                 ct.IsCancellationRequested ? null : ex.Message);
             await notify(n => n.ExecutionChangedAsync(execution));
             ct.ThrowIfCancellationRequested();
-            return StepEnd.FailedWith("Final verification failed: " + ex.Message);
+            return new StepEnd(RunState.Failed, "Final verification failed: " + ex.Message, failure);
         }
     }
 

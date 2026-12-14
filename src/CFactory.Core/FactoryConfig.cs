@@ -115,6 +115,8 @@ public sealed record FactoryConfig
     public int MaxReviewRounds { get; init; } = 3;
     /// <summary>Opt in to one automatic repair of actionable final-panel findings per run.</summary>
     public bool AutoFinalReviewRepair { get; init; } = false;
+    /// <summary>Opt in to one automatic repair of an enrolled pilot final command's nonzero exit per run.</summary>
+    public bool AutoFinalSuiteRepair { get; init; }
     /// <summary>MaxReviewRounds, at least 1.</summary>
     [JsonIgnore] public int EffectiveMaxReviewRounds => Math.Max(1, MaxReviewRounds);
     public string? ReviewersPath { get; init; }
