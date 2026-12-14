@@ -58,9 +58,11 @@ def main():
     if controls != CONTROLS:
         sys.exit(f"Missing gate controls: {sorted(CONTROLS - controls)}")
     print(f"gate controls: {len(controls)} passed")
-    paths = [{layout for layout, p in matrix if p == path} for path in counts]
-    if len(paths[0]) != 12 or paths[0] != paths[1]:
-        sys.exit(f"Incomplete gate: expected the same 12 layouts on both paths, found {len(matrix)} rows.")
+    shared = {layout for layout, path in matrix if path == "automatic"}
+    manual = {layout for layout, path in matrix if path == "manual-reopen"}
+    boundary = "distinct-errors-at-capacity"
+    if len(shared) != 12 or boundary in shared or manual != shared | {boundary}:
+        sys.exit(f"Incomplete gate: expected 12 paired layouts and the manual capacity boundary, found {len(matrix)} rows.")
     for path, totals in counts.items():
         print(f"{path}: " + ", ".join(f"{key}={totals[key]}" for key in sorted(totals)))
     return int(result.returncode != 0 or any(v != "Passed" for v in matrix.values()))

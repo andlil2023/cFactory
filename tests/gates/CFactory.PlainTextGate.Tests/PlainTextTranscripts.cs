@@ -6,6 +6,8 @@ internal sealed record Transcript(string Id, string[] Lines, params string[][] R
 
 internal static class PlainTextTranscripts
 {
+    internal const string CapacityBoundary = "distinct-errors-at-capacity";
+
     internal static IEnumerable<Transcript> All()
     {
         const string compiler = "Widget.cs(12): error CS1234: missing widget";
@@ -44,6 +46,10 @@ internal static class PlainTextTranscripts
             yield return new(verb + "-flood", [.. causes, .. Status(150, verb), .. tail], causes, tail);
 
         var inventory = Enumerable.Range(1, 64).Select(i => $"error reading inventory: missing item {i}.").ToArray();
+        var full = Enumerable.Range(1, 91).Select(i => $"error reading inventory: absent key {i}.")
+            .Concat(Enumerable.Range(1, 9).Select(i => $"error missing required item {i}.")).ToArray();
+        yield return new(CapacityBoundary, ["Error recovery case 1 passed", .. full], full);
+
         yield return new("numbered-inventory", [.. inventory, .. Enumerable.Range(1, 150).Select(i => $"Error monitor heartbeat {i}")], inventory);
     }
 }

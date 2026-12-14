@@ -14,7 +14,9 @@ public sealed class PlainTextRepairGate
     private const int LineBudget = 100;
 
     public static IEnumerable<object[]> Matrix() =>
-        PlainTextTranscripts.All().SelectMany(t => new[] { new object[] { t.Id, "automatic" }, new object[] { t.Id, "manual-reopen" } });
+        PlainTextTranscripts.All().SelectMany(t => t.Id == PlainTextTranscripts.CapacityBoundary
+            ? new[] { new object[] { t.Id, "manual-reopen" } }
+            : new[] { new object[] { t.Id, "automatic" }, new object[] { t.Id, "manual-reopen" } });
 
     [Theory, MemberData(nameof(Matrix))]
     public async Task Delivered_request(string layout, string path)
