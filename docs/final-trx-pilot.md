@@ -6,17 +6,20 @@ During final verification only, the opted-in checker receives `CFACTORY_FINAL_TR
 
 ```sh
 #!/bin/sh
-out=$(mktemp -d) || exit 1
+project=tests/Inventory.Tests/Inventory.Tests.csproj
+if [ -z "${CFACTORY_FINAL_TRX_PATH:-}" ] || ! out=$(mktemp -d); then
+    exec dotnet test "$project"
+fi
 trap 'rm -rf "$out"' EXIT
 code=0
-dotnet test tests/Inventory.Tests/Inventory.Tests.csproj --results-directory "$out" --logger 'trx;LogFileName=one.trx' || code=$?
-if [ -n "${CFACTORY_FINAL_TRX_PATH:-}" ] && [ -f "$out/one.trx" ]; then
+dotnet test "$project" --results-directory "$out" --logger 'trx;LogFileName=one.trx' || code=$?
+if [ -f "$out/one.trx" ]; then
     cat "$out/one.trx" > "$CFACTORY_FINAL_TRX_PATH" || :
 fi
 exit "$code"
 ```
 
-A nonzero, non-timeout exit remains a failure. If the VSTest 2010 report has exactly one failed `UnitTestResult` directly under `TestRun/Results`, the factory stores the reported test name and its plain `Output/ErrorInfo/Message` with that command outcome (100 lines total, at most 2,000 characters per line). It does not import TRX stdout, stack traces outside the message, attachments, or passed results. On **manual retry**, the implementation request for the current candidate names the command and contains those lines; the task requires the TRX test and any failed tests identified in that command's console output. The temporary file is not reopened. No automatic repair is enabled.
+A nonzero, non-timeout exit remains a failure. If the VSTest 2010 report has exactly one failed `UnitTestResult` directly under `TestRun/Results`, the factory stores the reported test name and its plain `Output/ErrorInfo/Message` with that command outcome (100 lines total, at most 2,000 characters per line). It does not import TRX stdout, stack traces outside the message, attachments, or passed results. On **manual retry**, the implementation request for the current candidate names the command and contains those lines; the diagnostic retains the row's display name, while the task requires the fully qualified method obtained from its `testId` and matching `TestDefinitions/UnitTest/TestMethod`. This selects the theory method rather than trying to run a display label. Any failed tests identified in that command's console output are also required. The temporary file is not reopened. No automatic repair is enabled.
 
 A missing, ambiguous, malformed, or oversized report (over 4 MiB), or a name/message that cannot fit, leaves the existing console-based manual retry unchanged. That legacy text can include output from other commands in the same execution. Private evidence does not introduce a new public output event or change public test-impact classifications. Repair task descriptions themselves are not secret.
 

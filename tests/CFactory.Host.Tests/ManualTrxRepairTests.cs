@@ -22,6 +22,7 @@ public sealed class ManualTrxRepairTests
 
     [Theory]
     [InlineData("valid")]
+    [InlineData("theory-row")]
     [InlineData("moved-candidate")]
     [InlineData("superseded-execution")]
     [InlineData("timeout")]
@@ -34,7 +35,8 @@ public sealed class ManualTrxRepairTests
         var built = Path.Combine(h.Root, "trees", "run-1", "tests", "App.Tests", "bin", "Debug", "net10.0");
         Directory.CreateDirectory(built);
         File.WriteAllText(Path.GetFullPath(Path.Combine(built, "../../..", "App.Tests.csproj")), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
-        File.Copy(typeof(CFactory.Contracts.BenchStartRequest).Assembly.Location, Path.Combine(built, "App.Tests.dll"));
+        var theory = mode == "theory-row";
+        File.Copy((theory ? typeof(FinalCommandTrxTests) : typeof(CFactory.Contracts.BenchStartRequest)).Assembly.Location, Path.Combine(built, "App.Tests.dll"));
         h.Config = h.Config with { Repos = new() { ["r"] = h.Repo with {
             Path = Path.Combine(h.Root, "repo"),
             Verify = [new() { Name = "guard", Command = "dotnet", Args = ["test", "Guard.slnx"] },
@@ -43,17 +45,33 @@ public sealed class ManualTrxRepairTests
         } } };
         Directory.CreateDirectory(h.Repo.Path);
         await h.Open();
-        const string earlier = "guard-only unrelated assertion", console = "consumer exited with an error", test = "Catalog.Versioned_feed";
+        const string earlier = "guard-only unrelated assertion", console = "consumer exited with an error";
+        var fixture = theory ? typeof(FinalCommandTrxTests).FullName! : "Catalog";
+        var method = theory ? nameof(FinalCommandTrxTests.Unsupported_report_is_not_repair_evidence) : "Versioned_feed";
+        var test = $"{fixture}.{method}";
+        var display = theory ? "custom display name (mode: dtd)" : test;
+        var filters = new List<string>();
         const string expected = "Expected: amber-widget", actual = "Actual: violet-widget", secret = "ignored stack content";
         h.Commands.On("dotnet test Guard.slnx", FakeCommand.Pass(earlier));
         h.Commands.On("check consumer", FakeCommand.Pass(), mode == "timeout" ? FakeCommand.Timeout(console) : FakeCommand.Fail(7, console), FakeCommand.Pass());
         h.Commands.OnRun = req => {
+            var args = req.Args.ToList();
+            if (theory && args.IndexOf("--settings") is var index && index >= 0)
+            {
+                filters.Add(System.Xml.Linq.XDocument.Load(args[index + 1]).Descendants("TestCaseFilter").Single().Value);
+                File.WriteAllText(Path.Combine(args[args.IndexOf("--results-directory") + 1], "selected.trx"), $"""
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
+                    <UnitTestResult testId="row" testName="{display}" outcome="Passed"/></Results>
+                    <TestDefinitions><UnitTest id="row"><TestMethod className="{fixture}" name="{method}"/></UnitTest></TestDefinitions></TestRun>
+                    """);
+            }
             if (req.FinalTrxPath is not { } path || mode == "missing") return;
             File.WriteAllText(path, mode == "malformed" ? "incomplete" : $"""
                 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
-                <UnitTestResult testName="{test}" outcome="Failed"><Output><ErrorInfo><Message>{expected}
+                <UnitTestResult testId="row" testName="{display}" outcome="Failed"><Output><ErrorInfo><Message>{expected}
                 {actual}</Message><StackTrace>{secret}</StackTrace></ErrorInfo></Output></UnitTestResult>
-                </Results></TestRun>
+                </Results><TestDefinitions><UnitTest id="other"><TestMethod className="Other" name="Wrong"/></UnitTest>
+                <UnitTest id="row"><TestMethod className="{fixture}, App.Tests" name="{method}"/></UnitTest></TestDefinitions></TestRun>
                 """);
         };
         var run = await h.Submit();
@@ -76,7 +94,7 @@ public sealed class ManualTrxRepairTests
         await h.Open();
         Assert.Null(await h.Store.ReadFinalCommandEvidenceAsync(before.Id, 0));
         var stored = await h.Store.ReadFinalCommandEvidenceAsync(before.Id, 1);
-        Assert.Equal(mode is "valid" or "moved-candidate" or "superseded-execution", stored is not null);
+        Assert.Equal(theory || mode is "valid" or "moved-candidate" or "superseded-execution", stored is not null);
         if (mode == "moved-candidate") await h.Store.SetRunCommitAsync(run.Id, "other-sha", []);
         if (mode == "superseded-execution")
         {
@@ -101,10 +119,11 @@ public sealed class ManualTrxRepairTests
         using var task = JsonDocument.Parse(prompt[start..prompt.IndexOf("</task>", start, StringComparison.Ordinal)]);
         var description = task.RootElement.GetProperty("description").GetString();
         Assert.DoesNotContain(secret, prompt);
-        if (mode == "valid")
+        if (theory) Assert.Equal(["FullyQualifiedName=" + test], filters);
+        if (mode == "valid" || theory)
         {
             Assert.Contains("consumer", description);
-            Assert.Contains(test, description);
+            Assert.Contains(display, description);
             Assert.Contains(expected, description);
             Assert.Contains(actual, description);
             Assert.DoesNotContain(earlier, prompt);

@@ -20,6 +20,7 @@ public class FinalCommandTrxTests
 
     [Theory]
     [InlineData("two-failures")] [InlineData("duplicate-message")] [InlineData("other-namespace")]
+    [InlineData("no-definitions")] [InlineData("unknown-id")] [InlineData("duplicate-id")] [InlineData("no-method")]
     [InlineData("dtd")] [InlineData("too-many-lines")] [InlineData("line-too-long")] [InlineData("too-large")]
     public void Unsupported_report_is_not_repair_evidence(string mode)
     {
@@ -31,11 +32,13 @@ public class FinalCommandTrxTests
             Assert.NotNull(channel);
             var message = mode switch { "too-many-lines" => string.Join("\n", Enumerable.Repeat("x", 100)),
                 "line-too-long" => new string('x', 2001), _ => "assertion" };
-            var result = $"<UnitTestResult testName='Widget' outcome='Failed'><Output><ErrorInfo><Message>{message}</Message>" +
+            var result = $"<UnitTestResult testId='row' testName='Widget' outcome='Failed'><Output><ErrorInfo><Message>{message}</Message>" +
                 (mode == "duplicate-message" ? "<Message>other</Message>" : "") + "</ErrorInfo></Output></UnitTestResult>";
+            var definition = $"<UnitTest id='{(mode == "unknown-id" ? "other" : "row")}'>{(mode == "no-method" ? "" : "<TestMethod className='Suite' name='Widget'/>")}</UnitTest>";
+            var definitions = mode == "no-definitions" ? "" : $"<TestDefinitions>{definition}{(mode == "duplicate-id" ? definition : "")}</TestDefinitions>";
             var xml = (mode == "dtd" ? "<!DOCTYPE TestRun>" : "") +
                 $"<TestRun xmlns='{(mode == "other-namespace" ? "urn:other" : "http://microsoft.com/schemas/VisualStudio/TeamTest/2010")}'><Results>" +
-                result + (mode == "two-failures" ? result : "") + "</Results></TestRun>";
+                result + (mode == "two-failures" ? result : "") + "</Results>" + definitions + "</TestRun>";
             File.WriteAllText(channel.Path, xml);
             if (mode == "too-large")
             {
@@ -63,13 +66,13 @@ public class FinalCommandTrxTests
                 Assert.NotNull(channel);
                 path = channel.Path;
                 if (OperatingSystem.IsWindows()) Assert.Throws<IOException>(() => File.Move(path, path + ".moved"));
-                File.WriteAllText(path, $"<TestRun xmlns='http://microsoft.com/schemas/VisualStudio/TeamTest/2010'><Results><UnitTestResult testName='Widget' outcome='Failed'><Output><ErrorInfo><Message>{(nested ? "<child>nested</child>" : "plain assertion")}</Message></ErrorInfo></Output></UnitTestResult></Results></TestRun>");
+                File.WriteAllText(path, $"<TestRun xmlns='http://microsoft.com/schemas/VisualStudio/TeamTest/2010'><TestDefinitions><UnitTest id='one'><TestMethod className='Suite' name='Check'/></UnitTest></TestDefinitions><Results><UnitTestResult testId='one' testName='Widget' outcome='Failed'><Output><ErrorInfo><Message>{(nested ? "<child>nested</child>" : "plain assertion")}</Message></ErrorInfo></Output></UnitTestResult></Results></TestRun>");
                 var evidence = channel.ReadFailure();
                 if (nested) Assert.Null(evidence);
                 else
                 {
                     Assert.Equal(["Failed test (TRX): Widget", "plain assertion"], evidence!.Diagnostic);
-                    Assert.Equal(["Widget"], evidence.FailedTests);
+                    Assert.Equal(["Suite.Check"], evidence.FailedTests);
                 }
             }
             Assert.False(File.Exists(path));

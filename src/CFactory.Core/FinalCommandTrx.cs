@@ -66,6 +66,18 @@ internal sealed class FinalCommandTrx : IDisposable
             var failed = results.Elements(ns + "UnitTestResult")
                 .Where(e => (string?)e.Attribute("outcome") == "Failed").Take(2).ToArray();
             if (failed is not [var test]) return null;
+            // The display name identifies the row for the implementer. Selection uses the
+            // method in its test definition; a theory or custom display name is not a filter.
+            var id = (string?)test.Attribute("testId");
+            if (string.IsNullOrWhiteSpace(id) || Only(root, ns + "TestDefinitions") is not { } definitions ||
+                definitions.Elements(ns + "UnitTest").Where(d =>
+                    string.Equals((string?)d.Attribute("id"), id, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray() is not [var definition] ||
+                Only(definition, ns + "TestMethod") is not { } method) return null;
+            var fixture = ((string?)method.Attribute("className"))?.Split(',', 2)[0].Trim();
+            var member = (string?)method.Attribute("name");
+            if (string.IsNullOrWhiteSpace(fixture) || string.IsNullOrWhiteSpace(member)) return null;
+            var required = fixture + "." + member;
+            if (required.Length > VerifyCommandCheck.MaxLineLength || required.IndexOfAny(['\n', '\r']) >= 0) return null;
             var name = (string?)test.Attribute("testName");
             var element = Only(Only(Only(test, ns + "Output"), ns + "ErrorInfo"), ns + "Message");
             if (element is null || element.HasElements) return null;
@@ -80,7 +92,7 @@ internal sealed class FinalCommandTrx : IDisposable
                 if (line.Length > VerifyCommandCheck.MaxLineLength || lines.Count == FinalCommandEvidence.MaxLines) return null;
                 lines.Add(line);
             }
-            return new FinalCommandEvidence(lines, true, [name]);
+            return new FinalCommandEvidence(lines, true, [required]);
         }
         catch (Exception ex) when (ex is XmlException or IOException or UnauthorizedAccessException) { return null; }
     }
