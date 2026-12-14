@@ -218,7 +218,8 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             if (context.Scope?.Task.Evidence?.FinalSuiteRepair is not null)
             {
                 var requested = selected.Select(t => t.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
-                rows.AddRange(actual.Select(r => requested.Contains(r.Method) ? r with { SelectedAssembly = assembly } : r));
+                var invokedDll = RepairTestMethod.RelativeDll(context.WorkingDirectory, dll);
+                rows.AddRange(actual.Select(r => requested.Contains(r.Method) ? r with { SelectedDllPath = invokedDll } : r));
             }
             else rows.AddRange(actual);
             if (process.ExitCode != 0 && !process.TimedOut &&

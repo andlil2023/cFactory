@@ -39,11 +39,11 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
             var repair = context.Scope?.Task.Evidence?.FinalSuiteRepair;
             if (repair?.RequiredPassingMethods is { Count: > 0 } required)
             {
-                var passed = context.TaskTestEvidence.SelectMany(e => e.Results).Where(r => r.SelectedAssembly is not null)
-                    .GroupBy(r => new RepairTestMethod(r.SelectedAssembly!, r.Method))
+                var passed = context.TaskTestEvidence.SelectMany(e => e.Results).Where(r => r.SelectedDllPath is not null)
+                    .GroupBy(r => new RepairTestMethod(r.SelectedDllPath!, r.Method))
                     .Where(g => g.All(r => r.Outcome == SelectedTestOutcome.Passed)).Select(g => g.Key).ToHashSet();
                 if (required.FirstOrDefault(method => !passed.Contains(method)) is { } missing)
-                    return StepResult.Fail($"No passing task verification row for '{missing.Method}' in '{missing.Assembly}'.");
+                    return StepResult.Fail($"No passing task verification row for '{missing.Method}' in '{missing.AssemblyPath}'.");
             }
             files = await workspaces.ChangedFilesAsync(workspace, ct);
             if (repair is not null && (run.CommitSha != repair.SourceCandidate || files.Count == 0))

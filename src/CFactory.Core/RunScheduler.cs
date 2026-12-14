@@ -1042,18 +1042,22 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             await FinalVerificationGate.ValidateAsync(workspaces, run, context.Workspace, ct);
             var assemblies = TestImpact.RepositoryAssemblies.Resolve(context.WorkingDirectory, pilot.TestAssemblies);
             if (assemblies.UnmatchedPatterns.Count != 0 || assemblies.SkippedTestAssemblies.Count != 0) return null;
+            // The map selects only one output per simple name. Without a TRX producer we
+            // cannot tell whether a console failure came from a discarded copy.
+            if (assemblies.Duplicates.Count != 0 && failure.FailedTests.Any(n => n != failure.TrxMethod)) return null;
             var map = TestImpact.TestImpactInputs.ReadMap(assemblies.TestAssemblies, assemblies.ProductionAssemblies);
+            var dlls = TestImpact.TestImpactInputs.TestAssembliesByName(assemblies);
             var names = input.Failed.ToHashSet(StringComparer.Ordinal);
             confirmed = [.. map.Tests.Where(t => names.Contains(t.FullyQualifiedName))
-                .Select(t => new RepairTestMethod(t.Assembly, t.FullyQualifiedName)).Distinct()];
+                .Select(t => new RepairTestMethod(RepairTestMethod.RelativeDll(context.WorkingDirectory, dlls[t.Assembly]), t.FullyQualifiedName)).Distinct()];
             if (failure.TrxMethod is { } method)
             {
-                var producer = failure.TrxProducer?.Resolve(assemblies, context.WorkingDirectory);
+                var producer = failure.TrxProducer?.ResolvePath(assemblies, context.WorkingDirectory);
                 if (producer is null || !confirmed.Contains(new RepairTestMethod(producer, method))) return null;
                 // With a known TRX producer, a namesake is not itself a failed test unless
                 // the console also identified that ambiguous name.
                 if (!failure.FailedTests.Contains(method))
-                    confirmed = [.. confirmed.Where(t => t.Method != method || t.Assembly == producer)];
+                    confirmed = [.. confirmed.Where(t => t.Method != method || t.AssemblyPath == producer)];
             }
         }
         var evidence = task.Evidence ?? new TaskEvidence("", "final-suite failure", "the enrolled suite passes");

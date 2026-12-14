@@ -30,7 +30,13 @@ public sealed record TaskEvidence(string Criterion, string Condition, string Exp
     public FinalSuiteRepairObligation? FinalSuiteRepair { get; init; }
 }
 
-public sealed record RepairTestMethod(string Assembly, string Method);
+// Rebuilds can change a DLL's contents, but another output with the same filename cannot
+// discharge its verification obligation. Store a portable worktree-relative path, not a temp root.
+public sealed record RepairTestMethod(string AssemblyPath, string Method)
+{
+    internal static string RelativeDll(string worktree, string dll) =>
+        Path.GetRelativePath(worktree, dll).Replace(Path.DirectorySeparatorChar, '/');
+}
 public sealed record FinalSuiteRepairObligation(string SourceCandidate, IReadOnlyList<RepairTestMethod> RequiredPassingMethods);
 
 /// <summary>

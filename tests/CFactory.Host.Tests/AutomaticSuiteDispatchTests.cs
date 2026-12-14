@@ -163,7 +163,7 @@ public sealed class AutomaticSuiteDispatchTests
         var marker = Assert.Single(executions, e => e.Stage == Stage && e.Role == "factory");
         var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Title == "Repair final-suite failure");
         if (structured)
-            Assert.Equal([new RepairTestMethod("App.Tests", Test)], repair.Evidence!.FinalSuiteRepair!.RequiredPassingMethods);
+            Assert.Equal([new RepairTestMethod("tests/App.Tests/bin/Debug/net10.0/App.Tests.dll", Test)], repair.Evidence!.FinalSuiteRepair!.RequiredPassingMethods);
         var source = invocations[0];
         Assert.Equal(ExecutionState.Failed, executions.Single(e => e.Id == source.ExecutionId).State);
         Assert.Contains($"execution {source.ExecutionId}, invocation {source.Id}, command position 1, repair task {repair.Number}", Assert.Single(await h.Store.ListOutputAsync(marker.Id)).Text);
@@ -181,6 +181,88 @@ public sealed class AutomaticSuiteDispatchTests
             Assert.Contains("already used", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
             Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == Stage);
         }
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, true, false)]
+    public async Task Same_named_outputs_cannot_exchange_method_proof(bool structured, bool switchOutput, bool initiallyDuplicated)
+    {
+        await using var h = Pilot(structured);
+        var tree = Path.Combine(h.Root, "trees", "run-1");
+        var a = Directory.GetFiles(tree, "App.Tests.dll", SearchOption.AllDirectories).Single();
+        var second = Path.Combine(tree, "tests", "Second");
+        var b = Path.Combine(Directory.CreateDirectory(Path.Combine(second, "bin", "Debug", "net10.0")).FullName, "App.Tests.dll");
+        File.WriteAllText(Path.Combine(second, "Second.csproj"), "<Project><PropertyGroup><AssemblyName>App.Tests</AssemblyName></PropertyGroup></Project>");
+        var time = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        if (initiallyDuplicated)
+        {
+            File.Copy(a, b);
+            File.SetLastWriteTimeUtc(b, time);
+        }
+        File.SetLastWriteTimeUtc(a, time.AddMinutes(1));
+        await h.Open();
+        int edits = 0;
+        h.Agents.Handler = (call, _, _) => {
+            if (call.Request.Role == "implement")
+            {
+                h.Workspaces.Inner.CommitSha = $"candidate-{++edits}";
+                if (edits == 2 && switchOutput)
+                {
+                    if (!initiallyDuplicated) File.Copy(a, b);
+                    File.SetLastWriteTimeUtc(b, time.AddMinutes(2));
+                }
+            }
+            return Task.FromResult(new AgentResult(true, null, 1, 1, call.Request.Role == "review" ? """{"summary":"pass","findings":[]}""" : null));
+        };
+        var invoked = new List<string>();
+        var fixture = typeof(FinalCommandTrxTests).FullName;
+        var method = nameof(FinalCommandTrxTests.Unsupported_report_is_not_repair_evidence);
+        string Report(string dll, string outcome) => $"""
+            <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
+            <UnitTestResult testId="id" testName="{Test}" outcome="{outcome}"><Output><ErrorInfo><Message>missing widget</Message></ErrorInfo></Output></UnitTestResult></Results>
+            <TestDefinitions><UnitTest id="id"><TestMethod codeBase="{System.Security.SecurityElement.Escape(dll)}" className="{fixture}" name="{method}"/></UnitTest></TestDefinitions></TestRun>
+            """;
+        h.Commands.OnRun = req => {
+            if (req.FinalTrxPath is { } path) File.WriteAllText(path, Report(a, edits == 1 ? "Failed" : switchOutput ? "NotExecuted" : "Passed"));
+            var args = req.Args.ToList();
+            var idx = args.IndexOf("--settings");
+            if (idx >= 0)
+            {
+                Assert.Equal("FullyQualifiedName=" + Test, System.Xml.Linq.XDocument.Load(args[idx + 1]).Descendants("TestCaseFilter").Single().Value);
+                invoked.Add(args[1]);
+                File.WriteAllText(Path.Combine(args[args.IndexOf("--results-directory") + 1], "selected.trx"), Report(args[1], "Passed"));
+            }
+        };
+        h.Commands.On(Suite, FakeCommand.Fail(1, structured ? "quiet failure" : $"Failed {Test} [1 ms]"), FakeCommand.Pass());
+        var run = await h.Submit();
+        var terminal = await Settle(h, run.Id);
+        Assert.Equal(structured && !switchOutput ? RunState.Succeeded : RunState.Failed, terminal.State);
+        var history = await h.Store.ListFinalVerificationsAsync(run.Id);
+        Assert.Equal(1, history[0].Outcomes.Last().ExitCode);
+        if (!structured && initiallyDuplicated) // The console doesn't identify which duplicate supplied the failure.
+        {
+            Assert.Empty(invoked);
+            Assert.Equal(1, edits);
+            Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == Stage);
+            return;
+        }
+        Assert.Equal([switchOutput ? b : a], invoked);
+        Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == Stage);
+        if (switchOutput)
+        {
+            Assert.Equal("candidate-1", terminal.CommitSha);
+            Assert.False(Assert.Single(history).Completed);
+            Assert.DoesNotContain(h.Agents.Requests, r => r.Prompt.Contains("<final_verification>"));
+        }
+        else Assert.True(history[1].Completed);
+        await h.Close();
+        await h.Open();
+        var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Title == "Repair final-suite failure");
+        Assert.Equal([new RepairTestMethod("tests/App.Tests/bin/Debug/net10.0/App.Tests.dll", Test)], repair.Evidence!.FinalSuiteRepair!.RequiredPassingMethods);
     }
 
     private static Task<Run> Settle(Harness h, long id)
