@@ -240,6 +240,27 @@ internal static class Schema
         ON CONFLICT(singleton) DO NOTHING;
         """;
 
+    // Admission metadata only. Existing executions are not generation reservations.
+    public const string GenerationLedger = """
+        CREATE TABLE IF NOT EXISTS generation_reservations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            generation_id TEXT NOT NULL UNIQUE,
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            task_number INTEGER NOT NULL,
+            attempt INTEGER NOT NULL,
+            execution_id INTEGER NOT NULL REFERENCES executions(id),
+            policy_revision TEXT NOT NULL,
+            project_alias TEXT NOT NULL,
+            method TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            task_parent TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            finished_at TEXT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_generation_reservations_owner
+            ON generation_reservations(run_id, task_number, attempt);
+        """;
+
     // Independent of rule snapshots: runs may predate artifact policies but not rules.
     public const string ArtifactPolicies = """
         CREATE TABLE IF NOT EXISTS artifact_policies (
