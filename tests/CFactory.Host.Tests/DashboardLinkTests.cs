@@ -518,6 +518,33 @@ public class DashboardLinkTests
     }
 
     [Theory]
+    [InlineData(RunState.Failed)]
+    [InlineData(RunState.Stopped)]
+    public async Task RetryRun_refuses_unreadable_artifact_policy_without_intervention(RunState state)
+    {
+        await using var rig = await ActionRig.StartAsync(startScheduler: false);
+        var run = await rig.Factory.SeedRunAsync(state, "text", "Terminal", PbiSnapshot.Create("body"), "cfactory",
+            @"C:\repos\cfactory", failureReason: "old failure");
+        var artifacts = (IArtifactPolicyStore)rig.Factory.Store;
+        await artifacts.CaptureArtifactPolicyAsync(run.Id, ArtifactPolicySnapshot.Capture(null));
+        await using var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(rig.Factory.Directory, "factory.db")}");
+        await conn.OpenAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE artifact_policies SET payload = '{' WHERE run_id = $id";
+        cmd.Parameters.AddWithValue("$id", run.Id);
+        Assert.Equal(1, await cmd.ExecuteNonQueryAsync());
+        var result = await rig.Hub.InvokeActionAsync(HubContract.RetryRun, run.Id, new RetryRequest(null));
+        Assert.False(result.Success);
+        Assert.Contains("Invalid artifact policy payload", result.Message);
+        Assert.Equal(state, (await rig.Factory.Store.GetRunAsync(run.Id))!.State);
+        Assert.Empty(await rig.Factory.Store.ListInterventionsAsync(run.Id));
+        var execution = Assert.Single(await rig.Factory.Store.ListExecutionsAsync(run.Id));
+        Assert.Equal("load-rules", execution.Stage);
+        Assert.Equal(ExecutionState.Failed, execution.State);
+        Assert.Empty(rig.Factory.Workspaces.Calls);
+    }
+
+    [Theory]
     [InlineData("resume")]
     [InlineData("clean")]
     public async Task RetryRun_forwards_source_qualified_recovery_and_its_actual_result(string mode)

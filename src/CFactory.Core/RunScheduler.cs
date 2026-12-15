@@ -306,6 +306,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 await enrollments.GetFinalVerificationEnrollmentAsync(runId) is { } suite &&
                 await FinalVerificationRetry.EligibleAsync(store, run, suite) is not null;
 
+            await ValidateRetryArtifactAsync(runId);
             if (run.WorktreePath is not null)
             {
                 try
@@ -372,6 +373,26 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         return queued;
     }
 
+    // A missing capture is left to load-rules; an unreadable one must not reach a worktree.
+    private async Task ValidateRetryArtifactAsync(long runId)
+    {
+        if (store is not IArtifactPolicyStore artifacts) return;
+        try { await artifacts.GetArtifactPolicyAsync(runId); }
+        catch (InvalidDataException ex)
+        {
+            var execution = await store.AddExecutionAsync(runId, "load-rules", "factory", "");
+            OutputEvent? output = null;
+            try { output = await store.AppendOutputAsync(execution.Id, "system", ex.Message); }
+            finally
+            {
+                execution = await store.FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, ex.Message);
+                await NotifyAsync(n => n.ExecutionChangedAsync(execution));
+                if (output is not null) await NotifyAsync(n => n.OutputAppendedAsync(runId, output));
+            }
+            throw new ProceedRefusedException(ex.Message);
+        }
+    }
+
     private async Task<Run?> RetryRecoveryAsync(long runId, string? note, TaskRecoveryRequest request)
     {
         Run queued;
@@ -394,6 +415,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 throw new ProceedRefusedException("The recovery source is stale or does not match the failed task/execution.");
             var source = request.Source;
             ReplacedTaskBudget.RequireRetryFits(await store.ListTasksAsync(runId), source.Plan, config.MaxReplacedTasksPerRun);
+            await ValidateRetryArtifactAsync(runId);
             var claim = await claims.TryClaimTaskRecoveryAsync(runId, source.Plan, source.TaskNumber, source.ExecutionId)
                 ?? throw new ProceedRefusedException("The failed attempt is already claimed or handled.");
             try

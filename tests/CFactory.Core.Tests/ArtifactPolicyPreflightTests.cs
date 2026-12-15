@@ -267,18 +267,24 @@ public sealed partial class ArtifactPolicyPreflightTests
                 await store.InitializeAsync();
                 var notifier = new RecordingNotifier { WaitTimeout = TimeSpan.FromSeconds(15) };
                 var scheduler = CreateScheduler(store, notifier);
-                Assert.NotNull(await scheduler.RetryAsync(id, null));
-                // Retry admission resets an existing worktree before queuing. Measure the
-                // preflight attempt separately, after that existing admission work.
                 var workspaceCalls = workspaces.Calls.Count;
                 var agentCalls = runner.Requests.Count;
-                using var stop = new CancellationTokenSource();
-                var loop = scheduler.RunLoopAsync(stop.Token);
-                try { await notifier.WaitForRunStateAsync(id, RunState.Failed); }
-                finally { stop.Cancel(); await loop.WaitAsync(TimeSpan.FromSeconds(10)); }
+                var refusal = await Assert.ThrowsAsync<ProceedRefusedException>(() => scheduler.RetryAsync(id, null));
+                Assert.False(string.IsNullOrWhiteSpace(refusal.Message));
                 var executions = await store.ListExecutionsAsync(id);
                 Assert.Equal("load-rules", executions.Last().Stage);
                 Assert.Equal(ExecutionState.Failed, executions.Last().State);
+                Assert.Equal(workspaceCalls, workspaces.Calls.Count);
+                Assert.Equal(agentCalls, runner.Requests.Count);
+
+                // A failed diagnostic write must not leave the newly created execution running.
+                var flaky = new FlakyRunStore(store) { FailAppendForStage = "load-rules" };
+                var selector = new PipelineSelector(flaky, workspaces, config, Path.Combine(root, "trees"), new FakeCommandRunner(), new RulesLocation(rules, true));
+                var failingScheduler = new RunScheduler(flaky, runner, selector, workspaces, config, notifier, root, passRetryDelay: TimeSpan.Zero);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => failingScheduler.RetryAsync(id, null));
+                var failedWrite = (await store.ListExecutionsAsync(id)).Last();
+                Assert.Equal("load-rules", failedWrite.Stage);
+                Assert.Equal(ExecutionState.Failed, failedWrite.State);
                 Assert.Equal(workspaceCalls, workspaces.Calls.Count);
                 Assert.Equal(agentCalls, runner.Requests.Count);
             }

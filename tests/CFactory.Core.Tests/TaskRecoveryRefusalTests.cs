@@ -5,6 +5,45 @@ namespace CFactory.Core.Tests;
 
 public sealed class TaskRecoveryRefusalTests
 {
+    [Theory]
+    [InlineData(TaskRecoveryMode.Clean)]
+    [InlineData(TaskRecoveryMode.Resume)]
+    public async Task Damaged_artifact_policy_refuses_explicit_recovery_before_workspace(TaskRecoveryMode mode)
+    {
+        await using var h = new TaskRecoveryHarness();
+        var failed = await h.FailAsync();
+        var request = (await h.RequestAsync(failed)) with { Mode = mode };
+        await h.ReopenAsync();
+        await using var conn = new SqliteConnection($"Data Source={h.Database}");
+        await conn.OpenAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE artifact_policies SET payload = '{' WHERE run_id = $id";
+        cmd.Parameters.AddWithValue("$id", failed.Id);
+        Assert.Equal(1, await cmd.ExecuteNonQueryAsync());
+        cmd.CommandText = "SELECT format_version || '|' || revision || '|' || payload || '|' || source || '|' || captured_at FROM artifact_policies WHERE run_id = $id";
+        var row = (string)(await cmd.ExecuteScalarAsync())!;
+        var provider = new FakeWorkspaceProvider();
+        h.UseWorkspaces(provider);
+        var tasks = System.Text.Json.JsonSerializer.Serialize(await h.Store.ListTasksAsync(failed.Id));
+        var executions = await h.Store.ListExecutionsAsync(failed.Id);
+        var calls = h.Runner.Calls.Count;
+        var ex = await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.RetryAsync(failed.Id, null, request));
+        Assert.Contains("artifact policy", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(provider.Calls);
+        Assert.Equal(calls, h.Runner.Calls.Count);
+        Assert.Equal(tasks, System.Text.Json.JsonSerializer.Serialize(await h.Store.ListTasksAsync(failed.Id)));
+        Assert.Equal(row, (string)(await cmd.ExecuteScalarAsync())!);
+        var after = await h.Store.ListExecutionsAsync(failed.Id);
+        Assert.Equal(executions.Count + 1, after.Count);
+        Assert.Equal("load-rules", after.Last().Stage);
+        Assert.Equal(ExecutionState.Failed, after.Last().State);
+        Assert.Equal(RunState.Failed, (await h.Store.GetRunAsync(failed.Id))!.State);
+        var source = request.Source;
+        var claim = await h.Store.TryClaimTaskRecoveryAsync(failed.Id, source.Plan, source.TaskNumber, source.ExecutionId);
+        Assert.NotNull(claim);
+        await h.Store.ReleaseTaskRecoveryClaimAsync(claim);
+    }
+
     [Fact]
     public async Task Unsupported_provider_refuses_resume_without_a_clean_fallback()
     {
