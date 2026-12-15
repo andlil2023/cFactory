@@ -37,7 +37,7 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         if (configured && repo.Review) checks.Add(new ReviewCheck(store, workspaces, taskVerify));
 
         // First: a rule file that cannot be used fails the run before any worktree exists.
-        var steps = new List<IStep> { new LoadRulesStep(rules, store as IRuleSnapshotStore), new PrepareWorkspaceStep(store, workspaces, config, worktreeRoot) };
+        var steps = new List<IStep> { new LoadRulesStep(rules, store as IRuleSnapshotStore, store as IArtifactPolicyStore, configured ? repo : null), new PrepareWorkspaceStep(store, workspaces, config, worktreeRoot) };
         // A proceed run implements a PBI that was already investigated.
         if (configured && repo.Investigate && run.ProceedsFrom is null)
             steps.Add(new InvestigateStep(store, workspaces, verify, config.EffectiveMaxTasks,

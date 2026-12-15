@@ -64,8 +64,21 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore, IRuleSnapshotStore, IRequestPolicyStore, IReviewVerdictStore
+public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore, IRuleSnapshotStore, IRequestPolicyStore, IReviewVerdictStore, IArtifactPolicyStore
 {
+    private readonly Dictionary<long, ArtifactPolicyCapture> _artifactPolicies = [];
+    public Task<ArtifactPolicyCapture?> GetArtifactPolicyAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult(_artifactPolicies.GetValueOrDefault(runId));
+    }
+    public Task<ArtifactPolicyCapture> CaptureArtifactPolicyAsync(long runId, ArtifactPolicySnapshot candidate)
+    {
+        lock (_lock)
+        {
+            _artifactPolicies.TryAdd(runId, new ArtifactPolicyCapture(candidate, ArtifactPolicyOrigin.Native, DateTimeOffset.UtcNow));
+            return Task.FromResult(_artifactPolicies[runId]);
+        }
+    }
     private readonly Dictionary<(long Run, int? TaskNumber, int Attempt), VerdictAudit> _audits = [];
 
     public Task<bool> HasVerdictAuditAsync(long runId, int? taskNumber, int attempt)
@@ -1296,8 +1309,13 @@ public sealed class RecordingNotifier : IRunNotifier
 }
 
 /// <summary>Delegating store that can be told to throw, to exercise scheduler error paths.</summary>
-public sealed class FlakyRunStore(IRunStore inner) : IRunStore, IRuleSnapshotStore
+public sealed class FlakyRunStore(IRunStore inner) : IRunStore, IRuleSnapshotStore, IArtifactPolicyStore
 {
+    private IArtifactPolicyStore Artifacts => inner as IArtifactPolicyStore
+        ?? throw new InvalidOperationException("The wrapped store does not support artifact policies.");
+    public Task<ArtifactPolicyCapture?> GetArtifactPolicyAsync(long runId) => Artifacts.GetArtifactPolicyAsync(runId);
+    public Task<ArtifactPolicyCapture> CaptureArtifactPolicyAsync(long runId, ArtifactPolicySnapshot candidate) =>
+        Artifacts.CaptureArtifactPolicyAsync(runId, candidate);
     private IRuleSnapshotStore RuleSnapshots => inner as IRuleSnapshotStore
         ?? throw new InvalidOperationException("The wrapped store does not support repository rule snapshots.");
 

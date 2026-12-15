@@ -84,7 +84,7 @@ public sealed class RequestPolicyDispatchTests
             new Rule("policy", RuleKind.Coding, RuleSeverity.Must, [], [], "synthetic body"),
         ], []));
         await store.CaptureRuleSnapshotAsync(context.Run.Id, snapshot);
-        var loaded = await new LoadRulesStep(new RulesLocation("unused", Explicit: true), store)
+        var loaded = await new LoadRulesStep(new RulesLocation("unused", Explicit: true), store, store, new RepoConfig())
             .ExecuteAsync(context, (_, _) => Task.CompletedTask, default);
         Assert.True(loaded.Success);
         var rules = context.Rules.Rules;
@@ -277,7 +277,7 @@ public sealed class RequestPolicyDispatchTests
                 {
                     Workspace = new Workspace("repo", root, "branch", "gitdir", "gitfile"), TaskNumber = 1,
                 };
-                Assert.True((await new LoadRulesStep(new RulesLocation("unused", Explicit: true), store)
+                Assert.True((await new LoadRulesStep(new RulesLocation("unused", Explicit: true), store, store, new RepoConfig())
                     .ExecuteAsync(context, (_, _) => Task.CompletedTask, default)).Success);
                 var workspace = new FakeWorkspaceProvider();
                 var runner = new FakeAgentRunner();
