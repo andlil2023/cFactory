@@ -34,6 +34,9 @@ public sealed class RunContext(Run run, string workingDirectory)
     /// <summary>The committed capture used by LoadRulesStep; null does not imply an empty capture.</summary>
     internal RuleSnapshot? CapturedPolicy { get; set; }
 
+    /// <summary>The committed artifact policy for this repository run.</summary>
+    public ArtifactPolicyCapture? CapturedArtifactPolicy { get; set; }
+
     /// <summary>Set by InvestigateStep, or loaded by the scheduler for a proceed run; null when the run was not investigated.</summary>
     public Specification? Specification { get; set; }
 

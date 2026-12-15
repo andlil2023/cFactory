@@ -4,7 +4,8 @@ namespace CFactory.Core;
 /// Restores a repository run's rule inputs, or validates and commits them before any agent can use them.
 /// Every rule that applies to the run's repository is listed.
 /// </summary>
-public sealed class LoadRulesStep(RulesLocation location, IRuleSnapshotStore? snapshots) : IFactoryStep
+public sealed class LoadRulesStep(RulesLocation location, IRuleSnapshotStore? snapshots,
+    IArtifactPolicyStore? artifacts, RepoConfig? repository) : IFactoryStep
 {
     public string Name => "load-rules";
 
@@ -26,6 +27,16 @@ public sealed class LoadRulesStep(RulesLocation location, IRuleSnapshotStore? sn
         }
 
         ct.ThrowIfCancellationRequested();
+        if (repository is not null)
+        {
+            if (artifacts is null) return StepResult.Fail("The run store does not support repository artifact policies.");
+            var capture = await artifacts.GetArtifactPolicyAsync(context.Run.Id);
+            ct.ThrowIfCancellationRequested();
+            if (capture is null)
+                capture = await artifacts.CaptureArtifactPolicyAsync(context.Run.Id, ArtifactPolicySnapshot.Capture(repository.ArtifactGeneration));
+            ct.ThrowIfCancellationRequested();
+            context.CapturedArtifactPolicy = capture;
+        }
         context.CapturedPolicy = snapshot;
         var rules = context.Rules = snapshot.Definitions;
         var repo = context.Run.Repo ?? "";
