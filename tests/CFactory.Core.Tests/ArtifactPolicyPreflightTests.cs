@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Core.Tests;
 
-public sealed class ArtifactPolicyPreflightTests
+public sealed partial class ArtifactPolicyPreflightTests
 {
     private sealed class RefusingArtifactStore : InMemoryRunStore, IArtifactPolicyStore
     {
