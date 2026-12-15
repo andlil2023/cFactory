@@ -86,8 +86,36 @@ public static class ConfigLoader
                 if (!repo.Review) return $"repos.{name}.testImpact requires normal task review.";
             }
             if (ValidateDependencies(name, repo.ExternalDependencies) is { } depProblem) return depProblem;
+            if (repo.ArtifactGeneration is { Enabled: true } artifacts && ValidateArtifacts(name, artifacts) is { } artifactProblem)
+                return artifactProblem;
         }
         return ValidateReviewers(config);
+    }
+
+    private static readonly Regex ArtifactAlias = new(@"\A[a-zA-Z0-9_-]{1,64}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex ArtifactProjectPath = new(@"\A(?:[A-Za-z0-9_][A-Za-z0-9_. -]*/)*[A-Za-z0-9_][A-Za-z0-9_. -]*\.csproj\z", RegexOptions.CultureInvariant);
+    // Windows reserves device names even when they have extensions, in any path component.
+    private static readonly Regex WindowsDeviceName = new(@"\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|\z)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static string? ValidateArtifacts(string repo, ArtifactGenerationConfig config)
+    {
+        var at = $"repos.{repo}.artifactGeneration";
+        if (config.Projects is null || config.Projects.Count == 0) return $"{at}.projects must not be empty.";
+        foreach (var (alias, project) in config.Projects)
+        {
+            var setting = $"{at}.projects.{alias}";
+            if (!ArtifactAlias.IsMatch(alias)) return $"{setting} has an invalid alias.";
+            if (project is null) return $"{setting} must not be null.";
+            if (project.Project is not { Length: > 0 and <= 256 } path || !ArtifactProjectPath.IsMatch(path)
+                || path.Split('/').Any(component => WindowsDeviceName.IsMatch(component)))
+                return $"{setting}.project must be a safe relative .csproj path.";
+            if (project.BaselineInputs is { } inputs && inputs.Any(string.IsNullOrWhiteSpace))
+                return $"{setting}.baselineInputs must not contain blank entries.";
+        }
+        foreach (var (name, list) in new[] { ("allowedExtensions", config.AllowedExtensions), ("allowedDestinations", config.AllowedDestinations), ("protectedPaths", config.ProtectedPaths) })
+            if (list is null || list.Count == 0 || list.Any(string.IsNullOrWhiteSpace))
+                return $"{at}.{name} must be nonempty and contain no blank entries.";
+        return null;
     }
 
     private static readonly Regex PiModelId = new(@"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z", RegexOptions.CultureInvariant);

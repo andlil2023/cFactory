@@ -25,6 +25,8 @@ public sealed record RepoConfig
     public bool Investigate { get; init; } = true;
     /// <summary>Whether the implement agent may run the verify commands itself.</summary>
     public bool SelfVerify { get; init; } = true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ArtifactGenerationConfig? ArtifactGeneration { get; init; }
     public Dictionary<string, PiQuickCheck> PiQuickChecks { get; init; } = [];
     public const int DefaultPiQuickCheckMaxCalls = 10;
     /// <summary>Maximum Pi quick-check calls that may launch per implementation attempt.</summary>
@@ -33,6 +35,22 @@ public sealed record RepoConfig
     public List<string>? Reviewers { get; init; }
     /// <summary>Things outside the repository a task may wait for; null or missing means no task can be blocked.</summary>
     public List<ExternalDependency>? ExternalDependencies { get; init; }
+}
+
+/// <summary>Repository-local declaration of eligible artifact generation inputs.</summary>
+public sealed record ArtifactGenerationConfig
+{
+    public bool Enabled { get; init; }
+    public Dictionary<string, ArtifactProject>? Projects { get; init; }
+    public List<string>? AllowedExtensions { get; init; }
+    public List<string>? AllowedDestinations { get; init; }
+    public List<string>? ProtectedPaths { get; init; }
+}
+
+public sealed record ArtifactProject
+{
+    public string? Project { get; init; }
+    public List<string>? BaselineInputs { get; init; }
 }
 
 /// <summary>Something outside the repository, for example a NuGet version another pipeline has not published yet.</summary>
