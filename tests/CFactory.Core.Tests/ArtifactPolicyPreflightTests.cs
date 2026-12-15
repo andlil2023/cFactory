@@ -6,6 +6,62 @@ namespace CFactory.Core.Tests;
 
 public sealed class ArtifactPolicyPreflightTests
 {
+    private sealed class RefusingArtifactStore : InMemoryRunStore, IArtifactPolicyStore
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Operations { get; } = new();
+
+        Task<ArtifactPolicyCapture?> IArtifactPolicyStore.GetArtifactPolicyAsync(long runId)
+        {
+            Operations.Enqueue("read");
+            throw new InvalidOperationException("Summary must not read artifact policy.");
+        }
+
+        Task<ArtifactPolicyCapture> IArtifactPolicyStore.CaptureArtifactPolicyAsync(long runId, ArtifactPolicySnapshot candidate)
+        {
+            Operations.Enqueue("capture");
+            throw new InvalidOperationException("Summary must not capture artifact policy.");
+        }
+    }
+
+    [Fact]
+    public async Task Summary_completes_without_artifact_policy_operations()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "cfactory-summary-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var store = new RefusingArtifactStore();
+        var workspaces = new FakeWorkspaceProvider();
+        var runner = new FakeAgentRunner();
+        runner.Script(new AgentResult(true, null, 0, 0, "A short summary."));
+        var config = new FactoryConfig { MaxActiveRuns = 1, MaxAttempts = 1 };
+        var notifier = new RecordingNotifier { WaitTimeout = TimeSpan.FromSeconds(15) };
+        var selector = new PipelineSelector(store, workspaces, config, Path.Combine(root, "trees"),
+            new FakeCommandRunner(), new RulesLocation(Path.Combine(root, "rules"), true));
+        var scheduler = new RunScheduler(store, runner, selector, workspaces, config, notifier, root,
+            passRetryDelay: TimeSpan.Zero);
+        using var stop = new CancellationTokenSource();
+        Task? loop = null;
+        try
+        {
+            var run = await scheduler.SubmitAsync("text", "Summary", "A PBI to summarise");
+            loop = scheduler.RunLoopAsync(stop.Token);
+            await notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+            var request = Assert.Single(runner.Requests);
+            Assert.Equal("summarise", request.Role);
+            Assert.Contains("A PBI to summarise", request.Prompt);
+            var execution = Assert.Single(await store.ListExecutionsAsync(run.Id));
+            Assert.Equal("summarise", execution.Role);
+            Assert.Equal(ExecutionState.Succeeded, execution.State);
+            Assert.Empty(store.Operations);
+        }
+        finally
+        {
+            stop.Cancel();
+            if (loop is not null) await loop.WaitAsync(TimeSpan.FromSeconds(10));
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
     // Wrap the selected workspace step rather than replacing it: the observation is made after
     // real preflight and before any workspace operation, on every newly selected pipeline.
     private sealed class ObservingPipeline(IPipelineSelector inner, string database, List<Observation> observations) : IPipelineSelector
