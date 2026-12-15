@@ -60,6 +60,118 @@ public sealed class ConfigLoaderTests : IDisposable
     private string Reason(string json) =>
         LoadInvalid(json).Message[$"Config file is invalid: {ConfigLoader.ConfigPath(_directory)}: ".Length..];
 
+    private const string ArtifactExample = """{"enabled":true,"projects":{"core-tests":{"project":"tests/Core.Tests/Core.Tests.csproj","baselineInputs":["tests/Core.Tests/Generators/**/*.cs"]}},"allowedExtensions":[".txt",".verified.txt"],"allowedDestinations":["tests/**/TestData/**"],"protectedPaths":["tests/**/TestData/Baselines/**"]}""";
+
+    private string ArtifactJson(string section) =>
+        "{\"repos\":{\"sample\":{\"path\":" + JsonSerializer.Serialize(Path.Combine(_directory, "missing-checkout")) +
+        ",\"artifactGeneration\":" + section + "}}}";
+
+    private FactoryConfig LoadArtifact(string section)
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), ArtifactJson(section));
+        return ConfigLoader.Load(_directory);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("{\"enabled\":false}")]
+    public void Artifact_generation_is_repository_local_and_round_trips(string disabled)
+    {
+        var path = JsonSerializer.Serialize(Path.Combine(_directory, "missing-checkout"));
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory),
+            "{\"repos\":{\"sample\":{\"path\":" + path + ",\"artifactGeneration\":" + ArtifactExample + "}," +
+            "\"missing\":{\"path\":" + path + "},\"disabled\":{\"path\":" + path + ",\"artifactGeneration\":" + disabled + "}}}");
+        var config = ConfigLoader.Load(_directory);
+        Assert.True(config.Repos["sample"].ArtifactGeneration!.Enabled);
+        Assert.Null(config.Repos["missing"].ArtifactGeneration);
+        Assert.NotEqual(true, config.Repos["disabled"].ArtifactGeneration?.Enabled);
+        config.Save(ConfigLoader.ConfigPath(_directory));
+        using var saved = JsonDocument.Parse(File.ReadAllText(ConfigLoader.ConfigPath(_directory)));
+        var repos = saved.RootElement.GetProperty("repos");
+        Assert.False(repos.GetProperty("missing").TryGetProperty("artifactGeneration", out _));
+        Assert.True(repos.GetProperty("sample").GetProperty("artifactGeneration").GetProperty("enabled").GetBoolean());
+        config = ConfigLoader.Load(_directory);
+        var artifacts = config.Repos["sample"].ArtifactGeneration!;
+        Assert.True(artifacts.Enabled);
+        Assert.Equal("tests/Core.Tests/Core.Tests.csproj", artifacts.Projects!["core-tests"].Project);
+        Assert.Equal(new[] { "tests/Core.Tests/Generators/**/*.cs" }, artifacts.Projects["core-tests"].BaselineInputs);
+        Assert.Equal(new[] { ".txt", ".verified.txt" }, artifacts.AllowedExtensions);
+        Assert.Equal(new[] { "tests/**/TestData/**" }, artifacts.AllowedDestinations);
+        Assert.Equal(new[] { "tests/**/TestData/Baselines/**" }, artifacts.ProtectedPaths);
+        Assert.Null(config.Repos["missing"].ArtifactGeneration);
+        Assert.All(config.Repos.Values, r => Assert.Empty(r.PiQuickChecks));
+    }
+
+    [Theory]
+    [InlineData("null", "projects")]
+    [InlineData("{}", "projects")]
+    [InlineData("{\"bad alias\":{\"project\":\"a.csproj\"}}", "projects.bad alias")]
+    [InlineData("{\"a\":null}", "projects.a")]
+    [InlineData("{\"a\":{}}", "projects.a.project")]
+    [InlineData("{\"a\":{\"project\":null}}", "projects.a.project")]
+    [InlineData("{\"a\":{\"project\":\"  \"}}", "projects.a.project")]
+    [InlineData("{\"a\":{\"project\":\"/root/a.csproj\"}}", "projects.a.project")]
+    [InlineData("{\"a\":{\"project\":\"../a.csproj\"}}", "projects.a.project")]
+    [InlineData("{\"a\":{\"project\":\"a.txt\"}}", "projects.a.project")]
+    [InlineData("{\"core-tests\":{\"project\":\"NUL.csproj\"}}", "projects.core-tests.project")]
+    [InlineData("{\"a\":{\"project\":\"tests/com1.data/a.csproj\"}}", "projects.a.project")]
+    [InlineData("{\"a\":{\"project\":\"aux .csproj\"}}", "projects.a.project")]
+    public void Invalid_artifact_projects_are_rejected(string projects, string setting)
+    {
+        var section = System.Text.Json.Nodes.JsonNode.Parse(ArtifactExample)!.AsObject();
+        section["projects"] = System.Text.Json.Nodes.JsonNode.Parse(projects);
+        Assert.Contains("repos.sample.artifactGeneration." + setting, Reason(ArtifactJson(section.ToJsonString())));
+    }
+
+    [Fact]
+    public void Missing_artifact_projects_are_rejected()
+    {
+        var section = System.Text.Json.Nodes.JsonNode.Parse(ArtifactExample)!.AsObject();
+        section.Remove("projects");
+        Assert.Contains("repos.sample.artifactGeneration.projects", Reason(ArtifactJson(section.ToJsonString())));
+    }
+
+    [Theory]
+    [InlineData("allowedExtensions")]
+    [InlineData("allowedDestinations")]
+    [InlineData("protectedPaths")]
+    public void Required_artifact_lists_reject_missing_empty_and_blank_members(string name)
+    {
+        foreach (var value in new string?[] { null, "null", "[]", "[\"valid\",null]", "[\"valid\",\"\"]", "[\"valid\",\"  \"]" })
+        {
+            var section = System.Text.Json.Nodes.JsonNode.Parse(ArtifactExample)!.AsObject();
+            if (value is null) section.Remove(name);
+            else section[name] = System.Text.Json.Nodes.JsonNode.Parse(value);
+            Assert.Contains("repos.sample.artifactGeneration." + name, Reason(ArtifactJson(section.ToJsonString())));
+        }
+        Assert.True(LoadArtifact(ArtifactExample).Repos["sample"].ArtifactGeneration!.Enabled);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("null", true)]
+    [InlineData("[]", true)]
+    [InlineData("[\"some/**/*.cs\"]", true)]
+    [InlineData("[\"valid\",null]", false)]
+    [InlineData("[\"valid\",\"\"]", false)]
+    [InlineData("[\"valid\",\"  \"]", false)]
+    public void Baseline_inputs_are_optional_but_members_must_not_be_blank(string? value, bool valid)
+    {
+        var section = System.Text.Json.Nodes.JsonNode.Parse(ArtifactExample)!.AsObject();
+        var project = section["projects"]!["core-tests"]!.AsObject();
+        if (value is null) project.Remove("baselineInputs");
+        else project["baselineInputs"] = System.Text.Json.Nodes.JsonNode.Parse(value);
+        if (!valid)
+            Assert.Contains("repos.sample.artifactGeneration.projects.core-tests.baselineInputs", Reason(ArtifactJson(section.ToJsonString())));
+        else
+        {
+            var inputs = LoadArtifact(section.ToJsonString()).Repos["sample"].ArtifactGeneration!.Projects!["core-tests"].BaselineInputs;
+            if (value == "[\"some/**/*.cs\"]") Assert.Equal(new[] { "some/**/*.cs" }, inputs);
+            else Assert.True(inputs is null || inputs.Count == 0);
+        }
+    }
+
     [Fact]
     public void Verification_repairs_default_to_three()
     {
