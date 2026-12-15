@@ -88,6 +88,101 @@ public sealed class ConfigLoaderTests : IDisposable
         return ConfigLoader.Load(_directory);
     }
 
+    private static readonly string[] LimitKeys = ["maxCallsPerAttempt", "timeoutSeconds", "maxFiles", "maxFileBytes", "maxGenerationBytes", "maxRunBytes"];
+
+    private static long[] Limits(ArtifactGenerationConfig c) =>
+        [c.MaxCallsPerAttempt, c.TimeoutSeconds, c.MaxFiles, c.MaxFileBytes, c.MaxGenerationBytes, c.MaxRunBytes];
+
+    [Fact]
+    public void Artifact_limits_default_override_and_round_trip_per_repository()
+    {
+        var path = JsonSerializer.Serialize(Path.Combine(_directory, "missing-checkout"));
+        var explicitLimits = "\"maxCallsPerAttempt\":4,\"timeoutSeconds\":121,\"maxFiles\":33,\"maxFileBytes\":100,\"maxGenerationBytes\":200,\"maxRunBytes\":300";
+        var partial = "\"timeoutSeconds\":99,\"maxGenerationBytes\":9000000";
+        string Section(string extra) => ArtifactExample.Insert(1, extra.Length == 0 ? "" : extra + ",");
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory),
+            "{\"repos\":{\"defaults\":{\"path\":" + path + ",\"artifactGeneration\":" + Section("") + "}," +
+            "\"explicit\":{\"path\":" + path + ",\"artifactGeneration\":" + Section(explicitLimits) + "}," +
+            "\"partial\":{\"path\":" + path + ",\"artifactGeneration\":" + Section(partial) + "}}}");
+        var expected = new Dictionary<string, long[]> {
+            ["defaults"] = [3, 120, 32, 2097152, 8388608, 67108864],
+            ["explicit"] = [4, 121, 33, 100, 200, 300],
+            ["partial"] = [3, 99, 32, 2097152, 9000000, 67108864] };
+        var config = ConfigLoader.Load(_directory);
+        void Check(FactoryConfig value)
+        {
+            foreach (var (name, limits) in expected)
+                Assert.Equal(limits, Limits(value.Repos[name].ArtifactGeneration!));
+        }
+        Check(config);
+        config.Save(ConfigLoader.ConfigPath(_directory));
+        using var saved = JsonDocument.Parse(File.ReadAllText(ConfigLoader.ConfigPath(_directory)));
+        foreach (var (name, limits) in expected)
+        {
+            var section = saved.RootElement.GetProperty("repos").GetProperty(name).GetProperty("artifactGeneration");
+            for (var i = 0; i < LimitKeys.Length; i++) Assert.Equal(limits[i], section.GetProperty(LimitKeys[i]).GetInt64());
+        }
+        Check(ConfigLoader.Load(_directory));
+    }
+
+    [Theory]
+    [InlineData("maxCallsPerAttempt", "2147483648")]
+    [InlineData("timeoutSeconds", "2147483648")]
+    [InlineData("maxFiles", "2147483648")]
+    [InlineData("maxFileBytes", "9223372036854775808")]
+    [InlineData("maxGenerationBytes", "9223372036854775808")]
+    [InlineData("maxRunBytes", "9223372036854775808")]
+    public void Artifact_limit_binding_is_strict_even_when_disabled(string key, string overflow)
+    {
+        foreach (var value in new[] { "\"1\"", "1.5", "null", "true", overflow, "1e" })
+        {
+            var error = Reason(ArtifactJson("{\"enabled\":false,\"" + key + "\":" + value + "}"));
+            Assert.Contains("sample", error);
+            Assert.Contains(key, error);
+        }
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory), "{\"maxAttempts\":\"4\"}");
+        Assert.Equal(4, ConfigLoader.Load(_directory).MaxAttempts);
+    }
+
+    [Theory]
+    [InlineData("maxCallsPerAttempt")]
+    [InlineData("timeoutSeconds")]
+    [InlineData("maxFiles")]
+    [InlineData("maxFileBytes")]
+    [InlineData("maxGenerationBytes")]
+    [InlineData("maxRunBytes")]
+    public void Enabled_artifact_limits_must_be_positive(string key)
+    {
+        foreach (var value in new[] { 0, -1 })
+            Assert.Contains("repos.sample.artifactGeneration." + key,
+                Reason(ArtifactJson(ArtifactExample.Insert(1, "\"" + key + "\":" + value + ","))));
+    }
+
+    [Theory]
+    [InlineData("\"maxFileBytes\":8388609", "maxFileBytes")]
+    [InlineData("\"maxGenerationBytes\":67108865", "maxGenerationBytes")]
+    public void Enabled_artifact_byte_limits_reject_adjacent_inversions(string limits, string key)
+    {
+        Assert.Contains("repos.sample.artifactGeneration." + key, Reason(ArtifactJson(ArtifactExample.Insert(1, limits + ","))));
+    }
+
+    [Fact]
+    public void Artifact_byte_order_allows_equality_and_is_only_semantic_when_enabled()
+    {
+        var equal = ArtifactExample.Insert(1, "\"maxFileBytes\":5,\"maxGenerationBytes\":5,\"maxRunBytes\":5,");
+        Assert.Equal(new long[] { 3, 120, 32, 5, 5, 5 }, Limits(LoadArtifact(equal).Repos["sample"].ArtifactGeneration!));
+        const string inverted = "\"maxFileBytes\":10,\"maxGenerationBytes\":5,\"maxRunBytes\":20";
+        Assert.Contains("maxFileBytes", Reason(ArtifactJson(ArtifactExample.Insert(1, inverted + ","))));
+        foreach (var enabled in new[] { "", "\"enabled\":false," })
+        {
+            var config = LoadArtifact("{" + enabled + inverted + ",\"maxFiles\":0}");
+            Assert.False(config.Repos["sample"].ArtifactGeneration!.Enabled);
+            config.Save(ConfigLoader.ConfigPath(_directory));
+            Assert.False(ConfigLoader.Load(_directory).Repos["sample"].ArtifactGeneration!.Enabled);
+        }
+        Assert.Contains("maxFileBytes", Reason(ArtifactJson("{\"enabled\":false,\"maxFileBytes\":\"10\"}")));
+    }
+
     [Theory]
     [InlineData("null")]
     [InlineData("{}")]
@@ -117,6 +212,7 @@ public sealed class ConfigLoaderTests : IDisposable
         Assert.Equal(new[] { "tests/**/TestData/**" }, artifacts.AllowedDestinations);
         Assert.Equal(new[] { "tests/**/TestData/Baselines/**" }, artifacts.ProtectedPaths);
         Assert.Null(config.Repos["missing"].ArtifactGeneration);
+        Assert.NotEqual(true, config.Repos["disabled"].ArtifactGeneration?.Enabled);
         Assert.All(config.Repos.Values, r => Assert.Empty(r.PiQuickChecks));
     }
 

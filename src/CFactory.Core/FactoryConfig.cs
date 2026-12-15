@@ -45,6 +45,12 @@ public sealed record ArtifactGenerationConfig
     public List<string>? AllowedExtensions { get; init; }
     public List<string>? AllowedDestinations { get; init; }
     public List<string>? ProtectedPaths { get; init; }
+    [JsonNumberHandling(JsonNumberHandling.Strict)] public int MaxCallsPerAttempt { get; init; } = 3;
+    [JsonNumberHandling(JsonNumberHandling.Strict)] public int TimeoutSeconds { get; init; } = 120;
+    [JsonNumberHandling(JsonNumberHandling.Strict)] public int MaxFiles { get; init; } = 32;
+    [JsonNumberHandling(JsonNumberHandling.Strict)] public long MaxFileBytes { get; init; } = 2097152;
+    [JsonNumberHandling(JsonNumberHandling.Strict)] public long MaxGenerationBytes { get; init; } = 8388608;
+    [JsonNumberHandling(JsonNumberHandling.Strict)] public long MaxRunBytes { get; init; } = 67108864;
 }
 
 public sealed record ArtifactProject

@@ -97,6 +97,15 @@ public static class ConfigLoader
     private static string? ValidateArtifacts(string repo, ArtifactGenerationConfig config)
     {
         var at = $"repos.{repo}.artifactGeneration";
+        foreach (var (name, value) in new (string, long)[] {
+            ("maxCallsPerAttempt", config.MaxCallsPerAttempt), ("timeoutSeconds", config.TimeoutSeconds),
+            ("maxFiles", config.MaxFiles), ("maxFileBytes", config.MaxFileBytes),
+            ("maxGenerationBytes", config.MaxGenerationBytes), ("maxRunBytes", config.MaxRunBytes) })
+            if (value <= 0) return $"{at}.{name} must be positive.";
+        if (config.MaxFileBytes > config.MaxGenerationBytes)
+            return $"{at}.maxFileBytes must not exceed maxGenerationBytes.";
+        if (config.MaxGenerationBytes > config.MaxRunBytes)
+            return $"{at}.maxGenerationBytes must not exceed maxRunBytes.";
         if (config.Projects is null || config.Projects.Count == 0) return $"{at}.projects must not be empty.";
         foreach (var (alias, project) in config.Projects)
         {
