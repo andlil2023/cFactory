@@ -127,8 +127,14 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         var failure = OptionalText(value, "failure");
         if (string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(failure)) return null;
         if (kind == "defect") return new(kind, trigger, failure);
-        if (kind != "test-gap" || check != CriterionCheck.Test ||
-            !value.TryGetProperty("inspection", out var inspection) || inspection.ValueKind != JsonValueKind.Object) return null;
+        if (kind != "test-gap" || check != CriterionCheck.Test) return null;
+        // Run 25: the reviewer supplied the complete inspection beside criterionEvidence.
+        // Accept one unambiguous location only, then enforce exactly the same inspection contract.
+        var nested = value.TryGetProperty("inspection", out var inspection);
+        var sibling = item.TryGetProperty("inspection", out var alternate);
+        if (nested == sibling || !UniqueFields(item) || !UniqueFields(value)) return null;
+        if (sibling) inspection = alternate;
+        if (inspection.ValueKind != JsonValueKind.Object || !UniqueFields(inspection)) return null;
         var result = OptionalText(inspection, "result");
         var missing = OptionalText(inspection, "missing");
         if (string.IsNullOrWhiteSpace(missing)) return null;
@@ -148,6 +154,12 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
             names.Add(name);
         }
         return names.Count == 0 ? null : new(kind, trigger, failure, new(result, names, null, missing));
+    }
+
+    private static bool UniqueFields(JsonElement obj)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        return obj.EnumerateObject().All(p => names.Add(p.Name));
     }
 
     private static ReviewFinding GroundRepair(JsonElement item, ReviewFinding finding, IReadOnlyList<Rule> given,
@@ -240,7 +252,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         return string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(failure) ? null : (trigger, failure);
     }
 
-    private static string? OptionalText(JsonElement item, string key)
+    internal static string? OptionalText(JsonElement item, string key)
     {
         try { return Text(item, key); }
         catch (InvalidOperationException)

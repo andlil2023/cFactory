@@ -114,6 +114,8 @@ public sealed class TestResultLookupTests
         runner.Handler = async (call, _, ct) =>
         {
             if (call.Request.Role == "implement") { implements++; Assert.Null(call.Request.ReadTestResults); return new(true, null, 0, 0, "Implemented."); }
+            if (call.Request.Prompt.Contains("<correction_data>"))
+                return new(true, null, 0, 0, """{"corrections":[{"id":"F1","status":"downgraded","justification":"The lookup confirms a pass; omission alone is not a test gap."}]}""");
             var appendix = call.Request.Prompt.Split("<test_impact_evidence>")[1].Split("</test_impact_evidence>")[0];
             Assert.DoesNotContain(Pass.TestName, appendix);
             Assert.Contains("factory_test_results", call.Request.Prompt);
@@ -139,7 +141,8 @@ public sealed class TestResultLookupTests
         var finding = Assert.Single(saved.Findings);
         Assert.Equal(RuleSeverity.Should, finding.Severity);
         Assert.NotNull(finding.CriterionDemotionReason);
-        Assert.Single(runner.Requests, r => r.Role == "review");
+        Assert.Equal(2, runner.Requests.Count(r => r.Role == "review"));
+        Assert.Single(runner.Requests, r => r.Prompt.Contains("<correction_data>"));
         Assert.Empty(await store.ListFeedbackAsync(run.Id, "implement", 1));
     }
 }

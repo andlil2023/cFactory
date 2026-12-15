@@ -125,6 +125,7 @@ public sealed class DtoMapper
             recovery = new RecoveryCandidateDto(new(source.Plan, source.TaskNumber, source.ExecutionId), checkpoint is not null);
         }
 
+        var verdictAudits = store is IReviewVerdictStore journal ? await journal.ListVerdictAuditsAsync(runId) : [];
         var policy = includePolicy ? await BuildPolicyDetailAsync(store, run, executions) : null;
         return new RunDetailDto(ToDto(run, executions, tasks), run.Snapshot.Text,
             [.. executions.Select(e => ToDto(e) with { RequestPolicy = policy?.Executions.GetValueOrDefault(e.Id) })], output,
@@ -138,6 +139,10 @@ public sealed class DtoMapper
             FinalRunMisses = output.Where(o => o.Kind == "test-impact-misses").Select(o => FinalRunMisses.Read(o.Text))
                 .OfType<FinalRunMissReport>().Select(r => new FinalRunMissesDto(r.Selected.Count, r.Trimmed.Count, r.Unselected.Count)).LastOrDefault(),
             CapturedPolicy = policy?.CapturedPolicy,
+            VerdictAudits = [.. verdictAudits.Select(a => new VerdictAuditDto(a.TaskNumber, a.Attempt, a.ReviewExecutionId,
+                a.Status, [.. a.Decisions.Select(d => new VerdictDecisionDto(d.Id, d.Original, d.OriginalSeverity,
+                    d.EffectiveSeverity, d.Reason, d.Action, d.Justification))],
+                a.CorrectionExecutionId, a.Error, a.CorrectionResponse))],
         };
     }
 

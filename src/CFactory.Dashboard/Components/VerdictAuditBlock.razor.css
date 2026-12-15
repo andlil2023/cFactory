@@ -1,0 +1,3 @@
+.verdict-audit { padding: .5rem 0; overflow-wrap: anywhere; }
+summary { cursor: pointer; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; }

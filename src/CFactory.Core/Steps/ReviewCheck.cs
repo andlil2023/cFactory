@@ -199,21 +199,29 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         }
 
         var criteria = ApplicableCriterionChecks(context.Specification, context.Scope);
-        async Task<ReviewVerdict?> ParseAsync(CheckAgentRun result) => finalFix
-            ? ReviewVerdict.ParseFinalFix(result.FinalText, rules, repair, diff.Repair is not null)
+        async Task<ReviewVerdict?> ParseAsync(string? text) => finalFix
+            ? ReviewVerdict.ParseFinalFix(text, rules, repair, diff.Repair is not null)
             : prior is not null
-                ? await ReviewVerdict.ParseRepairAsync(result.FinalText, rules, criteria, prior, repairLines, diff.CountPostImageLinesAsync, ct)
-                : ReviewVerdict.ParseFirst(result.FinalText, rules, ApplicableCriterionChecks(context.Specification, context.Scope));
+                ? await ReviewVerdict.ParseRepairAsync(text, rules, criteria, prior, repairLines, diff.CountPostImageLinesAsync, ct)
+                : ReviewVerdict.ParseFirst(text, rules, criteria);
 
+        // Review execution rows are durable before dispatch. A paused cycle cannot mint another retry.
+        var used = finalFix ? 0 : (await store.ListExecutionsAsync(run.Id))
+            .Count(e => e.Task == context.TaskNumber && e.Attempt == attempt.Number && e.Stage == StepName);
+        if (used >= 2) throw new StepFailedException(StepName, "review produced no verdict");
         var review = await ReviewAsync(services, prompt, rules, ct);
-        var verdict = await ParseAsync(review);
+        var verdict = await ParseAsync(review.FinalText);
         if (verdict is null)
         {
+            if (used != 0) throw new StepFailedException(StepName, "review produced no verdict");
             await services.WriteAsync("system", "review: verdict unreadable, running the review once more");
             review = await ReviewAsync(services, prompt, rules, ct);
-            verdict = await ParseAsync(review)
+            verdict = await ParseAsync(review.FinalText)
                 ?? throw new StepFailedException(StepName, "review produced no verdict");
         }
+        if (!finalFix)
+            verdict = await VerdictCorrection.ResolveAsync(store, context, attempt.Number, review, verdict,
+                rules, criteria, prior, services, ParseAsync, ct);
 
         var storedFindings = previous.Count > 0 ? ReviewFindingHistory.Annotate(verdict.Findings, history) : verdict.Findings;
         await store.AddReviewAsync(run.Id, new Review(attempt.Number, review.ExecutionId, verdict.Approved, verdict.Summary,

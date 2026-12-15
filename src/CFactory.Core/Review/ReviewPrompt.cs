@@ -257,7 +257,7 @@ public static class ReviewPrompt
     private const string FirstOrdinaryInstructions =
         "This is the first review of this task. Report all grounded blockers together and give the observable failure or missing required evidence for each. " +
         "For a criterion-only must, include criterionEvidence with kind, trigger and failure as nonblank strings. " +
-        "For a concrete defect use kind defect, even if you suggest a regression test. For a test criterion with a demonstrated test gap use kind test-gap and inspection: " +
+        "For a concrete defect use kind defect, even if you suggest a regression test. For a test criterion with a demonstrated test gap use kind test-gap and nest inspection inside criterionEvidence (not beside it): " +
         "either {\"result\":\"gap-found\",\"inspectedTests\":[\"test name\"],\"missing\":\"unverified behavior\"} or " +
         "{\"result\":\"no-tests-found\",\"searched\":\"where and what was searched\",\"missing\":\"unverified behavior\"}. " +
         "Inspect production behavior and test assertions. Passing results show execution, not coverage; trimmed tiers, omitted rows, empty selections and not-observed do not show that tests are absent. Unknown or covered is not a demonstrated gap.";
@@ -298,7 +298,7 @@ public static class ReviewPrompt
         "Fill unresolved.trigger and unresolved.failure even when the location is untouched or the repair only partly fixed the problem. " +
         "A verified prior blocker can still block; repeating earlier prose or pointing to a history label is not a recheck. " +
         "For a criterion-only finding or recurrence, include an applicable criterion and current criterionEvidence: " +
-        "kind defect with nonblank trigger and failure, or for a test criterion kind test-gap with nonblank trigger and failure and inspection: " +
+        "kind defect with nonblank trigger and failure, or for a test criterion kind test-gap with nonblank trigger and failure and inspection nested inside criterionEvidence (not beside it): " +
         "either {\"result\":\"gap-found\",\"inspectedTests\":[\"test name\"],\"missing\":\"unverified behavior\"} or " +
         "{\"result\":\"no-tests-found\",\"searched\":\"where and what was searched\",\"missing\":\"unverified behavior\"}. " +
         "Inspect assertions and production behavior; unobserved execution does not prove absent coverage. " +

@@ -198,11 +198,16 @@
                 </div>
             }
 
-            @if (_detail.Reviews is { Count: > 0 } reviews)
+            @if (_detail.Reviews is { Count: > 0 } || _detail.VerdictAudits.Count > 0)
             {
+                var reviews = _detail.Reviews ?? [];
                 <RunDetailSection SectionId="reviews" Title="Reviews" Count="reviews.Count" @bind-Expanded='Sections["reviews"]'>
                 <section class="reviews" data-section="reviews">
                     <h2>Reviews</h2>
+                    @foreach (var audit in _detail.VerdictAudits.Where(a => !reviews.Any(r => r.ExecutionId == a.ReviewExecutionId)))
+                    {
+                        <VerdictAuditBlock Audit="audit" />
+                    }
                     @foreach (var article in _reviewArticles)
                     {
                         var review = article.Review;
@@ -216,6 +221,10 @@
                                 <p class="review-head">@Prefix(review.Task)Attempt @review.Attempt <span class="review-outcome outcome-@review.Outcome">@VerdictLabel(review)</span></p>
                             }
                             <p class="review-summary">@review.Summary</p>
+                            @if (_detail.VerdictAudits.FirstOrDefault(a => a.ReviewExecutionId == review.ExecutionId) is { } decision)
+                            {
+                                <VerdictAuditBlock Audit="decision" />
+                            }
                             @if (review.Criteria.Count > 0)
                             {
                                 <div class="table-scroll">

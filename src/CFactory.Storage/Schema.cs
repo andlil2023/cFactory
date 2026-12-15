@@ -240,6 +240,19 @@ internal static class Schema
         ON CONFLICT(singleton) DO NOTHING;
         """;
 
+    // One ordinary review cycle per task attempt. A clean retry creates a new task number.
+    public const string VerdictAudits = """
+        CREATE TABLE IF NOT EXISTS verdict_audits (
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            task_number INTEGER NOT NULL,
+            attempt INTEGER NOT NULL,
+            review_execution INTEGER NOT NULL REFERENCES executions(id),
+            pending INTEGER NOT NULL,
+            payload TEXT NOT NULL,
+            PRIMARY KEY (run_id, task_number, attempt)
+        );
+        """;
+
     public const string PassHistory = """
         CREATE TABLE IF NOT EXISTS pass_history (
             run_id INTEGER NOT NULL REFERENCES runs(id),

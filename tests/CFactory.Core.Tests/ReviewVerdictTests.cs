@@ -16,6 +16,25 @@ public class ReviewVerdictTests
     private static string WithFinding(string finding) => $"{{\"summary\":\"s\",\"findings\":[{finding}]}}";
 
     [Fact]
+    public void Run25_sibling_inspection_still_blocks_only_with_valid_test_evidence()
+    {
+        const string item = """
+            {"severity":"must","criterion":"AC2","problem":"No independent reference",
+             "criterionEvidence":{"kind":"test-gap","trigger":"Remove the final JSON reminder","failure":"Both captures still match"},
+             "inspection":{"result":"gap-found","inspectedTests":["Initial_request_text_is_independent_of_the_isolated_workspace"],"missing":"Fixed reference"}}
+            """;
+        ReviewVerdict Read(string json, CriterionCheck check = CriterionCheck.Test) =>
+            ReviewVerdict.ParseFirst(WithFinding(json), [], new Dictionary<string, CriterionCheck> { ["AC2"] = check })!;
+
+        var verdict = Read(item);
+        Assert.False(verdict.Approved);
+        Assert.Equal("Fixed reference", Assert.Single(verdict.Findings).CriterionEvidence!.Inspection!.Missing);
+        Assert.True(Read(item, CriterionCheck.Review).Approved);
+        Assert.True(Read(item.Replace("Fixed reference", " ")).Approved);
+        Assert.True(Read(item.Replace("\"kind\":", "\"inspection\":null,\"kind\":")).Approved);
+    }
+
+    [Fact]
     public void A_bare_object_parses()
     {
         var verdict = Parse(

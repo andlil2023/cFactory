@@ -65,7 +65,7 @@ public sealed class OrdinaryTaskReviewTests
         var ordinaryResponse = JsonSerializer.Serialize(new
         {
             summary,
-            findings = withAdvice ? new[] { new { severity = "must", file = adviceFile, line = 8, problem, fix } } : [],
+            findings = withAdvice ? new[] { new { severity = "should", file = adviceFile, line = 8, problem, fix } } : [],
         });
         static bool IsPanel(AgentRequest r) => r.Role == "review" && r.Prompt.StartsWith("## Your focus", StringComparison.Ordinal);
         static bool IsAcceptance(AgentRequest r) => r.Prompt.Contains("You are the acceptance reviewer.", StringComparison.Ordinal);

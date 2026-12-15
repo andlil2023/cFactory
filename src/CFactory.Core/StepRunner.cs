@@ -290,6 +290,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         {
             ct.ThrowIfCancellationRequested();
 
+            // A usage-limit pause can re-enter this same task attempt. Never repeat an interrupted
+            // correction, re-run the implementation or let a new verdict bypass its missing response.
+            if (step is ImplementStep && context.FixRound is null && store is IReviewVerdictStore journal &&
+                await journal.HasVerdictAuditAsync(runId, context.TaskNumber, attempt))
+                return new AgentStepEnd(VerdictCorrection.Failure("This attempt already recorded a verdict decision.").Message);
+
             var header = retried ? $"{step.Name}, attempt {attempt} of {maxAttempts}" : step.Name;
             var current = attempt;
             AttemptFeedback? feedback;
@@ -529,6 +535,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 await WriteAsync(runId, execution.Id, "system", header);
                 foreach (var note in notes) await WriteAsync(runId, execution.Id, "system", note);
 
+                if (stage == VerdictCorrection.Stage && store is IReviewVerdictStore verdictStore)
+                    await verdictStore.BindCorrectionAsync(execution);
                 prepared = await prepare();
                 if (journal is not null)
                 {

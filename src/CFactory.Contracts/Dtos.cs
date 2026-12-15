@@ -105,6 +105,12 @@ public sealed record AttemptFeedbackDto(string Step, int Attempt, string Source,
     public long? Id { get; init; }
 }
 
+public sealed record VerdictDecisionDto(string Id, string Original, string OriginalSeverity, string? EffectiveSeverity,
+    string Reason, string Action, string? Justification);
+
+public sealed record VerdictAuditDto(int? TaskNumber, int Attempt, long ReviewExecutionId, string Status,
+    IReadOnlyList<VerdictDecisionDto> Decisions, long? CorrectionExecutionId, string? Error, string? CorrectionResponse);
+
 public sealed record ReviewFindingDto(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
     string? Criterion = null, string? History = null, string? Origin = null); // origin is reviewer-reported for repair blockers
 
@@ -192,6 +198,7 @@ public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList
 {
     /// <summary>The run's unblocks, oldest first.</summary>
     public IReadOnlyList<UnblockDto> Unblocks { get; init; } = [];
+    public IReadOnlyList<VerdictAuditDto> VerdictAudits { get; init; } = [];
     public RecoveryCandidateDto? Recovery { get; init; }
     /// <summary>Null unless a failed final verification recorded a <c>test-impact-misses</c> event.</summary>
     public FinalRunMissesDto? FinalRunMisses { get; init; }

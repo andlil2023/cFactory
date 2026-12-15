@@ -1,0 +1,30 @@
+<details class="verdict-audit">
+    <summary>Review #@Audit.ReviewExecutionId · Task @(Audit.TaskNumber?.ToString() ?? "—"), attempt @Audit.Attempt · Evidence @Audit.Status
+        @if (Audit.CorrectionExecutionId is { } correction)
+        {
+            <span> · Correction #@correction</span>
+        }
+    </summary>
+    @if (Audit.Error is { } error)
+    {
+        <p>@error</p>
+    }
+    @foreach (var decision in Audit.Decisions)
+    {
+        <p><strong>@decision.Id · @decision.Action</strong> · @decision.OriginalSeverity → @(decision.EffectiveSeverity ?? "—")</p>
+        <p>@decision.Reason</p>
+        @if (decision.Justification is { } justification)
+        {
+            <p>Justification: @justification</p>
+        }
+        <details><summary>Original finding and evidence</summary><pre>@decision.Original</pre></details>
+    }
+    @if (Audit.CorrectionResponse is { } response)
+    {
+        <details><summary>Correction response</summary><pre>@response</pre></details>
+    }
+</details>
+
+@code {
+    [Parameter, EditorRequired] public VerdictAuditDto Audit { get; set; } = default!;
+}

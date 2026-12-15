@@ -83,6 +83,32 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public void Correction_history_is_visible_even_without_a_completed_review()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with
+        {
+            Reviews = [new ReviewDto(1, 41, "approved", "review", [], [], T0, 1)],
+            VerdictAudits = [
+                new(1, 1, 41, "completed", [new("F1", "<unsafe>", "must", "should", "missing evidence",
+                    "downgraded", "Only advice")], 42, null, "answer"),
+                new(2, 1, 43, "failed", [new("F2", "original", "must", null, "missing proof", "requested", null)],
+                    44, "Missing corrections: F2", "<script>bad</script>")
+            ]
+        };
+        var cut = RenderDetail(7);
+        var decision = cut.Find(".reviews article .verdict-audit");
+        Assert.Contains("Correction #42", decision.TextContent);
+        Assert.Contains("must → should", decision.TextContent);
+        Assert.Contains("Only advice", decision.TextContent);
+        Assert.Contains("&lt;unsafe&gt;", decision.InnerHtml);
+        var failed = cut.Find(".reviews > .verdict-audit");
+        Assert.Contains("Missing corrections: F2", failed.TextContent);
+        Assert.Contains("&lt;script&gt;", failed.InnerHtml);
+    }
+
+    [Fact]
     public void Task_review_blocker_ids_count_only_blockers_and_restart_per_execution()
     {
         var run = Run(7);

@@ -64,8 +64,51 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore, IRuleSnapshotStore, IRequestPolicyStore
+public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore, IRuleSnapshotStore, IRequestPolicyStore, IReviewVerdictStore
 {
+    private readonly Dictionary<(long Run, int? TaskNumber, int Attempt), VerdictAudit> _audits = [];
+
+    public Task<bool> HasVerdictAuditAsync(long runId, int? taskNumber, int attempt)
+    {
+        lock (_lock) return Task.FromResult(_audits.ContainsKey((runId, taskNumber, attempt)));
+    }
+
+    public Task<bool> TryRecordVerdictAsync(long runId, VerdictAudit audit)
+    {
+        lock (_lock) return Task.FromResult(_audits.TryAdd((runId, audit.TaskNumber, audit.Attempt), audit));
+    }
+
+    public Task BindCorrectionAsync(AgentExecution execution)
+    {
+        lock (_lock)
+        {
+            var key = (execution.RunId, execution.Task, execution.Attempt);
+            var prior = _audits[key];
+            if (prior.Status != "pending" || prior.CorrectionExecutionId is not null) throw new InvalidOperationException();
+            _audits[key] = prior with { CorrectionExecutionId = execution.Id };
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task CompleteCorrectionAsync(long runId, VerdictAudit audit)
+    {
+        lock (_lock)
+        {
+            var key = (runId, audit.TaskNumber, audit.Attempt);
+            var prior = _audits[key];
+            if (prior.Status != "pending" || prior.ReviewExecutionId != audit.ReviewExecutionId)
+                throw new InvalidOperationException();
+            _audits[key] = audit;
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<VerdictAudit>> ListVerdictAuditsAsync(long runId)
+    {
+        lock (_lock) return Task.FromResult<IReadOnlyList<VerdictAudit>>(
+            [.. _audits.Where(p => p.Key.Run == runId).Select(p => p.Value)]);
+    }
+
     private readonly object _lock = new();
     private readonly Dictionary<long, RequestPolicyReceipt> _requestPolicies = [];
 

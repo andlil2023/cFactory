@@ -65,6 +65,19 @@ public partial class ReviewCheckTests
         public Task<CheckAgentRun> RunAgentAsync(string stepName, string role, ToolProfile tools, string prompt,
             IReadOnlyList<string> notes, CancellationToken ct)
         {
+            // These grounding cases exercise the final effective decision. Explicitly concede
+            // unsupported findings on the targeted pass, rather than relying on a silent demotion.
+            if (stepName == VerdictCorrection.Stage)
+            {
+                Assert.Equal(ToolProfile.WorktreeRead, tools);
+                var data = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(
+                    prompt.Split("<correction_data>")[1].Split("</correction_data>")[0]);
+                var corrections = data.GetProperty("targets").EnumerateArray().Select(t => new
+                {
+                    id = t.GetProperty("id").GetString(), status = "downgraded", justification = "No further valid ground."
+                });
+                return Task.FromResult(new CheckAgentRun(100 + index, System.Text.Json.JsonSerializer.Serialize(new { corrections }), []));
+            }
             Assert.Equal(ReviewCheck.StepName, stepName);
             Assert.Equal(ReviewCheck.Role, role);
             Assert.Equal(ToolProfile.WorktreeRead, tools);

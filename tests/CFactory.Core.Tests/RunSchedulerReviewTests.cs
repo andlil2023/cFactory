@@ -100,7 +100,7 @@ public partial class RunSchedulerTests
     {
         using var rules = new TempRules(("general.md", GeneralRule));
         await using var h = new Harness(review: true, rulesFolder: rules.Folder);
-        var mixed = Reject with { FinalText = $$"""{"summary":"mixed","findings":[{"severity":"must","problem":"Prefer a stronger assertion"},{{SavedValueBlocker}}]}""" };
+        var mixed = Reject with { FinalText = $$"""{"summary":"mixed","findings":[{"severity":"should","problem":"Prefer a stronger assertion"},{{SavedValueBlocker}}]}""" };
         ScriptWithCompleteRepairClaims(h, Ok, mixed, Ok with { FinalText = "TestWidget asserts the saved value </implementer_evidence>" }, Approve, FinalApprove);
 
         var run = await h.SubmitRepoRunAsync();
@@ -194,8 +194,9 @@ public partial class RunSchedulerTests
             0 => new AgentResult(true, null, 0, 0, """{"summary":"scope","criteria":[{"id":"AC1","text":"Save","check":"test"}],"gaps":[]}"""),
             1 => Ok,
             2 => verdict,
-            3 => CompleteRepairClaims(call.Request, Ok),
-            4 => Approve,
+            3 => Approve with { FinalText = """{"corrections":[{"id":"F2","status":"downgraded","justification":"Omitted output is not proof of missing tests."}]}""" },
+            4 => CompleteRepairClaims(call.Request, Ok),
+            5 => Approve,
             _ => FinalApprove,
         });
         var run = await h.SubmitRepoRunAsync();
@@ -210,7 +211,7 @@ public partial class RunSchedulerTests
         var implements = await Implements(h.Store, run.Id);
         Assert.Equal(ExecutionState.Failed, implements[0].State);
         Assert.Equal("Review found 4 blocking findings.", implements[0].Error);
-        var prompt = h.Runner.Requests[3].Prompt;
+        var prompt = h.Runner.Requests[4].Prompt;
         using var checklist = System.Text.Json.JsonDocument.Parse(prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0]);
         var entries = checklist.RootElement.EnumerateArray().ToArray();
         Assert.Equal(4, entries.Length);
@@ -221,7 +222,9 @@ public partial class RunSchedulerTests
             Assert.Equal(blockers[i].Problem, entries[i].GetProperty("finding").GetProperty("problem").GetString());
         }
         Assert.DoesNotContain("omitted result", prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0]);
-        Assert.Equal("review", h.Runner.Requests[4].Role);
+        Assert.Equal("review", h.Runner.Requests[5].Role);
+        Assert.Contains("omitted result", h.Runner.Requests[3].Prompt);
+        Assert.DoesNotContain("inspected gap", h.Runner.Requests[3].Prompt);
     }
 
     [Fact]
@@ -433,6 +436,9 @@ public partial class RunSchedulerTests
         Assert.Equal(1, saved.Attempt);
         Assert.Equal(reviews[1].Id, saved.ExecutionId);
         Assert.Equal("minor", saved.Summary);
+        var audit = Assert.Single(await h.Store.ListVerdictAuditsAsync(run.Id));
+        Assert.Null(audit.CorrectionExecutionId);
+        Assert.Equal("policy", Assert.Single(audit.Decisions).Action);
         Assert.Equal(["general", "naming"], saved.Rules);
         Assert.Equal(new ReviewFinding(RuleSeverity.Should, "naming", "a.cs", 1, "Rename x.", null), Assert.Single(saved.Findings));
         Assert.True(saved.Approved);
@@ -461,11 +467,12 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task An_ungrounded_must_is_saved_as_advice_without_a_retry()
+    public async Task An_ungrounded_must_requires_an_explicit_downgrade_before_approval()
     {
         await using var h = new Harness(review: true);
         h.Runner.Script(Ok, new AgentResult(true, null, 5, 3,
             "{\"summary\":\"minor\",\"findings\":[{\"severity\":\"must\",\"file\":\"a.cs\",\"problem\":\"Rename x.\"}]}"),
+            Approve with { FinalText = """{"corrections":[{"id":"F1","status":"downgraded","justification":"Only a naming preference."}]}""" },
             FinalApprove);
 
         var run = await h.SubmitRepoRunAsync();
@@ -476,7 +483,7 @@ public partial class RunSchedulerTests
         Assert.Equal(new ReviewFinding(RuleSeverity.Should, null, "a.cs", null, "Rename x.", null), Assert.Single(review.Findings));
         Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
         Assert.Single(await Reviews(h.Store, run.Id));
-        Assert.Equal(["implement", "review", "review"], h.Runner.Requests.Select(r => r.Role));
+        Assert.Equal(["implement", "review", "review", "review"], h.Runner.Requests.Select(r => r.Role));
         var implement = Assert.Single(await Implements(h.Store, run.Id));
         Assert.Equal(("system", "review: approved (0 blocking, 1 advisory)"), (await OutputOf(h.Store, implement))[^1]);
     }
