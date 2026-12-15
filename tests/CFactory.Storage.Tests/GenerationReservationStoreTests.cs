@@ -6,6 +6,12 @@ namespace CFactory.Storage.Tests;
 
 public sealed class GenerationReservationStoreTests
 {
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+    private sealed class ContractTypeAttribute(Type type) : Attribute
+    {
+        public Type Type { get; } = type;
+    }
+
     private sealed class Clock : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.Parse("2026-01-02T00:00:00Z");
@@ -80,6 +86,44 @@ public sealed class GenerationReservationStoreTests
         await using var reopened = new SqliteRunStore(f.Path, new Clock()); await reopened.InitializeAsync();
         Assert.Equal(3L, await f.Sql("SELECT count(*) FROM generation_reservations"));
         Assert.Equal($"{first.GenerationId}|{second.GenerationId}|{third.GenerationId}", await f.Sql("SELECT group_concat(generation_id, '|') FROM (SELECT generation_id FROM generation_reservations ORDER BY id)"));
+    }
+
+    [Fact]
+    [ContractType(typeof(GenerationReservationRequest))]
+    [ContractType(typeof(GenerationCompletion))]
+    public void Write_contracts_expose_only_defined_metadata_members()
+    {
+        static void Check(Type type, (string Name, Type Type)[] expected)
+        {
+            var properties = type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                .Select(p => (p.Name, p.PropertyType)).OrderBy(p => p.Name).ToArray();
+            Assert.Equal(expected.OrderBy(p => p.Name).ToArray(), properties);
+            Assert.Empty(type.GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance));
+            var constructors = type.GetConstructors();
+            Assert.Single(constructors);
+            Assert.Equal(expected.OrderBy(p => p.Name).ToArray(), constructors[0].GetParameters()
+                .Select(p => (p.Name!, p.ParameterType)).OrderBy(p => p.Item1).ToArray());
+        }
+
+        Check(typeof(GenerationReservationRequest), [("RunId", typeof(long)), ("TaskNumber", typeof(int)),
+            ("Attempt", typeof(int)), ("ExecutionId", typeof(long)), ("PolicyRevision", typeof(string)),
+            ("ProjectAlias", typeof(string)), ("Method", typeof(string)), ("Mode", typeof(string)), ("TaskParent", typeof(string))]);
+        Check(typeof(GenerationCompletion), [("GenerationId", typeof(string)), ("Outcome", typeof(GenerationOutcome)),
+            ("Diagnostic", typeof(GenerationDiagnostic)), ("InputFingerprint", typeof(string)), ("InputHash", typeof(string)),
+            ("MethodEvidence", typeof(GenerationMethodEvidence)), ("ManifestHash", typeof(string))]);
+    }
+
+    [Fact]
+    public async Task Contradictory_diagnostic_is_rejected_without_completing_reservation()
+    {
+        await using var f = new Fixture(); await f.Initialize();
+        var id = (await f.Store.ReserveGenerationAsync(f.Request)).GenerationId!;
+        var completion = new GenerationCompletion(id, GenerationOutcome.Failed, GenerationDiagnostic.Sealed,
+            new string('a', 64), new string('b', 64), GenerationMethodEvidence.NotAvailable, null);
+        await Assert.ThrowsAsync<ArgumentException>(() => f.Store.CompleteGenerationAsync(completion));
+        Assert.Equal(1L, await f.Sql("SELECT count(*) FROM generation_reservations WHERE finished_at IS NULL"));
+        Assert.Equal(0L, await f.Sql("SELECT count(*) FROM generation_results"));
+        Assert.True(await f.Store.CompleteGenerationAsync(completion with { Diagnostic = GenerationDiagnostic.GenerationFailed }));
     }
 
     [Fact]

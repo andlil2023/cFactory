@@ -41,13 +41,13 @@ public sealed partial class SqliteRunStore : IGenerationResultStore
             !Digest(completion.InputFingerprint) || !Digest(completion.InputHash) ||
             (completion.ManifestHash is not null && !Digest(completion.ManifestHash)))
             throw new ArgumentException("Invalid terminal metadata", nameof(completion));
-        var diagnostic = completion.Diagnostic switch
+        var diagnostic = (completion.Outcome, completion.Diagnostic) switch
         {
-            GenerationDiagnostic.None => "No diagnostic.",
-            GenerationDiagnostic.GenerationFailed => "Generation failed.",
-            GenerationDiagnostic.Canceled => "Generation canceled.",
-            GenerationDiagnostic.Sealed => "Generation sealed.",
-            _ => throw new ArgumentException("Invalid diagnostic", nameof(completion))
+            (_, GenerationDiagnostic.None) => "No diagnostic.",
+            (GenerationOutcome.Failed, GenerationDiagnostic.GenerationFailed) => "Generation failed.",
+            (GenerationOutcome.Canceled, GenerationDiagnostic.Canceled) => "Generation canceled.",
+            (GenerationOutcome.Sealed, GenerationDiagnostic.Sealed) => "Generation sealed.",
+            _ => throw new ArgumentException("Invalid diagnostic for outcome", nameof(completion))
         };
         return Task.Run(() => WriteAsync(async conn =>
         {
