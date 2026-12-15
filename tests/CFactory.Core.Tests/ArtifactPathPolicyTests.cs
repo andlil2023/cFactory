@@ -28,10 +28,43 @@ public class ArtifactPathPolicyTests
     [InlineData("dir/*.txt")]
     [InlineData("dir/?.txt")]
     [InlineData("dir/<file>.txt")]
-    public void Output_rejects_unsafe_names_before_broad_glob_matching(string? path)
+    public void Output_and_protection_reject_unsafe_names_before_broad_glob_matching(string? path)
     {
         Assert.Equal(ArtifactPathDecision.InvalidInput,
             ArtifactPathPolicy.EvaluateOutput(Output("**", ".txt"), path));
+        Assert.Equal(ArtifactPathDecision.InvalidInput,
+            ArtifactPathPolicy.EvaluateProtection(new ArtifactGenerationConfig { ProtectedPaths = ["**"] }, path));
+    }
+
+    [Theory]
+    [InlineData("private/a.txt", ArtifactPathDecision.Match)]
+    [InlineData("private/a.cs", ArtifactPathDecision.Match)]
+    [InlineData("private-old/a.txt", ArtifactPathDecision.NoMatch)]
+    [InlineData("tests/a.txt", ArtifactPathDecision.NoMatch)]
+    public void Protection_is_independent_of_output_eligibility(string path, ArtifactPathDecision expected)
+    {
+        var settings = new ArtifactGenerationConfig
+        {
+            AllowedDestinations = ["tests/**"],
+            AllowedExtensions = [".txt"],
+            ProtectedPaths = ["private/**", "tests/secret/**"]
+        };
+        Assert.Equal(expected, ArtifactPathPolicy.EvaluateProtection(settings, path));
+        if (path.StartsWith("private/"))
+            Assert.Equal(ArtifactPathDecision.NoMatch, ArtifactPathPolicy.EvaluateOutput(settings, path));
+    }
+
+    [Fact]
+    public void Protection_matches_disallowed_suffix_inside_destination()
+    {
+        var settings = new ArtifactGenerationConfig
+        {
+            AllowedDestinations = ["tests/**"],
+            AllowedExtensions = [".txt"],
+            ProtectedPaths = ["tests/secret/**"]
+        };
+        Assert.Equal(ArtifactPathDecision.Match, ArtifactPathPolicy.EvaluateProtection(settings, "tests/secret/a.cs"));
+        Assert.Equal(ArtifactPathDecision.NoMatch, ArtifactPathPolicy.EvaluateOutput(settings, "tests/secret/a.cs"));
     }
 
     [Theory]
