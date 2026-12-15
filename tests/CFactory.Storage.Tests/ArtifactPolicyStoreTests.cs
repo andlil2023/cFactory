@@ -185,7 +185,7 @@ public sealed class ArtifactPolicyStoreTests
             var equivalent = baseline with { AllowedDestinations = ["OUTPUT/**", "output/**"], AllowedExtensions = [".TXT", ".txt"], ProtectedPaths = ["PROTECTED/**"], Projects = new() { ["app"] = new() { Project = "One.csproj", BaselineInputs = ["INPUT/**", "input/**"] } } };
             var variants = new[] { equivalent, baseline with { Enabled = false },
                 baseline with { Projects = new() { ["App"] = baseline.Projects!["app"] } },
-                Config("Two.csproj"), baseline with { Projects = new() { ["app"] = new() { Project = "One.csproj", BaselineInputs = ["other/**"] } } },
+                Config("one.csproj"), baseline with { Projects = new() { ["app"] = new() { Project = "One.csproj", BaselineInputs = ["other/**"] } } },
                 baseline with { AllowedDestinations = ["other/**"] }, baseline with { ProtectedPaths = ["other/**"] }, baseline with { AllowedExtensions = [".md"] },
                 baseline with { MaxCallsPerAttempt = 4 }, baseline with { TimeoutSeconds = 121 }, baseline with { MaxFiles = 33 },
                 baseline with { MaxFileBytes = 2097153 }, baseline with { MaxGenerationBytes = 8388609 }, baseline with { MaxRunBytes = 67108865 } };
@@ -197,6 +197,15 @@ public sealed class ArtifactPolicyStoreTests
                 ["lib"] = new() { Project = "Lib.csproj", BaselineInputs = ["d/**", "c/**"] },
                 ["app"] = new() { Project = "One.csproj", BaselineInputs = ["b/**", "a/**"] } },
                 AllowedDestinations = ["b/**", "a/**"], ProtectedPaths = ["d/**", "c/**"], AllowedExtensions = [".md", ".txt"] };
+            var reassigned = ordered with { Projects = new() {
+                ["app"] = new() { Project = "One.csproj", BaselineInputs = ["c/**", "d/**"] },
+                ["lib"] = new() { Project = "Lib.csproj", BaselineInputs = ["a/**", "b/**"] } } };
+            var nullBaselines = baseline with { Projects = new() {
+                ["app"] = new() { Project = "One.csproj", BaselineInputs = null } } };
+            var emptyBaselines = baseline with { Projects = new() {
+                ["app"] = new() { Project = "One.csproj", BaselineInputs = [] } } };
+            var explicitDefaults = baseline with { MaxCallsPerAttempt = 3, TimeoutSeconds = 120, MaxFiles = 32,
+                MaxFileBytes = 2097152, MaxGenerationBytes = 8388608, MaxRunBytes = 67108864 };
             await using (var store = new SqliteRunStore(path, TimeProvider.System))
             {
                 await store.InitializeAsync();
@@ -204,13 +213,21 @@ public sealed class ArtifactPolicyStoreTests
                 { await Sql(path, AddRun); await store.CaptureArtifactPolicyAsync(i + 1, ArtifactPolicySnapshot.Capture(i == 0 ? baseline : variants[i - 1])); }
                 await Sql(path, AddRun); await store.CaptureArtifactPolicyAsync(variants.Length + 2, ArtifactPolicySnapshot.Capture(ordered));
                 await Sql(path, AddRun); await store.CaptureArtifactPolicyAsync(variants.Length + 3, ArtifactPolicySnapshot.Capture(reversed));
+                await Sql(path, AddRun); await store.CaptureArtifactPolicyAsync(variants.Length + 4, ArtifactPolicySnapshot.Capture(reassigned));
+                await Sql(path, AddRun); await store.CaptureArtifactPolicyAsync(variants.Length + 5, ArtifactPolicySnapshot.Capture(nullBaselines));
+                await Sql(path, AddRun); await store.CaptureArtifactPolicyAsync(variants.Length + 6, ArtifactPolicySnapshot.Capture(emptyBaselines));
+                await Sql(path, AddRun); await store.CaptureArtifactPolicyAsync(variants.Length + 7, ArtifactPolicySnapshot.Capture(explicitDefaults));
             }
             await using var reopened = new SqliteRunStore(path, TimeProvider.System);
             var revision = (await reopened.GetArtifactPolicyAsync(1))!.Policy.Revision;
             Assert.Equal(revision, (await reopened.GetArtifactPolicyAsync(2))!.Policy.Revision);
             for (int i = 3; i <= variants.Length + 1; i++) Assert.NotEqual(revision, (await reopened.GetArtifactPolicyAsync(i))!.Policy.Revision);
-            Assert.Equal((await reopened.GetArtifactPolicyAsync(variants.Length + 2))!.Policy.Revision,
-                (await reopened.GetArtifactPolicyAsync(variants.Length + 3))!.Policy.Revision);
+            var orderedRevision = (await reopened.GetArtifactPolicyAsync(variants.Length + 2))!.Policy.Revision;
+            Assert.Equal(orderedRevision, (await reopened.GetArtifactPolicyAsync(variants.Length + 3))!.Policy.Revision);
+            Assert.NotEqual(orderedRevision, (await reopened.GetArtifactPolicyAsync(variants.Length + 4))!.Policy.Revision);
+            Assert.Equal((await reopened.GetArtifactPolicyAsync(variants.Length + 5))!.Policy.Revision,
+                (await reopened.GetArtifactPolicyAsync(variants.Length + 6))!.Policy.Revision);
+            Assert.Equal(revision, (await reopened.GetArtifactPolicyAsync(variants.Length + 7))!.Policy.Revision);
         }
         finally { SqliteConnection.ClearAllPools(); File.Delete(path); }
     }
