@@ -92,6 +92,7 @@ public sealed class ConfigLoaderTests : IDisposable
     [InlineData("null")]
     [InlineData("{}")]
     [InlineData("{\"enabled\":false}")]
+    [InlineData("{\"enabled\":false,\"allowedExtensions\":[\".exe\"],\"allowedDestinations\":[\"../unsafe\"]}")]
     public void Artifact_generation_is_repository_local_and_round_trips(string disabled)
     {
         var path = JsonSerializer.Serialize(Path.Combine(_directory, "missing-checkout"));
@@ -154,7 +155,8 @@ public sealed class ConfigLoaderTests : IDisposable
     [InlineData("protectedPaths")]
     public void Required_artifact_lists_reject_missing_empty_and_blank_members(string name)
     {
-        foreach (var value in new string?[] { null, "null", "[]", "[\"valid\",null]", "[\"valid\",\"\"]", "[\"valid\",\"  \"]" })
+        var companion = name == "allowedExtensions" ? ".txt" : "valid";
+        foreach (var value in new string?[] { null, "null", "[]", $"[\"{companion}\",null]", $"[\"{companion}\",\"\"]", $"[\"{companion}\",\"  \"]" })
         {
             var section = System.Text.Json.Nodes.JsonNode.Parse(ArtifactExample)!.AsObject();
             if (value is null) section.Remove(name);
@@ -186,6 +188,85 @@ public sealed class ConfigLoaderTests : IDisposable
             if (value == "[\"some/**/*.cs\"]") Assert.Equal(new[] { "some/**/*.cs" }, inputs);
             else Assert.True(inputs is null || inputs.Count == 0);
         }
+    }
+
+    [Theory]
+    [InlineData("/root")]
+    [InlineData("C:relative")]
+    [InlineData("C:/root")]
+    [InlineData("dir\\file")]
+    [InlineData("dir//file")]
+    [InlineData("dir/./file")]
+    [InlineData("dir/../file")]
+    [InlineData("dir/NUL.txt")]
+    [InlineData("dir/com1.data")]
+    [InlineData("cOnIn$")]
+    [InlineData("CONOUT$")]
+    [InlineData("dir/CONIN$.txt")]
+    [InlineData("dir/conout$.data")]
+    [InlineData("dir/name.")]
+    [InlineData("dir/name ")]
+    [InlineData("dir/file:stream")]
+    [InlineData("dir/\u0001file")]
+    [InlineData("dir/.Git/file")]
+    public void Unsafe_artifact_paths_are_rejected_in_each_declaration(string unsafePath)
+    {
+        foreach (var slot in new[] { "project", "baselineInputs", "allowedDestinations", "protectedPaths" })
+        {
+            var section = System.Text.Json.Nodes.JsonNode.Parse(ArtifactExample)!.AsObject();
+            var project = section["projects"]!["core-tests"]!.AsObject();
+            if (slot == "project") project[slot] = unsafePath + "/a.csproj";
+            else if (slot == "baselineInputs") project[slot] = new System.Text.Json.Nodes.JsonArray(unsafePath);
+            else section[slot] = new System.Text.Json.Nodes.JsonArray(unsafePath);
+            var location = slot == "project" || slot == "baselineInputs" ? "projects.core-tests." + slot : slot;
+            Assert.Contains("repos.sample.artifactGeneration." + location, Reason(ArtifactJson(section.ToJsonString())));
+        }
+    }
+
+    [Theory]
+    [InlineData(".txt")]
+    [InlineData(".MD")]
+    [InlineData(".json")]
+    [InlineData(".xml")]
+    [InlineData(".csv")]
+    [InlineData(".yaml")]
+    [InlineData(".snap")]
+    [InlineData(".verified.txt")]
+    [InlineData(".VeRiFiEd.TxT")]
+    public void Supported_artifact_suffixes_load_without_modification(string suffix)
+    {
+        var section = System.Text.Json.Nodes.JsonNode.Parse(ArtifactExample)!.AsObject();
+        section["allowedExtensions"] = new System.Text.Json.Nodes.JsonArray(suffix);
+        Assert.Equal(new[] { suffix }, LoadArtifact(section.ToJsonString()).Repos["sample"].ArtifactGeneration!.AllowedExtensions);
+    }
+
+    [Theory]
+    [InlineData(".cs")]
+    [InlineData(".csproj")]
+    [InlineData(".dll")]
+    [InlineData(".exe")]
+    [InlineData(".txt.exe")]
+    [InlineData(".*")]
+    [InlineData(".t?t")]
+    public void Unsupported_artifact_suffixes_are_rejected(string suffix)
+    {
+        var section = System.Text.Json.Nodes.JsonNode.Parse(ArtifactExample)!.AsObject();
+        section["allowedExtensions"] = new System.Text.Json.Nodes.JsonArray(suffix);
+        Assert.Contains("repos.sample.artifactGeneration.allowedExtensions", Reason(ArtifactJson(section.ToJsonString())));
+    }
+
+    [Theory]
+    [InlineData("tests/*/a.csproj")]
+    [InlineData("tests/?/a.csproj")]
+    public void Wildcards_are_allowed_in_patterns_but_not_project_paths(string path)
+    {
+        var section = System.Text.Json.Nodes.JsonNode.Parse(ArtifactExample)!.AsObject();
+        section["allowedDestinations"] = new System.Text.Json.Nodes.JsonArray("tests/?/**");
+        section["protectedPaths"] = new System.Text.Json.Nodes.JsonArray("tests/*/**");
+        section["projects"]!["core-tests"]!["baselineInputs"] = new System.Text.Json.Nodes.JsonArray("tests/?/**/*.cs");
+        Assert.True(LoadArtifact(section.ToJsonString()).Repos["sample"].ArtifactGeneration!.Enabled);
+        section["projects"]!["core-tests"]!["project"] = path;
+        Assert.Contains("repos.sample.artifactGeneration.projects.core-tests.project", Reason(ArtifactJson(section.ToJsonString())));
     }
 
     [Fact]
