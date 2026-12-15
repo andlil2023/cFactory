@@ -3,6 +3,8 @@ using CFactory.Contracts;
 using CFactory.Dashboard;
 using CFactory.Dashboard.Components;
 using CFactory.Dashboard.Components.Pages;
+using Markdig;
+using Markdig.Syntax;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace CFactory.Dashboard.Tests;
@@ -416,11 +418,18 @@ public class RunDetailPageTests : BunitContext
     private static RunDetailDto Detail(RunDto run, string snapshot = "snapshot", params OutputEventDto[] output) =>
         new(run, snapshot, [], output);
 
-    private IRenderedComponent<RunDetail> RenderDetail(long id)
+    private IRenderedComponent<RunDetail> RenderDetail(long id, bool waitForSnapshot = true)
     {
         var cut = Render<RunDetail>(p => p.Add(c => c.Id, id));
         if (_source.Gate is null && (_source.Details.ContainsKey(id) || _source.Detail?.Run.Id == id))
-            cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-detail-section='snapshot']")));
+            cut.WaitForAssertion(() =>
+            {
+                Assert.Single(cut.FindAll("[data-detail-section='snapshot'] .snapshot"));
+                // Avoid interacting with bUnit's DOM while the background parse is
+                // applying its render. Tests of that overlap explicitly opt out.
+                if (waitForSnapshot)
+                    Assert.Empty(cut.FindAll("[data-detail-section='snapshot'] .snapshot [role='status']"));
+            });
         return cut;
     }
 
@@ -645,29 +654,221 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
-    public void Detail_snapshot_is_html_encoded()
+    public async Task Snapshot_disclosure_shows_loading_until_background_parse_completes()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Services.AddSingleton<Func<string, MarkdownDocument>>(_ => text =>
+        {
+            started.TrySetResult();
+            release.Task.GetAwaiter().GetResult();
+            return Markdown.Parse(text);
+        });
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "## Heading\n\n- **item**\n\n```\n# code\n```");
+        try
+        {
+            var cut = RenderDetail(7, waitForSnapshot: false);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var toggle = Disclosure(cut, "snapshot");
+            var id = toggle.GetAttribute("aria-controls");
+            toggle.Click();
+            var panel = cut.Find($"#{id}");
+            Assert.False(panel.HasAttribute("hidden"));
+            Assert.Equal("true", Disclosure(cut, "snapshot").GetAttribute("aria-expanded"));
+            Assert.Contains("Loading snapshot", panel.QuerySelector("[role=status]")!.TextContent);
+            Assert.DoesNotContain("## Heading", panel.TextContent);
+            Assert.DoesNotContain("```", panel.TextContent);
+            release.TrySetResult();
+            cut.WaitForAssertion(() =>
+            {
+                var rendered = cut.Find($"#{id}");
+                Assert.Equal("Heading", rendered.QuerySelector("h2")!.TextContent);
+                Assert.Equal("item", rendered.QuerySelector("ul li strong")!.TextContent);
+                Assert.Contains("# code", rendered.QuerySelector("pre code")!.TextContent);
+            });
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Policy_click_while_snapshot_parses_takes_effect_once_and_persists()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Services.AddSingleton<Func<string, MarkdownDocument>>(_ => text =>
+        {
+            started.TrySetResult();
+            release.Task.GetAwaiter().GetResult();
+            return Markdown.Parse(text);
+        });
+        var run = Run(7, "Succeeded");
+        _source.Detail = Detail(run, "# Snapshot");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        var reads = 0;
+        _source.PolicyReader = (_, _) =>
+        {
+            reads++;
+            return Task.FromResult<RunPolicyDetailDto?>(null);
+        };
+        try
+        {
+            var cut = RenderDetail(7, waitForSnapshot: false);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var toggle = Disclosure(cut, "request-policy");
+            Assert.Equal("false", toggle.GetAttribute("aria-expanded"));
+            await toggle.ClickAsync(new Microsoft.AspNetCore.Components.Web.MouseEventArgs());
+            Assert.Equal(1, reads);
+            Assert.Equal("true", Disclosure(cut, "request-policy").GetAttribute("aria-expanded"));
+            Assert.Single(cut.FindAll(".policy-evidence"));
+
+            release.TrySetResult();
+            cut.WaitForAssertion(() => Assert.Equal("Snapshot", cut.Find(".snapshot h1").TextContent));
+            Assert.Equal(1, reads);
+            Assert.Equal("true", Disclosure(cut, "request-policy").GetAttribute("aria-expanded"));
+            Assert.Single(cut.FindAll(".policy-evidence"));
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Snapshot_discards_a_late_parse_after_text_changes()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Services.AddSingleton<Func<string, MarkdownDocument>>(_ => text =>
+        {
+            if (text == "# Old")
+            {
+                started.TrySetResult();
+                release.Task.GetAwaiter().GetResult();
+            }
+            var document = Markdown.Parse(text);
+            if (text == "# Old") completed.TrySetResult();
+            return document;
+        });
+        try
+        {
+            var cut = Render<SnapshotMarkdown>(p => p.Add(c => c.Text, "# Old"));
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cut.Render(p => p.Add(c => c.Text, "# New"));
+            cut.WaitForAssertion(() => Assert.Equal("New", cut.Find("h1").TextContent));
+            var renders = cut.RenderCount;
+            release.TrySetResult();
+            await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cut.WaitForAssertion(() =>
+            {
+                Assert.True(cut.RenderCount > renders);
+                Assert.Equal("New", cut.Find("h1").TextContent);
+            });
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public void Detail_snapshot_renders_markdown_and_keeps_html_inert_in_accessible_disclosure()
     {
         var run = Run(7);
         _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
-        _source.Detail = Detail(run, "<script>alert(1)</script>");
-
+        _source.Detail = Detail(run, "## Heading\n\n- first **bold**\n- second\n\n```\n# not a heading\n**not bold**\n```\n\n<script>alert(1)</script>\n\nInline <img src=x onerror=alert(1)> and **real**.");
         var cut = RenderDetail(7);
-
-        Assert.Contains("&lt;script&gt;", cut.Markup);
-        Assert.DoesNotContain("<script>alert", cut.Markup);
         var toggle = Disclosure(cut, "snapshot");
+        Assert.Equal("BUTTON", toggle.TagName);
+        Assert.Equal("H2", toggle.ParentElement!.TagName);
         Assert.Contains("PBI snapshot", toggle.TextContent);
         Assert.Equal("false", toggle.GetAttribute("aria-expanded"));
         var contentId = toggle.GetAttribute("aria-controls");
         Assert.True(cut.Find($"#{contentId}").HasAttribute("hidden"));
-
         toggle.Click();
-
+        cut.WaitForAssertion(() => Assert.NotNull(cut.Find($"#{contentId}").QuerySelector("h2")));
+        var panel = cut.Find($"#{contentId}");
         Assert.Equal("true", Disclosure(cut, "snapshot").GetAttribute("aria-expanded"));
-        Assert.False(cut.Find($"#{contentId}").HasAttribute("hidden"));
-        Assert.Equal("<script>alert(1)</script>", cut.Find("pre.snapshot").TextContent);
-        Assert.Contains("&lt;script&gt;", cut.Markup);
-        Assert.Empty(cut.FindAll("script"));
+        Assert.False(panel.HasAttribute("hidden"));
+        Assert.Equal("Heading", panel.QuerySelector("h2")!.TextContent);
+        var items = panel.QuerySelectorAll("ul > li");
+        Assert.Equal(2, items.Length);
+        Assert.Equal("bold", items[0].QuerySelector("strong")!.TextContent);
+        Assert.Contains("second", items[1].TextContent);
+        var code = panel.QuerySelector("pre > code")!;
+        Assert.Contains("# not a heading", code.TextContent);
+        Assert.Contains("**not bold**", code.TextContent);
+        Assert.Empty(code.QuerySelectorAll("h1, strong"));
+        Assert.Contains("<script>alert(1)</script>", panel.TextContent);
+        Assert.Contains("<img src=x onerror=alert(1)>", panel.TextContent);
+        Assert.Empty(panel.QuerySelectorAll("script, img, [onerror]"));
+        Assert.Contains(panel.QuerySelectorAll("strong"), e => e.TextContent == "real");
+        Disclosure(cut, "snapshot").Click();
+        Assert.Equal("false", Disclosure(cut, "snapshot").GetAttribute("aria-expanded"));
+        Assert.True(cut.Find($"#{contentId}").HasAttribute("hidden"));
+    }
+
+    [Fact]
+    public void Snapshot_preserves_nested_markdown_hard_breaks_and_ordered_list_start()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "> ## Acceptance\n>\n> - Save **changes**\n\nOwner: Ada  \nReviewer: Lin\n\n3. Deploy to staging\n4. Verify the rollout");
+        var cut = RenderDetail(7);
+        var toggle = Disclosure(cut, "snapshot");
+        var id = toggle.GetAttribute("aria-controls");
+        toggle.Click();
+        cut.WaitForAssertion(() => Assert.NotNull(cut.Find($"#{id}").QuerySelector("blockquote h2")));
+        var panel = cut.Find($"#{id}");
+        Assert.Equal("Acceptance", panel.QuerySelector("blockquote h2")!.TextContent);
+        Assert.Equal("changes", panel.QuerySelector("blockquote ul > li strong")!.TextContent);
+        var paragraph = panel.QuerySelectorAll("p").Single(p => p.TextContent.Contains("Owner: Ada"));
+        Assert.NotNull(paragraph.QuerySelector("br"));
+        Assert.Contains("Reviewer: Lin", paragraph.TextContent);
+        var list = panel.QuerySelector("ol")!;
+        Assert.Equal("3", list.GetAttribute("start"));
+        Assert.Equal(new[] { "Deploy to staging", "Verify the rollout" }, list.QuerySelectorAll("li").Select(li => li.TextContent));
+    }
+
+    [Theory]
+    [InlineData("JaVaScRiPt:alert%281%29")]
+    [InlineData("data:text/html,hello")]
+    public void Snapshot_unsafe_links_are_not_actionable(string destination)
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, $"[readable label]({destination})");
+        var cut = RenderDetail(7);
+        var toggle = Disclosure(cut, "snapshot");
+        var id = toggle.GetAttribute("aria-controls");
+        toggle.Click();
+        cut.WaitForAssertion(() => Assert.NotNull(cut.Find($"#{id}").QuerySelector("p")));
+        var panel = cut.Find($"#{id}");
+        Assert.Contains("readable label", panel.TextContent);
+        Assert.Empty(panel.QuerySelectorAll("a"));
+    }
+
+    [Fact]
+    public void Snapshot_plain_prose_remains_readable()
+    {
+        var run = Run(7);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run, "First paragraph, with punctuation & more.\n\nResearch &amp; development. Contact <ops@example.org> today.");
+        var cut = RenderDetail(7);
+        var toggle = Disclosure(cut, "snapshot");
+        var id = toggle.GetAttribute("aria-controls");
+        toggle.Click();
+        cut.WaitForAssertion(() =>
+        {
+            var panel = cut.Find($"#{id}");
+            Assert.Equal(new[] { "First paragraph, with punctuation & more.", "Research & development. Contact ops@example.org today." }, panel.QuerySelectorAll("p").Select(p => p.TextContent));
+            Assert.Empty(panel.QuerySelectorAll("a"));
+        });
     }
 
     [Fact]
@@ -1896,7 +2097,11 @@ public class RunDetailPageTests : BunitContext
     {
         _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
         _source.Detail = Detail(run) with { Recovery = recovery };
-        return RenderDetail(7);
+        var cut = RenderDetail(7);
+        // The snapshot parses in the background. Let its render settle before
+        // locating action buttons, so bUnit does not dispatch to a stale DOM node.
+        cut.WaitForAssertion(() => Assert.Equal("snapshot", cut.Find(".snapshot p").TextContent));
+        return cut;
     }
 
     private static string[] Buttons(IRenderedComponent<RunDetail> cut) =>
@@ -2996,7 +3201,7 @@ public class RunDetailPageTests : BunitContext
         cut.Find("[data-detail-section='request-policy'] button").Click();
         Assert.Contains(captured ? "captured inventory is empty" : "Captured policy unknown or unavailable",
             cut.Find(".policy-evidence").TextContent);
-        Assert.Equal("original PBI", cut.Find("pre.snapshot").TextContent);
+        cut.WaitForAssertion(() => Assert.Equal("original PBI", cut.Find(".snapshot").TextContent));
     }
 
     [Fact]
@@ -3021,10 +3226,10 @@ public class RunDetailPageTests : BunitContext
         try
         {
             var token = await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal("PBI A", cut.Find("pre.snapshot").TextContent);
+            cut.WaitForAssertion(() => Assert.Equal("PBI A", cut.Find(".snapshot").TextContent));
             cut.Render(p => p.Add(c => c.Id, 8));
             Assert.True(token.IsCancellationRequested);
-            cut.WaitForAssertion(() => Assert.Equal("PBI B", cut.Find("pre.snapshot").TextContent));
+            cut.WaitForAssertion(() => Assert.Equal("PBI B", cut.Find(".snapshot p").TextContent));
         }
         finally
         {

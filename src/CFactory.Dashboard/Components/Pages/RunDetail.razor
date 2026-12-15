@@ -75,7 +75,7 @@
         else
         {
             <RunDetailSection SectionId="snapshot" Title="PBI snapshot" @bind-Expanded='Sections["snapshot"]'>
-                <pre class="snapshot">@_detail.SnapshotText</pre>
+                <SnapshotMarkdown Text="@_detail.SnapshotText" />
             </RunDetailSection>
 
             var feedback = _detail.Feedback ?? [];

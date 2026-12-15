@@ -547,6 +547,9 @@ details.snapshot pre {
     border-top: 1px solid var(--border);
 }
 
+.run-detail-section .snapshot { overflow-wrap: anywhere; }
+.run-detail-section .snapshot pre { max-height: 24rem; overflow: auto; white-space: pre-wrap; }
+
 dl.meta .meta-path { flex-basis: 100%; }
 dl.meta .meta-path dd { overflow-wrap: anywhere; }
 
