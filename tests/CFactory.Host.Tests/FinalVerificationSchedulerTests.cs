@@ -44,6 +44,7 @@ public sealed class FinalVerificationSchedulerTests
     public async Task Failed_final_suite_records_misses_and_the_repair_task_requires_the_failed_tests()
     {
         await using var h = new Harness(false);
+        h.Config = h.Config with { AutoFinalVerificationRetry = false };
         await h.Open();
         h.Commands.On("check one", FakeCommand.Pass(), FakeCommand.Fail(1, "  Failed N.T.B(x: 1) [3 ms]", "  Failed N.T.A [12 ms]", "Failed!  - Failed: 2, Passed: 5"));
         var run = await h.Submit();
@@ -69,6 +70,7 @@ public sealed class FinalVerificationSchedulerTests
     public async Task Failed_final_suite_classifies_misses_from_stored_task_check_events()
     {
         await using var h = new Harness(false);
+        h.Config = h.Config with { AutoFinalVerificationRetry = false };
         await h.Open();
         h.Commands.On("check one", FakeCommand.Pass(), FakeCommand.Fail(1, "  Failed N.T.Ran [3 ms]", "  Failed N.T.Cut [3 ms]", "  Failed N.T.Never [3 ms]"));
         var run = await h.Submit();

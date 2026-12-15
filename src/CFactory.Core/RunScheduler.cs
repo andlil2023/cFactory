@@ -299,25 +299,35 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             var replacesTasks = latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked));
             if (replacesTasks) ReplacedTaskBudget.RequireRetryFits(tasks, latestPlan, config.MaxReplacedTasksPerRun);
 
+            var open = latest.Count(t => t.State is not (TaskState.Done or TaskState.Replaced));
+            var retrySuite = config.AutoFinalVerificationRetry && run.State == RunState.Failed &&
+                open == 0 && latest.Any(t => t.State == TaskState.Done) && run.WorktreePath is not null &&
+                store is IFinalVerificationEnrollmentStore enrollments &&
+                await enrollments.GetFinalVerificationEnrollmentAsync(runId) is { } suite &&
+                await FinalVerificationRetry.EligibleAsync(store, run, suite) is not null;
+
             if (run.WorktreePath is not null)
             {
                 try
                 {
                     var workspace = await workspaces.OpenRunWorkspaceAsync(run, repo, CancellationToken.None);
-                    await workspaces.ResetAsync(workspace, CancellationToken.None);
+                    // Do not discard edits to make a previously failed candidate look unchanged.
+                    if (retrySuite) await FinalVerificationGate.ValidateAsync(workspaces, run, workspace, CancellationToken.None);
+                    else await workspaces.ResetAsync(workspace, CancellationToken.None);
                 }
                 catch (WorkspaceException ex)
                 {
-                    throw new ProceedRefusedException($"The worktree of run #{runId} cannot be reset: {ex.Message}");
+                    var action = retrySuite ? "verified unchanged" : "reset";
+                    throw new ProceedRefusedException($"The worktree of run #{runId} cannot be {action}: {ex.Message}");
                 }
             }
 
-            var open = latest.Count(t => t.State is not (TaskState.Done or TaskState.Replaced));
-            var finalFailure = repo.TestImpact is not null && open == 0
+            var finalFailure = !retrySuite && repo.TestImpact is not null && open == 0
                 ? (await store.ListExecutionsAsync(runId)).LastOrDefault(e => e.Stage == "final-verification" && e.State == ExecutionState.Failed)
                 : null;
             var diagnostics = finalFailure is null ? null : await FinalDiagnosticsAsync(run, finalFailure.Id);
-            var line = diagnostics is not null ? "retry: repair pilot final-suite failure"
+            var line = retrySuite ? "retry: final verification only (unused candidate retry)"
+                : diagnostics is not null ? "retry: repair pilot final-suite failure"
                 : tasks.Count == 0 ? "retry: from the start"
                 : open == 0 ? "retry: final verification only"
                 : $"retry: {open} task(s) to run again";

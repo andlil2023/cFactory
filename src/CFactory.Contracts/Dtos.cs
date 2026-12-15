@@ -188,6 +188,9 @@ public sealed record EvidenceDto(IReadOnlyList<EvidenceCriterionDto> Criteria, I
 
 /// <summary>Failed final-run tests by how task-time test selection treated them.</summary>
 public sealed record FinalRunMissesDto(int Selected, int Trimmed, int Unselected);
+public sealed record FinalVerificationRetryDto(string CandidateSha, long FailedExecutionId, long RetryExecutionId,
+    string RetryState, IReadOnlyList<string> OriginalFailures, IReadOnlyList<string> RetryFailures,
+    IReadOnlyList<string> SuspectedFlakyTests);
 
 public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList<ExecutionDto> Executions,
     IReadOnlyList<OutputEventDto> Output, string? WorktreePath = null,
@@ -202,6 +205,7 @@ public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList
     public RecoveryCandidateDto? Recovery { get; init; }
     /// <summary>Null unless a failed final verification recorded a <c>test-impact-misses</c> event.</summary>
     public FinalRunMissesDto? FinalRunMisses { get; init; }
+    public IReadOnlyList<FinalVerificationRetryDto> FinalVerificationRetries { get; init; } = [];
     /// <summary>Null when no captured inventory is available; never reconstructed from live files or reviews.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CapturedPolicyDto? CapturedPolicy { get; init; }

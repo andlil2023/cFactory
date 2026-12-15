@@ -462,7 +462,11 @@ public class RunDetailPageTests : BunitContext
     private static void Expand(IRenderedComponent<RunDetail> cut)
     {
         if (cut.Find(".output-section .output-toggle").GetAttribute("aria-expanded") != "true")
+        {
             cut.Find(".output-section .output-toggle").Click();
+            // The snapshot can still be rendering when bUnit dispatches the click.
+            cut.WaitForElement(".output-log");
+        }
     }
 
     // Reads the output lines, expanding the section first when it is collapsed.
@@ -2478,6 +2482,25 @@ public class RunDetailPageTests : BunitContext
         Assert.Equal(2, items.Count);
         Assert.Contains("it is out", items[0].TextContent);
         Assert.Contains("no note", items[1].TextContent);
+    }
+
+    [Fact]
+    public void Successful_run_keeps_the_failed_attempt_and_escaped_flaky_warning_visible()
+    {
+        var run = Run(7, "Succeeded");
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        _source.Detail = Detail(run) with
+        {
+            FinalVerificationRetries = [new("candidate-1", 258, 261, "Succeeded", ["N.<script>"], [], ["N.<script>"])]
+        };
+        var cut = RenderDetail(7);
+        var retry = cut.Find(".verification-retry");
+        Assert.Contains("#258 failed", retry.TextContent);
+        Assert.Contains("#261: Succeeded", retry.TextContent);
+        Assert.Contains("N.<script>", cut.Find(".flaky-warning").TextContent);
+        Assert.Empty(cut.FindAll(".verification-retry script"));
+        _source.Detail = Detail(run);
+        Assert.Empty(RenderDetail(7).FindAll(".verification-retry"));
     }
 
     [Fact]

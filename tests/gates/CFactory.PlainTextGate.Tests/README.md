@@ -10,7 +10,7 @@ The TRX argument is optional and saves the **test runner's** results, not a repo
 
 ## What one row checks
 
-The host scheduler harness creates a fresh temporary SQLite database, pilot repository configuration and worktree. Two scripted final commands are durably enrolled; neither supplies structured evidence. On candidate A, check `one` passes with a distinct diagnostic and check `two` exits 1 with the selected transcript. The test checks the persisted invocation, candidate, ordered outcomes and raw output before interpreting any repair result.
+The host scheduler harness creates a fresh temporary SQLite database, pilot repository configuration and worktree. Both arms disable `autoFinalVerificationRetry` to isolate repair delivery; the scripted second pass belongs to the repaired candidate, not an unchanged-candidate retry. Two scripted final commands are durably enrolled; neither supplies structured evidence. On candidate A, check `one` passes with a distinct diagnostic and check `two` exits 1 with the selected transcript. The test checks the persisted invocation, candidate, ordered outcomes and raw output before interpreting any repair result.
 
 * **automatic:** omit `autoFinalSuiteRepair` from the configuration file and start the scheduler. No operator retry. A default-off version must fail this row for missing dispatch, not skip it.
 * **manual-reopen:** write an explicit `autoFinalSuiteRepair: false`, wait for the failure, close and reopen the SQLite store and scheduler, and invoke one operator retry.

@@ -34,6 +34,22 @@ public sealed class ConfigLoaderTests : IDisposable
     }
 
     [Theory]
+    [InlineData(null, true)]
+    [InlineData("{}", true)]
+    [InlineData("""{"autoFinalSuiteRepair":false}""", true)]
+    [InlineData("""{"autoFinalVerificationRetry":false}""", false)]
+    [InlineData("""{"autoFinalVerificationRetry":true}""", true)]
+    public void Final_verification_retry_is_independent_and_defaults_on(string? json, bool enabled)
+    {
+        var path = ConfigLoader.ConfigPath(_directory);
+        if (json is not null) File.WriteAllText(path, json);
+        var config = ConfigLoader.Load(_directory);
+        Assert.Equal(enabled, config.AutoFinalVerificationRetry);
+        config.Save(path);
+        Assert.Equal(enabled, ConfigLoader.Load(_directory).AutoFinalVerificationRetry);
+    }
+
+    [Theory]
     [InlineData(null, true, false)]
     [InlineData("{}", true, false)]
     [InlineData("""{"autoFinalReviewRepair":true}""", true, true)]

@@ -40,7 +40,7 @@ public sealed class ManualTrxRepairTests
         File.WriteAllText(Path.GetFullPath(Path.Combine(built, "../../..", "App.Tests.csproj")), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
         var theory = mode == "theory-row";
         File.Copy((theory ? typeof(FinalCommandTrxTests) : typeof(CFactory.Contracts.BenchStartRequest)).Assembly.Location, Path.Combine(built, "App.Tests.dll"));
-        h.Config = h.Config with { AutoFinalSuiteRepair = false, Repos = new() { ["r"] = h.Repo with {
+        h.Config = h.Config with { AutoFinalVerificationRetry = false, AutoFinalSuiteRepair = false, Repos = new() { ["r"] = h.Repo with {
             Path = Path.Combine(h.Root, "repo"),
             Verify = [new() { Name = "guard", Command = "dotnet", Args = ["test", "Guard.slnx"] },
                       new() { Name = "consumer", Command = "check", Args = ["consumer"], CaptureFinalTrx = !mode.StartsWith("disabled") }],

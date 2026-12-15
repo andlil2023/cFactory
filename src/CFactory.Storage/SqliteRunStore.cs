@@ -116,6 +116,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             await ExecAsync(conn, Schema.RuleSnapshots);
             await ExecAsync(conn, Schema.RequestPolicies);
             await ExecAsync(conn, Schema.VerdictAudits);
+            await ExecAsync(conn, Schema.FinalVerificationRetries);
             await ExecAsync(conn, "COMMIT");
         }
         catch

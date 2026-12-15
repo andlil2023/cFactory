@@ -14,7 +14,11 @@ public interface IFinalVerificationEnrollmentStore
 /// <summary>Independent candidate verification; command positions are zero-based and belong to one invocation only.</summary>
 public enum FinalVerificationOutcome { Passed, Failed, TimedOut, Cancelled }
 public sealed record FinalVerificationCommandOutcome(int Position, string Name, FinalVerificationOutcome Outcome, int? ExitCode, TimeSpan Duration);
-public sealed record FinalVerificationInvocation(long Id, long RunId, string CandidateSha, long ExecutionId, bool Completed, IReadOnlyList<FinalVerificationCommandOutcome> Outcomes);
+public sealed record FinalVerificationInvocation(long Id, long RunId, string CandidateSha, long ExecutionId, bool Completed, IReadOnlyList<FinalVerificationCommandOutcome> Outcomes)
+{
+    /// <summary>The failed invocation that spent this candidate's automatic retry allowance.</summary>
+    public long? RetryOf { get; init; }
+}
 
 /// <summary>Private input for a repair, separate from the public command outcome and output history.</summary>
 public sealed record FinalCommandEvidence(IReadOnlyList<string> Diagnostic, bool IsExcerpt, IReadOnlyList<string> FailedTests)
@@ -27,7 +31,7 @@ public sealed record FinalConsoleSpan(int FirstSeq, int LastSeq, int Count);
 
 public interface IFinalVerificationStore
 {
-    Task<long> StartFinalVerificationAsync(long runId, string candidateSha, long executionId);
+    Task<long> StartFinalVerificationAsync(long runId, string candidateSha, long executionId, long? retryOf = null);
     Task AddFinalVerificationOutcomeAsync(long invocationId, FinalVerificationCommandOutcome outcome,
         FinalCommandEvidence? evidence = null, FinalConsoleSpan? console = null);
     Task<FinalConsoleSpan?> ReadFinalConsoleSpanAsync(long invocationId, int position);

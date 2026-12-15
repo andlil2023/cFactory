@@ -30,7 +30,8 @@ internal static class FinalVerificationGate
     }
 
     internal static async Task<StepEnd?> ExecuteAsync(IRunStore store, IWorkspaceProvider workspaces,
-        ICommandRunner commands, RunContext context, bool pilot, bool autoRepair, Func<Func<IRunNotifier, Task>, Task> notify, CancellationToken ct)
+        ICommandRunner commands, RunContext context, bool pilot, bool autoRepair, bool autoRetry,
+        Func<Func<IRunNotifier, Task>, Task> notify, CancellationToken ct)
     {
         var suite = await CommandsAsync(store, context.Run.Id);
         if (suite is null) return null;
@@ -46,12 +47,42 @@ internal static class FinalVerificationGate
             if (await history.FindFinalVerificationPassAsync(run.Id, run.CommitSha!) is not null) return null;
         }
         catch (WorkspaceException ex) { return StepEnd.FailedWith(ex.Message); }
+        // A manually requeued failure enters here with a source already recorded. For a new
+        // failure finish the first execution before starting a separate, full-suite invocation.
+        var retryOf = autoRetry ? await FinalVerificationRetry.EligibleAsync(store, run, suite) : null;
+        var end = await AttemptAsync(retryOf);
+        if (end is null || !autoRetry || retryOf is not null) return end;
+        retryOf = await FinalVerificationRetry.EligibleAsync(store, run, suite);
+        if (retryOf is null) return end;
+        return await AttemptAsync(retryOf);
+
+        Task<StepEnd?> AttemptAsync(long? source) => RunSuiteAsync(store, history, workspaces, commands, context,
+            run, suite, tasks.Max(t => t.Plan), source, pilot, autoRepair, notify, ct);
+    }
+
+    private static async Task<StepEnd?> RunSuiteAsync(IRunStore store, IFinalVerificationStore history,
+        IWorkspaceProvider workspaces, ICommandRunner commands, RunContext context, Run run,
+        IReadOnlyList<VerifyCommand> suite, int plan, long? retryOf, bool pilot, bool autoRepair,
+        Func<Func<IRunNotifier, Task>, Task> notify, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (retryOf is not null)
+        {
+            try { await ValidateAsync(workspaces, run, context.Workspace, ct); }
+            catch (WorkspaceException ex) { return StepEnd.FailedWith(ex.Message); }
+        }
         var execution = await store.AddExecutionAsync(run.Id, "final-verification", "factory", "");
         await notify(n => n.ExecutionChangedAsync(execution));
         FailedFinalCommand? failure = null;
         try
         {
-            var invocation = await history.StartFinalVerificationAsync(run.Id, run.CommitSha!, execution.Id);
+            var invocation = await history.StartFinalVerificationAsync(run.Id, run.CommitSha!, execution.Id, retryOf);
+            if (retryOf is not null)
+            {
+                var message = await store.AppendOutputAsync(execution.Id, "system",
+                    $"Retrying the complete final suite on unchanged candidate {run.CommitSha} after failed invocation {retryOf}.");
+                await notify(n => n.OutputAppendedAsync(run.Id, message));
+            }
             for (var i = 0; i < suite.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -103,7 +134,7 @@ internal static class FinalVerificationGate
                         // the worker task indirectly through its selection labels.
                         var retained = FinalRunMisses.FailedTests(captured.Take(VerifyCommandCheck.MaxStoredLines)
                             .Select(l => l.Length > VerifyCommandCheck.MaxLineLength ? l[..VerifyCommandCheck.MaxLineLength] : l));
-                        failure = new(tasks.Max(t => t.Plan), run.CommitSha!, execution.Id, invocation, i, names, trxMethod, trx?.Producer,
+                        failure = new(plan, run.CommitSha!, execution.Id, invocation, i, names, trxMethod, trx?.Producer,
                             names.SequenceEqual(retained, StringComparer.Ordinal));
                     }
                     throw new WorkspaceException($"Final verification '{command.Name}' {outcome}.");

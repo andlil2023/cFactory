@@ -246,6 +246,60 @@ public sealed class AutomaticFinalSuiteRepairTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Verification_retry_reservation_survives_a_crash_and_rejects_competing_or_stale_claims()
+    {
+        long run, first;
+        await using (var s = Open())
+        {
+            await s.InitializeAsync();
+            run = await Run(s);
+            first = (await Fail(s, run)).Invocation;
+            using var conn = new SqliteConnection($"Data Source={Database}");
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DROP TABLE final_verification_retries"; // pre-installation layout
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        await using (var one = Open())
+        await using (var two = Open())
+        {
+            await one.InitializeAsync();
+            await two.InitializeAsync();
+            Assert.Null(Assert.Single(await one.ListFinalVerificationsAsync(run)).RetryOf);
+            var stale = await one.AddExecutionAsync(run, "final-verification", "factory", "");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => one.StartFinalVerificationAsync(run, "B", stale.Id, first));
+            Assert.Single(await one.ListFinalVerificationsAsync(run));
+            var a = await one.AddExecutionAsync(run, "final-verification", "factory", "");
+            var b = await two.AddExecutionAsync(run, "final-verification", "factory", "");
+            async Task<bool> Claim(SqliteRunStore store, long execution)
+            {
+                try { await store.StartFinalVerificationAsync(run, "A", execution, first); return true; }
+                catch (InvalidOperationException) { return false; }
+            }
+            var claims = await Task.WhenAll(Task.Run(() => Claim(one, a.Id)), Task.Run(() => Claim(two, b.Id)));
+            Assert.Single(claims, won => won);
+        }
+
+        await using var reopened = Open();
+        await reopened.InitializeAsync();
+        await reopened.FailInterruptedRunsAsync("factory interrupted");
+        var attempts = await reopened.ListFinalVerificationsAsync(run);
+        Assert.Equal(2, attempts.Count);
+        Assert.Equal(first, attempts[1].RetryOf);
+        Assert.Empty(attempts[1].Outcomes);
+        Assert.Null(await reopened.FindFinalVerificationPassAsync(run, "A"));
+        await reopened.SetRunStateAsync(run, RunState.Queued);
+        await reopened.SetRunStateAsync(run, RunState.Running);
+        var later = await Fail(reopened, run);
+        var extra = await reopened.AddExecutionAsync(run, "final-verification", "factory", "");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => reopened.StartFinalVerificationAsync(run, "A", extra.Id, later.Invocation));
+        Assert.Equal(3, (await reopened.ListFinalVerificationsAsync(run)).Count);
+        Assert.Equal(AutomaticFinalSuiteRepairStatus.Allocated,
+            (await reopened.AllocateAutomaticFinalSuiteRepairAsync(run, 1, "A", later.Invocation, 1, Repair)).Status);
+    }
+
+    [Fact]
     public async Task Returning_to_a_previously_passing_sha_requires_a_new_pass_after_allocation_and_reopen()
     {
         static async Task Pass(SqliteRunStore s, long run)

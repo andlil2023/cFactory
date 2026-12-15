@@ -118,6 +118,8 @@ public sealed record FactoryConfig
     public bool AutoFinalReviewRepair { get; init; } = false;
     /// <summary>Allow one automatic repair per run for an eligible failed final command in a test-impact pilot.</summary>
     public bool AutoFinalSuiteRepair { get; init; } = true;
+    /// <summary>Repeat the enrolled suite once per run and candidate after an identified test failure.</summary>
+    public bool AutoFinalVerificationRetry { get; init; } = true;
     /// <summary>MaxReviewRounds, at least 1.</summary>
     [JsonIgnore] public int EffectiveMaxReviewRounds => Math.Max(1, MaxReviewRounds);
     public string? ReviewersPath { get; init; }

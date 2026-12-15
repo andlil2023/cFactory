@@ -214,6 +214,7 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 | `maxReplacedTasksPerRun` | `10` | Maximum task rows that can become `Replaced` across the whole run, including operator retries |
 | `maxReplans` | `1` | How many times one run may be re-planned, at least 0. `0` turns re-planning off |
 | `maxReviewRounds` | `3` | Maximum final review-panel rounds, at least 1; includes manual and automatic send-backs |
+| `autoFinalVerificationRetry` | `true` | Repeat the full enrolled suite once per run and candidate after an identified test failure, before considering repair. |
 | `autoFinalSuiteRepair` | `true` | Allow one automatic repair per run for an eligible failed final command in a test-impact pilot. Set to `false` for manual retry only. See [final-command repair](docs/final-trx-pilot.md). |
 | `autoFinalReviewRepair` | `false` | Factory-wide opt-in to one automatic final-panel repair per run. See "Automatic final-review repair" |
 | `usageLimitWaitMinutes` | `30` | How long a run stays paused after a usage limit when the backend gives no reset time, at least 1. See "Usage limit" |
@@ -376,6 +377,10 @@ Set `"finalVerification": true` on a repository to enroll newly submitted, proce
 Enrollment atomically persists the original ordered commands, argument boundaries, timeouts and unexpanded environment templates with the run. Removing the option or changing `verify` later does not remove that run's obligation. After successful task-loop exhaustion, the factory runs those original requests in a distinct taskless `final-verification` execution, bound to the recorded clean candidate commit. Failed or blocked tasks cannot start it. Candidate validation requires the registered Git workspace, matching branch/HEAD, and a clean index and worktree; unsupported or uncertain identity fails closed.
 
 Success, panel dispatch (including an empty panel), and manual acceptance require a completed passing invocation for that exact clean candidate. Task verification, self-checks, panel approval and manual acceptance cannot replace it. A committed panel repair or developer send-back requires a fresh full pass; an unchanged candidate may reuse its existing pass. Panel patches and paths come from fixed base/candidate commits, not live edits. Reviewer evidence contains candidate/invocation identity, ordered commands and outcomes, not environment dictionaries, expansion metadata or command output.
+
+**Retry before repair.** By default, when a nonzero exit identifies a failed test in the failed command's console output or supported TRX report, cFactory rechecks the clean candidate and repeats the entire enrolled suite from command one. This applies with or without test impact. A build error without an identified test, missing exit code, timeout, cancellation, or changed workspace does not qualify. Set the top-level `"autoFinalVerificationRetry": false` to disable this independently of repair.
+
+The retry is reserved in SQLite before launch, once per run and commit. Interrupting it does not restore the allowance. A new commit has a new allowance. Both executions remain in run history. The dashboard and PR evidence flag **suspected flaky tests** when failures disappear on the unchanged candidate; this is not proof of an individual passing test. A retry that fails before reaching the original command does not produce that warning. Only the latest failure is used for repair, and a passing retry still needs the ordinary review and acceptance gates.
 
 For test-impact pilots only, an eligible nonzero exit can start [one automatic repair](docs/final-trx-pilot.md) by default. To keep manual-only handling after upgrading, set `"autoFinalSuiteRepair": false` in the top-level `config.json` before starting the new host.
 
@@ -871,9 +876,9 @@ A failed or stopped run can be tried again without submitting the PBI again.
 
 - Which runs: Failed or Stopped repository runs whose worktree was not cleaned. Any other run, a run without a repository, or a run whose worktree was cleaned is refused with a message.
 - Kept: the branch, the worktree, the commits, the Done tasks, and the earlier feedback and reviews.
-- Discarded: uncommitted changes. The worktree is reset to the last commit.
+- Ordinary task retries reset the worktree to the last commit, discarding uncommitted edits. An eligible verification retry instead requires the existing clean candidate and refuses a dirty or moved workspace.
 - The failed (or running, or stopped) task is replaced by a fresh copy with its full attempts, but the lifetime re-plan budget is **not** restored. The old task stays in the list as Replaced and is shown muted.
-- A run that failed before it had tasks is run again from the start. A run whose tasks were all Done runs the final verification only.
+- A run that failed before it had tasks is run again from the start. With all tasks Done, `cfactory retry <id>` uses an eligible unused verification retry before creating a repair task, including for failures recorded before upgrade. Startup never queues historical failures. Without an available retry, a test-impact run with actionable diagnostics can queue a repair; otherwise the final suite runs without repeating completed tasks.
 - The run keeps its id and is queued again. The run log gets `retry: <n> task(s) to run again`, `retry: from the start` or `retry: final verification only`, with `. Note: <note>` when a note was given. The run page shows the `retry` execution like other factory executions.
 - A run that failed before it had a branch or worktree can still be retried with the command or the endpoint; the button is shown only when the run still has a worktree.
 

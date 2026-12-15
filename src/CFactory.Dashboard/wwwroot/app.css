@@ -1,5 +1,8 @@
 /* cFactory dashboard: one dark theme, full-window layout. */
 
+.verification-retry { margin: 0.6rem 0; overflow-wrap: anywhere; }
+.verification-retry .flaky-warning { margin-top: 0.35rem; padding: 0.55rem; background: var(--stop-bg); color: var(--stop); border-left: 3px solid var(--stop-dot); }
+
 /* Run-local disclosures retain their children (including unsent decision state). */
 .run-view .run-detail-section { margin: 0.6rem 0; border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
 .run-view .detail-section-heading { margin: 0; font-size: 1rem; }

@@ -5,11 +5,12 @@ namespace CFactory.Storage;
 
 public sealed partial class SqliteRunStore
 {
-    public Task<long> StartFinalVerificationAsync(long runId, string candidateSha, long executionId)
+    public Task<long> StartFinalVerificationAsync(long runId, string candidateSha, long executionId, long? retryOf = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(candidateSha);
         return WriteAsync(async conn =>
         {
+            using var tx = conn.BeginTransaction();
             await using var cmd = Cmd(conn, """
                 INSERT INTO final_verification_invocations(run_id,candidate_sha,execution_id)
                 SELECT $run,$sha,$execution WHERE EXISTS (SELECT 1 FROM final_verification_enrollments WHERE run_id=$run)
@@ -17,12 +18,39 @@ public sealed partial class SqliteRunStore
                 SELECT changes(), last_insert_rowid();
                 """);
             cmd.Parameters.AddWithValue("$run", runId);
+            cmd.Transaction = tx;
             cmd.Parameters.AddWithValue("$sha", candidateSha);
             cmd.Parameters.AddWithValue("$execution", executionId);
             await using var reader = await cmd.ExecuteReaderAsync();
             await reader.ReadAsync();
             if (reader.GetInt64(0) != 1) throw new InvalidOperationException("Final verification requires an enrolled run and its run-level factory execution.");
-            return reader.GetInt64(1);
+            var id = reader.GetInt64(1);
+            await reader.CloseAsync();
+            if (retryOf is { } failed)
+            {
+                // Both rows commit before the first command. A competing claim or stale source rolls
+                // back the invocation (and its task-boundary trigger), never an unbudgeted launch.
+                await using var reserve = Cmd(conn, """
+                    INSERT INTO final_verification_retries(run_id,candidate_sha,failed_invocation,retry_invocation)
+                    SELECT i.run_id,i.candidate_sha,i.id,$id FROM final_verification_invocations i
+                    JOIN runs r ON r.id=i.run_id AND r.commit_sha=i.candidate_sha AND r.state='Running'
+                    JOIN executions e ON e.id=i.execution_id AND e.state='Failed'
+                    WHERE i.id=$failed AND i.run_id=$run AND i.candidate_sha=$sha AND i.completed=0
+                      AND i.id=(SELECT MAX(id) FROM final_verification_invocations WHERE run_id=$run AND id<$id)
+                      AND EXISTS (SELECT 1 FROM final_verification_outcomes WHERE invocation_id=i.id
+                                  AND outcome='Failed' AND exit_code<>0)
+                    ON CONFLICT DO NOTHING
+                    """);
+                reserve.Transaction = tx;
+                reserve.Parameters.AddWithValue("$run", runId);
+                reserve.Parameters.AddWithValue("$sha", candidateSha);
+                reserve.Parameters.AddWithValue("$id", id);
+                reserve.Parameters.AddWithValue("$failed", failed);
+                if (await reserve.ExecuteNonQueryAsync() != 1)
+                    throw new InvalidOperationException("Final verification retry is stale or already used for this candidate.");
+            }
+            tx.Commit();
+            return id;
         });
     }
 
@@ -110,7 +138,12 @@ public sealed partial class SqliteRunStore
     public async Task<IReadOnlyList<FinalVerificationInvocation>> ListFinalVerificationsAsync(long runId)
     {
         await using var conn = await OpenAsync();
-        await using var cmd = Cmd(conn, "SELECT id,candidate_sha,execution_id,completed FROM final_verification_invocations WHERE run_id=$run ORDER BY id");
+        await using var cmd = Cmd(conn, """
+            SELECT i.id,i.candidate_sha,i.execution_id,i.completed,r.failed_invocation
+            FROM final_verification_invocations i
+            LEFT JOIN final_verification_retries r ON r.retry_invocation=i.id
+            WHERE i.run_id=$run ORDER BY i.id
+            """);
         cmd.Parameters.AddWithValue("$run", runId);
         var invocations = new List<FinalVerificationInvocation>();
         await using var reader = await cmd.ExecuteReaderAsync();
@@ -122,7 +155,8 @@ public sealed partial class SqliteRunStore
             var rows = new List<FinalVerificationCommandOutcome>();
             await using var r = await outcomes.ExecuteReaderAsync();
             while (await r.ReadAsync()) rows.Add(new(r.GetInt32(0), r.GetString(1), Enum.Parse<FinalVerificationOutcome>(r.GetString(2)), r.IsDBNull(3) ? null : r.GetInt32(3), TimeSpan.FromTicks(r.GetInt64(4))));
-            invocations.Add(new(id, runId, reader.GetString(1), reader.GetInt64(2), reader.GetInt64(3) == 1, rows));
+            invocations.Add(new(id, runId, reader.GetString(1), reader.GetInt64(2), reader.GetInt64(3) == 1, rows)
+                { RetryOf = reader.IsDBNull(4) ? null : reader.GetInt64(4) });
         }
         return invocations;
     }

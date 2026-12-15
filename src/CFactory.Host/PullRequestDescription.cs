@@ -42,6 +42,16 @@ public static class PullRequestDescription
             ? $"cFactory run #{run.Id}: {Line(run.Title)}"
             : $"cFactory run #{run.Id} for PBI {pbi}: {Line(run.Title)}").Append("\n\n");
 
+        var suspected = detail.FinalVerificationRetries.SelectMany(r => r.SuspectedFlakyTests)
+            .Distinct(StringComparer.Ordinal).ToList();
+        if (suspected.Count > 0)
+        {
+            // Inline code keeps untrusted test labels out of the surrounding Markdown.
+            var sample = string.Join(", ", suspected.Take(3).Select(t => "`" + Short(t, 140).Replace('`', '\'') + "`"));
+            var more = suspected.Count > 3 ? $" (+{suspected.Count - 3} more)" : "";
+            sb.Append($"> **Warning: suspected flaky tests** — not reported again on the same candidate: {sample}{more}.\n\n");
+        }
+
         sb.Append("## Evidence\n\n");
         if (detail.Evidence is null || detail.Evidence.Criteria.Count == 0)
         {

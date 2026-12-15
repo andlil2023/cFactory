@@ -17,7 +17,7 @@ public sealed class AutomaticSuiteDispatchTests
     private const string Guard = "dotnet test Guard.slnx";
     private const string Suite = "dotnet test Suite.slnx";
 
-    private static Harness Pilot(bool structured = false)
+    private static Harness Pilot(bool structured = false, bool retry = false)
     {
         var h = new Harness(true);
         var project = Path.Combine(h.Root, "trees", "run-1", "tests", "App.Tests");
@@ -25,7 +25,7 @@ public sealed class AutomaticSuiteDispatchTests
         Directory.CreateDirectory(built);
         File.WriteAllText(Path.Combine(project, "App.Tests.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
         File.Copy(typeof(FinalCommandTrxTests).Assembly.Location, Path.Combine(built, "App.Tests.dll"));
-        h.Config = h.Config with { Repos = new() { ["r"] = h.Repo with {
+        h.Config = h.Config with { AutoFinalVerificationRetry = retry, Repos = new() { ["r"] = h.Repo with {
             Path = Path.Combine(h.Root, "repo"),
             Verify = [new() { Name = "guard", Command = "dotnet", Args = ["test", "Guard.slnx"] },
                       new() { Name = "consumer", Command = "dotnet", Args = ["test", "Suite.slnx"], CaptureFinalTrx = structured }],
@@ -33,6 +33,88 @@ public sealed class AutomaticSuiteDispatchTests
         } } };
         Directory.CreateDirectory(h.Repo.Path);
         return h;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Manual_retry_of_pre_upgrade_failure_verifies_before_repair(bool structured)
+    {
+        await using var h = Pilot(structured);
+        h.Config = h.Config with { AutoFinalSuiteRepair = false };
+        await h.Open();
+        const string name = "CFactory.Dashboard.Tests.RunDetailPageTests.Verification_start_survives_capped_log_and_resets_on_run_navigation";
+        h.Commands.On(Suite, FakeCommand.Fail(1, structured ? ["quiet"] : [$"  Failed {name} [12 ms]", "Expected: 2000", "Actual:   0"]));
+        h.Commands.OnRun = req =>
+        {
+            if (req.FinalTrxPath is { } path)
+                File.WriteAllText(path, $"""
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
+                    <UnitTestResult testId="row" testName="custom display" outcome="Failed"><Output><ErrorInfo><Message>private diagnostic</Message></ErrorInfo></Output></UnitTestResult></Results>
+                    <TestDefinitions><UnitTest id="row"><TestMethod className="{name[..name.LastIndexOf('.')]}" name="{name.Split('.').Last()}"/></UnitTest></TestDefinitions></TestRun>
+                    """);
+        };
+        var run = await h.Submit();
+        await h.StartAndWait(run.Id, RunState.Failed);
+        var source = Assert.Single(await h.Store.ListFinalVerificationsAsync(run.Id));
+        await h.Close();
+
+        h.Config = h.Config with { AutoFinalVerificationRetry = true, AutoFinalSuiteRepair = true };
+        h.Commands = new FakeCommandRunner();
+        await h.Open();
+        Assert.Equal(RunState.Failed, (await h.Store.GetRunAsync(run.Id))!.State);
+        h.Workspaces.Dirty = true;
+        await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.RetryAsync(run.Id, null));
+        h.Workspaces.Dirty = false;
+        Assert.Single(await h.Store.ListFinalVerificationsAsync(run.Id));
+        await h.Scheduler.RetryAsync(run.Id, null);
+        Assert.Single(await h.Store.ListTasksAsync(run.Id));
+        await h.StartAndWait(run.Id, RunState.Succeeded);
+        Assert.Equal([Guard, Suite], h.Commands.CommandLines);
+        Assert.DoesNotContain(h.Agents.Requests, r => r.Role == "implement");
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == Stage);
+        var history = await h.Store.ListFinalVerificationsAsync(run.Id);
+        Assert.Equal(2, history.Count);
+        Assert.Equal(source.Id, history[1].RetryOf);
+        Assert.Equal(source.CandidateSha, history[1].CandidateSha);
+        var detail = (await new DtoMapper().BuildDetailAsync(h.Store, run.Id))!;
+        Assert.Equal([name], Assert.Single(detail.FinalVerificationRetries).SuspectedFlakyTests);
+        Assert.DoesNotContain("private diagnostic", JsonSerializer.Serialize(detail));
+    }
+
+    [Fact]
+    public async Task Different_failure_repairs_only_the_retry_and_new_candidate_has_its_own_allowance()
+    {
+        await using var h = Pilot(retry: true);
+        await h.Open();
+        var edits = 0;
+        h.Agents.Handler = (call, _, _) =>
+        {
+            if (call.Request.Role == "implement") h.Workspaces.Inner.CommitSha = $"candidate-{++edits}";
+            return Task.FromResult(new AgentResult(true, null, 1, 1,
+                call.Request.Role == "review" ? """{"summary":"pass","findings":[]}""" : null));
+        };
+        h.Commands.On(Suite, FakeCommand.Fail(1, "Failed First.Unstable [1 ms]", "FIRST ONLY"),
+            FakeCommand.Fail(1, "Failed Second.Broken [2 ms]", "SECOND ONLY"),
+            FakeCommand.Fail(1, "Failed Third.Intermittent [3 ms]"), FakeCommand.Pass());
+        var run = await h.Submit();
+        var terminal = await Settle(h, run.Id);
+        Assert.True(terminal.State == RunState.Succeeded, terminal.FailureReason);
+        var attempts = await h.Store.ListFinalVerificationsAsync(run.Id);
+        Assert.Equal(["candidate-1", "candidate-1", "candidate-2", "candidate-2"], attempts.Select(i => i.CandidateSha));
+        Assert.Equal(attempts[0].Id, attempts[1].RetryOf);
+        Assert.Equal(attempts[2].Id, attempts[3].RetryOf);
+        Assert.True(attempts[3].Completed);
+        var marker = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == Stage);
+        Assert.Contains($"execution {attempts[1].ExecutionId}, invocation {attempts[1].Id}", Assert.Single(await h.Store.ListOutputAsync(marker.Id)).Text);
+        var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Title == "Repair final-suite failure");
+        Assert.Contains("SECOND ONLY", repair.Description);
+        Assert.DoesNotContain("FIRST ONLY", repair.Description);
+        Assert.DoesNotContain("First.Unstable", repair.Evidence!.RequiredTests ?? []);
+        var retries = (await new DtoMapper().BuildDetailAsync(h.Store, run.Id))!.FinalVerificationRetries;
+        Assert.Equal(["First.Unstable"], retries[0].SuspectedFlakyTests);
+        Assert.Equal(["Second.Broken"], retries[0].RetryFailures);
+        Assert.Equal(["Third.Intermittent"], retries[1].SuspectedFlakyTests);
     }
 
     [Theory]
@@ -442,7 +524,7 @@ public sealed class AutomaticSuiteDispatchTests
         repo.Git("add", "-f", "App.Tests");
         repo.Git("commit", "-m", "add local fixture");
         repo.Git("remote", "add", "origin", repo.Path);
-        h.Config = h.Config with { AutoFinalSuiteRepair = true, Repos = new() { ["r"] = h.Repo with {
+        h.Config = h.Config with { AutoFinalVerificationRetry = false, AutoFinalSuiteRepair = true, Repos = new() { ["r"] = h.Repo with {
             Path = repo.Path, BaseBranch = "main", Verify = [new() { Name = "consumer", Command = "dotnet", Args = ["test", "Suite.slnx"] }],
             TestImpact = new() { Replaces = ["consumer"], TestAssemblies = ["App.Tests/bin/*.Tests.dll"] }
         } } };

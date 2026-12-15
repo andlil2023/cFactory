@@ -253,6 +253,17 @@ internal static class Schema
         );
         """;
 
+    // Additive: old failed invocations have no reservation until the operator explicitly retries.
+    public const string FinalVerificationRetries = """
+        CREATE TABLE IF NOT EXISTS final_verification_retries (
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            candidate_sha TEXT NOT NULL,
+            failed_invocation INTEGER NOT NULL UNIQUE REFERENCES final_verification_invocations(id),
+            retry_invocation INTEGER NOT NULL UNIQUE REFERENCES final_verification_invocations(id),
+            PRIMARY KEY (run_id, candidate_sha)
+        );
+        """;
+
     public const string PassHistory = """
         CREATE TABLE IF NOT EXISTS pass_history (
             run_id INTEGER NOT NULL REFERENCES runs(id),

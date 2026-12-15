@@ -71,7 +71,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         if (loop.FinalVerificationCommands is { } commands)
         {
             var pilot = context.Run.Repo is { } name && config.TryGetRepo(name, out _, out var repo) && repo.TestImpact is not null;
-            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, pilot, config.AutoFinalSuiteRepair, notify, ct);
+            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, pilot, config.AutoFinalSuiteRepair, config.AutoFinalVerificationRetry, notify, ct);
         }
         return null;
     }

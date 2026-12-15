@@ -171,6 +171,8 @@ public sealed class PlainTextRepairGate
         } } };
         // Use the on-disk default on the automatic arm, and the operator's opt-out on the manual arm.
         var config = JsonSerializer.SerializeToNode(h.Config, JsonSerializerOptions.Web)!.AsObject();
+        // This matrix isolates repair delivery; a passing second command is scripted for the repair commit.
+        config["autoFinalVerificationRetry"] = false;
         if (automatic) config.Remove("autoFinalSuiteRepair");
         else config["autoFinalSuiteRepair"] = false;
         var path = Path.Combine(h.Root, "config.json");

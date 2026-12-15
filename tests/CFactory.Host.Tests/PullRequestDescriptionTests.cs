@@ -29,6 +29,21 @@ public class PullRequestDescriptionTests
     }
 
     [Fact]
+    public void Flaky_warning_stays_bounded_and_cannot_inject_markdown()
+    {
+        var labels = new[] { "Suite.Test`\n## forged", new string('x', 5000), "T.Three", "T.Four" };
+        var detail = Detail([Crit(1, new string('a', 4500))]) with
+        {
+            FinalVerificationRetries = [new("commit", 1, 2, "Succeeded", labels, [], labels)]
+        };
+        var text = PullRequestDescription.Build(detail, Url);
+        Assert.Contains("suspected flaky tests", text);
+        Assert.Contains("(+1 more)", text);
+        Assert.DoesNotContain("\n## forged", text);
+        Assert.True(text.Length <= PullRequestDescription.MaxLength);
+    }
+
+    [Fact]
     public void Text_run_has_no_pbi()
     {
         var text = PullRequestDescription.Build(Detail([Crit(1)], "text"), Url);

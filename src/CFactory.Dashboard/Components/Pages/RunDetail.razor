@@ -122,6 +122,25 @@
                 </div>
             }
 
+            @foreach (var retry in _detail.FinalVerificationRetries)
+            {
+                <section class="verification-retry">
+                    <strong>Final verification retry</strong> on <code>@retry.CandidateSha</code>
+                    <div>Execution #@retry.FailedExecutionId failed: @string.Join(", ", retry.OriginalFailures)</div>
+                    <div>Retry #@retry.RetryExecutionId: @retry.RetryState
+                        @if (retry.RetryFailures.Count > 0)
+                        {
+                            <span> — @string.Join(", ", retry.RetryFailures)</span>
+                        }
+                    </div>
+                    @if (retry.SuspectedFlakyTests.Count > 0)
+                    {
+                        <div class="flaky-warning"><strong>Suspected flaky tests</strong> (not reported again):
+                            @string.Join(", ", retry.SuspectedFlakyTests)</div>
+                    }
+                </section>
+            }
+
             @if (_detail.FinalRunMisses is { } misses)
             {
                 <p class="final-run-misses">Final-run failures: @misses.Selected selected, @misses.Trimmed trimmed, @misses.Unselected unselected</p>

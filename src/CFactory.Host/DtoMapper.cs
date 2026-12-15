@@ -68,6 +68,32 @@ public sealed class DtoMapper
             r.Id, r.Reported, r.CreatedAt, r.NoteUtf8Length))], rows.Count > pageSize ? rows[pageSize - 1].Id : null);
     }
 
+    private static async Task<IReadOnlyList<FinalVerificationRetryDto>> VerificationRetriesAsync(
+        IRunStore store, long runId, IReadOnlyList<AgentExecution> executions)
+    {
+        if (store is not IFinalVerificationStore history || executions.Count(e => e.Stage == "final-verification") < 2)
+            return [];
+        var attempts = await history.ListFinalVerificationsAsync(runId);
+        var results = new List<FinalVerificationRetryDto>();
+        foreach (var retry in attempts.Where(i => i.RetryOf is not null))
+        {
+            var first = attempts.Single(i => i.Id == retry.RetryOf);
+            var execution = executions.FirstOrDefault(e => e.Id == retry.ExecutionId);
+            if (execution is null) continue; // A new execution started since this snapshot.
+            var original = await FinalVerificationRetry.FailedTestsAsync(store, first);
+            var current = await FinalVerificationRetry.FailedTestsAsync(store, retry);
+            // A retry that stopped before reaching the failed command says nothing about those tests.
+            // A changed failure set is a suspicion, not proof that any individual test ran or passed.
+            var repeated = retry.Outcomes.ElementAtOrDefault(first.Outcomes[^1].Position);
+            var comparable = execution.State is ExecutionState.Succeeded or ExecutionState.Failed &&
+                (repeated?.Outcome == FinalVerificationOutcome.Passed ||
+                 (repeated?.Outcome == FinalVerificationOutcome.Failed && current.Count > 0));
+            results.Add(new(first.CandidateSha, first.ExecutionId, retry.ExecutionId, execution.State.ToString(),
+                original, current, comparable ? [.. original.Except(current, StringComparer.Ordinal)] : []));
+        }
+        return results;
+    }
+
     /// <summary>Run, snapshot text, executions and their published output; null when the run does not exist.</summary>
     public async Task<RunDetailDto?> BuildDetailAsync(IRunStore store, long runId, bool includePolicy = true)
     {
@@ -136,6 +162,7 @@ public sealed class DtoMapper
         {
             Unblocks = [.. (await store.ListUnblocksAsync(runId)).OrderBy(u => u.At).Select(u => new UnblockDto(u.Note, u.At))],
             Recovery = recovery,
+            FinalVerificationRetries = await VerificationRetriesAsync(store, runId, executions),
             FinalRunMisses = output.Where(o => o.Kind == "test-impact-misses").Select(o => FinalRunMisses.Read(o.Text))
                 .OfType<FinalRunMissReport>().Select(r => new FinalRunMissesDto(r.Selected.Count, r.Trimmed.Count, r.Unselected.Count)).LastOrDefault(),
             CapturedPolicy = policy?.CapturedPolicy,
