@@ -240,6 +240,25 @@ internal static class Schema
         ON CONFLICT(singleton) DO NOTHING;
         """;
 
+    // Independent of rule snapshots: runs may predate artifact policies but not rules.
+    public const string ArtifactPolicies = """
+        CREATE TABLE IF NOT EXISTS artifact_policies (
+            run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+            format_version INTEGER NOT NULL,
+            revision TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            source TEXT NOT NULL,
+            captured_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS artifact_policy_installation (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            last_legacy_run_id INTEGER NOT NULL
+        );
+        INSERT INTO artifact_policy_installation (singleton, last_legacy_run_id)
+        VALUES (1, (SELECT COALESCE(MAX(id), 0) FROM runs))
+        ON CONFLICT(singleton) DO NOTHING;
+        """;
+
     // One ordinary review cycle per task attempt. A clean retry creates a new task number.
     public const string VerdictAudits = """
         CREATE TABLE IF NOT EXISTS verdict_audits (

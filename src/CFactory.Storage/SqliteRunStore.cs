@@ -114,6 +114,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
 
             // Install the snapshot table and record its run boundary in the same write transaction.
             await ExecAsync(conn, Schema.RuleSnapshots);
+            await ExecAsync(conn, Schema.ArtifactPolicies);
             await ExecAsync(conn, Schema.RequestPolicies);
             await ExecAsync(conn, Schema.VerdictAudits);
             await ExecAsync(conn, Schema.FinalVerificationRetries);
