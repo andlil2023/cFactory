@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\CFactory.Core\CFactory.Core.csproj" />
     <InternalsVisibleTo Include="CFactory.Host.Tests" />
+    <InternalsVisibleTo Include="CFactory.Storage.Tests" />
   </ItemGroup>
 
   <ItemGroup>

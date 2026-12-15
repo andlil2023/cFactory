@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CFactory.Storage;
 
-public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAlreadySatisfiedStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IExternalCompletionStore, IRunDetailReviewReader, IRuleSnapshotStore, IRequestPolicyStore, IReviewVerdictStore, IAsyncDisposable
+public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : IRunStore, IAlreadySatisfiedStore, IBenchStore, IAutomaticFinalReviewRepairStore, ITaskRecoveryStore, ITaskRecoveryClaimStore, ITaskRecoveryFinalizationStore, IPassHistoryStore, IFinalVerificationEnrollmentStore, IFinalVerificationStore, IExternalCompletionStore, IRunDetailReviewReader, IRuleSnapshotStore, IRequestPolicyStore, IReviewVerdictStore, IArtifactPolicyStore, IAsyncDisposable
 {
     private const string RunColumns =
         "id, source, title, snapshot_text, snapshot_sha256, state, failure_reason, created_at, started_at, finished_at, "
@@ -114,6 +114,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
 
             // Install the snapshot table and record its run boundary in the same write transaction.
             await ExecAsync(conn, Schema.RuleSnapshots);
+            await ExecAsync(conn, Schema.ArtifactPolicies);
             await ExecAsync(conn, Schema.RequestPolicies);
             await ExecAsync(conn, Schema.VerdictAudits);
             await ExecAsync(conn, Schema.FinalVerificationRetries);
