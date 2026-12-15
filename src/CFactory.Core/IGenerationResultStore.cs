@@ -14,4 +14,14 @@ public sealed record GenerationCompletion(string GenerationId, GenerationOutcome
 public interface IGenerationResultStore
 {
     Task<bool> CompleteGenerationAsync(GenerationCompletion completion);
+    Task<IReadOnlyList<GenerationHistoryRecord>> GetGenerationHistoryAsync(long runId);
 }
+
+/// <summary>A reservation and, only when completed, its immutable terminal metadata.</summary>
+public sealed record GenerationHistoryRecord(long ReservationOrder, string GenerationId, long RunId,
+    int TaskNumber, int Attempt, long ExecutionId, string PolicyRevision, string ProjectAlias,
+    string Method, string Mode, string TaskParent, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt,
+    GenerationHistoryResult? Result);
+
+public sealed record GenerationHistoryResult(GenerationOutcome Outcome, string DiagnosticSummary,
+    string InputFingerprint, string InputHash, GenerationMethodEvidence MethodEvidence, string? ManifestHash);

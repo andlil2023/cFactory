@@ -5,6 +5,33 @@ namespace CFactory.Storage;
 
 public sealed partial class SqliteRunStore : IGenerationResultStore
 {
+    public Task<IReadOnlyList<GenerationHistoryRecord>> GetGenerationHistoryAsync(long runId) => Task.Run(async () =>
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, """
+            SELECT r.id,r.generation_id,r.run_id,r.task_number,r.attempt,r.execution_id,
+                   r.policy_revision,r.project_alias,r.method,r.mode,r.task_parent,r.started_at,r.finished_at,
+                   t.outcome,t.diagnostic,t.input_fingerprint,t.input_hash,t.method_evidence,t.manifest_hash
+            FROM generation_reservations r LEFT JOIN generation_results t ON t.generation_id=r.generation_id
+            WHERE r.run_id=$run ORDER BY r.id
+            """);
+        cmd.Parameters.AddWithValue("$run", runId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var records = new List<GenerationHistoryRecord>();
+        while (await reader.ReadAsync())
+        {
+            var result = reader.IsDBNull(13) ? null : new GenerationHistoryResult(
+                Enum.Parse<GenerationOutcome>(reader.GetString(13)), reader.GetString(14), reader.GetString(15),
+                reader.GetString(16), Enum.Parse<GenerationMethodEvidence>(reader.GetString(17)),
+                reader.IsDBNull(18) ? null : reader.GetString(18));
+            records.Add(new GenerationHistoryRecord(reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2),
+                reader.GetInt32(3), reader.GetInt32(4), reader.GetInt64(5), reader.GetString(6), reader.GetString(7),
+                reader.GetString(8), reader.GetString(9), reader.GetString(10), DateTimeOffset.Parse(reader.GetString(11)),
+                reader.IsDBNull(12) ? null : DateTimeOffset.Parse(reader.GetString(12)), result));
+        }
+        return (IReadOnlyList<GenerationHistoryRecord>)records;
+    });
+
     public Task<bool> CompleteGenerationAsync(GenerationCompletion completion)
     {
         static bool Digest(string? value) => value is not null && Regex.IsMatch(value, @"\A[0-9a-f]{64}\z");
