@@ -259,6 +259,15 @@ internal static class Schema
         );
         CREATE INDEX IF NOT EXISTS ix_generation_reservations_owner
             ON generation_reservations(run_id, task_number, attempt);
+        CREATE TABLE IF NOT EXISTS generation_results (
+            generation_id TEXT PRIMARY KEY REFERENCES generation_reservations(generation_id),
+            outcome TEXT NOT NULL,
+            diagnostic TEXT NOT NULL,
+            input_fingerprint TEXT NOT NULL,
+            input_hash TEXT NOT NULL,
+            method_evidence TEXT NOT NULL,
+            manifest_hash TEXT NULL
+        );
         """;
 
     // Independent of rule snapshots: runs may predate artifact policies but not rules.
