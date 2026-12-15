@@ -38,6 +38,17 @@ public static class ArtifactPathPolicy
             : ArtifactPathDecision.NoMatch;
     }
 
+    /// <summary>Evaluates baseline permission for one project; does not authorize filesystem access.</summary>
+    public static ArtifactPathDecision EvaluateBaseline(ArtifactGenerationConfig settings, string projectAlias, string? path)
+    {
+        if (!IsValidPath(path)) return ArtifactPathDecision.InvalidInput;
+
+        return settings.Projects?.TryGetValue(projectAlias, out var project) == true &&
+               project.BaselineInputs?.Any(glob => RuleGlob.IsMatch(glob, path!)) == true
+            ? ArtifactPathDecision.Match
+            : ArtifactPathDecision.NoMatch;
+    }
+
     /// <summary>Checks spelling only; does not access the filesystem or resolve links.</summary>
     public static bool IsValidPath(string? path, bool allowGlobs = false)
     {

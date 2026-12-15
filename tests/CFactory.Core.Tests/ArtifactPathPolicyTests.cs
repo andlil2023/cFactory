@@ -28,12 +28,41 @@ public class ArtifactPathPolicyTests
     [InlineData("dir/*.txt")]
     [InlineData("dir/?.txt")]
     [InlineData("dir/<file>.txt")]
-    public void Output_and_protection_reject_unsafe_names_before_broad_glob_matching(string? path)
+    public void All_queries_reject_unsafe_names_before_matching_or_alias_lookup(string? path)
     {
-        Assert.Equal(ArtifactPathDecision.InvalidInput,
-            ArtifactPathPolicy.EvaluateOutput(Output("**", ".txt"), path));
-        Assert.Equal(ArtifactPathDecision.InvalidInput,
-            ArtifactPathPolicy.EvaluateProtection(new ArtifactGenerationConfig { ProtectedPaths = ["**"] }, path));
+        var settings = new ArtifactGenerationConfig
+        {
+            AllowedDestinations = ["**"], AllowedExtensions = [".txt"], ProtectedPaths = ["**"],
+            Projects = new() { ["A"] = new ArtifactProject { BaselineInputs = ["**"] } }
+        };
+        Assert.Equal(ArtifactPathDecision.InvalidInput, ArtifactPathPolicy.EvaluateOutput(settings, path));
+        Assert.Equal(ArtifactPathDecision.InvalidInput, ArtifactPathPolicy.EvaluateProtection(settings, path));
+        Assert.Equal(ArtifactPathDecision.InvalidInput, ArtifactPathPolicy.EvaluateBaseline(settings, "A", path));
+        Assert.Equal(ArtifactPathDecision.InvalidInput, ArtifactPathPolicy.EvaluateBaseline(settings, "missing", path));
+    }
+
+    [Fact]
+    public void Baseline_permission_is_project_local_and_independent_of_output()
+    {
+        var settings = new ArtifactGenerationConfig
+        {
+            AllowedDestinations = ["tests/**"], AllowedExtensions = [".txt"], ProtectedPaths = ["private/**"],
+            Projects = new()
+            {
+                ["A"] = new ArtifactProject { BaselineInputs = ["tests/**/Generators/*.cs"] },
+                ["B"] = new ArtifactProject { BaselineInputs = ["other/**"] },
+                ["null"] = new ArtifactProject(),
+                ["empty"] = new ArtifactProject { BaselineInputs = [] }
+            }
+        };
+        const string path = "tests/unit/Generators/Example.cs";
+        Assert.Equal(ArtifactPathDecision.Match, ArtifactPathPolicy.EvaluateBaseline(settings, "A", path));
+        foreach (var alias in new[] { "B", "missing", "null", "empty" })
+            Assert.Equal(ArtifactPathDecision.NoMatch, ArtifactPathPolicy.EvaluateBaseline(settings, alias, path));
+        Assert.Equal(ArtifactPathDecision.NoMatch, ArtifactPathPolicy.EvaluateBaseline(settings, "A", "tests/unit/Other/Example.cs"));
+        Assert.Equal(ArtifactPathDecision.NoMatch, ArtifactPathPolicy.EvaluateBaseline(new ArtifactGenerationConfig(), "A", path));
+        Assert.Equal(ArtifactPathDecision.NoMatch, ArtifactPathPolicy.EvaluateOutput(settings, path));
+        Assert.Equal(ArtifactPathDecision.NoMatch, ArtifactPathPolicy.EvaluateProtection(settings, path));
     }
 
     [Theory]
