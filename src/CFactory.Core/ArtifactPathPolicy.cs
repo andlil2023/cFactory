@@ -2,6 +2,9 @@ using System.Text.RegularExpressions;
 
 namespace CFactory.Core;
 
+/// <summary>Result of a lexical artifact policy query.</summary>
+public enum ArtifactPathDecision { InvalidInput, NoMatch, Match }
+
 /// <summary>Lexical validation for repository-relative artifact declarations and names.</summary>
 public static class ArtifactPathPolicy
 {
@@ -13,6 +16,17 @@ public static class ArtifactPathPolicy
     };
 
     public static bool IsSupportedSuffix(string? suffix) => suffix is not null && SupportedSuffixes.Contains(suffix);
+
+    /// <summary>Evaluates a concrete output name against validated repository settings; does not authorize filesystem access.</summary>
+    public static ArtifactPathDecision EvaluateOutput(ArtifactGenerationConfig settings, string? path)
+    {
+        if (!IsValidPath(path)) return ArtifactPathDecision.InvalidInput;
+
+        return settings.AllowedDestinations?.Any(glob => RuleGlob.IsMatch(glob, path!)) == true &&
+               settings.AllowedExtensions?.Any(suffix => path!.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) == true
+            ? ArtifactPathDecision.Match
+            : ArtifactPathDecision.NoMatch;
+    }
 
     /// <summary>Checks spelling only; does not access the filesystem or resolve links.</summary>
     public static bool IsValidPath(string? path, bool allowGlobs = false)
