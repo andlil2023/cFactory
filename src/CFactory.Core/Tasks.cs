@@ -43,9 +43,16 @@ public sealed record FinalSuiteRepairObligation(string SourceCandidate, IReadOnl
 /// A task as a plan proposes it, before the store gives it a number. BlockedOn: the name of the external dependency the
 /// task waits for (it is stored as a Blocked task), BlockedReason why.
 /// </summary>
+/// <summary>Exact source references owned by a repair and selected as context for it.</summary>
+public sealed record PanelRepairAssignment(IReadOnlyList<string> Findings, IReadOnlyList<string> CriterionContext);
+
 public sealed record TaskDraft(string Title, string Description, IReadOnlyList<string> Criteria, IReadOnlyList<string> Areas,
     int? FixRound = null, string? BlockedOn = null, string? BlockedReason = null, TaskEvidence? Evidence = null,
-    IReadOnlyList<AssignedBlocker>? AssignedBlockers = null);
+    IReadOnlyList<AssignedBlocker>? AssignedBlockers = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PanelRepairAssignment? PanelAssignment { get; init; }
+}
 
 /// <summary>Number: 1, 2, 3, ... per run, never reused. Plan: 1 for the investigator's plan, 2 for the first re-plan, and so on.</summary>
 public sealed record PlanTask(int Number, int Plan, string Title, string Description, IReadOnlyList<string> Criteria,

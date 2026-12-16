@@ -578,6 +578,17 @@ internal static class Schema
         """;
 
     /// <summary>User_version 3 to 4: the tasks of a run and its re-plans, and the task an execution, feedback or review belongs to; criteria, areas, changed files and met are JSON text.</summary>
+    public const string PanelRepairAssignments = """
+        CREATE TABLE IF NOT EXISTS panel_repair_assignments (
+            run_id INTEGER NOT NULL,
+            task_number INTEGER NOT NULL,
+            findings TEXT NOT NULL,
+            criterion_context TEXT NOT NULL,
+            PRIMARY KEY (run_id, task_number),
+            FOREIGN KEY (run_id, task_number) REFERENCES tasks(run_id, number)
+        );
+        """;
+
     public const string UpgradeToV4 = """
         ALTER TABLE executions ADD COLUMN task INTEGER NULL;
         ALTER TABLE attempt_feedback ADD COLUMN task INTEGER NULL;
