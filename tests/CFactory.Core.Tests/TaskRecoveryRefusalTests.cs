@@ -117,6 +117,29 @@ public sealed class TaskRecoveryRefusalTests
         Assert.Contains("cleanup denied", handoff.Split("<verification_diagnostics>")[1]);
     }
 
+    [Theory]
+    [InlineData("cd290b760a43409ab78524151601bc63", "e7c074c1d7a64c9bb9dcfb306e2fadae")]
+    [InlineData("cf-cd290b76-0a43-409a-b785-24151601bc63", "cf-e7c074c1-d7a6-4c9b-b9dc-fb306e2fadae")]
+    [InlineData("whx0bkjp.i3y", "ab12cd34.xyz")]
+    public void Repeated_failures_change_strategy_despite_temporary_paths_and_moving_frames(string first, string second)
+    {
+        static AttemptFeedback Failure(string folder, int line, string leaf = "root") =>
+            AttemptFeedback.Create(1, "test", "exit-code", "failed",
+                $"Failed tests (4):\n- HeldDirectoryHandlePreventsReplacementBeforeRelativeOpen\n" +
+                $"Win32Exception : Unable to open assigned artifact root 'C:\\Temp\\{folder}\\{leaf}'.\n" +
+                $"at WindowsArtifactTree.OpenRoot(String path) in WindowsArtifactTree.cs:line {line}", [])
+                with { FactoryVerification = [new("test", false, 1, TimeSpan.Zero)] };
+        var a = Failure(first, 30);
+        var b = Failure(second, 31);
+        var pair = VerificationGuidance.For([a, b]);
+        Assert.Contains("The same diagnostic repeated", pair);
+        Assert.DoesNotContain("Change strategy now", pair);
+        var stalled = VerificationGuidance.For([a, b, Failure(first, 32)]);
+        Assert.Contains("Change strategy now", stalled);
+        Assert.Contains(second, stalled);
+        Assert.Contains("The diagnostic changed", VerificationGuidance.For([a, b, Failure(first, 32, "child")]));
+    }
+
     [Fact]
     public void Same_test_can_move_from_setup_failure_to_cleanup_failure()
     {
