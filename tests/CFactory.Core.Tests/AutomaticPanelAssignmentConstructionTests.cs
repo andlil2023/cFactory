@@ -62,7 +62,12 @@ public class AutomaticPanelAssignmentConstructionTests
         }
         var drafts = AutomaticFinalReviewRepair.BuildTasks(1, selected, reviews, null, []);
         Assert.Equal(assignments.Count, drafts.Count);
-        Assert.All(drafts, draft => Assert.Null(draft.PanelAssignment));
+        for (var i = 0; i < drafts.Count; i++)
+        {
+            Assert.NotNull(drafts[i].PanelAssignment);
+            Assert.Equal(assignments[i].Findings, drafts[i].PanelAssignment!.Findings);
+            Assert.Equal(assignments[i].CriterionContext, drafts[i].PanelAssignment!.CriterionContext);
+        }
     }
 
     [Fact]
@@ -78,6 +83,9 @@ public class AutomaticPanelAssignmentConstructionTests
         var parsed = ReviewItemRef.Parse(Assert.Single(assignment.CriterionContext))!;
         Assert.Equal(review.Id, parsed.ReviewId);
         Assert.Equal(criterion.Id, parsed.CriterionId);
-        Assert.Null(Assert.Single(AutomaticFinalReviewRepair.BuildTasks(1, selected, [review], null, [])).PanelAssignment);
+        var draftAssignment = Assert.Single(AutomaticFinalReviewRepair.BuildTasks(1, selected, [review], null, [])).PanelAssignment;
+        Assert.NotNull(draftAssignment);
+        Assert.Empty(draftAssignment.Findings);
+        Assert.Equal(assignment.CriterionContext, draftAssignment.CriterionContext);
     }
 }

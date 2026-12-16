@@ -134,9 +134,11 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
     public async Task Assigned_batch_failure_rolls_back_siblings_and_can_retry(bool automatic)
     {
         long id;
+        string original;
         await using (var store = OpenStore())
         {
             id = await SeedAsync(store);
+            original = await ExistingEvidenceAsync(store, id);
             await ExecuteAsync("CREATE TRIGGER reject_second_assignment BEFORE INSERT ON panel_repair_assignments WHEN NEW.task_number = 3 BEGIN SELECT RAISE(ABORT, 'injected'); END;");
             if (automatic)
                 await Assert.ThrowsAsync<SqliteException>(() => store.TryAllocateAutomaticFinalReviewRepairAsync(id, 2, 5, ["42:0"], AssignedRepairs(), "note"));
@@ -150,11 +152,22 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
         Assert.Null(await reopened.GetAutomaticFinalReviewRepairAsync(id));
         Assert.Null(await reopened.GetPanelRepairAssignmentAsync(id, 2));
         Assert.Null(await reopened.GetPanelRepairAssignmentAsync(id, 3));
+        Assert.Equal(original, await ExistingEvidenceAsync(reopened, id));
         await ExecuteAsync("DROP TRIGGER reject_second_assignment;");
         if (automatic)
             Assert.True(await reopened.TryAllocateAutomaticFinalReviewRepairAsync(id, 2, 5, ["42:0"], AssignedRepairs(), "note"));
         else
             await reopened.AddTasksAsync(id, 3, AssignedRepairs());
+        Assert.Equal(3, (await reopened.ListTasksAsync(id)).Count);
+        Assert.Equal(automatic ? 2 : 1, (await reopened.ListReviewDecisionsAsync(id)).Count);
+        if (automatic)
+        {
+            var marker = Assert.IsType<AutomaticFinalReviewRepairAllocation>(await reopened.GetAutomaticFinalReviewRepairAsync(id));
+            Assert.Equal((id, 2, 2), (marker.RunId, marker.Round, marker.TaskNumber));
+            Assert.False(await reopened.TryAllocateAutomaticFinalReviewRepairAsync(id, 3, 5, ["42:0"], AssignedRepairs(), "retry"));
+        }
+        else
+            Assert.Null(await reopened.GetAutomaticFinalReviewRepairAsync(id));
         await AssertAssignmentsAsync(reopened, id, 2);
     }
 
@@ -268,16 +281,85 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
     [Fact]
     public async Task Concurrent_store_instances_allocate_only_one_complete_set()
     {
-        await using var first = OpenStore();
-        var id = await SeedAsync(first);
-        await using var second = OpenStore();
-        await second.InitializeAsync();
-        var results = await Task.WhenAll(Task.Run(() => AllocateAsync(first, id)), Task.Run(() => AllocateAsync(second, id)));
-        Assert.Single(results, x => x);
-        Assert.Single(results, x => !x);
-        Assert.Equal(await first.GetAutomaticFinalReviewRepairAsync(id), await second.GetAutomaticFinalReviewRepairAsync(id));
-        Assert.Equal(2, (await second.ListTasksAsync(id)).Count);
-        Assert.Equal(2, (await second.ListReviewDecisionsAsync(id)).Count);
+        long id;
+        string original, reviews, decisions, interventions;
+        bool[] results;
+        var selections = new[] { new[] { "42:0", "42:criterion:AC1" }, new[] { "99:3", "99:criterion:AC2" } };
+        var batches = new[]
+        {
+            new[]
+            {
+                Repair with { Title = "first finding", PanelAssignment = new(["42:0"], ["42:criterion:AC1"]) },
+                Repair with { Title = "first context", PanelAssignment = new([], ["42:criterion:AC1"]) }
+            },
+            new[]
+            {
+                Repair with { Title = "second finding", PanelAssignment = new(["99:3"], ["99:criterion:AC2"]) },
+                Repair with { Title = "second context", PanelAssignment = new([], ["99:criterion:AC2"]) }
+            }
+        };
+        await using (var first = OpenStore())
+        await using (var second = OpenStore())
+        {
+            id = await SeedAsync(first);
+            await first.AddReviewDecisionAsync(id, new ReviewDecision(2, ReviewAction.SendBack,
+                ["42:1"], ["1:criterion:AC2", "1:1"], "prior human choice"));
+            original = await ExistingEvidenceAsync(first, id);
+            reviews = JsonSerializer.Serialize(await first.ListReviewsAsync(id));
+            decisions = JsonSerializer.Serialize(await first.ListReviewDecisionsAsync(id));
+            interventions = JsonSerializer.Serialize(await first.ListInterventionsAsync(id));
+            await second.InitializeAsync();
+            results = await Task.WhenAll(
+                Task.Run(() => first.TryAllocateAutomaticFinalReviewRepairAsync(id, 3, 5, selections[0], batches[0], "first automatic")),
+                Task.Run(() => second.TryAllocateAutomaticFinalReviewRepairAsync(id, 3, 5, selections[1], batches[1], "second automatic")));
+            Assert.Single(results, x => x);
+            Assert.Single(results, x => !x);
+        }
+
+        var winner = results[0] ? 0 : 1;
+        await using var reopened = OpenStore();
+        await reopened.InitializeAsync();
+        Assert.Equal(original, await ExistingEvidenceAsync(reopened, id));
+        Assert.Equal(reviews, JsonSerializer.Serialize(await reopened.ListReviewsAsync(id)));
+        Assert.Equal(interventions, JsonSerializer.Serialize(await reopened.ListInterventionsAsync(id)));
+        var savedDecisions = await reopened.ListReviewDecisionsAsync(id);
+        Assert.Equal(3, savedDecisions.Count);
+        Assert.Equal(decisions, JsonSerializer.Serialize(savedDecisions.Take(2).ToArray()));
+        var decision = savedDecisions[2];
+        Assert.Equal((3, ReviewAction.SendBack), (decision.Round, decision.Action));
+        Assert.Equal(selections[winner], decision.Selected);
+        Assert.Equal(new[] { "1:criterion:AC2" }, decision.Dismissed);
+        Assert.Equal(winner == 0 ? "first automatic" : "second automatic", decision.Note);
+        Assert.Null(decision.CarryDismissalsIntoPendingRound);
+        var marker = Assert.IsType<AutomaticFinalReviewRepairAllocation>(await reopened.GetAutomaticFinalReviewRepairAsync(id));
+        Assert.Equal((id, 3, 2), (marker.RunId, marker.Round, marker.TaskNumber));
+        Assert.True(marker.DecisionId > 0);
+        var tasks = await reopened.ListTasksAsync(id);
+        Assert.Equal(3, tasks.Count);
+        Assert.Null(await reopened.GetPanelRepairAssignmentAsync(id, 1));
+        for (var i = 0; i < 2; i++)
+        {
+            var draft = batches[winner][i];
+            var task = tasks[i + 1];
+            Assert.Equal((i + 2, draft.Title, draft.Description, TaskState.Pending, (int?)3),
+                (task.Number, task.Title, task.Description, task.State, task.FixRound));
+            Assert.Equal(draft.Criteria, task.Criteria);
+            Assert.Equal(draft.Areas, task.Areas);
+            var assignment = Assert.IsType<PanelRepairAssignment>(await reopened.GetPanelRepairAssignmentAsync(id, task.Number));
+            Assert.Equal(draft.PanelAssignment!.Findings, assignment.Findings);
+            Assert.Equal(draft.PanelAssignment.CriterionContext, assignment.CriterionContext);
+        }
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database }.ToString());
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM panel_repair_assignments WHERE run_id = $run";
+        command.Parameters.AddWithValue("$run", id);
+        Assert.Equal(2L, (long)(await command.ExecuteScalarAsync())!);
+        command.CommandText = "SELECT COUNT(*) FROM review_decisions WHERE run_id = $run AND id = $decision AND note = $note";
+        command.Parameters.AddWithValue("$decision", marker.DecisionId);
+        command.Parameters.AddWithValue("$note", decision.Note!);
+        Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
+        Assert.False(await reopened.TryAllocateAutomaticFinalReviewRepairAsync(id, 4, 5, selections[1 - winner], batches[1 - winner], "retry"));
     }
 
     [Theory]
@@ -287,14 +369,27 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
     [InlineData(2, 1)]
     public async Task Ineligible_round_does_not_change_any_saved_value(int round, int max)
     {
-        await using var store = OpenStore();
-        var id = await SeedAsync(store);
-        var original = await ExistingEvidenceAsync(store, id);
-        Assert.False(await AllocateAsync(store, id, round, max));
-        Assert.Null(await store.GetAutomaticFinalReviewRepairAsync(id));
-        Assert.Equal(original, await ExistingEvidenceAsync(store, id));
-        Assert.Single(await store.ListReviewDecisionsAsync(id));
-        Assert.Single(await store.ListTasksAsync(id));
+        long id;
+        string original;
+        await using (var store = OpenStore())
+        {
+            id = await SeedAsync(store);
+            original = await ExistingEvidenceAsync(store, id);
+            Assert.False(await store.TryAllocateAutomaticFinalReviewRepairAsync(id, round, max,
+                ["42:0", "99:criterion:AC2"], AssignedRepairs(), "refused automatic"));
+        }
+        await using var reopened = OpenStore();
+        await reopened.InitializeAsync();
+        Assert.Null(await reopened.GetAutomaticFinalReviewRepairAsync(id));
+        Assert.Equal(original, await ExistingEvidenceAsync(reopened, id));
+        Assert.Single(await reopened.ListReviewDecisionsAsync(id));
+        Assert.Single(await reopened.ListTasksAsync(id));
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database }.ToString());
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM panel_repair_assignments WHERE run_id = $run";
+        command.Parameters.AddWithValue("$run", id);
+        Assert.Equal(0L, (long)(await command.ExecuteScalarAsync())!);
     }
 
     [Fact]
