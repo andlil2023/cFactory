@@ -2,6 +2,7 @@ using System.Text.Json;
 using CFactory.Core;
 using CFactory.Core.Tests;
 using CFactory.Storage;
+using Microsoft.Data.Sqlite;
 using ScriptedRunner = CFactory.Core.Tests.FakeAgentRunner;
 
 namespace CFactory.Host.Tests;
@@ -768,10 +769,22 @@ public sealed class AutomaticFinalReviewRepairTests
         await h.Scheduler.FixAsync(run.Id, [$"{error.Id}:error"], false, null);
         await h.WaitForStateOccurrenceAsync(run.Id, RunState.ReviewFailed, 2);
 
-        Assert.Null(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
-        Assert.Single(await h.Store.ListTasksAsync(run.Id));
-        Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
-        var reviews = await h.Store.ListReviewsAsync(run.Id);
+        await using var reopened = new SqliteRunStore(h.DatabasePath, TimeProvider.System);
+        await reopened.InitializeAsync();
+        Assert.Equal(RunState.ReviewFailed, (await reopened.GetRunAsync(run.Id))!.State);
+        Assert.Null(await reopened.GetAutomaticFinalReviewRepairAsync(run.Id));
+        Assert.Single(await reopened.ListTasksAsync(run.Id));
+        var decision = Assert.Single(await reopened.ListReviewDecisionsAsync(run.Id));
+        Assert.Equal(ReviewAction.SendBack, decision.Action);
+        Assert.Equal(1, decision.Round);
+        Assert.Equal([$"{error.Id}:error"], decision.Selected);
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = h.DatabasePath }.ToString());
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM panel_repair_assignments WHERE run_id = $run";
+        command.Parameters.AddWithValue("$run", run.Id);
+        Assert.Equal(0L, (long)(await command.ExecuteScalarAsync())!);
+        var reviews = await reopened.ListReviewsAsync(run.Id);
         Assert.Equal(2, reviews.Max(r => r.Round));
         Assert.Contains(reviews, r => r.Round == 2 && r.Status == ReviewStatus.Fail && r.Findings.Count == 2);
         await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.FixAsync(run.Id, [], true, null));

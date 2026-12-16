@@ -369,14 +369,27 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
     [InlineData(2, 1)]
     public async Task Ineligible_round_does_not_change_any_saved_value(int round, int max)
     {
-        await using var store = OpenStore();
-        var id = await SeedAsync(store);
-        var original = await ExistingEvidenceAsync(store, id);
-        Assert.False(await AllocateAsync(store, id, round, max));
-        Assert.Null(await store.GetAutomaticFinalReviewRepairAsync(id));
-        Assert.Equal(original, await ExistingEvidenceAsync(store, id));
-        Assert.Single(await store.ListReviewDecisionsAsync(id));
-        Assert.Single(await store.ListTasksAsync(id));
+        long id;
+        string original;
+        await using (var store = OpenStore())
+        {
+            id = await SeedAsync(store);
+            original = await ExistingEvidenceAsync(store, id);
+            Assert.False(await store.TryAllocateAutomaticFinalReviewRepairAsync(id, round, max,
+                ["42:0", "99:criterion:AC2"], AssignedRepairs(), "refused automatic"));
+        }
+        await using var reopened = OpenStore();
+        await reopened.InitializeAsync();
+        Assert.Null(await reopened.GetAutomaticFinalReviewRepairAsync(id));
+        Assert.Equal(original, await ExistingEvidenceAsync(reopened, id));
+        Assert.Single(await reopened.ListReviewDecisionsAsync(id));
+        Assert.Single(await reopened.ListTasksAsync(id));
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database }.ToString());
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM panel_repair_assignments WHERE run_id = $run";
+        command.Parameters.AddWithValue("$run", id);
+        Assert.Equal(0L, (long)(await command.ExecuteScalarAsync())!);
     }
 
     [Fact]
