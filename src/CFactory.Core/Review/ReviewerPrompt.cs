@@ -44,7 +44,9 @@ public static class ReviewerPrompt
             "Decision rule: <behavioral decision>" + nl +
             "Case: <distinguishing input>" + nl +
             "Expected: <outcome>" + nl +
-            "Proof: <test and assertion or concrete observation>" + nl +
+            "Proof: Proof target: <test or concrete observation target>; Proof boundary: <when or where observed>; <test assertion or concrete observation>" + nl +
+            "Use explicit Proof target and Proof boundary labels when supported by evidence; use the same literal anchors for the same evidenced obligation. " +
+            "Do not guess missing anchors; unstructured proof remains valid but cannot establish automatic equivalence. " +
             "Include each evidenced neighboring input relevant to the blocker, repeating Case, Expected and Proof lines " +
             "for each input with its own outcome and proof within the same item. Use the same explicit decision rule " +
             "for related cases, not the repository rule ID. Describe only cases and proof supported by evidence; " +

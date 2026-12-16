@@ -25,9 +25,9 @@ public sealed record AutomaticFinalReviewRepairAllocation(long RunId, int Round,
 internal static class AutomaticFinalReviewRepair
 {
     /// <summary>
-    /// One task per decision rule, and one for the findings without a rule. A single task for a whole panel
-    /// gave one implementer six unrelated blockers and four attempts (run 116). Criterion verdicts without a
-    /// finding of their own are context for every task: the panel judges them again after the repairs.
+    /// Rule-bearing findings share an owner only when their complete structured case, expected result,
+    /// proof target and boundary agree. Incomplete evidence stays separate; findings without a usable
+    /// rule retain the legacy loose bucket. Verdicts are context for every task.
     /// </summary>
     internal static IReadOnlyList<TaskDraft> BuildTasks(int round, IReadOnlyList<FinalReviewRepairChecklist.Item> items,
         IReadOnlyList<Review> reviews, Specification? specification, IReadOnlyList<string> operatorDecisions)
@@ -37,11 +37,20 @@ internal static class AutomaticFinalReviewRepair
         var parts = new List<IReadOnlyList<FinalReviewRepairChecklist.Item>>();
         var loose = new List<FinalReviewRepairChecklist.Item>();
         var verdicts = new List<FinalReviewRepairChecklist.Item>();
-        foreach (var group in FinalReviewRepairChecklist.GroupSelected(items))
+        var keys = new Dictionary<string, List<FinalReviewRepairChecklist.Item>>(StringComparer.Ordinal);
+        foreach (var item in items)
         {
-            if (group.Members.All(IsVerdict)) verdicts.AddRange(group.Members);
-            else if (group.DecisionRule is null) loose.AddRange(group.Members);
-            else parts.Add(group.Members);
+            if (IsVerdict(item)) { verdicts.Add(item); continue; }
+            var rule = FinalReviewRepairChecklist.GroupSelected([item])[0].DecisionRule;
+            if (rule is null) { loose.Add(item); continue; }
+            var key = EvidenceKey(item.FixOrReason);
+            if (key is not null && keys.TryGetValue(key, out var existing)) existing.Add(item);
+            else
+            {
+                var members = new List<FinalReviewRepairChecklist.Item> { item };
+                parts.Add(members);
+                if (key is not null) keys.Add(key, members);
+            }
         }
         if (loose.Count > 0) parts.Add(loose);
         if (parts.Count == 0)
@@ -78,5 +87,80 @@ internal static class AutomaticFinalReviewRepair
                 description, [.. criteria.Select(c => c.Id)], [], FixRound: round));
         }
         return drafts;
+    }
+
+    // Each case must carry explicit anchors; arbitrary prose and test names are not semantic IDs.
+    private static string? EvidenceKey(string? text)
+    {
+        if (text is null) return null;
+        var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var cases = new List<string>();
+        var triggers = new HashSet<string>(StringComparer.Ordinal);
+        string? trigger = null, expected = null, target = null, boundary = null;
+        bool Finish()
+        {
+            if (trigger is null || expected is null || target is null || boundary is null) return false;
+            static string Encode(params string[] values) => string.Concat(values.Select(v => $"{v.Length}:{v}"));
+            if (!triggers.Add(Encode(trigger, target, boundary))) return false;
+            cases.Add(Encode(trigger, expected, target, boundary));
+            trigger = expected = target = boundary = null;
+            return true;
+        }
+        foreach (var line in lines)
+        {
+            var trimmed = line.Trim();
+            var proofDetail = trimmed.StartsWith("Proof:", StringComparison.OrdinalIgnoreCase);
+            if (proofDetail)
+            {
+                trimmed = trimmed[6..].Trim();
+                if (trimmed.Length == 0) return null;
+            }
+            var fields = trimmed.Split(';').Select(s => s.Trim()).ToArray();
+            foreach (var rawField in fields)
+            {
+                var field = rawField;
+                if (field.StartsWith("Proof:", StringComparison.OrdinalIgnoreCase))
+                {
+                    // A second wrapper is ambiguous, not an anchor-bearing proof value.
+                    if (trigger is null || proofDetail) return null;
+                    field = field[6..].Trim();
+                    if (field.Length == 0) return null;
+                    proofDetail = true;
+                }
+                string? Value(string label) => field.StartsWith(label, StringComparison.OrdinalIgnoreCase)
+                    ? field[label.Length..].Trim() : null;
+                // Proof text may carry proof anchors, but a labeled case or outcome in it is
+                // ambiguous, not ordinary detail and not evidence for a new case or outcome.
+                if (proofDetail && (Value("Case:") is not null || Value("Expected:") is not null)) return null;
+                var value = proofDetail ? null : Value("Case:");
+                if (value is not null)
+                {
+                    if (trigger is not null && !Finish()) return null;
+                    if (value.Length == 0) return null;
+                    trigger = value;
+                }
+                else if (!proofDetail && (value = Value("Expected:")) is not null)
+                {
+                    if (trigger is null || expected is not null || value.Length == 0) return null;
+                    expected = value;
+                }
+                else if ((value = Value("Proof target:")) is not null)
+                {
+                    if (trigger is null || target is not null || value.Length == 0) return null;
+                    target = value;
+                }
+                else if ((value = Value("Proof boundary:")) is not null)
+                {
+                    if (trigger is null || boundary is not null || value.Length == 0) return null;
+                    boundary = value;
+                }
+                else if (field.StartsWith("Proof:", StringComparison.OrdinalIgnoreCase)) return null;
+                else if (fields.Length > 1 && trigger is not null && !proofDetail) return null;
+            }
+        }
+        if (trigger is not null && !Finish()) return null;
+        if (cases.Count == 0) return null;
+        cases.Sort(StringComparer.Ordinal);
+        return string.Concat(cases.Select(c => $"{c.Length}:{c}"));
     }
 }
