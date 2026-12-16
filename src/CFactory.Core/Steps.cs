@@ -62,6 +62,7 @@ public sealed class StepFailedException(string step, string error, long? executi
     public long? ExecutionId { get; } = executionId;
     public bool ProviderFailure { get; } = providerFailure;
     public string FailureKind { get; } = failureKind;
+    internal bool UntrustedTestResults { get; init; }
 }
 
 /// <summary>

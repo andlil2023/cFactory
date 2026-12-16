@@ -24,7 +24,7 @@ public sealed class UsageLimitException(long executionId, DateTimeOffset? resets
 /// </summary>
 internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = null, int Attempt = 0, bool Final = false,
     long? ExecutionId = null, bool ProviderFailure = false, string FailureKind = "unknown failure",
-    IReadOnlyList<string>? ChangedFiles = null);
+    IReadOnlyList<string>? ChangedFiles = null, bool UntrustedTestResults = false);
 
 /// <summary>
 /// Executes one step of a run and records its executions and output. Run state belongs to the scheduler:
@@ -330,6 +330,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             : step is IPreparesAgentPrompt builder ? builder.PreparePrompt(context, previous)
                             : new PreparedPrompt(step.BuildPrompt(context, previous));
                         var prompt = reviewHandoff.Length > 0 ? prepared.Text + reviewHandoff : prepared.Text;
+                        if (step is ImplementStep) prompt += VerificationGuidance.For(previous);
                         if (step is ImplementStep && context.TaskNumber is { } task && store is ITaskRecoveryFinalizationStore recovery
                             && await recovery.GetTaskRecoveryHandoffAsync(runId, task) is { } handoff
                             && (await store.ListExecutionsAsync(runId)).Count(e => e.Task == task && e.Stage == step.Name) == 1)
@@ -384,7 +385,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                                 "in the existing changes. Do not weaken tests or verification to make them pass. " +
                                 "The factory will rerun every verification command after your edits. " +
                                 "If an external blocker prevents a fix, explain the exact blocker; do not claim verification passed.";
-                            prompt += reviewHandoff;
+                            prompt += reviewHandoff + VerificationGuidance.For(previous);
                             if (context.Workspace is not null)
                                 prompt += precedingPass;
                             await VerifyRepairHeadAsync(context, ct);
@@ -425,7 +426,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 if (unavailable is not null) return new AgentStepEnd(ex.Message, unavailable, attempt, true);
                 // The agent of this step or of a check failed. An agent error is not a rejected attempt: it is not
                 // retried. The message already names the step that failed.
-                return new AgentStepEnd(ex.Message, ExecutionId: ex.ExecutionId, ProviderFailure: ex.ProviderFailure, FailureKind: ex.FailureKind);
+                return new AgentStepEnd(ex.Message, ExecutionId: ex.ExecutionId, ProviderFailure: ex.ProviderFailure, FailureKind: ex.FailureKind,
+                    UntrustedTestResults: ex.UntrustedTestResults);
             }
 
             finally

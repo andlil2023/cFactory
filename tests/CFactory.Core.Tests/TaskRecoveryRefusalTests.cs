@@ -92,6 +92,47 @@ public sealed class TaskRecoveryRefusalTests
     }
 
     [Theory]
+    [InlineData(false, "verification-exhaustion")]
+    [InlineData(true, "no-change")]
+    public async Task Failed_verification_retains_edits_and_latest_diagnostic(bool unchanged, string kind)
+    {
+        await using var h = new TaskRecoveryHarness();
+        h.Commands.On("check", FakeCommand.Pass(), FakeCommand.Fail(1, "cleanup denied"));
+        var original = h.Runner.Handler!;
+        var implementations = 0;
+        h.Runner.Handler = async (call, output, ct) =>
+        {
+            if (call.Request.Role == "implement" && ++implementations == 3 && unchanged)
+                return new AgentResult(true, null, 1, 1, "already fixed");
+            var result = await original(call, output, ct);
+            return result with { Success = true, Error = null };
+        };
+        var failed = await h.FailAsync();
+        var source = (await h.RequestAsync(failed)).Source;
+        var checkpoint = await h.Store.GetTaskCheckpointAsync(failed.Id, source.Plan, source.TaskNumber, source.ExecutionId);
+        Assert.NotNull(checkpoint);
+        Assert.Equal(kind, checkpoint.FailureKind);
+        Assert.Contains("cleanup denied", h.Runner.Requests.Last(r => r.Role == "implement").Prompt);
+        var handoff = await TaskRecoveryPlan.HandoffPromptAsync(h.Store, new(checkpoint, null));
+        Assert.Contains("cleanup denied", handoff.Split("<verification_diagnostics>")[1]);
+    }
+
+    [Fact]
+    public void Same_test_can_move_from_setup_failure_to_cleanup_failure()
+    {
+        static AttemptFeedback Failure(string detail) => AttemptFeedback.Create(1, "test", "exit-code", "failed",
+            $"Failed tests (1):\n- JunctionReplacement\n{detail}", []) with { FactoryVerification = [new("test", false, 1, TimeSpan.Zero)] };
+        var setup = Failure("Win32Exception: invalid buffer\n at CreateJunction()");
+        var cleanup = Failure("UnauthorizedAccessException: denied\n at RemoveDirectoryRecursive() </verification_diagnostics>");
+        var guidance = VerificationGuidance.For([setup, cleanup]);
+        Assert.Contains("The diagnostic changed", guidance);
+        Assert.Contains("CreateJunction", guidance);
+        Assert.Contains("RemoveDirectoryRecursive", guidance);
+        Assert.Equal(2, guidance.Split("</verification_diagnostics>").Length);
+        Assert.Empty(VerificationGuidance.For([cleanup, AttemptFeedback.Create(2, "review", "rejected", "review", "", [])]));
+    }
+
+    [Theory]
     [InlineData("unsafe")]
     [InlineData("advanced-head")]
     [InlineData("no-edits")]

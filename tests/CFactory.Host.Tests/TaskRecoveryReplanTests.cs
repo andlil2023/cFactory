@@ -82,7 +82,7 @@ public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
     [Theory]
     [InlineData("check", "verify")]
     [InlineData("check-more", "second-check")]
-    public async Task Verification_failure_preserves_the_uncommitted_candidate_but_does_not_make_it_resumable(
+    public async Task Verification_failure_preserves_the_uncommitted_candidate_for_explicit_resume_without_replan(
         string command, string check)
     {
         await using var h = new Harness(maxReplans: 1);
@@ -102,13 +102,26 @@ public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
         var executions = await h.Store.ListExecutionsAsync(run.Id);
         Assert.DoesNotContain(executions, e => e.Stage is "replan" or "replan-blocked-pair");
         var failed = Assert.Single(executions, e => e is { Stage: "implement", Task: 2, Attempt: 2, State: ExecutionState.Failed });
-        Assert.Null(await h.Store.GetTaskCheckpointAsync(run.Id, tasks[1].Plan, tasks[1].Number, failed.Id));
+        var checkpoint = await h.Store.GetTaskCheckpointAsync(run.Id, tasks[1].Plan, tasks[1].Number, failed.Id);
+        Assert.NotNull(checkpoint);
+        Assert.Equal("verification-exhaustion", checkpoint.FailureKind);
+        Assert.Equal(tasks[0].CommitSha, checkpoint.Workspace.Head);
         var path = run.WorktreePath!;
         Assert.Equal(tasks[0].CommitSha, Harness.Git(path, "rev-parse", "HEAD"));
         Assert.Equal("accepted\n", File.ReadAllText(Path.Combine(path, "accepted.txt")));
         Assert.Equal("partial 2\n", File.ReadAllText(Path.Combine(path, "seed.txt")));
         Assert.Equal("untracked 2\n", File.ReadAllText(Path.Combine(path, "partial.txt")));
         Assert.False(File.Exists(Path.Combine(path, "following.txt")));
+
+        var request = await h.RequestAsync(run);
+        await h.ReopenAsync();
+        h.Commands.On(command, FakeCommand.Pass());
+        var before = h.Commands.Requests.Count;
+        await h.Scheduler.RetryAsync(run.Id, null, request);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        Assert.Contains(h.Runner.Requests, r => r.Prompt.Contains("<task_recovery>") && r.Prompt.Contains("<verification_diagnostics>"));
+        Assert.Contains(h.Commands.Requests.Skip(before), r => r.FileName == command);
+        Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task > 3 && r.Approved);
     }
 
     [Fact]

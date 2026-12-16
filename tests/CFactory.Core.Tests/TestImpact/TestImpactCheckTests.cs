@@ -310,6 +310,7 @@ public sealed class TestImpactCheckTests : IDisposable
 
         var error = await Assert.ThrowsAsync<StepFailedException>(() => RunAsync(Context()));
 
+        Assert.True(error.UntrustedTestResults);
         Assert.Equal("tool failure", error.FailureKind);
         Assert.Contains("trustworthy results", error.Message);
     }

@@ -221,7 +221,17 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
 
     private async Task CaptureCheckpointAsync(RunContext context, PlanTask task, AgentStepEnd failed, CancellationToken ct)
     {
-        if ((!failed.ProviderFailure && failed.Rejection?.Source != ReviewFeedback.Source)
+        var kind = failed switch
+        {
+            { ProviderFailure: true } => "provider-interruption",
+            { Rejection.Source: ReviewFeedback.Source } => "review-exhaustion",
+            _ when task.FixRound is not null || task.Evidence?.FinalSuiteRepair is not null => null,
+            { UntrustedTestResults: true } => "test-runner-failure",
+            { Rejection.FactoryVerification: not null } => "verification-exhaustion",
+            { Rejection: { Source: "implement", Reason: "no-changes" } } => "no-change",
+            _ => null
+        };
+        if (kind is null
             || context.Workspace is not { } workspace || workspaces is not IWorkspaceCheckpointProvider provider
             || store is not ITaskRecoveryStore checkpoints) return;
         ct.ThrowIfCancellationRequested();
@@ -233,7 +243,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                 .Where(e => e.Task == task.Number && e.Stage == "implement").MaxBy(e => e.Id);
             if (execution is not { State: ExecutionState.Failed }
                 || (failed.ExecutionId is { } failureExecution && failureExecution != execution.Id)) return;
-            // A provider error with no validated partial edit is not a continuation candidate.
+            // A terminal rejection alone is not evidence that there is work to resume.
             if ((await workspaces.ChangedFilesAsync(workspace, ct)).Count == 0) return;
             var checkpoint = await provider.ProbeCheckpointAsync(workspace, ct);
             if (failed.Rejection?.ReviewExecutionId is { } id && context.LastReviewedTree is { } reviewed &&
@@ -242,7 +252,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             if (string.IsNullOrEmpty(acceptedHead) || !string.Equals(checkpoint.Head, acceptedHead, StringComparison.OrdinalIgnoreCase)) return;
             ct.ThrowIfCancellationRequested();
             await checkpoints.SaveTaskCheckpointAsync(new TaskCheckpoint(context.Run.Id, task.Plan, task.Number,
-                execution.Id, checkpoint, failed.ProviderFailure ? "provider-interruption" : "review-exhaustion", failed.Reason));
+                execution.Id, checkpoint, kind, failed.Reason));
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
