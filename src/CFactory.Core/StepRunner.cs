@@ -331,6 +331,11 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             : new PreparedPrompt(step.BuildPrompt(context, previous));
                         var prompt = reviewHandoff.Length > 0 ? prepared.Text + reviewHandoff : prepared.Text;
                         if (step is ImplementStep) prompt += VerificationGuidance.For(previous);
+                        if (step is ImplementStep && context.FixRound is { } panelRound && context.TaskNumber is { } panelTask
+                            && store is IPanelRepairAssignmentReader assignments
+                            && (await store.ListExecutionsAsync(runId)).Count(e => e.Task == panelTask && e.Stage == step.Name) == 1
+                            && await assignments.GetPanelRepairAssignmentAsync(runId, panelTask) is { } assignment)
+                            prompt += PanelRepairRequestEvidence.Render(assignment, await store.ListReviewsAsync(runId), panelRound);
                         if (step is ImplementStep && context.TaskNumber is { } task && store is ITaskRecoveryFinalizationStore recovery
                             && await recovery.GetTaskRecoveryHandoffAsync(runId, task) is { } handoff
                             && (await store.ListExecutionsAsync(runId)).Count(e => e.Task == task && e.Stage == step.Name) == 1)

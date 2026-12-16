@@ -23,7 +23,7 @@ public sealed class AutomaticFinalReviewRepairTests
         ? """{"summary":"Acceptance passed","criteria":[{"id":"AC2","met":true,"reason":"proved"}],"findings":[]}"""
         : """{"summary":"Acceptance feedback","criteria":[{"id":"AC2","met":false,"reason":"Missing evidence"}],"findings":[]}""";
 
-    internal sealed class AllocationBoundary(SqliteRunStore store) : FlakyRunStore(store), IAutomaticFinalReviewRepairStore
+    internal sealed class AllocationBoundary(SqliteRunStore store) : FlakyRunStore(store), IAutomaticFinalReviewRepairStore, IPanelRepairAssignmentReader
     {
         private SqliteRunStore _store = store;
         public TaskCompletionSource Committed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -36,6 +36,7 @@ public sealed class AutomaticFinalReviewRepairTests
             return allocated;
         }
         public Task<AutomaticFinalReviewRepairAllocation?> GetAutomaticFinalReviewRepairAsync(long runId) => _store.GetAutomaticFinalReviewRepairAsync(runId);
+        public Task<PanelRepairAssignment?> GetPanelRepairAssignmentAsync(long runId, int taskNumber) => _store.GetPanelRepairAssignmentAsync(runId, taskNumber);
         public void ReplaceStore(SqliteRunStore replacement) { _store = replacement; ReplaceInner(replacement); }
     }
 
@@ -783,6 +784,21 @@ public sealed class AutomaticFinalReviewRepairTests
         return rows;
     }
 
+    private static void AssertRequestEvidence(string prompt, IEnumerable<(Review Review, int Index)> findings, IEnumerable<Review> criteria)
+    {
+        const string marker = "Panel repair source evidence (JSON).";
+        var start = prompt.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var jsonStart = prompt.IndexOf('\n', start) + 1;
+        var jsonEnd = prompt.IndexOf('\n', jsonStart);
+        using var document = JsonDocument.Parse(prompt[jsonStart..jsonEnd]);
+        var root = document.RootElement;
+        var expectedFindings = findings.Select(x => new { Reference = $"{x.Review.Id}:{x.Index}", x.Review.Reviewer, Finding = x.Review.Findings[x.Index] }).ToArray();
+        var expectedCriteria = criteria.SelectMany(r => r.Criteria.Where(c => !c.Met).Select(c => new { Reference = $"{r.Id}:criterion:{c.Id}", r.Reviewer, Criterion = c })).ToArray();
+        Assert.Equal(JsonSerializer.Serialize(expectedFindings), root.GetProperty("AssignedFindings").GetRawText());
+        Assert.Equal(JsonSerializer.Serialize(expectedCriteria), root.GetProperty("CriterionContext").GetRawText());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -816,6 +832,8 @@ public sealed class AutomaticFinalReviewRepairTests
             var calls = h.Runner.Calls.Where(c => c.Request.Role == "implement").ToArray();
             Assert.Equal(callsBefore + 1, calls.Length);
             Assert.Equal(repair.Description, ImplementTaskDescription(calls[^1].Request.Prompt));
+            var quality = Assert.Single(reviews, r => r.Reviewer == "code-quality" && r.Round == 1);
+            AssertRequestEvidence(calls[^1].Request.Prompt, criterionOnly ? [] : [(quality, 0)], [acceptance]);
             Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Task == repair.Number && e.Stage == "implement");
             await h.ReopenAsync();
             var after = await h.Store.ListReviewsAsync(run.Id);
@@ -832,6 +850,45 @@ public sealed class AutomaticFinalReviewRepairTests
         finally { h.Boundary?.Release.TrySetResult(); }
     }
 
+    [Fact]
+    public async Task Reopened_automatic_requests_contain_each_group_member_and_only_its_owner()
+    {
+        await using var h = new Harness(holdAllocation: true);
+        h.PanelResponse = (owner, call) =>
+        {
+            if (owner == "acceptance") return Acceptance(true);
+            if (owner != "code-quality" || call > 1) return Pass;
+            var findings = new List<object>();
+            for (var i = 0; i < 8; i++)
+            {
+                if (i == 3) findings.Add(new { severity = "should", file = "advice.cs", line = 1, problem = "Advice", fix = "No obligation" });
+                findings.Add(new { severity = "must", file = $"file{i}.cs", line = i + 1, problem = $"Problem {i}", fix = $"Fix {i}\nProof: distinct trace {i}\nsecond proof line {i}" });
+            }
+            findings.Add(new { severity = "must", file = "sibling.cs", line = 44, problem = "Sibling", fix = "Fix sibling\nDecision rule: Separate rule\nCase: sibling; Expected: corrected; Proof target: sibling test; Proof boundary: before commit" });
+            return JsonSerializer.Serialize(new { summary = "Feedback", findings });
+        };
+        var run = await h.BeginAsync();
+        try
+        {
+            await h.Boundary!.Committed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var repairs = (await h.Store.ListTasksAsync(run.Id)).Where(t => t.FixRound == 1).ToArray();
+            Assert.Equal(2, repairs.Length);
+            var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 1 && r.Reviewer == "code-quality");
+            Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => repairs.Any(t => t.Number == e.Task) && e.Stage == "implement");
+            await h.ReopenAtAllocationAsync();
+            h.Boundary.Release.TrySetResult();
+            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+            var calls = h.Runner.Calls.Where(c => c.Request.Role == "implement").ToArray();
+            var group = Assert.Single(repairs, t => t.Description.Contains("Problem 0"));
+            var sibling = Assert.Single(repairs, t => t.Description.Contains("Sibling"));
+            var groupCall = Assert.Single(calls, c => ImplementTaskDescription(c.Request.Prompt) == group.Description);
+            var siblingCall = Assert.Single(calls, c => ImplementTaskDescription(c.Request.Prompt) == sibling.Description);
+            AssertRequestEvidence(groupCall.Request.Prompt, new[] { 0, 1, 2, 4, 5, 6, 7, 8 }.Select(i => (review, i)), []);
+            AssertRequestEvidence(siblingCall.Request.Prompt, [(review, 9)], []);
+        }
+        finally { h.Boundary?.Release.TrySetResult(); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -841,7 +898,7 @@ public sealed class AutomaticFinalReviewRepairTests
         h.PanelResponse = (owner, call) => owner switch
         {
             "acceptance" => call > 1 ? Acceptance(true) : """{"summary":"Acceptance feedback","criteria":[{"id":"AC2","met":false,"reason":"Missing evidence","evidence":[{"file":"tests/repair.cs","line":12,"note":"original criterion proof"}]}],"findings":[]}""",
-            "code-quality" => call == 1 ? """{"summary":"Quality feedback","findings":[{"severity":"must","file":"a.cs","line":7,"problem":"First problem","fix":"First fix; proof: first trace"},{"severity":"must","file":"b.cs","line":9,"problem":"Second problem","fix":"Second fix; proof: second trace"}]}""" : Pass,
+            "code-quality" => call == 1 ? """{"summary":"Quality feedback","findings":[{"severity":"must","file":"a.cs","line":7,"problem":"First problem","fix":"First fix; proof: first trace"},{"severity":"must","file":"b.cs","line":9,"problem":"Second problem","fix":"Second fix; proof: second trace"},{"severity":"should","file":"advice.cs","problem":"Advice","fix":"Not assigned"}]}""" : Pass,
             _ => Pass,
         };
         var run = await h.ExecuteAsync(RunState.ReviewFailed);
@@ -854,7 +911,7 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.Equal("Second fix; proof: second trace", quality.Findings[1].Fix);
         var selected = new List<string> { $"{acceptance.Id}:criterion:AC2" };
         if (!criterionOnly) selected.Add($"{quality.Id}:1");
-        Assert.Equal(RunState.Queued, (await h.Scheduler.FixAsync(run.Id, selected, false, "Selected repair only"))!.State);
+        Assert.Equal(RunState.Queued, (await h.Scheduler.FixAsync(run.Id, selected, false, $"Please fix {quality.Id}:0"))!.State);
         var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound == 1);
         var decision = Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
         Assert.Contains($"{quality.Id}:0", decision.Dismissed);
@@ -869,6 +926,7 @@ public sealed class AutomaticFinalReviewRepairTests
         var implementCalls = h.Runner.Calls.Where(c => c.Request.Role == "implement").ToArray();
         Assert.Equal(callsBefore + 1, implementCalls.Length);
         Assert.Equal(repair.Description, ImplementTaskDescription(implementCalls[^1].Request.Prompt));
+        AssertRequestEvidence(implementCalls[^1].Request.Prompt, criterionOnly ? [] : [(quality, 1)], [acceptance]);
         Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Task == repair.Number && e.Stage == "implement");
         await h.ReopenAsync();
         var afterReviews = await h.Store.ListReviewsAsync(run.Id);
