@@ -70,19 +70,27 @@ internal sealed class VerifiedArtifactDirectory : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(component);
         if (component is "." or ".." || component.IndexOfAny(['\\', '/', ':', '\0']) >= 0)
             throw new IOException("Child name must be one path component.");
-        var name = new Native.UNICODE_STRING(component);
-        var attributes = new Native.OBJECT_ATTRIBUTES(name, _handle);
+        var nameBuffer = IntPtr.Zero;
+        var attributesBuffer = IntPtr.Zero;
         SafeFileHandle child;
         int status;
         try
         {
+            var name = new Native.UNICODE_STRING(component);
+            nameBuffer = name.Buffer;
+            var attributes = new Native.OBJECT_ATTRIBUTES(name, _handle);
+            attributesBuffer = attributes.ObjectName;
             status = Native.NtCreateFile(out child, Native.GENERIC_READ | Native.FILE_READ_ATTRIBUTES | Native.SYNCHRONIZE,
                 ref attributes, out _, IntPtr.Zero, 0,
                 directory ? Native.FILE_SHARE_READ | Native.FILE_SHARE_WRITE : Native.FILE_SHARE_READ,
                 Native.FILE_OPEN, Native.FILE_OPEN_REPARSE_POINT | Native.FILE_SYNCHRONOUS_IO_NONALERT |
                 (directory ? Native.FILE_DIRECTORY_FILE : Native.FILE_NON_DIRECTORY_FILE), IntPtr.Zero, 0);
         }
-        finally { Marshal.FreeHGlobal(name.Buffer); Marshal.FreeHGlobal(attributes.ObjectName); }
+        finally
+        {
+            if (nameBuffer != IntPtr.Zero) Marshal.FreeHGlobal(nameBuffer);
+            if (attributesBuffer != IntPtr.Zero) Marshal.FreeHGlobal(attributesBuffer);
+        }
         if (status == Native.STATUS_NOT_A_DIRECTORY && directory) throw new NotDirectoryException();
         if (status < 0) throw new IOException($"Unable to open artifact child (NTSTATUS 0x{status:X8}).");
         try
@@ -147,7 +155,7 @@ internal sealed class VerifiedArtifactDirectory : IDisposable
         { public ushort Length, MaximumLength; public IntPtr Buffer; public UNICODE_STRING(string s) { Length=(ushort)(s.Length*2); MaximumLength=(ushort)(Length+2); Buffer=Marshal.StringToHGlobalUni(s); } }
         [StructLayout(LayoutKind.Sequential)] internal struct OBJECT_ATTRIBUTES
         { public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public uint Attributes; public IntPtr SecurityDescriptor, SecurityQualityOfService;
-          public OBJECT_ATTRIBUTES(UNICODE_STRING n, SafeFileHandle root) { Length=Marshal.SizeOf<OBJECT_ATTRIBUTES>(); RootDirectory=root.DangerousGetHandle(); ObjectName=Marshal.AllocHGlobal(Marshal.SizeOf<UNICODE_STRING>()); Marshal.StructureToPtr(n,ObjectName,false); Attributes=0x40; SecurityDescriptor=SecurityQualityOfService=IntPtr.Zero; } }
+          public OBJECT_ATTRIBUTES(UNICODE_STRING n, SafeFileHandle root) { Length=Marshal.SizeOf<OBJECT_ATTRIBUTES>(); RootDirectory=root.DangerousGetHandle(); ObjectName=IntPtr.Zero; Attributes=0x40; SecurityDescriptor=SecurityQualityOfService=IntPtr.Zero; var buffer=Marshal.AllocHGlobal(Marshal.SizeOf<UNICODE_STRING>()); try { Marshal.StructureToPtr(n,buffer,false); ObjectName=buffer; } catch { Marshal.FreeHGlobal(buffer); throw; } } }
         [StructLayout(LayoutKind.Sequential)] internal struct BY_HANDLE_FILE_INFORMATION { public uint FileAttributes; public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime,LastAccessTime,LastWriteTime; public uint VolumeSerialNumber,FileSizeHigh,FileSizeLow,NumberOfLinks,FileIndexHigh,FileIndexLow; }
         [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] internal static extern SafeFileHandle CreateFileW(string path,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
         [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] internal static extern bool GetFileInformationByHandle(SafeFileHandle h,out BY_HANDLE_FILE_INFORMATION info);
