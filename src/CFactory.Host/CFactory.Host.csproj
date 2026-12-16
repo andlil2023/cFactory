@@ -1,6 +1,10 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <ItemGroup>
+    <InternalsVisibleTo Include="CFactory.Host.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\CFactory.Core\CFactory.Core.csproj" />
     <ProjectReference Include="..\CFactory.Storage\CFactory.Storage.csproj" />
     <ProjectReference Include="..\CFactory.Agents\CFactory.Agents.csproj" />
