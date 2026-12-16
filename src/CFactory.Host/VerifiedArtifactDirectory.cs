@@ -7,6 +7,10 @@ namespace CFactory.Host;
 /// <summary>Directory handle used as the authority for opening one-component children.</summary>
 internal sealed class VerifiedArtifactDirectory : IDisposable
 {
+    internal sealed class NotDirectoryException : IOException
+    {
+        internal NotDirectoryException() : base("Artifact child is not a directory.") { }
+    }
     private readonly SafeFileHandle _handle;
     private readonly string _displayPath;
 
@@ -79,6 +83,7 @@ internal sealed class VerifiedArtifactDirectory : IDisposable
                 (directory ? Native.FILE_DIRECTORY_FILE : Native.FILE_NON_DIRECTORY_FILE), IntPtr.Zero, 0);
         }
         finally { Marshal.FreeHGlobal(name.Buffer); Marshal.FreeHGlobal(attributes.ObjectName); }
+        if (status == Native.STATUS_NOT_A_DIRECTORY && directory) throw new NotDirectoryException();
         if (status < 0) throw new IOException($"Unable to open artifact child (NTSTATUS 0x{status:X8}).");
         try
         {
@@ -135,7 +140,7 @@ internal sealed class VerifiedArtifactDirectory : IDisposable
         internal const uint FILE_SHARE_READ=1, FILE_SHARE_WRITE=2, FILE_SHARE_DELETE=4;
         internal const uint FILE_OPEN=1, FILE_OPEN_REPARSE_POINT=0x00200000, FILE_SYNCHRONOUS_IO_NONALERT=0x20;
         internal const uint FILE_DIRECTORY_FILE=1, FILE_NON_DIRECTORY_FILE=0x40;
-        internal const int STATUS_NO_MORE_FILES=unchecked((int)0x80000006);
+        internal const int STATUS_NO_MORE_FILES=unchecked((int)0x80000006), STATUS_NOT_A_DIRECTORY=unchecked((int)0xC0000103);
         internal enum FILE_INFORMATION_CLASS { FileNamesInformation = 12 }
         [StructLayout(LayoutKind.Sequential)] internal struct IO_STATUS_BLOCK { public IntPtr Status; public UIntPtr Information; }
         [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] internal struct UNICODE_STRING
