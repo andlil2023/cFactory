@@ -22,7 +22,7 @@ public sealed class ReplanLimitHistoryTests : TaskRecoveryTestBase
         h.Runner.Handler = (call, index, ct) => call.Request.Prompt.Contains("<recovery_evidence>")
             ? Task.FromResult(new AgentResult(true, null, 1, 1, """{"solvable":false,"reason":"Need an operator decision."}"""))
             : original(call, index, ct);
-        var run = await h.FailAsync();
+        var run = await h.FailAsync(lifetime == 0 ? RunState.Failed : RunState.NeedsClarification);
         await h.ReopenAsync(start: false);
 
         var current = h.Config with { MaxNewTasksPerReplan = 91, MaxReplacedTasksPerRun = 92, ApiPort = 0, PrSyncMinutes = 0 };
@@ -38,6 +38,8 @@ public sealed class ReplanLimitHistoryTests : TaskRecoveryTestBase
             Assert.Contains("No replan dispatched", detail.Run.FailureReason);
             return;
         }
+        Assert.Equal("NeedsClarification", detail.Run.State);
+        Assert.True(detail.Recovery?.CanResume);
         var decision = Assert.Single(detail.Replans!);
         Assert.False(decision.Solvable);
         Assert.Equal(new ReplanLimitsDto(proposal, lifetime), decision.Limits);

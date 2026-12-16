@@ -81,6 +81,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             if (original is null) return null;
             if (original.State != RunState.NeedsClarification)
                 throw new ProceedRefusedException($"Run #{runId} is {original.State}. Only a run that needs clarification can be proceeded.");
+            if (await TaskRecoveryPlan.SourceAsync(store, original) is not null)
+                throw new ProceedRefusedException("This task requires a clarification note. Resume the saved task instead of starting a new run.");
             if (original.Repo is null || !config.TryGetRepo(original.Repo, out _, out var repo))
                 throw new ProceedRefusedException($"Repository '{original.Repo}' is no longer configured.");
             var specification = await store.GetSpecificationAsync(runId)
@@ -186,6 +188,16 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         return $"- [{item.Reviewer}]{place} {finding.Problem}{fix}";
     }
 
+    /// <summary>The checklist prints the fix or reason on its own line, so the problem text leaves it out.</summary>
+    private static FinalReviewRepairChecklist.Item ChecklistItem(BlockingItem item)
+    {
+        if (item.Criterion is { } criterion)
+            return new(item.Ref, $"[{item.Reviewer}] criterion {criterion.Id} is not met", criterion.Reason, criterion.Evidence);
+        var finding = item.Finding!;
+        var place = finding.File is null ? "" : finding.Line is { } line ? $" {finding.File}:{line}" : $" {finding.File}";
+        return new(item.Ref, $"[{item.Reviewer}]{place} {finding.Problem}", finding.Fix);
+    }
+
     /// <summary>
     /// Sends review findings back from a ReviewFailed run: stores the decision, adds one Pending fix task (none when only
     /// errored reviewers were selected) and queues the run. Null when the run does not exist; throws ProceedRefusedException
@@ -243,9 +255,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 var plan = tasks.Count == 0 ? 1 : tasks.Max(t => t.Plan);
                 var specification = await store.GetSpecificationAsync(runId);
                 IReadOnlyList<string> criteria = [.. specification?.Criteria.Select(c => c.Id) ?? []];
-                var checklist = FinalReviewRepairChecklist.Render(toFix.Select(item =>
-                    new FinalReviewRepairChecklist.Item(item.Ref, Describe(item),
-                        item.Finding?.Fix ?? item.Criterion?.Reason, item.Criterion?.Evidence)));
+                var checklist = FinalReviewRepairChecklist.Render(toFix.Select(ChecklistItem));
                 var description = $"The review of round {round} found these blocking items:\n" +
                     string.Join("\n", toFix.Select(Describe)) +
                     $"\n\n## Repair checklist\n{checklist}" +
@@ -401,8 +411,11 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         {
             var run = await store.GetRunAsync(runId);
             if (run is null) return null;
-            if (run.State != RunState.Failed)
+            if (run.State is not (RunState.Failed or RunState.NeedsClarification))
                 throw new ProceedRefusedException($"Run #{runId} is {run.State}; the recovery source is stale or already handled.");
+            if (run.State == RunState.NeedsClarification &&
+                (request.Mode != TaskRecoveryMode.Resume || string.IsNullOrWhiteSpace(note)))
+                throw new ProceedRefusedException("Resume the saved task with a nonempty clarification note. Clean retry is not available.");
             if (await AgentSetupMismatchAsync(run) is { } mismatch) throw new ProceedRefusedException(mismatch);
             if (run.Repo is null || !config.TryGetRepo(run.Repo, out _, out var repo))
                 throw new ProceedRefusedException("The run's repository is no longer configured.");
@@ -1165,12 +1178,18 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         var items = BlockingItems(reviews, decisions, round);
         // A mixed panel with an error is not a completed, actionable verdict either.
         if (items.Count == 0 || items.Any(i => i.Kind == ReviewItemKind.Error)) return false;
+        // A re-plan found a criterion unsolvable and no operator decision followed: the panel had nothing that settles it.
+        // An automatic task would turn the reviewer's reading into a requirement nobody can meet (run 116). Leave the
+        // round to the operator.
+        var decided = await OperatorDecisions.RecordsAsync(store, runId);
+        var tasks = await store.ListTasksAsync(runId);
+        var undecided = (await store.ListReplansAsync(runId)).Where(r => !r.Solvable && !decided.Any(d => d.At >= r.At))
+            .SelectMany(r => tasks.FirstOrDefault(t => t.Number == r.FailedTask)?.Criteria ?? [])
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (items.Any(i => i.Criterion is { } unmet && undecided.Contains(unmet.Id))) return false;
         var selected = items.Select(i => i.Ref).ToList();
-        var checklist = FinalReviewRepairChecklist.Render(items.Select(item =>
-            new FinalReviewRepairChecklist.Item(item.Ref, Describe(item),
-                item.Finding?.Fix ?? item.Criterion?.Reason, item.Criterion?.Evidence)));
-        var repair = AutomaticFinalReviewRepair.BuildTask(round, selected, items.Select(Describe),
-            checklist, reviews, context.Specification);
+        var repair = AutomaticFinalReviewRepair.BuildTasks(round, [.. items.Select(ChecklistItem)], reviews,
+            context.Specification, [.. decided.Select(d => d.Note!.Trim())]);
         ct.ThrowIfCancellationRequested();
         return await repairs.TryAllocateAutomaticFinalReviewRepairAsync(runId, round, config.EffectiveMaxReviewRounds,
             selected, repair, $"Automatic final-review repair: send actionable findings from round {round} through normal task checks and final re-review.");

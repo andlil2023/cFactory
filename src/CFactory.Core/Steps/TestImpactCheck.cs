@@ -227,7 +227,8 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                 return; // actionable code or assertion failure
             if (process.TimedOut || process.ExitCode != 0 || files.Length == 0 || read.Any(p => p.Error is not null))
                 throw new StepFailedException("test-impact", $"{command.Name}: test runner did not produce trustworthy results. " +
-                    (read.FirstOrDefault(p => p.Error is not null)?.Error ?? string.Join("\n", lines.TakeLast(6))), failureKind: "tool failure");
+                    (read.FirstOrDefault(p => p.Error is not null)?.Error ?? string.Join("\n", lines.TakeLast(6))), failureKind: "tool failure")
+                    { UntrustedTestResults = true };
             if (actual.Any(a => a.Outcome == SelectedTestOutcome.Failed))
                 throw new StepFailedException("test-impact", $"{command.Name}: a test failed although the runner reported success.",
                     failureKind: "tool failure");

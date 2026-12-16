@@ -56,7 +56,7 @@ public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
                 return new AgentResult(true, null, 1, 1, JsonSerializer.Serialize(new { dispositions = new[] { new { id, status = "blocked", impediment = "Need decision" } } }));
             return await original(call, index, ct);
         };
-        var run = await h.FailAsync(outcome == "replace" ? RunState.Succeeded : RunState.Failed);
+        var run = await h.FailAsync(outcome switch { "replace" => RunState.Succeeded, "stop" => RunState.NeedsClarification, _ => RunState.Failed });
         var gates = (await h.Store.ListFeedbackAsync(run.Id, "implement", 2)).Where(f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason).Select(f => f.Feedback).ToArray();
         Assert.Equal(2, gates.Length);
         Assert.NotNull(gates[0].BlockedCandidateTree);
@@ -72,6 +72,35 @@ public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
         if (outcome == "churn") Assert.Contains("already used", run.FailureReason);
         if (outcome == "exhausted") Assert.Contains("budget exhausted", run.FailureReason);
         if (outcome is "stop" or "exhausted") Assert.Equal(2, h.Commands.Requests.Count);
+        if (outcome is "exhausted" or "stop")
+        {
+            if (outcome == "exhausted") Assert.Contains("Operator review needed", run.FailureReason);
+            var request = await h.RequestAsync(run);
+            var source = request.Source;
+            var checkpoint = await h.Store.GetTaskCheckpointAsync(run.Id, source.Plan, source.TaskNumber, source.ExecutionId);
+            Assert.NotNull(checkpoint);
+            Assert.Equal("blocked-handoff", checkpoint.FailureKind);
+            Assert.Equal(gates[1].BlockedCandidateTree, checkpoint.Workspace.Tree);
+            h.Runner.Handler = original;
+            await h.ReopenAsync();
+            if (outcome == "stop")
+            {
+                await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.ProceedAsync(run.Id));
+                await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.RetryAsync(run.Id, "  ", request));
+                await Assert.ThrowsAsync<ProceedRefusedException>(() => h.Scheduler.RetryAsync(run.Id, "reset", request with { Mode = TaskRecoveryMode.Clean }));
+            }
+            h.OnContinuation = agent =>
+            {
+                Assert.Equal("blocked 2\n", File.ReadAllText(Path.Combine(agent.WorkingDirectory, "seed.txt")));
+                Assert.Contains("The blocked candidate did not pass", agent.Prompt);
+                Assert.Contains("operator clarification", agent.Prompt);
+                return Task.CompletedTask;
+            };
+            await h.Scheduler.RetryAsync(run.Id, "operator clarification", request);
+            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+            Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task > 3 && r.Approved);
+            Assert.True(h.Commands.Requests.Count > 2);
+        }
         if (outcome == "replace")
         {
             Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task > 3 && r.Approved);
@@ -79,10 +108,46 @@ public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
         }
     }
 
+    [Fact]
+    public async Task Repeated_criterion_stops_before_fourth_attempt_and_resumes_with_clarification()
+    {
+        await using var h = new Harness(maxReplans: 1, maxAttempts: 4);
+        var original = h.Runner.Handler!;
+        h.Runner.Handler = async (call, index, ct) =>
+        {
+            if (call.Request.Role == "review" && call.Request.Prompt.Contains("<task_repair_claims>"))
+            {
+                var prior = (await h.Store.ListReviewsAsync(1)).Last(r => r.Task == 2);
+                var scenario = new { trigger = "Partial implementation is used", failure = "Required behavior fails" };
+                var finding = new { severity = "must", criterion = "AC1", origin = "unresolved", priorBlockerId = $"R{prior.ExecutionId}-B1",
+                    unresolved = scenario, criterionEvidence = new { kind = "defect", scenario.trigger, scenario.failure },
+                    file = "seed.txt", line = 1, problem = "old blocker", fix = "Prove the missing case" };
+                return new AgentResult(true, null, 1, 1, JsonSerializer.Serialize(new { summary = "rejected", findings = new[] { finding } }));
+            }
+            return await original(call, index, ct);
+        };
+        var run = await h.FailAsync(RunState.NeedsClarification);
+        Assert.Contains("AC1", run.FailureReason);
+        Assert.Empty(await h.Store.ListReplansAsync(run.Id));
+        Assert.Equal(3, (await h.Store.ListReviewsAsync(run.Id)).Count(r => r.Task == 2));
+        var request = await h.RequestAsync(run);
+        h.Runner.Handler = original;
+        await h.ReopenAsync();
+        h.OnContinuation = agent =>
+        {
+            Assert.Contains("clarified boundary", agent.Prompt);
+            Assert.Equal("partial 3\n", File.ReadAllText(Path.Combine(agent.WorkingDirectory, "seed.txt")));
+            return Task.CompletedTask;
+        };
+        await h.Scheduler.RetryAsync(run.Id, "clarified boundary", request);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task > 3 && r.Approved);
+    }
+
     [Theory]
     [InlineData("check", "verify")]
     [InlineData("check-more", "second-check")]
-    public async Task Verification_failure_preserves_the_uncommitted_candidate_but_does_not_make_it_resumable(
+    public async Task Verification_failure_preserves_the_uncommitted_candidate_for_explicit_resume_without_replan(
         string command, string check)
     {
         await using var h = new Harness(maxReplans: 1);
@@ -102,13 +167,26 @@ public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
         var executions = await h.Store.ListExecutionsAsync(run.Id);
         Assert.DoesNotContain(executions, e => e.Stage is "replan" or "replan-blocked-pair");
         var failed = Assert.Single(executions, e => e is { Stage: "implement", Task: 2, Attempt: 2, State: ExecutionState.Failed });
-        Assert.Null(await h.Store.GetTaskCheckpointAsync(run.Id, tasks[1].Plan, tasks[1].Number, failed.Id));
+        var checkpoint = await h.Store.GetTaskCheckpointAsync(run.Id, tasks[1].Plan, tasks[1].Number, failed.Id);
+        Assert.NotNull(checkpoint);
+        Assert.Equal("verification-exhaustion", checkpoint.FailureKind);
+        Assert.Equal(tasks[0].CommitSha, checkpoint.Workspace.Head);
         var path = run.WorktreePath!;
         Assert.Equal(tasks[0].CommitSha, Harness.Git(path, "rev-parse", "HEAD"));
         Assert.Equal("accepted\n", File.ReadAllText(Path.Combine(path, "accepted.txt")));
         Assert.Equal("partial 2\n", File.ReadAllText(Path.Combine(path, "seed.txt")));
         Assert.Equal("untracked 2\n", File.ReadAllText(Path.Combine(path, "partial.txt")));
         Assert.False(File.Exists(Path.Combine(path, "following.txt")));
+
+        var request = await h.RequestAsync(run);
+        await h.ReopenAsync();
+        h.Commands.On(command, FakeCommand.Pass());
+        var before = h.Commands.Requests.Count;
+        await h.Scheduler.RetryAsync(run.Id, null, request);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        Assert.Contains(h.Runner.Requests, r => r.Prompt.Contains("<task_recovery>") && r.Prompt.Contains("<verification_diagnostics>"));
+        Assert.Contains(h.Commands.Requests.Skip(before), r => r.FileName == command);
+        Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task > 3 && r.Approved);
     }
 
     [Fact]

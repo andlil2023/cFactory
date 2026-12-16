@@ -39,7 +39,8 @@ public partial class RunSchedulerTests
         Assert.Contains($"maxNewTasksPerReplan {expectedCap}", row.Reason);
         var reason = await ReasonOf(h, run.Id);
         Assert.Contains(row.Reason, reason);
-        if (resetFails) Assert.Contains("locked worktree", reason);
+        Assert.DoesNotContain("reset", h.Workspaces.Calls);
+        Assert.DoesNotContain("locked worktree", reason);
         Assert.Equal([TaskState.Done, TaskState.Failed, TaskState.Pending], await States(h, run.Id));
         Assert.Equal(4, RequestsOf(h, "implement").Count); // One accepted task and the failed task's three attempts.
     }

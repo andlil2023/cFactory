@@ -810,6 +810,7 @@ public class ApiTests
         var failed = await SeedFailedRepoRunAsync(factory);
         Assert.Equal(HttpStatusCode.OK, (await factory.Http.PostAsJsonAsync($"/api/runs/{failed.Id}/retry", new RetryRequest("again"))).StatusCode);
         Assert.Equal(["retry"], await InterventionKindsAsync(factory, failed.Id));
+        Assert.Equal("again", Assert.Single(await factory.Store.ListInterventionsAsync(failed.Id)).Note);
 
         var toAccept = await SeedReviewFailedTextRunAsync(factory);
         Assert.Equal(HttpStatusCode.OK, (await factory.Http.PostAsJsonAsync($"/api/runs/{toAccept.Id}/accept", new AcceptRequest("ok"))).StatusCode);

@@ -16,7 +16,7 @@ public sealed partial class SqliteRunStore
             JOIN tasks t ON t.run_id=c.run_id AND t.number=c.task_number AND t.plan=c.plan
             JOIN executions e ON e.id=c.execution_id AND e.run_id=c.run_id AND e.task=c.task_number
             WHERE c.run_id=$run AND c.plan=$plan AND c.task_number=$task AND c.execution_id=$execution AND c.owner=$owner
-              AND r.state='Failed' AND t.state='Failed' AND e.state='Failed' AND e.stage='implement'
+              AND r.state IN ('Failed','NeedsClarification') AND t.state='Failed' AND e.state='Failed' AND e.stage='implement'
               AND c.plan=(SELECT MAX(plan) FROM tasks WHERE run_id=c.run_id)
               AND c.execution_id=(SELECT MAX(id) FROM executions WHERE run_id=c.run_id AND task=c.task_number AND stage='implement')
             """);
@@ -28,6 +28,8 @@ public sealed partial class SqliteRunStore
         owner.Parameters.AddWithValue("$owner", claim.Owner);
         if ((long)(await owner.ExecuteScalarAsync())! != 1) throw new InvalidOperationException("Recovery source is stale or already handled, or claim ownership does not match.");
         var run = (await GetRunAsync(conn, claim.RunId))!;
+        if (run.State == RunState.NeedsClarification && (mode != TaskRecoveryMode.Resume || string.IsNullOrWhiteSpace(note)))
+            throw new InvalidOperationException("Task clarification requires resume with a nonempty note.");
         var latest = (await ListTasksAsync(conn, claim.RunId)).Where(t => t.Plan == claim.Plan).OrderBy(t => t.Number).ToList();
         if (latest.FirstOrDefault(t => t.State is not (TaskState.Done or TaskState.Replaced))?.Number != claim.TaskNumber)
             throw new InvalidOperationException("Recovery source is not the first unfinished task.");

@@ -196,7 +196,7 @@
             @if (_detail.Specification is { } specification)
             {
                 <RunDetailSection SectionId="specification" Title="Specification" @bind-Expanded='Sections["specification"]'>
-                    <SpecificationBlock Specification="specification" RunId="_run.Id" State="@_run.State" />
+                    <SpecificationBlock Specification="specification" RunId="_run.Id" State="@_run.State" TaskClarification="@(_detail?.Recovery is not null)" />
                 </RunDetailSection>
             }
 

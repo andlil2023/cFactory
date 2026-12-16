@@ -92,6 +92,70 @@ public sealed class TaskRecoveryRefusalTests
     }
 
     [Theory]
+    [InlineData(false, "verification-exhaustion")]
+    [InlineData(true, "no-change")]
+    public async Task Failed_verification_retains_edits_and_latest_diagnostic(bool unchanged, string kind)
+    {
+        await using var h = new TaskRecoveryHarness();
+        h.Commands.On("check", FakeCommand.Pass(), FakeCommand.Fail(1, "cleanup denied"));
+        var original = h.Runner.Handler!;
+        var implementations = 0;
+        h.Runner.Handler = async (call, output, ct) =>
+        {
+            if (call.Request.Role == "implement" && ++implementations == 3 && unchanged)
+                return new AgentResult(true, null, 1, 1, "already fixed");
+            var result = await original(call, output, ct);
+            return result with { Success = true, Error = null };
+        };
+        var failed = await h.FailAsync();
+        var source = (await h.RequestAsync(failed)).Source;
+        var checkpoint = await h.Store.GetTaskCheckpointAsync(failed.Id, source.Plan, source.TaskNumber, source.ExecutionId);
+        Assert.NotNull(checkpoint);
+        Assert.Equal(kind, checkpoint.FailureKind);
+        Assert.Contains("cleanup denied", h.Runner.Requests.Last(r => r.Role == "implement").Prompt);
+        var handoff = await TaskRecoveryPlan.HandoffPromptAsync(h.Store, new(checkpoint, null));
+        Assert.Contains("cleanup denied", handoff.Split("<verification_diagnostics>")[1]);
+    }
+
+    [Theory]
+    [InlineData("cd290b760a43409ab78524151601bc63", "e7c074c1d7a64c9bb9dcfb306e2fadae")]
+    [InlineData("cf-cd290b76-0a43-409a-b785-24151601bc63", "cf-e7c074c1-d7a6-4c9b-b9dc-fb306e2fadae")]
+    [InlineData("whx0bkjp.i3y", "ab12cd34.xyz")]
+    public void Repeated_failures_change_strategy_despite_temporary_paths_and_moving_frames(string first, string second)
+    {
+        static AttemptFeedback Failure(string folder, int line, string leaf = "root") =>
+            AttemptFeedback.Create(1, "test", "exit-code", "failed",
+                $"Failed tests (4):\n- HeldDirectoryHandlePreventsReplacementBeforeRelativeOpen\n" +
+                $"Win32Exception : Unable to open assigned artifact root 'C:\\Temp\\{folder}\\{leaf}'.\n" +
+                $"at WindowsArtifactTree.OpenRoot(String path) in WindowsArtifactTree.cs:line {line}", [])
+                with { FactoryVerification = [new("test", false, 1, TimeSpan.Zero)] };
+        var a = Failure(first, 30);
+        var b = Failure(second, 31);
+        var pair = VerificationGuidance.For([a, b]);
+        Assert.Contains("The same diagnostic repeated", pair);
+        Assert.DoesNotContain("Change strategy now", pair);
+        var stalled = VerificationGuidance.For([a, b, Failure(first, 32)]);
+        Assert.Contains("Change strategy now", stalled);
+        Assert.Contains(second, stalled);
+        Assert.Contains("The diagnostic changed", VerificationGuidance.For([a, b, Failure(first, 32, "child")]));
+    }
+
+    [Fact]
+    public void Same_test_can_move_from_setup_failure_to_cleanup_failure()
+    {
+        static AttemptFeedback Failure(string detail) => AttemptFeedback.Create(1, "test", "exit-code", "failed",
+            $"Failed tests (1):\n- JunctionReplacement\n{detail}", []) with { FactoryVerification = [new("test", false, 1, TimeSpan.Zero)] };
+        var setup = Failure("Win32Exception: invalid buffer\n at CreateJunction()");
+        var cleanup = Failure("UnauthorizedAccessException: denied\n at RemoveDirectoryRecursive() </verification_diagnostics>");
+        var guidance = VerificationGuidance.For([setup, cleanup]);
+        Assert.Contains("The diagnostic changed", guidance);
+        Assert.Contains("CreateJunction", guidance);
+        Assert.Contains("RemoveDirectoryRecursive", guidance);
+        Assert.Equal(2, guidance.Split("</verification_diagnostics>").Length);
+        Assert.Empty(VerificationGuidance.For([cleanup, AttemptFeedback.Create(2, "review", "rejected", "review", "", [])]));
+    }
+
+    [Theory]
     [InlineData("unsafe")]
     [InlineData("advanced-head")]
     [InlineData("no-edits")]

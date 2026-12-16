@@ -146,6 +146,11 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             (await store.ListFeedbackAsync(runId, step.Implement.Name, running.Number)).Select(f => f.Feedback).ToArray();
         var decision = TaskRecoveryDecision.Classify(running, tasks, implemented?.Rejection, await store.ListReviewsAsync(runId),
             feedback, implemented?.FailureKind ?? "commit or workspace failure");
+        // Record the exact failed candidate before a planner can change the task or workspace.
+        var saved = implemented is not null && await CaptureCheckpointAsync(context, running, implemented, ct);
+        if (saved && implemented?.RecurringCriterion is { } criterion && decision.Trigger == RecoveryTrigger.ReviewExhaustion)
+            return new StepEnd(RunState.NeedsClarification,
+                $"{TaskPlan.Label(tasks, running)}: {criterion} remains blocked across three reviews. Clarify the required behavior and evidence in a resume note. No finding is waived." + decision.Outstanding);
         var executions = await store.ListExecutionsAsync(runId);
         var budget = ReplanBudget.Read(executions, await store.ListReplansAsync(runId), running.Number, config.EffectiveMaxReplans);
         // The persisted execution reserves the run-wide allowance even when its answer fails.
@@ -176,8 +181,9 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                     var paths = rejection.Source == ReviewFeedback.Source && rejection.Reason == ReviewFeedback.Reason
                         ? rejection.ChangedFiles : implemented.ChangedFiles ?? [];
                     var end = await ReplanAsync(step, context, running, rejection, feedback, decision, paths, ct);
-                    if (end?.State == RunState.Failed)
-                        await CaptureCheckpointAsync(context, running, implemented, ct);
+                    if (end?.State == RunState.NeedsClarification)
+                        return new StepEnd(saved ? RunState.NeedsClarification : RunState.Failed,
+                            end.Reason + (saved ? " Clarify the requirement in a resume note. No finding is waived." : "") + decision.Outstanding);
                     return end is { State: RunState.Failed } && decision.Outstanding.Length > 0
                         ? StepEnd.FailedWith(end.Reason + decision.Outstanding) : end;
                 }
@@ -193,13 +199,13 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                     throw;
                 }
             }
-            await CaptureCheckpointAsync(context, running, implemented, ct);
             var diagnostic = pairUsed || replacementRefusal is not null ? gate : decision.Trigger != RecoveryTrigger.None ? $" Lifetime replan budget exhausted ({budget.Consumed}/{config.EffectiveMaxReplans})." : "";
+            if (rejection is { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason })
+                diagnostic += " Operator review needed: inspect the reported impediments in Attempts. Clarify any disputed requirement in the retry note; no blocker has been waived.";
             return StepEnd.FailedWith(failure.Reason + diagnostic + decision.Outstanding);
         }
         // An agent error, a review without a verdict, a tampered worktree or a failed commit is not a problem of the
         // plan: the run fails with the step's reason.
-        if (implemented is not null) await CaptureCheckpointAsync(context, running, implemented, ct);
         return StepEnd.FailedWith((committed?.Reason ?? implemented!.Reason) + decision.Outstanding);
     }
 
@@ -219,34 +225,54 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                 t.Criteria.Contains(id, StringComparer.OrdinalIgnoreCase)));
     }
 
-    private async Task CaptureCheckpointAsync(RunContext context, PlanTask task, AgentStepEnd failed, CancellationToken ct)
+    private async Task<bool> CaptureCheckpointAsync(RunContext context, PlanTask task, AgentStepEnd failed, CancellationToken ct)
     {
-        if ((!failed.ProviderFailure && failed.Rejection?.Source != ReviewFeedback.Source)
+        var kind = failed switch
+        {
+            { ProviderFailure: true } => "provider-interruption",
+            { Rejection.Source: ReviewFeedback.Source } => "review-exhaustion",
+            _ when task.FixRound is not null || task.Evidence?.FinalSuiteRepair is not null => null,
+            { Rejection: { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason,
+                BlockedCandidateTree: { Length: > 0 }, BlockedIds.Count: > 0, ReviewExecutionId: not null } } => "blocked-handoff",
+            { UntrustedTestResults: true } => "test-runner-failure",
+            { Rejection.FactoryVerification: not null } => "verification-exhaustion",
+            { Rejection: { Source: "implement", Reason: "no-changes" } } => "no-change",
+            _ => null
+        };
+        if (kind is null
             || context.Workspace is not { } workspace || workspaces is not IWorkspaceCheckpointProvider provider
-            || store is not ITaskRecoveryStore checkpoints) return;
+            || store is not ITaskRecoveryStore checkpoints) return false;
         ct.ThrowIfCancellationRequested();
         try
         {
             var current = (await store.ListTasksAsync(context.Run.Id)).First(t => t.Number == task.Number);
-            if (current.State != TaskState.Failed || current.Plan != task.Plan) return;
+            if (current.State != TaskState.Failed || current.Plan != task.Plan) return false;
             var execution = (await store.ListExecutionsAsync(context.Run.Id))
                 .Where(e => e.Task == task.Number && e.Stage == "implement").MaxBy(e => e.Id);
             if (execution is not { State: ExecutionState.Failed }
-                || (failed.ExecutionId is { } failureExecution && failureExecution != execution.Id)) return;
-            // A provider error with no validated partial edit is not a continuation candidate.
-            if ((await workspaces.ChangedFilesAsync(workspace, ct)).Count == 0) return;
+                || (failed.ExecutionId is { } failureExecution && failureExecution != execution.Id)) return false;
+            // A terminal rejection alone is not evidence that there is work to resume.
+            if ((await workspaces.ChangedFilesAsync(workspace, ct)).Count == 0) return false;
             var checkpoint = await provider.ProbeCheckpointAsync(workspace, ct);
-            if (failed.Rejection?.ReviewExecutionId is { } id && context.LastReviewedTree is { } reviewed &&
-                reviewed.Execution == id && reviewed.Tree != checkpoint.Tree) return;
+            // Blocked edits never reached review. Bind them to the observed handoff tree,
+            // not the older tree whose review supplied the blocker IDs.
+            if (kind == "blocked-handoff")
+            {
+                if (failed.Rejection!.BlockedCandidateTree != checkpoint.Tree) return false;
+            }
+            else if (failed.Rejection?.ReviewExecutionId is { } id && context.LastReviewedTree is { } reviewed &&
+                reviewed.Execution == id && reviewed.Tree != checkpoint.Tree) return false;
             var acceptedHead = context.Run.CommitSha ?? workspace.BaseCommit;
-            if (string.IsNullOrEmpty(acceptedHead) || !string.Equals(checkpoint.Head, acceptedHead, StringComparison.OrdinalIgnoreCase)) return;
+            if (string.IsNullOrEmpty(acceptedHead) || !string.Equals(checkpoint.Head, acceptedHead, StringComparison.OrdinalIgnoreCase)) return false;
             ct.ThrowIfCancellationRequested();
             await checkpoints.SaveTaskCheckpointAsync(new TaskCheckpoint(context.Run.Id, task.Plan, task.Number,
-                execution.Id, checkpoint, failed.ProviderFailure ? "provider-interruption" : "review-exhaustion", failed.Reason));
+                execution.Id, checkpoint, kind, failed.Reason));
+            return true;
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
             // Recovery is optional: probing/storage errors must not replace the original task failure.
+            return false;
         }
     }
 
@@ -328,7 +354,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         var reason = replanner.Result!.Reason;
         // A cleanup error after persisting a terminal decision must not replace the decision's reason.
         var cleanup = end is null ? "" : $"; {end.Reason}";
-        return new StepEnd(RunState.Failed,
+        return new StepEnd(replanner.NeedsDecision ? RunState.NeedsClarification : RunState.Failed,
             $"{label} failed and cannot be solved by a new plan: {(reason.Length > MaxReason ? reason[..MaxReason] : reason)}{cleanup}");
     }
 
@@ -410,6 +436,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
 
         /// <summary>The readable answer, once there is one.</summary>
         public ReplanResult? Result { get; private set; }
+        public bool NeedsDecision { get; private set; }
 
         /// <summary>The new plan is in place: the answer is solvable, and its plan is not empty or a task is Done.</summary>
         public bool GoesOn { get; private set; }
@@ -450,6 +477,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             // policy decision into an unreadable answer whenever both numeric limits are exceeded.
             var result = ReplanResult.Parse(finalText, criteria, mustCover, coveredByDone, int.MaxValue,
                 [.. dependencies?.Select(d => d.Name) ?? []], waits, decision, out var rejection);
+            // Policy refusals synthesized below are failures, not operator questions.
+            NeedsDecision = result is { Solvable: false };
             if (result is not null && !decision.ChangesScope(failed, tasks, result))
             {
                 rejection = "unchanged obligations and owners: return a concrete plan change or an operator question";
@@ -485,11 +514,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             Result = result;
             if (!solvable)
             {
-                if (context.Workspace is { } abandoned)
-                {
-                    await workspaces.ResetAsync(abandoned, ct);
-                    await write("system", "replan: discarded failed-task edits; no replacement scheduled");
-                }
+                // No replacement will run. Keep the candidate in place for validated recovery.
+                await write("system", "replan: no replacement scheduled; failed-task edits retained");
                 await write("system", $"replan: cannot be solved: {result.Reason}");
                 return StepResult.Ok;
             }

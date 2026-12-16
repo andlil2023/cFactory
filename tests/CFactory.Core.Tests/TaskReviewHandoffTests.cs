@@ -9,6 +9,36 @@ public class TaskReviewHandoffTests
     private static readonly string[] Ids = ["R7-B1", "R7-B2", "R7-B3"];
 
     [Fact]
+    public void Repair_prompt_compacts_stale_diagnostics_without_altering_evidence()
+    {
+        var review = AttemptFeedback.Create(1, ReviewFeedback.Source, ReviewFeedback.Reason, "review", "prior finding", []);
+        var check = AttemptFeedback.Create(2, "test", "exit-code", "failed", new string('x', 8000), ["a.cs"])
+            with { FactoryVerification = [new("test", false, 1, TimeSpan.Zero)] };
+        AttemptFeedback[] history = [review, check, review with { Details = "current finding" }, check with { Details = "latest failure" }];
+        var compact = ImplementStep.RepairHistory(history, true).ToArray();
+        Assert.DoesNotContain("prior finding", AttemptFeedback.ToJsonArray(compact));
+        Assert.True(compact[1].Details.Length < 100);
+        Assert.Equal(history[1].FactoryVerification, compact[1].FactoryVerification);
+        Assert.Equal(8000, history[1].Details.Length);
+        Assert.Equal(history[2..], compact[2..]);
+        Assert.Equal(review, ImplementStep.RepairHistory(history, false).First());
+    }
+
+    [Fact]
+    public void Strategy_change_targets_only_current_unresolved_must_ids()
+    {
+        var first = new ReviewFinding(RuleSeverity.Must, null, null, null, "new", null);
+        var recurring = first with { Origin = "unresolved", Problem = "still fails" };
+        var review = new Review(2, 7, false, "reject", [], [first, recurring, recurring with { Severity = RuleSeverity.Should }]);
+        var guidance = TaskReviewHandoff.RecurrenceGuidance(review);
+        Assert.Contains("R7-B2. Change strategy", guidance);
+        Assert.DoesNotContain("R7-B1", guidance);
+        Assert.DoesNotContain("R7-B3", guidance);
+        Assert.Contains(guidance, TaskReviewHandoff.Prompt(review));
+        Assert.Empty(TaskReviewHandoff.RecurrenceGuidance(review with { Findings = [first] }));
+    }
+
+    [Fact]
     public void All_states_are_accounted_for_but_blocked_is_not_reviewable()
     {
         var result = TaskReviewDispositions.Parse(Json(

@@ -24,7 +24,7 @@ public sealed class UsageLimitException(long executionId, DateTimeOffset? resets
 /// </summary>
 internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = null, int Attempt = 0, bool Final = false,
     long? ExecutionId = null, bool ProviderFailure = false, string FailureKind = "unknown failure",
-    IReadOnlyList<string>? ChangedFiles = null);
+    IReadOnlyList<string>? ChangedFiles = null, bool UntrustedTestResults = false, string? RecurringCriterion = null);
 
 /// <summary>
 /// Executes one step of a run and records its executions and output. Run state belongs to the scheduler:
@@ -330,6 +330,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             : step is IPreparesAgentPrompt builder ? builder.PreparePrompt(context, previous)
                             : new PreparedPrompt(step.BuildPrompt(context, previous));
                         var prompt = reviewHandoff.Length > 0 ? prepared.Text + reviewHandoff : prepared.Text;
+                        if (step is ImplementStep) prompt += VerificationGuidance.For(previous);
                         if (step is ImplementStep && context.TaskNumber is { } task && store is ITaskRecoveryFinalizationStore recovery
                             && await recovery.GetTaskRecoveryHandoffAsync(runId, task) is { } handoff
                             && (await store.ListExecutionsAsync(runId)).Count(e => e.Task == task && e.Stage == step.Name) == 1)
@@ -384,7 +385,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                                 "in the existing changes. Do not weaken tests or verification to make them pass. " +
                                 "The factory will rerun every verification command after your edits. " +
                                 "If an external blocker prevents a fix, explain the exact blocker; do not claim verification passed.";
-                            prompt += reviewHandoff;
+                            prompt += reviewHandoff + VerificationGuidance.For(previous);
                             if (context.Workspace is not null)
                                 prompt += precedingPass;
                             await VerifyRepairHeadAsync(context, ct);
@@ -425,7 +426,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 if (unavailable is not null) return new AgentStepEnd(ex.Message, unavailable, attempt, true);
                 // The agent of this step or of a check failed. An agent error is not a rejected attempt: it is not
                 // retried. The message already names the step that failed.
-                return new AgentStepEnd(ex.Message, ExecutionId: ex.ExecutionId, ProviderFailure: ex.ProviderFailure, FailureKind: ex.FailureKind);
+                return new AgentStepEnd(ex.Message, ExecutionId: ex.ExecutionId, ProviderFailure: ex.ProviderFailure, FailureKind: ex.FailureKind,
+                    UntrustedTestResults: ex.UntrustedTestResults);
             }
 
             finally
@@ -460,6 +462,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     && linkedReview.Findings.Any(f => f.Severity == RuleSeverity.Must);
                 if (assignedBlockers || currentReviewBlockers) final = false;
             }
+            if (step is ImplementStep && context.FixRound is null && context.Scope?.Task.Evidence?.FinalSuiteRepair is null &&
+                context.TaskNumber is { } taskNumber && store is ITaskRecoveryStore && workspaces is IWorkspaceCheckpointProvider &&
+                feedback is { Source: ReviewFeedback.Source, Reason: ReviewFeedback.Reason, ReviewExecutionId: { } reviewId } &&
+                TaskRecoveryDecision.RecurringCriterion(taskNumber, reviewId, await store.ListReviewsAsync(runId)) is { } criterion)
+                return new AgentStepEnd($"Repeated review findings for {criterion}: {feedback.Summary}", feedback, attempt,
+                    ChangedFiles: rejectedPaths, RecurringCriterion: criterion);
             // A final rejection is not retried, however many attempts are left.
             if (final) return new AgentStepEnd($"Step '{step.Name}' stopped after attempt {attempt}: {feedback.Summary}", feedback, attempt, true, ChangedFiles: rejectedPaths);
             if (attempt >= maxAttempts)

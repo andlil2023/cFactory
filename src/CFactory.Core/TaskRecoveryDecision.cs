@@ -13,6 +13,24 @@ internal sealed record TaskRecoveryDecision(string Outcome, RecoveryTrigger Trig
     internal string? RepairDelta { get; init; }
     internal IReadOnlyList<string>? ReportedBlockedIds { get; init; }
 
+    // A repeated review is a signal to ask, not proof that the requirement is impossible.
+    internal static string? RecurringCriterion(int task, long execution, IReadOnlyList<Review> reviews)
+    {
+        var recent = reviews.Where(r => r.Task == task && r.Reviewer is null && r.Round is null)
+            .OrderByDescending(r => r.ExecutionId).Take(3).ToArray();
+        if (recent.Length != 3 || recent[0].ExecutionId != execution || recent.Any(r => r.Approved) ||
+            recent.Select(r => r.Attempt).Distinct().Count() != 3) return null;
+        foreach (var finding in recent[0].Findings)
+        {
+            if (string.IsNullOrWhiteSpace(finding.Criterion) || string.IsNullOrWhiteSpace(finding.File)) continue;
+            if (recent.Select((review, i) => review.Findings.Any(f => f.Severity == RuleSeverity.Must &&
+                f.Grounding == "criterion" && f.Criterion == finding.Criterion && f.File == finding.File &&
+                (i == 2 || f.Origin == "unresolved"))).All(matches => matches))
+                return finding.Criterion;
+        }
+        return null;
+    }
+
     internal static TaskRecoveryDecision Classify(PlanTask failed, IReadOnlyList<PlanTask> tasks, AttemptFeedback? final,
         IReadOnlyList<Review> reviews, IReadOnlyList<AttemptFeedback> history, string operationalFailure)
     {

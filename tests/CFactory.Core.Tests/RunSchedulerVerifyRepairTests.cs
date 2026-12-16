@@ -50,6 +50,7 @@ public partial class RunSchedulerTests
         });
         Assert.Contains("CS1002", requests[0].Prompt);
         Assert.Contains("Assertion failed", requests[1].Prompt);
+        Assert.Contains("The diagnostic changed", requests[1].Prompt);
         Assert.All(await h.Store.ListVerifyResultsAsync(run.Id), r => Assert.True(r.Passed));
         Assert.Single(h.Workspaces.CommitMessages);
     }
@@ -137,6 +138,7 @@ public partial class RunSchedulerTests
 
         Assert.Equal(3, h.Runner.Requests.Count);
         Assert.Equal([Build, Build, Build], h.Commands.CommandLines);
+        Assert.Contains("The same diagnostic repeated", h.Runner.Requests[2].Prompt);
         Assert.DoesNotContain(h.Runner.Requests, r => r.Role == "review");
         Assert.Empty(h.Workspaces.CommitMessages);
         Assert.Null((await h.Store.GetRunAsync(run.Id))!.CommitSha);
