@@ -38,7 +38,37 @@ public sealed class VerifiedArtifactFileTests
         File.WriteAllText(outside, "linked");
         Assert.True(CreateHardLink(Path.Combine(tree.Root, "inside.txt"), outside, IntPtr.Zero));
         using var directory = VerifiedArtifactDirectory.OpenRoot(tree.Root);
-        Assert.ThrowsAny<IOException>(() => VerifiedArtifactFile.Open(directory, "inside.txt"));
+        var called = false;
+        var error = Assert.Throws<IOException>(() =>
+        {
+            using var file = VerifiedArtifactFile.Open(directory, "inside.txt");
+            file.WithReadStream(_ => called = true);
+        });
+        Assert.Contains("singly-linked", error.Message);
+        Assert.False(called);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AdditionalLinkInvalidatesLoanAtEitherBoundary(bool beforeLoan)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var tree = new TempTree();
+        var inside = Path.Combine(tree.Root, "artifact.txt");
+        File.WriteAllText(inside, "original");
+        using var directory = VerifiedArtifactDirectory.OpenRoot(tree.Root);
+        using var file = VerifiedArtifactFile.Open(directory, "artifact.txt");
+        void AddLink() => Assert.True(CreateHardLink(Path.Combine(tree.Base, "outside.txt"), inside, IntPtr.Zero));
+        if (beforeLoan) AddLink();
+        var called = false;
+        var error = Assert.Throws<IOException>(() => file.WithReadStream(_ =>
+        {
+            called = true;
+            if (!beforeLoan) AddLink();
+        }));
+        Assert.Contains("singly-linked", error.Message);
+        Assert.Equal(!beforeLoan, called);
     }
 
     [Fact]

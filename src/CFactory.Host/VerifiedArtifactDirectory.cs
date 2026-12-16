@@ -1,129 +1,178 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace CFactory.Host;
 
-/// <summary>Directory handle used as the authority for opening one-component children.</summary>
+/// <summary>Authority for opening one component at a time, never a reconstructed child path.</summary>
 internal sealed class VerifiedArtifactDirectory : IDisposable
 {
-    internal sealed class NotDirectoryException : IOException
-    {
-        internal NotDirectoryException() : base("Artifact child is not a directory.") { }
-    }
+    internal readonly record struct Entry(string Name, Guid FileId);
+    internal sealed class NotDirectoryException() : IOException("Artifact child is not a directory.");
+
     private readonly SafeFileHandle _handle;
-    private readonly string _displayPath;
+    private List<SafeFileHandle>? _ancestors;
 
-    private VerifiedArtifactDirectory(SafeFileHandle handle, string displayPath)
+    private VerifiedArtifactDirectory(SafeFileHandle handle) => _handle = handle;
+
+    internal static VerifiedArtifactDirectory OpenRoot(string hostAssignedPath) => OpenRoot(hostAssignedPath, ResolveDrive);
+
+    internal static string ResolveDrive(string drive)
     {
-        _handle = handle;
-        _displayPath = displayPath;
+        var target = new StringBuilder(1024);
+        if (Native.QueryDosDeviceW(drive, target, target.Capacity) == 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return target.ToString();
     }
 
-    internal static VerifiedArtifactDirectory OpenRoot(string hostAssignedPath)
+    internal static VerifiedArtifactDirectory OpenRoot(string hostAssignedPath, Func<string, string> resolveDrive)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(hostAssignedPath);
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("Verified artifact traversal requires Windows handle-relative opens.");
 
-        var handle = Native.CreateFileW(Path.GetFullPath(hostAssignedPath), Native.GENERIC_READ,
-            Native.SHARE_READ | Native.SHARE_WRITE, IntPtr.Zero,
-            Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS | Native.FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
-        if (handle.IsInvalid)
-        {
-            handle.Dispose();
-            throw new Win32Exception(Marshal.GetLastWin32Error());
-        }
+        // The host supplies an absolute local path. Extended paths have literal components:
+        // never feed the prefix-stripped spelling to DOS normalization or resolve it against CWD.
+        var extended = hostAssignedPath.StartsWith(@"\\?\", StringComparison.Ordinal);
+        var path = extended ? hostAssignedPath[4..] : hostAssignedPath.Replace('/', '\\');
+        if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\' || path.Contains('/'))
+            throw new IOException("Artifact root must use a local DOS drive path.");
+        var components = path[3..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        if (components.Any(c => c is "." or ".." || (!extended && c[^1] is '.' or ' ')))
+            throw new IOException("Ambiguous artifact root component.");
 
+        // Resolve the drive exactly once. Opening the captured device directly avoids a second
+        // lookup of a possibly remapped letter. Reject SUBST, network and nested device targets.
+        var volume = VolumePath(resolveDrive(path[..2]));
+        var handle = Native.CreateFileW(volume, DirectoryAccess(components.Length == 0), Native.ShareDirectory,
+            IntPtr.Zero, 3, Native.BackupSemantics | Native.OpenReparsePoint, IntPtr.Zero);
+        var ancestors = new List<SafeFileHandle>();
         try
         {
-            var info = new Native.BY_HANDLE_FILE_INFORMATION();
-            if (!Native.GetFileInformationByHandle(handle, out info))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
-            if ((info.FileAttributes & Native.FILE_ATTRIBUTE_DIRECTORY) == 0 ||
-                (info.FileAttributes & Native.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-                throw new IOException("Assigned artifact root is not a non-reparse directory.");
-            return new VerifiedArtifactDirectory(handle, Path.GetFullPath(hostAssignedPath));
-        }
-        catch { handle.Dispose(); throw; }
-    }
-
-    /// <summary>Opens a verified child directory relative to this retained directory.</summary>
-    internal VerifiedArtifactDirectory OpenChildDirectory(string component)
-    {
-        var child = OpenChild(component, directory: true);
-        try
-        {
-            var displayPath = Path.Combine(_displayPath, component);
-            return new VerifiedArtifactDirectory(child, displayPath);
+            if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            CheckType(handle, directory: true);
+            var current = new VerifiedArtifactDirectory(handle);
+            for (var i = 0; i < components.Length; i++)
+            {
+                var next = current.OpenChild(components[i], true, enumerationAccess: i == components.Length - 1);
+                ancestors.Add(handle);
+                handle = next;
+                current = new VerifiedArtifactDirectory(handle);
+            }
+            // Deny delete sharing on the entire chain until traversal finishes.
+            current._ancestors = ancestors;
+            return current;
         }
         catch
         {
-            child.Dispose();
+            handle.Dispose();
+            foreach (var ancestor in ancestors) ancestor.Dispose();
             throw;
         }
     }
 
-    /// <summary>Opens a single child name relative to this retained directory, refusing redirection.</summary>
-    internal SafeFileHandle OpenChild(string component, bool directory)
+    private static string VolumePath(string device)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(component);
-        if (component is "." or ".." || component.IndexOfAny(['\\', '/', ':', '\0']) >= 0)
+        const string prefix = @"\Device\HarddiskVolume";
+        if (!device.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || device.Length == prefix.Length ||
+            !device[prefix.Length..].All(char.IsAsciiDigit))
+            throw new IOException("Artifact root must be on a local disk volume.");
+        return @"\\?\GLOBALROOT" + device + @"\";
+    }
+
+    private static uint DirectoryAccess(bool list) => Native.ReadAttributes | Native.Synchronize |
+        Native.Traverse | (list ? Native.ListDirectory : 0);
+
+    internal VerifiedArtifactDirectory OpenChildDirectory(string component, Guid? expectedId = null) =>
+        new(OpenChild(component, directory: true, expectedId));
+
+    internal SafeFileHandle OpenChild(string component, bool directory, Guid? expectedId = null, bool enumerationAccess = true)
+    {
+        if (string.IsNullOrEmpty(component) || component is "." or ".." || component.Length > 32766 ||
+            component.IndexOfAny(['\\', '/', ':', '\0']) >= 0)
             throw new IOException("Child name must be one path component.");
-        var nameBuffer = IntPtr.Zero;
-        var attributesBuffer = IntPtr.Zero;
+
+        var name = new Native.UnicodeString
+        {
+            Length = (ushort)(component.Length * 2), MaximumLength = (ushort)(component.Length * 2 + 2)
+        };
+        var attributes = new Native.ObjectAttributes { Length = Marshal.SizeOf<Native.ObjectAttributes>(), Attributes = 0x40 };
+        var retained = false;
         SafeFileHandle child;
         int status;
         try
         {
-            var name = new Native.UNICODE_STRING(component);
-            nameBuffer = name.Buffer;
-            var attributes = new Native.OBJECT_ATTRIBUTES(name, _handle);
-            attributesBuffer = attributes.ObjectName;
-            status = Native.NtCreateFile(out child, Native.GENERIC_READ | Native.FILE_READ_ATTRIBUTES | Native.SYNCHRONIZE,
-                ref attributes, out _, IntPtr.Zero, 0,
-                directory ? Native.FILE_SHARE_READ | Native.FILE_SHARE_WRITE : Native.FILE_SHARE_READ,
-                Native.FILE_OPEN, Native.FILE_OPEN_REPARSE_POINT | Native.FILE_SYNCHRONOUS_IO_NONALERT |
-                (directory ? Native.FILE_DIRECTORY_FILE : Native.FILE_NON_DIRECTORY_FILE), IntPtr.Zero, 0);
+            _handle.DangerousAddRef(ref retained);
+            attributes.RootDirectory = _handle.DangerousGetHandle();
+            name.Buffer = Marshal.StringToHGlobalUni(component);
+            attributes.ObjectName = Marshal.AllocHGlobal(Marshal.SizeOf<Native.UnicodeString>());
+            Marshal.StructureToPtr(name, attributes.ObjectName, false);
+            var access = directory ? DirectoryAccess(enumerationAccess) : Native.ReadAttributes | Native.Synchronize | Native.ReadData;
+            status = Native.NtCreateFile(out child, access, ref attributes, out _, IntPtr.Zero, 0,
+                directory ? Native.ShareDirectory : Native.ShareRead, Native.FileOpen,
+                Native.OpenReparsePoint | Native.SynchronousNonAlert | (directory ? Native.DirectoryFile : Native.NonDirectoryFile),
+                IntPtr.Zero, 0);
         }
         finally
         {
-            if (nameBuffer != IntPtr.Zero) Marshal.FreeHGlobal(nameBuffer);
-            if (attributesBuffer != IntPtr.Zero) Marshal.FreeHGlobal(attributesBuffer);
+            Marshal.FreeHGlobal(attributes.ObjectName);
+            Marshal.FreeHGlobal(name.Buffer);
+            if (retained) _handle.DangerousRelease();
         }
-        if (status == Native.STATUS_NOT_A_DIRECTORY && directory) throw new NotDirectoryException();
-        if (status < 0) throw new IOException($"Unable to open artifact child (NTSTATUS 0x{status:X8}).");
+        if (status != 0)
+        {
+            child?.Dispose();
+            if (directory && status == Native.NotDirectory) throw new NotDirectoryException();
+            throw new IOException($"Unable to open artifact child (NTSTATUS 0x{status:X8}).");
+        }
         try
         {
-            var info = new Native.BY_HANDLE_FILE_INFORMATION();
-            if (!Native.GetFileInformationByHandle(child, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            if ((info.FileAttributes & Native.FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
-                ((info.FileAttributes & Native.FILE_ATTRIBUTE_DIRECTORY) != 0) != directory)
-                throw new IOException("Artifact child has an unexpected type or is a reparse point.");
+            CheckType(child, directory);
+            if (expectedId is { } id) VerifyEntry(child, component, id);
             return child;
         }
         catch { child.Dispose(); throw; }
     }
 
-    internal static void ValidateReturnedByteCount(ulong returnedBytes)
+    private static void CheckType(SafeFileHandle handle, bool directory)
     {
-        if (returnedBytes == 0)
-            throw new IOException("Directory enumeration returned an empty successful batch before exhaustion was confirmed.");
+        if (!Native.GetFileInformationByHandle(handle, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Attributes.HasFlag(FileAttributes.Directory) != directory)
+            throw new IOException("Artifact child has an unexpected type or is a reparse point.");
     }
 
-    // Enumeration is intentionally handle-based; callers receive names, never resolved paths.
-    internal IEnumerable<string> EnumerateNames() => EnumerateNames((buffer, restart) =>
+    private static void VerifyEntry(SafeFileHandle child, string name, Guid expectedId)
+    {
+        // FileIdInfo and FileIdExtdDirectoryInformation use the same opaque 128-bit identifier.
+        // The relative open cannot cross volumes. Also check the normalized long component:
+        // the same object might have been renamed and still be reachable via its DOS alias.
+        if (!Native.GetFileInformationByHandleEx(child, 18, out var info, (uint)Marshal.SizeOf<Native.FileIdInfo>()))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (expectedId == Guid.Empty || info.Id != expectedId)
+            throw new IOException("Artifact entry identity changed after enumeration.");
+        var path = new StringBuilder(512);
+        var length = Native.GetFinalPathNameByHandleW(child, path, (uint)path.Capacity, 4); // normalized, no volume prefix
+        if (length >= path.Capacity && length <= 32768)
+        {
+            path.EnsureCapacity((int)length);
+            length = Native.GetFinalPathNameByHandleW(child, path, (uint)path.Capacity, 4);
+        }
+        if (length == 0 || length >= path.Capacity || !string.Equals(Path.GetFileName(path.ToString()), name, StringComparison.Ordinal))
+            throw new IOException("Artifact entry spelling changed after enumeration.");
+    }
+
+    private const int BatchSize = 64 * 1024;
+    internal IEnumerable<Entry> EnumerateEntries() => EnumerateEntries((buffer, restart) =>
     {
         var status = Native.NtQueryDirectoryFile(_handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-            out var io, buffer, 64 * 1024, Native.FILE_INFORMATION_CLASS.FileNamesInformation, false, IntPtr.Zero, restart);
+            out var io, buffer, BatchSize, 60 /* FileIdExtdDirectoryInformation */, false, IntPtr.Zero, restart);
         return (status, io.Information.ToUInt64());
     });
 
-    // Kept injectable so status/batch transitions can be verified without timing-dependent filesystem behavior.
-    internal static IEnumerable<string> EnumerateNames(Func<IntPtr, bool, (int Status, ulong ReturnedBytes)> query)
+    internal static IEnumerable<Entry> EnumerateEntries(Func<IntPtr, bool, (int Status, ulong ReturnedBytes)> query)
     {
-        ArgumentNullException.ThrowIfNull(query);
-        var buffer = Marshal.AllocHGlobal(64 * 1024);
+        var buffer = Marshal.AllocHGlobal(BatchSize);
         try
         {
             var restart = true;
@@ -131,67 +180,85 @@ internal sealed class VerifiedArtifactDirectory : IDisposable
             {
                 var result = query(buffer, restart);
                 restart = false;
-                if (result.Status == Native.STATUS_NO_MORE_FILES) yield break;
-                if (result.Status < 0) throw new IOException($"Directory enumeration failed (NTSTATUS 0x{result.Status:X8}).");
-                // STATUS_SUCCESS with no bytes is not an exhaustion signal. It can mean
-                // no entry fit in the batch; fail closed rather than report partial success.
-                ValidateReturnedByteCount(result.ReturnedBytes);
-                if (result.ReturnedBytes > 64 * 1024) throw new IOException("Invalid directory enumeration byte count.");
-                foreach (var name in ParseDirectoryBatch(buffer, checked((int)result.ReturnedBytes)))
-                    yield return name;
+                if (result.Status == Native.NoMoreFiles) yield break;
+                if (result.Status != 0) throw new IOException($"Directory enumeration failed (NTSTATUS 0x{result.Status:X8}).");
+                if (result.ReturnedBytes is 0 or > BatchSize) throw new IOException("Invalid directory enumeration byte count.");
+                foreach (var entry in ParseDirectoryBatch(buffer, (int)result.ReturnedBytes)) yield return entry;
             }
         }
         finally { Marshal.FreeHGlobal(buffer); }
     }
 
-    internal static IEnumerable<string> ParseDirectoryBatch(IntPtr buffer, int byteCount)
+    internal static IEnumerable<Entry> ParseDirectoryBatch(IntPtr buffer, int byteCount)
     {
-        if (byteCount <= 0 || byteCount > 64 * 1024)
-            throw new IOException("Invalid directory enumeration byte count.");
-
+        // FILE_ID_EXTD_DIR_INFORMATION: FileNameLength at 60, FileId at 72, FileName at 88.
+        const int header = 88;
+        if (byteCount is <= 0 or > BatchSize) throw new IOException("Invalid directory enumeration byte count.");
         var offset = 0;
         while (true)
         {
             var remaining = byteCount - offset;
-            if (remaining < 12) throw new IOException("Truncated directory enumeration header.");
+            if (remaining < header) throw new IOException("Truncated directory enumeration header.");
             var record = IntPtr.Add(buffer, offset);
             var next = Marshal.ReadInt32(record);
-            var length = Marshal.ReadInt32(record, 8);
-            if (length < 0 || (length & 1) != 0 || length > remaining - 12)
+            var length = Marshal.ReadInt32(record, 60);
+            if (length <= 0 || (length & 1) != 0 || length > remaining - header)
                 throw new IOException("Invalid directory entry name length.");
-            var recordBytes = 12 + length;
-            if (next != 0 && (next < recordBytes || next > remaining - 12))
+            if (next != 0 && (next < header + length || (next & 7) != 0 || next > remaining - header))
                 throw new IOException("Invalid directory enumeration record offset.");
-            var name = Marshal.PtrToStringUni(IntPtr.Add(record, 12), length / 2)!;
-            if (name is not "." and not "..") yield return name;
-            if (next == 0) break;
-            offset = checked(offset + next);
+            var name = Marshal.PtrToStringUni(IntPtr.Add(record, header), length / 2)!;
+            if (name is not "." and not "..") yield return new Entry(name, Marshal.PtrToStructure<Guid>(IntPtr.Add(record, 72)));
+            if (next == 0) yield break;
+            offset += next;
         }
     }
 
-    public void Dispose() => _handle.Dispose();
-
-    private static class Native
+    public void Dispose()
     {
-        internal const uint GENERIC_READ=0x80000000, FILE_READ_ATTRIBUTES=0x80, SYNCHRONIZE=0x100000;
-        internal const uint SHARE_READ=1, SHARE_WRITE=2, SHARE_DELETE=4, OPEN_EXISTING=3;
-        internal const uint FILE_FLAG_BACKUP_SEMANTICS=0x02000000, FILE_FLAG_OPEN_REPARSE_POINT=0x00200000;
-        internal const uint FILE_ATTRIBUTE_DIRECTORY=0x10, FILE_ATTRIBUTE_REPARSE_POINT=0x400;
-        internal const uint FILE_SHARE_READ=1, FILE_SHARE_WRITE=2, FILE_SHARE_DELETE=4;
-        internal const uint FILE_OPEN=1, FILE_OPEN_REPARSE_POINT=0x00200000, FILE_SYNCHRONOUS_IO_NONALERT=0x20;
-        internal const uint FILE_DIRECTORY_FILE=1, FILE_NON_DIRECTORY_FILE=0x40;
-        internal const int STATUS_NO_MORE_FILES=unchecked((int)0x80000006), STATUS_NOT_A_DIRECTORY=unchecked((int)0xC0000103);
-        internal enum FILE_INFORMATION_CLASS { FileNamesInformation = 12 }
-        [StructLayout(LayoutKind.Sequential)] internal struct IO_STATUS_BLOCK { public IntPtr Status; public UIntPtr Information; }
-        [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] internal struct UNICODE_STRING
-        { public ushort Length, MaximumLength; public IntPtr Buffer; public UNICODE_STRING(string s) { Length=(ushort)(s.Length*2); MaximumLength=(ushort)(Length+2); Buffer=Marshal.StringToHGlobalUni(s); } }
-        [StructLayout(LayoutKind.Sequential)] internal struct OBJECT_ATTRIBUTES
-        { public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public uint Attributes; public IntPtr SecurityDescriptor, SecurityQualityOfService;
-          public OBJECT_ATTRIBUTES(UNICODE_STRING n, SafeFileHandle root) { Length=Marshal.SizeOf<OBJECT_ATTRIBUTES>(); RootDirectory=root.DangerousGetHandle(); ObjectName=IntPtr.Zero; Attributes=0x40; SecurityDescriptor=SecurityQualityOfService=IntPtr.Zero; var buffer=Marshal.AllocHGlobal(Marshal.SizeOf<UNICODE_STRING>()); try { Marshal.StructureToPtr(n,buffer,false); ObjectName=buffer; } catch { Marshal.FreeHGlobal(buffer); throw; } } }
-        [StructLayout(LayoutKind.Sequential)] internal struct BY_HANDLE_FILE_INFORMATION { public uint FileAttributes; public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime,LastAccessTime,LastWriteTime; public uint VolumeSerialNumber,FileSizeHigh,FileSizeLow,NumberOfLinks,FileIndexHigh,FileIndexLow; }
-        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] internal static extern SafeFileHandle CreateFileW(string path,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
-        [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] internal static extern bool GetFileInformationByHandle(SafeFileHandle h,out BY_HANDLE_FILE_INFORMATION info);
-        [DllImport("ntdll.dll")] internal static extern int NtCreateFile(out SafeFileHandle handle,uint access,ref OBJECT_ATTRIBUTES attributes,out IO_STATUS_BLOCK status,IntPtr allocation,uint fileAttributes,uint share,uint disposition,uint options,IntPtr ea,uint eaLength);
-        [DllImport("ntdll.dll")] internal static extern int NtQueryDirectoryFile(SafeFileHandle handle,IntPtr evt,IntPtr apc,IntPtr context,out IO_STATUS_BLOCK status,IntPtr buffer,uint length,FILE_INFORMATION_CLASS cls,[MarshalAs(UnmanagedType.Bool)]bool single,IntPtr name,[MarshalAs(UnmanagedType.Bool)]bool restart);
+        _handle.Dispose();
+        if (_ancestors is null) return;
+        for (var i = _ancestors.Count - 1; i >= 0; i--) _ancestors[i].Dispose();
+    }
+
+    internal static class Native
+    {
+        internal const uint ReadData = 1, ListDirectory = 1, Traverse = 0x20, ReadAttributes = 0x80, Synchronize = 0x100000;
+        internal const uint ShareRead = 1, ShareDirectory = 3, BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
+        internal const uint FileOpen = 1, SynchronousNonAlert = 0x20, DirectoryFile = 1, NonDirectoryFile = 0x40;
+        internal const int NoMoreFiles = unchecked((int)0x80000006), NotDirectory = unchecked((int)0xC0000103);
+
+        [StructLayout(LayoutKind.Sequential)] internal struct IoStatusBlock { public IntPtr Status; public UIntPtr Information; }
+        [StructLayout(LayoutKind.Sequential)] internal struct UnicodeString { public ushort Length, MaximumLength; public IntPtr Buffer; }
+        [StructLayout(LayoutKind.Sequential)] internal struct ObjectAttributes
+        {
+            public int Length;
+            public IntPtr RootDirectory, ObjectName;
+            public uint Attributes;
+            public IntPtr SecurityDescriptor, SecurityQualityOfService;
+        }
+        [StructLayout(LayoutKind.Sequential)] internal struct FileIdInfo { public ulong VolumeSerial; public Guid Id; }
+        [StructLayout(LayoutKind.Sequential)] internal struct FileInfo
+        {
+            public FileAttributes Attributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME Creation, LastAccess, LastWrite;
+            public uint VolumeSerial, SizeHigh, SizeLow, NumberOfLinks, IndexHigh, IndexLow;
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern uint QueryDosDeviceW(string deviceName, StringBuilder targetPath, int max);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInfo info);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind, out FileIdInfo info, uint size);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint capacity, uint flags);
+        [DllImport("ntdll.dll")]
+        internal static extern int NtCreateFile(out SafeFileHandle handle, uint access, ref ObjectAttributes attributes,
+            out IoStatusBlock status, IntPtr allocation, uint fileAttributes, uint share, uint disposition, uint options, IntPtr ea, uint eaLength);
+        [DllImport("ntdll.dll")]
+        internal static extern int NtQueryDirectoryFile(SafeFileHandle handle, IntPtr evt, IntPtr apc, IntPtr context,
+            out IoStatusBlock status, IntPtr buffer, uint length, int cls, [MarshalAs(UnmanagedType.U1)] bool single,
+            IntPtr name, [MarshalAs(UnmanagedType.U1)] bool restart);
     }
 }

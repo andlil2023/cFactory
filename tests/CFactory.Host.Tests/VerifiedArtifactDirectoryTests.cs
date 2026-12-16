@@ -4,67 +4,80 @@ namespace CFactory.Host.Tests;
 
 public sealed class VerifiedArtifactDirectoryTests
 {
-    [Fact]
-    public void SuccessfulEmptyBatchFailsClosedInsteadOfReportingEnumerationComplete()
+    private static void WriteRecord(IntPtr buffer)
     {
-        Assert.Throws<IOException>(() => VerifiedArtifactDirectory.ValidateReturnedByteCount(0));
-        VerifiedArtifactDirectory.ValidateReturnedByteCount(12);
+        Marshal.WriteInt32(buffer, 0, 0);
+        Marshal.WriteInt32(buffer, 60, 4);
+        Marshal.StructureToPtr(Guid.NewGuid(), buffer + 72, false);
+        Marshal.WriteInt16(buffer, 88, 'o');
+        Marshal.WriteInt16(buffer, 90, 'k');
     }
 
     [Fact]
     public void EnumerationLoopRejectsSuccessfulEmptyBatchButAcceptsNoMoreFiles()
     {
-        static void WriteRecord(IntPtr buffer)
-        {
-            for (var i = 0; i < 32; i++) Marshal.WriteByte(buffer, i, 0);
-            Marshal.WriteInt32(buffer, 0, 0);
-            Marshal.WriteInt32(buffer, 8, 4);
-            Marshal.WriteInt16(buffer, 12, 'o');
-            Marshal.WriteInt16(buffer, 14, 'k');
-        }
-
         var calls = 0;
-        var successfulEmpty = VerifiedArtifactDirectory.EnumerateNames((buffer, _) =>
+        var successfulEmpty = VerifiedArtifactDirectory.EnumerateEntries((buffer, _) =>
         {
             calls++;
-            if (calls == 1) { WriteRecord(buffer); return (0, 20UL); }
+            if (calls == 1) { WriteRecord(buffer); return (0, 92UL); }
             return (0, 0UL);
         });
         using (var iterator = successfulEmpty.GetEnumerator())
         {
             Assert.True(iterator.MoveNext());
-            Assert.Equal("ok", iterator.Current);
+            Assert.Equal("ok", iterator.Current.Name);
             Assert.Throws<IOException>(() => iterator.MoveNext());
         }
 
         calls = 0;
-        var exhausted = VerifiedArtifactDirectory.EnumerateNames((buffer, _) =>
+        var exhausted = VerifiedArtifactDirectory.EnumerateEntries((buffer, _) =>
         {
             calls++;
-            if (calls == 1) { WriteRecord(buffer); return (0, 20UL); }
+            if (calls == 1) { WriteRecord(buffer); return (0, 92UL); }
             return (unchecked((int)0x80000006), 0UL);
         });
-        Assert.Equal(new[] { "ok" }, exhausted);
+        Assert.Equal("ok", Assert.Single(exhausted).Name);
     }
 
     [Fact]
     public void DirectoryBatchParserUsesOnlyCompleteReturnedRecords()
     {
-        var buffer = Marshal.AllocHGlobal(32);
+        var buffer = Marshal.AllocHGlobal(128);
         try
         {
-            for (var i = 0; i < 32; i++) Marshal.WriteByte(buffer, i, 0);
-            Marshal.WriteInt32(buffer, 0, 0);
-            Marshal.WriteInt32(buffer, 8, 4);
-            Marshal.WriteInt16(buffer, 12, 'o');
-            Marshal.WriteInt16(buffer, 14, 'k');
-            Assert.Equal(new[] { "ok" }, VerifiedArtifactDirectory.ParseDirectoryBatch(buffer, 16));
+            WriteRecord(buffer);
+            Assert.Equal("ok", Assert.Single(VerifiedArtifactDirectory.ParseDirectoryBatch(buffer, 92)).Name);
             Assert.Throws<IOException>(() => VerifiedArtifactDirectory.ParseDirectoryBatch(buffer, 0).ToArray());
             Assert.Throws<IOException>(() => VerifiedArtifactDirectory.ParseDirectoryBatch(buffer, 11).ToArray());
-            Marshal.WriteInt32(buffer, 8, 10);
-            Assert.Throws<IOException>(() => VerifiedArtifactDirectory.ParseDirectoryBatch(buffer, 16).ToArray());
+            Marshal.WriteInt32(buffer, 60, 10);
+            Assert.Throws<IOException>(() => VerifiedArtifactDirectory.ParseDirectoryBatch(buffer, 92).ToArray());
+            WriteRecord(buffer);
+            Marshal.WriteInt32(buffer, 0, 96);
+            Assert.Throws<IOException>(() => VerifiedArtifactDirectory.ParseDirectoryBatch(buffer, 100).ToArray());
         }
         finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    [Fact]
+    public void CapturedVolumeSurvivesDriveRemapWithoutLookingUpLetterAgain()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var tree = new TempTree();
+        File.WriteAllText(Path.Combine(tree.Root, "original.txt"), "original");
+        var device = VerifiedArtifactDirectory.ResolveDrive(tree.Root[..2]);
+        // Use an unassigned letter: even a second lookup via a different Win32 API cannot
+        // accidentally select the real test volume. Do not change any machine mappings.
+        var unused = "ZYXWVUTSRQPONMLKJIHGFEDCBA".Select(c => c + ":")
+            .First(d => !Environment.GetLogicalDrives().Contains(d + @"\", StringComparer.OrdinalIgnoreCase));
+        var calls = 0;
+        using var root = VerifiedArtifactDirectory.OpenRoot(unused + tree.Root[2..], drive =>
+        {
+            Assert.Equal(unused, drive);
+            return ++calls == 1 ? device : @"\Device\HarddiskVolume999999";
+        });
+        Assert.Equal("original.txt", Assert.Single(root.EnumerateEntries()).Name);
+        Assert.Equal(1, calls);
     }
 
     [Fact]
@@ -77,7 +90,7 @@ public sealed class VerifiedArtifactDirectoryTests
 
         using var root = VerifiedArtifactDirectory.OpenRoot(tree.Root);
         using var nested = root.OpenChildDirectory("nested");
-        Assert.Contains("inside.txt", nested.EnumerateNames());
+        Assert.Contains("inside.txt", nested.EnumerateEntries().Select(e => e.Name));
         using var leaf = nested.OpenChild("inside.txt", directory: false);
         Assert.False(leaf.IsInvalid);
     }
@@ -96,7 +109,7 @@ public sealed class VerifiedArtifactDirectoryTests
         var movedPath = Path.Combine(tree.Outside, "moved");
         Assert.ThrowsAny<Exception>(() => Directory.Move(childPath, movedPath));
         File.WriteAllText(Path.Combine(childPath, "sentinel.txt"), "inside");
-        Assert.Contains("sentinel.txt", child.EnumerateNames());
+        Assert.Contains("sentinel.txt", child.EnumerateEntries().Select(e => e.Name));
         Assert.False(File.Exists(Path.Combine(movedPath, "sentinel.txt")));
     }
 
@@ -109,6 +122,32 @@ public sealed class VerifiedArtifactDirectoryTests
         Directory.Delete(tree.Root);
         Directory.CreateSymbolicLink(tree.Root, tree.Outside);
         Assert.ThrowsAny<Exception>(() => VerifiedArtifactDirectory.OpenRoot(tree.Root));
+    }
+
+    [Fact]
+    public void RedirectedAncestorOfOrdinaryAssignedRootIsRejected()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var tree = new TempTree();
+        Directory.CreateDirectory(tree.Outside);
+        Directory.CreateDirectory(Path.Combine(tree.Outside, "ordinary"));
+        File.WriteAllText(Path.Combine(tree.Outside, "ordinary", "sentinel.txt"), "outside");
+        var ancestor = Path.Combine(tree.Root, "assigned-parent");
+        var assignedRoot = Path.Combine(ancestor, "ordinary");
+        Directory.CreateDirectory(assignedRoot);
+        File.WriteAllText(Path.Combine(assignedRoot, "sentinel.txt"), "inside");
+        using (var ordinaryRoot = VerifiedArtifactDirectory.OpenRoot(assignedRoot))
+            Assert.Contains("sentinel.txt", ordinaryRoot.EnumerateEntries().Select(e => e.Name));
+        using (var extendedRoot = VerifiedArtifactDirectory.OpenRoot("\\\\?\\" + assignedRoot))
+            Assert.Contains("sentinel.txt", extendedRoot.EnumerateEntries().Select(e => e.Name));
+
+        // Repoint the exact previously-openable assignment through an ancestor to a
+        // target containing an otherwise ordinary directory and an eligible sentinel.
+        var ordinaryMoved = Path.Combine(tree.Root, "assigned-parent-moved");
+        Directory.Move(ancestor, ordinaryMoved);
+        Directory.CreateSymbolicLink(ancestor, tree.Outside);
+        var rejection = Assert.Throws<IOException>(() => VerifiedArtifactDirectory.OpenRoot(assignedRoot));
+        Assert.Contains("reparse point", rejection.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -137,7 +176,7 @@ public sealed class VerifiedArtifactDirectoryTests
         File.WriteAllText(Path.Combine(tree.Outside, "sentinel.txt"), "sentinel");
 
         using var root = VerifiedArtifactDirectory.OpenRoot(tree.Root);
-        Assert.Contains("swap", root.EnumerateNames());
+        Assert.Contains("swap", root.EnumerateEntries().Select(e => e.Name));
         Directory.Delete(Path.Combine(tree.Root, "swap"));
         Directory.CreateSymbolicLink(Path.Combine(tree.Root, "swap"), tree.Outside);
         Assert.ThrowsAny<Exception>(() => root.OpenChildDirectory("swap"));

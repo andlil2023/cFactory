@@ -5,29 +5,36 @@ namespace CFactory.Host;
 /// <summary>Traverses one host-assigned artifact root. Callback deliveries are provisional until true is returned.</summary>
 internal static class ArtifactOutputTraversal
 {
-    internal static bool Traverse(string hostAssignedPath, ArtifactPolicySnapshot policy, Action<string, Stream> consumer)
+    internal static bool Traverse(string hostAssignedPath, ArtifactPolicySnapshot policy, Action<string, Stream> consumer,
+        Action<string>? afterEnumeration = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(hostAssignedPath);
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(consumer);
         using var root = VerifiedArtifactDirectory.OpenRoot(hostAssignedPath);
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        Walk(root, "", names, policy, consumer);
+        Walk(root, "", policy, consumer, afterEnumeration);
         return true;
     }
 
-    private static void Walk(VerifiedArtifactDirectory directory, string prefix, HashSet<string> names,
-        ArtifactPolicySnapshot policy, Action<string, Stream> consumer)
+    private static void Walk(VerifiedArtifactDirectory directory, string prefix,
+        ArtifactPolicySnapshot policy, Action<string, Stream> consumer, Action<string>? afterEnumeration)
     {
-        // Materialize the verified directory's names before opening children. Any later replacement
-        // is still opened relative to the retained handle and rejected by the no-reparse open.
-        foreach (var component in directory.EnumerateNames().ToArray())
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        var entries = directory.EnumerateEntries().ToArray();
+        // Reject colliding siblings before a case-insensitive open can select either spelling.
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
         {
-            if (!IsSafeComponent(component)) throw new IOException("Unsafe artifact entry name.");
+            if (!IsSafeComponent(entry.Name)) throw new IOException("Unsafe artifact entry name.");
+            if (!names.Add(entry.Name)) throw new IOException("Case-insensitive artifact name collision.");
+        }
+        afterEnumeration?.Invoke(prefix);
+        foreach (var entry in entries)
+        {
+            var component = entry.Name;
             var relative = prefix.Length == 0 ? component : prefix + "/" + component;
-            if (!names.Add(relative)) throw new IOException("Case-insensitive artifact name collision.");
             VerifiedArtifactDirectory? childDirectory = null;
-            try { childDirectory = directory.OpenChildDirectory(component); }
+            try { childDirectory = directory.OpenChildDirectory(component, entry.FileId); }
             catch (VerifiedArtifactDirectory.NotDirectoryException)
             {
                 // Only an explicit native not-a-directory result may be retried as a leaf.
@@ -35,10 +42,10 @@ internal static class ArtifactOutputTraversal
             }
             if (childDirectory is not null)
             {
-                using (childDirectory) Walk(childDirectory, relative, names, policy, consumer);
+                using (childDirectory) Walk(childDirectory, relative, policy, consumer, afterEnumeration);
                 continue;
             }
-            using var file = VerifiedArtifactFile.Open(directory, component);
+            using var file = VerifiedArtifactFile.Open(directory, entry);
             if (policy.EvaluateOutput(relative) != ArtifactPathDecision.Match)
                 throw new IOException("Artifact entry is not permitted by the captured output policy.");
             file.WithReadStream(stream => consumer(relative, stream));
