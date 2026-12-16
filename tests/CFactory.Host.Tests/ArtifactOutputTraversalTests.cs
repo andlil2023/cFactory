@@ -105,12 +105,23 @@ public sealed class ArtifactOutputTraversalTests
         public string Root => Path.Combine(_base, "root");
         public TempTree(bool caseSensitive = false)
         {
-            Directory.CreateDirectory(Root);
-            if (caseSensitive)
+            try
             {
-                // Windows per-directory case sensitivity is required for distinct spellings.
-                using var handle = OpenDirectoryHandle(Root);
-                if (!SetCaseSensitive(handle)) throw new IOException("Unable to enable case-sensitive fixture directory.");
+                Directory.CreateDirectory(Root);
+                if (caseSensitive)
+                {
+                    // Windows per-directory case sensitivity is required for distinct spellings.
+                    using var handle = OpenDirectoryHandle(Root);
+                    if (!SetCaseSensitive(handle)) throw new IOException("Unable to enable case-sensitive fixture directory.");
+                }
+            }
+            catch
+            {
+                // The caller cannot dispose a fixture whose constructor failed. Remove the
+                // partially-created tree while preserving the original setup exception.
+                try { Directory.Delete(_base, recursive: true); }
+                catch { /* Do not replace the setup failure with a cleanup failure. */ }
+                throw;
             }
         }
         public void Dispose() => Directory.Delete(_base, recursive: true);
