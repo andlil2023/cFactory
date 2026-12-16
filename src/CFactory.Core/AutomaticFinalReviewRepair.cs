@@ -29,11 +29,15 @@ internal static class AutomaticFinalReviewRepair
     /// proof target and boundary agree. Incomplete evidence stays separate; findings without a usable
     /// rule retain the legacy loose bucket. Verdicts are context for every task.
     /// </summary>
-    internal static IReadOnlyList<TaskDraft> BuildTasks(int round, IReadOnlyList<FinalReviewRepairChecklist.Item> items,
-        IReadOnlyList<Review> reviews, Specification? specification, IReadOnlyList<string> operatorDecisions)
+    internal sealed record TaskGroups(
+        IReadOnlyList<IReadOnlyList<FinalReviewRepairChecklist.Item>> Parts,
+        IReadOnlyList<FinalReviewRepairChecklist.Item> Verdicts);
+
+    private static bool IsVerdict(FinalReviewRepairChecklist.Item item) =>
+        ReviewItemRef.Parse(item.Reference)?.Kind == ReviewItemKind.Criterion;
+
+    internal static TaskGroups GroupTasks(IReadOnlyList<FinalReviewRepairChecklist.Item> items)
     {
-        static bool IsVerdict(FinalReviewRepairChecklist.Item item) =>
-            ReviewItemRef.Parse(item.Reference)?.Kind == ReviewItemKind.Criterion;
         var parts = new List<IReadOnlyList<FinalReviewRepairChecklist.Item>>();
         var loose = new List<FinalReviewRepairChecklist.Item>();
         var verdicts = new List<FinalReviewRepairChecklist.Item>();
@@ -59,6 +63,26 @@ internal static class AutomaticFinalReviewRepair
             verdicts = [];
         }
 
+        return new TaskGroups(parts, verdicts);
+    }
+
+    // Inactive projection: callers may construct assignments without attaching them to production drafts.
+    internal static IReadOnlyList<PanelRepairAssignment> BuildAssignments(TaskGroups groups) =>
+        groups.Parts.Select(part =>
+        {
+            var members = part.Concat(groups.Verdicts).ToArray();
+            return new PanelRepairAssignment(
+                members.Where(item => ReviewItemRef.Parse(item.Reference)?.Kind == ReviewItemKind.Finding)
+                    .Select(item => item.Reference).ToArray(),
+                members.Where(IsVerdict).Select(item => item.Reference).ToArray());
+        }).ToArray();
+
+    internal static IReadOnlyList<TaskDraft> BuildTasks(int round, IReadOnlyList<FinalReviewRepairChecklist.Item> items,
+        IReadOnlyList<Review> reviews, Specification? specification, IReadOnlyList<string> operatorDecisions)
+    {
+        var groups = GroupTasks(items);
+        var parts = groups.Parts;
+        var verdicts = groups.Verdicts;
         // Include full criterion details, not just IDs: an implementation must know what check proves the repair.
         var criteria = specification?.Criteria ?? [];
         var details = criteria.Select(c => $"- {c.Id}: {c.Text}\n  Check: {c.Check.ToString().ToLowerInvariant()}\n  How: {c.How}");
