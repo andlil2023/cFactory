@@ -14,14 +14,34 @@ internal sealed class VerifiedArtifactFile : IDisposable
     internal static VerifiedArtifactFile Open(VerifiedArtifactDirectory parent, string component) =>
         Open(parent, component, QueryNativeIdentity);
 
-    private static bool QueryNativeIdentity(SafeFileHandle handle, out uint attributes, out uint linkCount)
+    // Observe the exact handle passed to the production native identity query, without
+    // replacing or bypassing that query.
+    internal static VerifiedArtifactFile Open(VerifiedArtifactDirectory parent, string component,
+        Action<SafeFileHandle> identityQueryObserver) =>
+        Open(parent, component, (SafeFileHandle handle, out uint attributes, out uint linkCount) =>
+            QueryNativeIdentity(handle, out attributes, out linkCount, identityQueryObserver));
+
+    private static bool QueryNativeIdentity(SafeFileHandle handle, out uint attributes, out uint linkCount) =>
+        QueryNativeIdentity(handle, out attributes, out linkCount, null);
+
+    private static bool QueryNativeIdentity(SafeFileHandle handle, out uint attributes, out uint linkCount,
+        Action<SafeFileHandle>? nativeCallObserver)
     {
         attributes = 0;
         linkCount = 0;
-        if (!Native.GetFileInformationByHandle(handle, out var info)) return false;
+        // Observe the exact value evaluated as the native call's handle argument. Keeping
+        // the observation in the argument expression ensures a future query-handle change
+        // cannot leave the test observing the stream handle instead.
+        if (!Native.GetFileInformationByHandle(ObserveNativeQueryHandle(handle, nativeCallObserver), out var info)) return false;
         attributes = info.FileAttributes;
         linkCount = info.NumberOfLinks;
         return true;
+    }
+
+    private static SafeFileHandle ObserveNativeQueryHandle(SafeFileHandle handle, Action<SafeFileHandle>? observer)
+    {
+        observer?.Invoke(handle);
+        return handle;
     }
 
     // Query itself is injectable so tests can model a failed native identity query on an

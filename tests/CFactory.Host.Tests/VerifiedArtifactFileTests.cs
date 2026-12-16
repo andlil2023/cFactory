@@ -14,11 +14,13 @@ public sealed class VerifiedArtifactFileTests
         var bytes = System.Text.Encoding.UTF8.GetBytes("verified bytes");
         File.WriteAllBytes(Path.Combine(tree.Root, "artifact.txt"), bytes);
         using var directory = VerifiedArtifactDirectory.OpenRoot(tree.Root);
-        using var file = VerifiedArtifactFile.Open(directory, "artifact.txt");
+        SafeFileHandle? identityHandle = null;
+        using var file = VerifiedArtifactFile.Open(directory, "artifact.txt", handle => identityHandle = handle);
         using var destination = new MemoryStream();
         file.WithReadStream(source =>
         {
-            Assert.True(file.UsesVerifiedHandle(source));
+            Assert.IsType<FileStream>(source);
+            Assert.Same(identityHandle, ((FileStream)source).SafeFileHandle);
             var result = BoundedUtf8Copy.Copy(source, destination, 1024);
             Assert.Equal(bytes.Length, result.Length);
             Assert.Equal(SHA256.HashData(bytes), result.Sha256);
