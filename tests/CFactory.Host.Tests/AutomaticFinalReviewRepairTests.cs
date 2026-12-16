@@ -883,6 +883,97 @@ public sealed class AutomaticFinalReviewRepairTests
         }
     }
 
+    [Theory]
+    [InlineData(true, "accepted")]
+    [InlineData(true, "verify")]
+    [InlineData(true, "review")]
+    [InlineData(false, "accepted")]
+    [InlineData(false, "verify")]
+    [InlineData(false, "review")]
+    public async Task Reopened_criterion_only_repair_requires_checks_and_independent_judgment(bool automatic, string outcome)
+    {
+        await using var h = new Harness(enabled: automatic, holdAllocation: automatic,
+            repairFailure: outcome == "accepted" ? null : outcome);
+        h.PanelResponse = (owner, call) => owner == "acceptance" ? Acceptance(call > 1) : Pass;
+        var run = await h.BeginAsync();
+        try
+        {
+            if (automatic)
+                await h.Boundary!.Committed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            else
+            {
+                await h.Notifier.WaitForRunStateAsync(run.Id, RunState.ReviewFailed);
+                await h.StopLoopAsync();
+                var acceptance = Assert.Single(await h.Store.ListReviewsAsync(run.Id),
+                    r => r.Round == 1 && r.Reviewer == "acceptance");
+                Assert.Equal(RunState.Queued, (await h.Scheduler.FixAsync(run.Id,
+                    [$"{acceptance.Id}:criterion:AC2"], false, "Repair the selected criterion"))!.State);
+            }
+
+            var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound == 1);
+            Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Task == repair.Number && e.Stage == "implement");
+            var callsBefore = h.Runner.Calls.Count(c => c.Request.Role == "implement");
+            Assert.Equal(1, callsBefore);
+            if (automatic) await h.ReopenAtAllocationAsync();
+            else await h.ReopenAsync();
+
+            var source = Assert.Single(await h.Store.ListReviewsAsync(run.Id),
+                r => r.Round == 1 && r.Reviewer == "acceptance");
+            Assert.False(Assert.Single(source.Criteria).Met);
+            var assignment = Assert.IsType<PanelRepairAssignment>(await h.Store.GetPanelRepairAssignmentAsync(run.Id, repair.Number));
+            Assert.Empty(assignment.Findings);
+            Assert.Equal(new[] { $"{source.Id}:criterion:AC2" }, assignment.CriterionContext);
+
+            const string claim = "The repair is complete and the criterion is satisfied.";
+            var answer = h.Runner.Handler!;
+            h.Runner.Handler = async (call, index, ct) =>
+            {
+                var result = await answer(call, index, ct);
+                return call.Request.Role == "implement" ? result with { FinalText = claim } : result;
+            };
+            if (automatic) h.Boundary!.Release.TrySetResult();
+            else await h.StartLoopAsync();
+
+            var expected = outcome == "accepted" ? RunState.Succeeded : RunState.Failed;
+            await h.Notifier.WaitForRunStateAsync(run.Id, expected);
+            var calls = h.Runner.Calls.Where(c => c.Request.Role == "implement").ToArray();
+            Assert.True(calls.Length > callsBefore);
+            Assert.Equal(repair.Description, ImplementTaskDescription(calls[callsBefore].Request.Prompt));
+            var executions = await h.Store.ListExecutionsAsync(run.Id);
+            var implementation = Assert.Single(executions, e => e.Task == repair.Number && e.Stage == "implement");
+            var output = await h.Store.ListOutputAsync(implementation.Id);
+            Assert.Contains(output, o => o.Text.Contains("verify verify: check", StringComparison.Ordinal));
+            Assert.Contains(output, o => o.Text.Contains(outcome == "verify" ? "verify verify: failed with exit code 1" : "verify verify: passed", StringComparison.Ordinal));
+            Assert.All(h.Commands.CommandLines, line => Assert.Equal("check", line));
+            Assert.True(h.Commands.Requests.Count >= 2);
+
+            var reviews = await h.Store.ListReviewsAsync(run.Id);
+            var taskReviews = reviews.Where(r => r.Task == repair.Number).ToArray();
+            if (outcome == "verify") Assert.Empty(taskReviews);
+            else
+            {
+                var verdict = Assert.Single(taskReviews);
+                Assert.Equal(outcome == "accepted", verdict.Approved);
+                Assert.Null(verdict.Reviewer);
+                if (outcome == "accepted")
+                {
+                    var panel = Assert.Single(reviews, r => r.Round == 2 && r.Reviewer == "acceptance");
+                    Assert.True(panel.Approved);
+                    Assert.True(panel.Id > verdict.Id);
+                    Assert.Equal(TaskState.Done, Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Number == repair.Number).State);
+                }
+            }
+            if (outcome != "accepted")
+            {
+                Assert.DoesNotContain(executions, e => e.Stage.StartsWith("review:", StringComparison.Ordinal) && e.Stage.EndsWith("#2", StringComparison.Ordinal));
+                Assert.DoesNotContain(reviews, r => r.Task == null && r.Round > 1);
+                Assert.Equal(TaskState.Failed, Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Number == repair.Number).State);
+                Assert.DoesNotContain(RunState.Succeeded, h.Notifier.StatesOf(run.Id));
+            }
+        }
+        finally { h.Boundary?.Release.TrySetResult(); }
+    }
+
     [Fact]
     public async Task Manual_partial_fix_dismissals_are_not_resurrected_by_later_automatic_repair()
     {
