@@ -1,7 +1,72 @@
+using System.Runtime.InteropServices;
+
 namespace CFactory.Host.Tests;
 
 public sealed class VerifiedArtifactDirectoryTests
 {
+    [Fact]
+    public void SuccessfulEmptyBatchFailsClosedInsteadOfReportingEnumerationComplete()
+    {
+        Assert.Throws<IOException>(() => VerifiedArtifactDirectory.ValidateReturnedByteCount(0));
+        VerifiedArtifactDirectory.ValidateReturnedByteCount(12);
+    }
+
+    [Fact]
+    public void EnumerationLoopRejectsSuccessfulEmptyBatchButAcceptsNoMoreFiles()
+    {
+        static void WriteRecord(IntPtr buffer)
+        {
+            for (var i = 0; i < 32; i++) Marshal.WriteByte(buffer, i, 0);
+            Marshal.WriteInt32(buffer, 0, 0);
+            Marshal.WriteInt32(buffer, 8, 4);
+            Marshal.WriteInt16(buffer, 12, 'o');
+            Marshal.WriteInt16(buffer, 14, 'k');
+        }
+
+        var calls = 0;
+        var successfulEmpty = VerifiedArtifactDirectory.EnumerateNames((buffer, _) =>
+        {
+            calls++;
+            if (calls == 1) { WriteRecord(buffer); return (0, 20UL); }
+            return (0, 0UL);
+        });
+        using (var iterator = successfulEmpty.GetEnumerator())
+        {
+            Assert.True(iterator.MoveNext());
+            Assert.Equal("ok", iterator.Current);
+            Assert.Throws<IOException>(() => iterator.MoveNext());
+        }
+
+        calls = 0;
+        var exhausted = VerifiedArtifactDirectory.EnumerateNames((buffer, _) =>
+        {
+            calls++;
+            if (calls == 1) { WriteRecord(buffer); return (0, 20UL); }
+            return (unchecked((int)0x80000006), 0UL);
+        });
+        Assert.Equal(new[] { "ok" }, exhausted);
+    }
+
+    [Fact]
+    public void DirectoryBatchParserUsesOnlyCompleteReturnedRecords()
+    {
+        var buffer = Marshal.AllocHGlobal(32);
+        try
+        {
+            for (var i = 0; i < 32; i++) Marshal.WriteByte(buffer, i, 0);
+            Marshal.WriteInt32(buffer, 0, 0);
+            Marshal.WriteInt32(buffer, 8, 4);
+            Marshal.WriteInt16(buffer, 12, 'o');
+            Marshal.WriteInt16(buffer, 14, 'k');
+            Assert.Equal(new[] { "ok" }, VerifiedArtifactDirectory.ParseDirectoryBatch(buffer, 16));
+            Assert.Throws<IOException>(() => VerifiedArtifactDirectory.ParseDirectoryBatch(buffer, 0).ToArray());
+            Assert.Throws<IOException>(() => VerifiedArtifactDirectory.ParseDirectoryBatch(buffer, 11).ToArray());
+            Marshal.WriteInt32(buffer, 8, 10);
+            Assert.Throws<IOException>(() => VerifiedArtifactDirectory.ParseDirectoryBatch(buffer, 16).ToArray());
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
     [Fact]
     public void ChildDirectoryHandleRemainsAuthorityForNestedTraversal()
     {

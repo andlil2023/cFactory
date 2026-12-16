@@ -105,36 +105,68 @@ internal sealed class VerifiedArtifactDirectory : IDisposable
         catch { child.Dispose(); throw; }
     }
 
-    // Enumeration is intentionally handle-based; callers receive names, never resolved paths.
-    internal IEnumerable<string> EnumerateNames()
+    internal static void ValidateReturnedByteCount(ulong returnedBytes)
     {
+        if (returnedBytes == 0)
+            throw new IOException("Directory enumeration returned an empty successful batch before exhaustion was confirmed.");
+    }
+
+    // Enumeration is intentionally handle-based; callers receive names, never resolved paths.
+    internal IEnumerable<string> EnumerateNames() => EnumerateNames((buffer, restart) =>
+    {
+        var status = Native.NtQueryDirectoryFile(_handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
+            out var io, buffer, 64 * 1024, Native.FILE_INFORMATION_CLASS.FileNamesInformation, false, IntPtr.Zero, restart);
+        return (status, io.Information.ToUInt64());
+    });
+
+    // Kept injectable so status/batch transitions can be verified without timing-dependent filesystem behavior.
+    internal static IEnumerable<string> EnumerateNames(Func<IntPtr, bool, (int Status, ulong ReturnedBytes)> query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
         var buffer = Marshal.AllocHGlobal(64 * 1024);
         try
         {
             var restart = true;
             while (true)
             {
-                var status = Native.NtQueryDirectoryFile(_handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-                    out var io, buffer, 64 * 1024, Native.FILE_INFORMATION_CLASS.FileNamesInformation, false, IntPtr.Zero, restart);
+                var result = query(buffer, restart);
                 restart = false;
-                if (status == Native.STATUS_NO_MORE_FILES) yield break;
-                if (status < 0) throw new IOException($"Directory enumeration failed (NTSTATUS 0x{status:X8}).");
-                var offset = 0;
-                while (true)
-                {
-                    var record = IntPtr.Add(buffer, offset);
-                    var next = Marshal.ReadInt32(record);
-                    var length = Marshal.ReadInt32(record, 8);
-                    if (length < 0 || (length & 1) != 0 || length > 64 * 1024) throw new IOException("Invalid directory entry.");
-                    var name = Marshal.PtrToStringUni(IntPtr.Add(record, 12), length / 2)!;
-                    if (name is not "." and not "..") yield return name;
-                    if (next == 0) break;
-                    if (next < 12 || offset + next >= 64 * 1024) throw new IOException("Invalid directory enumeration record.");
-                    offset += next;
-                }
+                if (result.Status == Native.STATUS_NO_MORE_FILES) yield break;
+                if (result.Status < 0) throw new IOException($"Directory enumeration failed (NTSTATUS 0x{result.Status:X8}).");
+                // STATUS_SUCCESS with no bytes is not an exhaustion signal. It can mean
+                // no entry fit in the batch; fail closed rather than report partial success.
+                ValidateReturnedByteCount(result.ReturnedBytes);
+                if (result.ReturnedBytes > 64 * 1024) throw new IOException("Invalid directory enumeration byte count.");
+                foreach (var name in ParseDirectoryBatch(buffer, checked((int)result.ReturnedBytes)))
+                    yield return name;
             }
         }
         finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    internal static IEnumerable<string> ParseDirectoryBatch(IntPtr buffer, int byteCount)
+    {
+        if (byteCount <= 0 || byteCount > 64 * 1024)
+            throw new IOException("Invalid directory enumeration byte count.");
+
+        var offset = 0;
+        while (true)
+        {
+            var remaining = byteCount - offset;
+            if (remaining < 12) throw new IOException("Truncated directory enumeration header.");
+            var record = IntPtr.Add(buffer, offset);
+            var next = Marshal.ReadInt32(record);
+            var length = Marshal.ReadInt32(record, 8);
+            if (length < 0 || (length & 1) != 0 || length > remaining - 12)
+                throw new IOException("Invalid directory entry name length.");
+            var recordBytes = 12 + length;
+            if (next != 0 && (next < recordBytes || next > remaining - 12))
+                throw new IOException("Invalid directory enumeration record offset.");
+            var name = Marshal.PtrToStringUni(IntPtr.Add(record, 12), length / 2)!;
+            if (name is not "." and not "..") yield return name;
+            if (next == 0) break;
+            offset = checked(offset + next);
+        }
     }
 
     public void Dispose() => _handle.Dispose();
