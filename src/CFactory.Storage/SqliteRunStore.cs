@@ -119,6 +119,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             await ExecAsync(conn, Schema.RequestPolicies);
             await ExecAsync(conn, Schema.VerdictAudits);
             await ExecAsync(conn, Schema.FinalVerificationRetries);
+            await ExecAsync(conn, Schema.PanelRepairAssignments);
             await ExecAsync(conn, "COMMIT");
         }
         catch
@@ -808,14 +809,42 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 cmd.Parameters.AddWithValue("$blockers", draft.AssignedBlockers is null ? DBNull.Value : JsonSerializer.Serialize(draft.AssignedBlockers, FindingJson));
                 cmd.Parameters.AddWithValue("$evidence", draft.Evidence is null ? DBNull.Value : JsonSerializer.Serialize(draft.Evidence, FindingJson));
 
-                try { numbers.Add(Convert.ToInt32(await cmd.ExecuteScalarAsync())); }
+                int number;
+                try { number = Convert.ToInt32(await cmd.ExecuteScalarAsync()); }
                 catch (SqliteException e) when (e.SqliteErrorCode == 19)
                 {
                     throw new KeyNotFoundException($"Run {runId} not found.", e);
                 }
+                numbers.Add(number);
+                await WritePanelAssignmentAsync(conn, tx, runId, number, draft.PanelAssignment);
             }
 
             return numbers;
+    }
+
+    private static async Task WritePanelAssignmentAsync(SqliteConnection conn, SqliteTransaction? tx, long runId, int number, PanelRepairAssignment? assignment)
+    {
+        if (assignment is null) return;
+        await using var cmd = Cmd(conn, "INSERT INTO panel_repair_assignments (run_id, task_number, findings, criterion_context) VALUES ($run, $task, $findings, $context)");
+        cmd.Transaction = tx;
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$task", number);
+        cmd.Parameters.AddWithValue("$findings", JsonSerializer.Serialize(assignment.Findings));
+        cmd.Parameters.AddWithValue("$context", JsonSerializer.Serialize(assignment.CriterionContext));
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>Returns null when no assignment was recorded, including for legacy tasks.</summary>
+    public async Task<PanelRepairAssignment?> GetPanelRepairAssignmentAsync(long runId, int taskNumber)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = Cmd(conn, "SELECT findings, criterion_context FROM panel_repair_assignments WHERE run_id = $run AND task_number = $task");
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.Parameters.AddWithValue("$task", taskNumber);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        return await reader.ReadAsync() ? new PanelRepairAssignment(
+            JsonSerializer.Deserialize<string[]>(reader.GetString(0))!,
+            JsonSerializer.Deserialize<string[]>(reader.GetString(1))!) : null;
     }
 
     public async Task<Run> UnblockTasksAsync(long runId, string? note)
@@ -1108,6 +1137,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                     task.Parameters.AddWithValue("$areas", JsonSerializer.Serialize(repair.Areas, FindingJson));
                     task.Parameters.AddWithValue("$now", now);
                     var added = Convert.ToInt32(await task.ExecuteScalarAsync());
+                    await WritePanelAssignmentAsync(conn, null, runId, added, repair.PanelAssignment);
                     number ??= added;
                 }
 

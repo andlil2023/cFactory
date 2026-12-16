@@ -33,7 +33,7 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
             repo: "repo", repoPath: "repository", agentBackend: AgentBackends.ClaudeCode,
             hostingProvider: GitHosting.GitHub, githubRepository: "acme/widgets");
         await store.SetRunStateAsync(run.Id, RunState.Running);
-        await store.AddTasksAsync(run.Id, 3, [new TaskDraft("original", "description", ["AC1"], ["old.cs"], FixRound: 1)]);
+        await store.AddTasksAsync(run.Id, 3, [new TaskDraft("original", "Misleading references: 42:0 and 42:criterion:AC2", ["AC1"], ["old.cs"], FixRound: 1)]);
         await store.SetTaskDoneAsync(run.Id, 1, "commit", ["old.cs"], 10, 2);
         await store.SetTaskExplanationAsync(run.Id, 1, "saved explanation");
         await store.AddReviewAsync(run.Id, new Review(1, 100, false, "original feedback", [],
@@ -56,6 +56,108 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
         Interventions = await store.ListInterventionsAsync(id)
     });
 
+    // Capture the columns actually present in the historical layout, so later additive columns
+    // do not hide changes to the original raw values (including serialized JSON text).
+    private async Task<Dictionary<string, string[]>> HistoricalColumnsAsync()
+    {
+        var result = new Dictionary<string, string[]>();
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database }.ToString());
+        await connection.OpenAsync();
+        foreach (var table in new[] { "tasks", "reviews", "review_decisions" })
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"PRAGMA table_info({table})";
+            await using var reader = await command.ExecuteReaderAsync();
+            var columns = new List<string>();
+            while (await reader.ReadAsync()) columns.Add(reader.GetString(1));
+            result.Add(table, columns.ToArray());
+        }
+        return result;
+    }
+
+    private async Task<string> HistoricalRowsAsync(long id, Dictionary<string, string[]> columns)
+    {
+        var rows = new Dictionary<string, object?[]>();
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database }.ToString());
+        await connection.OpenAsync();
+        foreach (var (table, names) in columns)
+        {
+            await using var command = connection.CreateCommand();
+            var key = table == "tasks" ? "number = 1" : "id = 1";
+            command.CommandText = $"SELECT {string.Join(", ", names.Select(n => "\"" + n + "\""))} FROM {table} WHERE run_id = $run AND {key}";
+            command.Parameters.AddWithValue("$run", id);
+            await using var reader = await command.ExecuteReaderAsync();
+            Assert.True(await reader.ReadAsync());
+            var values = new object[reader.FieldCount];
+            reader.GetValues(values);
+            rows.Add(table, values);
+            Assert.False(await reader.ReadAsync());
+        }
+        return JsonSerializer.Serialize(rows);
+    }
+
+    private async Task GuardHistoricalRowsAsync(long id)
+    {
+        foreach (var table in new[] { "tasks", "reviews", "review_decisions" })
+        {
+            foreach (var operation in new[] { "UPDATE", "DELETE", "INSERT" })
+            {
+                var prefix = operation == "INSERT" ? "NEW" : "OLD";
+                var qualifiedKey = table == "tasks" ? $"{prefix}.number = 1" : $"{prefix}.id = 1";
+                await ExecuteAsync($"CREATE TRIGGER guard_{table}_{operation} BEFORE {operation} ON {table} " +
+                    $"WHEN {prefix}.run_id = {id} AND {qualifiedKey} BEGIN SELECT RAISE(ABORT, 'historical row rewrite'); END;");
+            }
+        }
+    }
+
+    private static readonly PanelRepairAssignment FindingAssignment = new(["42:0", "99:3"], []);
+    private static readonly PanelRepairAssignment ContextAssignment = new([], ["99:criterion:AC2"]);
+    private static TaskDraft[] AssignedRepairs() =>
+    [
+        Repair with { PanelAssignment = FindingAssignment },
+        Repair with { PanelAssignment = ContextAssignment }
+    ];
+
+    private static async Task AssertAssignmentsAsync(SqliteRunStore store, long id, int first)
+    {
+        var findings = Assert.IsType<PanelRepairAssignment>(await store.GetPanelRepairAssignmentAsync(id, first));
+        Assert.Equal(new[] { "42:0", "99:3" }, findings.Findings);
+        Assert.Empty(findings.CriterionContext);
+        var context = Assert.IsType<PanelRepairAssignment>(await store.GetPanelRepairAssignmentAsync(id, first + 1));
+        Assert.Empty(context.Findings);
+        Assert.Equal(new[] { "99:criterion:AC2" }, context.CriterionContext);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Assigned_batch_failure_rolls_back_siblings_and_can_retry(bool automatic)
+    {
+        long id;
+        await using (var store = OpenStore())
+        {
+            id = await SeedAsync(store);
+            await ExecuteAsync("CREATE TRIGGER reject_second_assignment BEFORE INSERT ON panel_repair_assignments WHEN NEW.task_number = 3 BEGIN SELECT RAISE(ABORT, 'injected'); END;");
+            if (automatic)
+                await Assert.ThrowsAsync<SqliteException>(() => store.TryAllocateAutomaticFinalReviewRepairAsync(id, 2, 5, ["42:0"], AssignedRepairs(), "note"));
+            else
+                await Assert.ThrowsAsync<SqliteException>(() => store.AddTasksAsync(id, 3, AssignedRepairs()));
+        }
+        await using var reopened = OpenStore();
+        await reopened.InitializeAsync();
+        Assert.Single(await reopened.ListTasksAsync(id));
+        Assert.Single(await reopened.ListReviewDecisionsAsync(id));
+        Assert.Null(await reopened.GetAutomaticFinalReviewRepairAsync(id));
+        Assert.Null(await reopened.GetPanelRepairAssignmentAsync(id, 2));
+        Assert.Null(await reopened.GetPanelRepairAssignmentAsync(id, 3));
+        await ExecuteAsync("DROP TRIGGER reject_second_assignment;");
+        if (automatic)
+            Assert.True(await reopened.TryAllocateAutomaticFinalReviewRepairAsync(id, 2, 5, ["42:0"], AssignedRepairs(), "note"));
+        else
+            await reopened.AddTasksAsync(id, 3, AssignedRepairs());
+        await AssertAssignmentsAsync(reopened, id, 2);
+    }
+
     [Fact]
     public async Task Automatic_send_back_carries_only_existing_human_criterion_dismissals()
     {
@@ -75,18 +177,29 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
     {
         long id;
         string original;
+        string rawOriginal;
+        Dictionary<string, string[]> historicalColumns;
         AutomaticFinalReviewRepairAllocation allocation;
+        var manual = new TaskDraft("Manual fix", "Reference-like text: 42:0 and 99:criterion:AC2", ["AC1"], ["manual.cs"], FixRound: 1);
         await using (var store = OpenStore())
         {
             id = await SeedAsync(store);
             original = await ExistingEvidenceAsync(store, id);
             // Recreate a version-15 database containing legacy/manual records, then upgrade twice.
-            await ExecuteAsync("ALTER TABLE replans DROP COLUMN limits_json; ALTER TABLE tasks DROP COLUMN assigned_blockers; ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; DROP TABLE legacy_review_round_evidence; DROP TABLE task_recovery_handoffs; DROP TABLE task_recovery_claims; DROP TABLE task_checkpoints; ALTER TABLE runs DROP COLUMN is_held; ALTER TABLE tasks DROP COLUMN evidence; DROP TABLE automatic_final_review_repairs; PRAGMA user_version=15;");
+            await ExecuteAsync("ALTER TABLE replans DROP COLUMN limits_json; ALTER TABLE tasks DROP COLUMN assigned_blockers; ALTER TABLE review_decisions DROP COLUMN carry_pending_dismissals; DROP TABLE legacy_review_round_evidence; DROP TABLE task_recovery_handoffs; DROP TABLE task_recovery_claims; DROP TABLE task_checkpoints; ALTER TABLE runs DROP COLUMN is_held; ALTER TABLE tasks DROP COLUMN evidence; DROP TABLE automatic_final_review_repairs; DROP TABLE panel_repair_assignments; PRAGMA user_version=15;");
+            historicalColumns = await HistoricalColumnsAsync();
+            rawOriginal = await HistoricalRowsAsync(id, historicalColumns);
+            await GuardHistoricalRowsAsync(id);
             await store.InitializeAsync();
             await store.InitializeAsync();
+            Assert.Equal(rawOriginal, await HistoricalRowsAsync(id, historicalColumns));
             Assert.Equal(original, await ExistingEvidenceAsync(store, id));
             Assert.Null(await store.GetAutomaticFinalReviewRepairAsync(id));
-            Assert.True(await AllocateAsync(store, id));
+            Assert.Null(await store.GetPanelRepairAssignmentAsync(id, 1));
+            Assert.True(await store.TryAllocateAutomaticFinalReviewRepairAsync(id, 2, 5,
+                ["42:0", "99:3", "99:criterion:AC2"], AssignedRepairs(), "Automatic"));
+            await store.AddTasksAsync(id, 3, [.. AssignedRepairs(), manual]);
+            Assert.Equal(rawOriginal, await HistoricalRowsAsync(id, historicalColumns));
             allocation = Assert.IsType<AutomaticFinalReviewRepairAllocation>(await store.GetAutomaticFinalReviewRepairAsync(id));
             Assert.Equal((id, 2, 2), (allocation.RunId, allocation.Round, allocation.TaskNumber));
             Assert.True(allocation.DecisionId > 0);
@@ -96,6 +209,7 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
         {
             await reopened.InitializeAsync();
             Assert.Equal(allocation, await reopened.GetAutomaticFinalReviewRepairAsync(id));
+            Assert.Equal(rawOriginal, await HistoricalRowsAsync(id, historicalColumns));
             Assert.Equal(original, await ExistingEvidenceAsync(reopened, id));
             Assert.False(await AllocateAsync(reopened, id));
             Assert.False(await AllocateAsync(reopened, id, round: 3));
@@ -108,10 +222,16 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
             var decision = (await reopened.ListReviewDecisionsAsync(id))[1];
             Assert.Equal(ReviewAction.SendBack, decision.Action);
             Assert.Equal(2, decision.Round);
-            Assert.Equal(new[] { "42:0", "42:c:AC1" }, decision.Selected);
+            Assert.Equal(new[] { "42:0", "99:3", "99:criterion:AC2" }, decision.Selected);
             Assert.Empty(decision.Dismissed);
             Assert.Contains("Automatic", decision.Note);
-            Assert.Equal(2, (await reopened.ListTasksAsync(id)).Count);
+            var tasks = await reopened.ListTasksAsync(id);
+            Assert.Equal(6, tasks.Count);
+            Assert.Equal((6, manual.Title, manual.Description), (tasks[5].Number, tasks[5].Title, tasks[5].Description));
+            Assert.Null(await reopened.GetPanelRepairAssignmentAsync(id, 1));
+            Assert.Null(await reopened.GetPanelRepairAssignmentAsync(id, 6));
+            await AssertAssignmentsAsync(reopened, id, 2);
+            await AssertAssignmentsAsync(reopened, id, 4);
             Assert.Equal(2, (await reopened.ListReviewDecisionsAsync(id)).Count);
             Assert.Single(await reopened.ListInterventionsAsync(id));
         }
