@@ -1309,8 +1309,9 @@ public sealed class RecordingNotifier : IRunNotifier
 }
 
 /// <summary>Delegating store that can be told to throw, to exercise scheduler error paths.</summary>
-public sealed class FlakyRunStore(IRunStore inner) : IRunStore, IRuleSnapshotStore, IArtifactPolicyStore
+public class FlakyRunStore(IRunStore inner) : IRunStore, IRuleSnapshotStore, IArtifactPolicyStore
 {
+    public void ReplaceInner(IRunStore replacement) => inner = replacement;
     private IArtifactPolicyStore Artifacts => inner as IArtifactPolicyStore
         ?? throw new InvalidOperationException("The wrapped store does not support artifact policies.");
     public Task<ArtifactPolicyCapture?> GetArtifactPolicyAsync(long runId) => Artifacts.GetArtifactPolicyAsync(runId);
