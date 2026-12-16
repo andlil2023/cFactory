@@ -66,7 +66,6 @@ internal static class AutomaticFinalReviewRepair
         return new TaskGroups(parts, verdicts);
     }
 
-    // Inactive projection: callers may construct assignments without attaching them to production drafts.
     internal static IReadOnlyList<PanelRepairAssignment> BuildAssignments(TaskGroups groups) =>
         groups.Parts.Select(part =>
         {
@@ -81,6 +80,7 @@ internal static class AutomaticFinalReviewRepair
         IReadOnlyList<Review> reviews, Specification? specification, IReadOnlyList<string> operatorDecisions)
     {
         var groups = GroupTasks(items);
+        var assignments = BuildAssignments(groups);
         var parts = groups.Parts;
         var verdicts = groups.Verdicts;
         // Include full criterion details, not just IDs: an implementation must know what check proves the repair.
@@ -108,7 +108,7 @@ internal static class AutomaticFinalReviewRepair
                 "\n\nAcceptance criteria:\n" + string.Join("\n", details);
             drafts.Add(new TaskDraft(
                 $"Automatic repair of review findings (round {round}{(split ? $", part {i + 1} of {parts.Count}" : "")})",
-                description, [.. criteria.Select(c => c.Id)], [], FixRound: round));
+                description, [.. criteria.Select(c => c.Id)], [], FixRound: round) { PanelAssignment = assignments[i] });
         }
         return drafts;
     }

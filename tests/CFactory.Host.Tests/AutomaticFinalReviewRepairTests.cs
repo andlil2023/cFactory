@@ -214,6 +214,16 @@ public sealed class AutomaticFinalReviewRepairTests
             || o.Output.Text.Contains(" routing:", StringComparison.Ordinal)));
     }
 
+    private static async Task AssertNoAssignmentsAsync(Harness h, long runId)
+    {
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = h.DatabasePath }.ToString());
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM panel_repair_assignments WHERE run_id = $run";
+        command.Parameters.AddWithValue("$run", runId);
+        Assert.Equal(0L, (long)(await command.ExecuteScalarAsync())!);
+    }
+
     private static void AssertNoHosting(Harness h, Run run)
     {
         // These pipelines have only the configured verification command, never hosting commands.
@@ -234,6 +244,25 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.Single(await h.Store.ListTasksAsync(run.Id));
         Assert.Empty(await h.Store.ListReviewDecisionsAsync(run.Id));
         Assert.DoesNotContain(await h.Store.ListReviewsAsync(run.Id), r => r.Round > 1);
+        await AssertNoAssignmentsAsync(h, run.Id);
+    }
+
+    [Fact]
+    public async Task Criterion_only_automatic_repair_persists_context_without_findings()
+    {
+        await using var h = new Harness();
+        h.PanelResponse = (owner, round) => owner == "acceptance" ? Acceptance(round > 1) : Pass;
+        var run = await h.ExecuteAsync(RunState.Succeeded);
+        await using var reopened = new SqliteRunStore(h.DatabasePath, TimeProvider.System);
+        await reopened.InitializeAsync();
+        var review = Assert.Single(await reopened.ListReviewsAsync(run.Id), r => r.Round == 1 && r.Reviewer == "acceptance");
+        var reference = $"{review.Id}:criterion:{Assert.Single(review.Criteria).Id}";
+        var decision = Assert.Single(await reopened.ListReviewDecisionsAsync(run.Id));
+        Assert.Equal(new[] { reference }, decision.Selected);
+        var repair = Assert.Single(await reopened.ListTasksAsync(run.Id), t => t.FixRound == 1);
+        var assignment = Assert.IsType<PanelRepairAssignment>(await reopened.GetPanelRepairAssignmentAsync(run.Id, repair.Number));
+        Assert.Empty(assignment.Findings);
+        Assert.Equal(new[] { reference }, assignment.CriterionContext);
     }
 
     [Fact]
@@ -274,6 +303,16 @@ public sealed class AutomaticFinalReviewRepairTests
             Assert.DoesNotContain($"- {reference}:", independent.Description);
         }
         var ui = Assert.Single(reviews, r => r.Reviewer == "ui");
+        await using var reopened = new SqliteRunStore(h.DatabasePath, TimeProvider.System);
+        await reopened.InitializeAsync();
+        var acceptanceReview = Assert.Single(reviews, r => r.Reviewer == "acceptance");
+        var context = $"{acceptanceReview.Id}:criterion:{Assert.Single(acceptanceReview.Criteria).Id}";
+        var sharedAssignment = Assert.IsType<PanelRepairAssignment>(await reopened.GetPanelRepairAssignmentAsync(run.Id, combined.Number));
+        Assert.Equal(reviews.Select(r => $"{r.Id}:0").OrderBy(x => x), sharedAssignment.Findings.OrderBy(x => x));
+        Assert.Equal(new[] { context }, sharedAssignment.CriterionContext);
+        var independentAssignment = Assert.IsType<PanelRepairAssignment>(await reopened.GetPanelRepairAssignmentAsync(run.Id, independent.Number));
+        Assert.Equal(new[] { $"{ui.Id}:1" }, independentAssignment.Findings);
+        Assert.Equal(new[] { context }, independentAssignment.CriterionContext);
         Assert.Equal("Independent trigger", ui.Findings[1].Problem);
         Assert.Equal("callback.cs", ui.Findings[1].File);
         Assert.Equal(7, ui.Findings[1].Line);
@@ -366,8 +405,16 @@ public sealed class AutomaticFinalReviewRepairTests
         var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 1 && r.Reviewer == "code-quality");
         var repairs = (await h.Store.ListTasksAsync(run.Id)).Where(t => t.FixRound == 1).ToList();
         Assert.Equal(2, repairs.Count);
-        Assert.Single(repairs, t => t.Description.Contains($"- {review.Id}:0:") && !t.Description.Contains($"- {review.Id}:1:"));
-        Assert.Single(repairs, t => t.Description.Contains($"- {review.Id}:1:") && !t.Description.Contains($"- {review.Id}:0:"));
+        await using var reopened = new SqliteRunStore(h.DatabasePath, TimeProvider.System);
+        await reopened.InitializeAsync();
+        var acceptance = Assert.Single(await reopened.ListReviewsAsync(run.Id), r => r.Round == 1 && r.Reviewer == "acceptance");
+        for (var i = 0; i < 2; i++)
+        {
+            var repair = Assert.Single(repairs, t => t.Description.Contains($"- {review.Id}:{i}:") && !t.Description.Contains($"- {review.Id}:{1 - i}:"));
+            var assignment = Assert.IsType<PanelRepairAssignment>(await reopened.GetPanelRepairAssignmentAsync(run.Id, repair.Number));
+            Assert.Equal(new[] { $"{review.Id}:{i}" }, assignment.Findings);
+            Assert.Equal(new[] { $"{acceptance.Id}:criterion:{Assert.Single(acceptance.Criteria).Id}" }, assignment.CriterionContext);
+        }
     }
 
     [Fact]
@@ -608,6 +655,7 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.NotNull(run.WorktreePath);
         Assert.NotNull(run.CommitSha);
         Assert.DoesNotContain(RunState.Succeeded, h.Notifier.StatesOf(run.Id));
+        await AssertNoAssignmentsAsync(h, run.Id);
     }
 
     [Fact]
@@ -622,6 +670,7 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.Null(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
         Assert.Single(await h.Store.ListTasksAsync(run.Id));
         Assert.Empty(await h.Store.ListReviewDecisionsAsync(run.Id));
+        await AssertNoAssignmentsAsync(h, run.Id);
     }
 
     [Fact]
@@ -638,6 +687,53 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.NotNull(run.WorktreePath);
         Assert.NotNull(run.CommitSha);
         Assert.NotNull(run.FailureReason);
+        await AssertNoAssignmentsAsync(h, run.Id);
+    }
+
+    // Hold a reviewer in the second panel so the human send-back is durable but the
+    // subsequent automatic allocation cannot yet run. Compare serialized records to
+    // include every persisted field, including collections on reviews and decisions.
+    private static async Task<(string Reviews, string Decision, string Interventions)> SnapshotHumanHistoryAsync(
+        Harness h, long runId, string[] selected, string note)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = h.Runner.Handler!;
+        h.Runner.Handler = async (call, index, ct) =>
+        {
+            if (IsPanel(call.Request) && call.Request.Prompt.Contains("You are the code-quality reviewer", StringComparison.Ordinal))
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(ct);
+            }
+            return await answer(call, index, ct);
+        };
+        try
+        {
+            Assert.Equal(RunState.Queued, (await h.Scheduler.FixAsync(runId, selected, false, note))!.State);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Null(await h.Store.GetAutomaticFinalReviewRepairAsync(runId));
+            var reviews = (await h.Store.ListReviewsAsync(runId)).Where(r => r.Round == 1 && r.Task == null).ToArray();
+            Assert.Equal(3, reviews.Length);
+            var decision = Assert.Single(await h.Store.ListReviewDecisionsAsync(runId));
+            Assert.Equal(ReviewAction.SendBack, decision.Action);
+            return (JsonSerializer.Serialize(reviews), JsonSerializer.Serialize(decision),
+                JsonSerializer.Serialize(await h.Store.ListInterventionsAsync(runId)));
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    private static async Task AssertHumanHistoryUnchangedAsync(SqliteRunStore store, long runId,
+        (string Reviews, string Decision, string Interventions) before)
+    {
+        Assert.Equal(before.Reviews, JsonSerializer.Serialize(
+            (await store.ListReviewsAsync(runId)).Where(r => r.Round == 1 && r.Task == null).ToArray()));
+        var decisions = await store.ListReviewDecisionsAsync(runId);
+        Assert.Equal(2, decisions.Count);
+        Assert.Equal(before.Decision, JsonSerializer.Serialize(Assert.Single(decisions, d => d.Round == 1)));
+        var automatic = Assert.Single(decisions, d => d.Round == 2);
+        Assert.Equal(ReviewAction.SendBack, automatic.Action);
+        Assert.Equal(before.Interventions, JsonSerializer.Serialize(await store.ListInterventionsAsync(runId)));
     }
 
     [Fact]
@@ -659,8 +755,8 @@ public sealed class AutomaticFinalReviewRepairTests
         var ui = Assert.Single(originalReviews, r => r.Reviewer == "ui" && r.Round == 1);
         var acceptance = Assert.Single(originalReviews, r => r.Reviewer == "acceptance" && r.Round == 1);
 
-        var queued = await h.Scheduler.FixAsync(run.Id, [$"{quality.Id}:0", $"{acceptance.Id}:error"], false, "Fix selected only");
-        Assert.Equal(RunState.Queued, queued!.State);
+        var history = await SnapshotHumanHistoryAsync(h, run.Id,
+            [$"{quality.Id}:0", $"{acceptance.Id}:error"], "Fix selected only");
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
         var decisions = await h.Store.ListReviewDecisionsAsync(run.Id);
@@ -677,6 +773,12 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.NotNull(allocation);
         Assert.Equal(2, allocation.Round);
         var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound == 2);
+        await using var reopened = new SqliteRunStore(h.DatabasePath, TimeProvider.System);
+        await reopened.InitializeAsync();
+        await AssertHumanHistoryUnchangedAsync(reopened, run.Id, history);
+        var assignment = Assert.IsType<PanelRepairAssignment>(await reopened.GetPanelRepairAssignmentAsync(run.Id, repair.Number));
+        Assert.Equal(new[] { $"{newQuality.Id}:0" }, assignment.Findings);
+        Assert.Empty(assignment.CriterionContext);
         Assert.Contains("New blocker", repair.Description);
         Assert.DoesNotContain("Dismissed UI problem", repair.Description);
         Assert.DoesNotContain("Second problem", repair.Description);
@@ -708,7 +810,8 @@ public sealed class AutomaticFinalReviewRepairTests
         var error = Assert.Single(reviews, r => r.Status == ReviewStatus.Error);
         var acceptance = Assert.Single(reviews, r => r.Reviewer == "acceptance" && r.Round == 1);
 
-        await h.Scheduler.FixAsync(run.Id, [$"{quality.Id}:0", $"{error.Id}:error"], false, "Dismiss criterion, fix code");
+        var history = await SnapshotHumanHistoryAsync(h, run.Id,
+            [$"{quality.Id}:0", $"{error.Id}:error"], "Dismiss criterion, fix code");
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
         var decisions = await h.Store.ListReviewDecisionsAsync(run.Id);
@@ -722,6 +825,13 @@ public sealed class AutomaticFinalReviewRepairTests
         // Automation must carry the human reference, but must not add a new dismissal
         // for the newly stored unmet verdict (or for any other item).
         Assert.Equal([$"{acceptance.Id}:criterion:AC2"], automatic.Dismissed);
+        await using var reopened = new SqliteRunStore(h.DatabasePath, TimeProvider.System);
+        await reopened.InitializeAsync();
+        var repair = Assert.Single(await reopened.ListTasksAsync(run.Id), t => t.FixRound == 2);
+        await AssertHumanHistoryUnchangedAsync(reopened, run.Id, history);
+        var assignment = Assert.IsType<PanelRepairAssignment>(await reopened.GetPanelRepairAssignmentAsync(run.Id, repair.Number));
+        Assert.Equal(automatic.Selected, assignment.Findings);
+        Assert.Empty(assignment.CriterionContext);
         // The unmet result itself is retained, not rewritten to met by either human selection or automation.
         var roundTwoAcceptance = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 2 && r.Reviewer == "acceptance");
         Assert.False(Assert.Single(roundTwoAcceptance.Criteria).Met);
@@ -887,6 +997,9 @@ public sealed class AutomaticFinalReviewRepairTests
         var allocation = await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id);
         Assert.NotNull(allocation);
         var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound != null);
+        var savedAssignment = Assert.IsType<PanelRepairAssignment>(await h.Store.GetPanelRepairAssignmentAsync(run.Id, repair.Number));
+        Assert.NotEmpty(savedAssignment.Findings);
+        Assert.NotEmpty(savedAssignment.CriterionContext);
         Assert.Equal(pauseInPanel ? TaskState.Done : TaskState.Running, repair.State);
         var savedReviews = (await h.Store.ListReviewsAsync(run.Id)).ToList();
         var savedCommit = run.CommitSha;
@@ -909,6 +1022,9 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.Equal(allocation, await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
         Assert.Equal(2, (await h.Store.ListTasksAsync(run.Id)).Count);
         Assert.Equal(repair.Number, Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound != null).Number);
+        var resumedAssignment = Assert.IsType<PanelRepairAssignment>(await h.Store.GetPanelRepairAssignmentAsync(run.Id, repair.Number));
+        Assert.Equal(savedAssignment.Findings, resumedAssignment.Findings);
+        Assert.Equal(savedAssignment.CriterionContext, resumedAssignment.CriterionContext);
         Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
         var reviews = await h.Store.ListReviewsAsync(run.Id);
         foreach (var saved in savedReviews)
@@ -944,6 +1060,8 @@ public sealed class AutomaticFinalReviewRepairTests
         await h.StopLoopAsync();
         var allocation = await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id);
         var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound != null);
+        var savedAssignment = Assert.IsType<PanelRepairAssignment>(await h.Store.GetPanelRepairAssignmentAsync(run.Id, repair.Number));
+        Assert.NotEmpty(savedAssignment.Findings);
         // A crash image, not graceful shutdown: implementation and run were still Running.
         await h.Store.SetRunStateAsync(run.Id, RunState.Running);
         var interrupted = await h.Store.AddExecutionAsync(run.Id, "implement", "implement", "sonnet", task: repair.Number);
@@ -965,6 +1083,9 @@ public sealed class AutomaticFinalReviewRepairTests
         Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
         var tasks = await h.Store.ListTasksAsync(run.Id);
         Assert.Equal(TaskState.Replaced, Assert.Single(tasks, t => t.Number == repair.Number).State);
+        var retainedAssignment = Assert.IsType<PanelRepairAssignment>(await h.Store.GetPanelRepairAssignmentAsync(run.Id, repair.Number));
+        Assert.Equal(savedAssignment.Findings, retainedAssignment.Findings);
+        Assert.Equal(savedAssignment.CriterionContext, retainedAssignment.CriterionContext);
         Assert.Single(tasks, t => t.FixRound != null && t.State == TaskState.Done);
         Assert.Equal(2, (await h.Store.ListReviewsAsync(run.Id)).Max(r => r.Round));
         Assert.DoesNotContain(await h.Store.ListReviewDecisionsAsync(run.Id), d => d.Action == ReviewAction.Accept);
