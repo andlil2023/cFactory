@@ -200,6 +200,20 @@ public sealed record FactoryConfig
         };
     }
 
+    /// <summary>Key in models / pi.models of the model that takes over a verification repair that repeats its failure.</summary>
+    public const string ImplementEscalationKey = "implement-escalation";
+
+    /// <summary>
+    /// The stronger implement model, or null when none is configured or it is the implement model itself.
+    /// A model that failed a check twice with the same diagnostic rarely passes it on a third try (run 117).
+    /// </summary>
+    public string? ImplementEscalationModel()
+    {
+        var models = AgentBackend == AgentBackends.Pi ? Pi?.Models : Models;
+        return models is not null && models.TryGetValue(ImplementEscalationKey, out var model) && !string.IsNullOrWhiteSpace(model)
+            && !string.Equals(model, ModelFor("implement"), StringComparison.Ordinal) ? model : null;
+    }
+
     /// <summary>ReviewersPath when non-empty, else &lt;stateDirectory&gt;\reviewers.</summary>
     public string ResolveReviewersPath(string stateDirectory) =>
         string.IsNullOrEmpty(ReviewersPath) ? Path.Combine(stateDirectory, "reviewers") : ReviewersPath;
@@ -226,6 +240,7 @@ public sealed record FactoryConfig
     public IEnumerable<string> PiModelIds() =>
         AgentRoles.Select(ModelFor)
             .Concat((Reviewers ?? []).Where(r => r.Enabled).Select(ModelFor))
+            .Concat(ImplementEscalationModel() is { } escalation ? [escalation] : [])
             .Distinct(StringComparer.Ordinal);
 
     /// <summary>Finds a configured repository by name, ignoring case; canonicalName is the name as configured.</summary>

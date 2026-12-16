@@ -20,6 +20,15 @@ internal static class VerificationGuidance
         return line.StartsWith("at ", StringComparison.Ordinal) ? FrameLine.Replace(stable, "") : stable;
     }));
 
+    /// <summary>The latest verification failure has the same diagnostic as the one directly before it.</summary>
+    internal static bool Repeated(IReadOnlyList<AttemptFeedback> history)
+    {
+        var index = history.Count - 1;
+        while (index >= 0 && history[index] is { Source: "implement", Reason: "no-changes" }) index--;
+        return index > 0 && history[index].FactoryVerification is not null && history[index - 1].FactoryVerification is not null
+            && Fingerprint(Diagnostic(history[index])) == Fingerprint(Diagnostic(history[index - 1]));
+    }
+
     // Only compare adjacent factory failures on this task. A later review supersedes
     // verification diagnostics; a pass with no edits does not.
     internal static string For(IReadOnlyList<AttemptFeedback> history)
