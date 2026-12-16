@@ -261,7 +261,12 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     $"\n\n## Repair checklist\n{checklist}" +
                     (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
                 await store.AddTasksAsync(runId, plan,
-                    [new TaskDraft($"Fix review findings (round {round})", description, criteria, [], FixRound: round)]);
+                    [new TaskDraft($"Fix review findings (round {round})", description, criteria, [], FixRound: round)
+                    {
+                        PanelAssignment = new PanelRepairAssignment(
+                            [.. toFix.Where(i => i.Kind == ReviewItemKind.Finding).Select(i => i.Ref)],
+                            [.. toFix.Where(i => i.Kind == ReviewItemKind.Criterion).Select(i => i.Ref)])
+                    }]);
             }
 
             queued = await store.SetRunStateAsync(runId, RunState.Queued);
