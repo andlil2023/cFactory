@@ -98,6 +98,21 @@ public sealed class ManualPanelRepairAssignmentTests
             Assert.Equal(2, fix.FixRound);
             Assert.Equal("Fix review findings (round 2)", fix.Title);
             Assert.Equal(new[] { "AC1" }, fix.Criteria);
+            var assignment = await h.Store.GetPanelRepairAssignmentAsync(run, fix.Number);
+            Assert.NotNull(assignment);
+            string[] expectedFindings = selection switch
+            {
+                "partial" => [finding1],
+                "all" => [finding0, finding1],
+                _ => []
+            };
+            Assert.Equal(expectedFindings.Order(), assignment.Findings.Order());
+            Assert.Equal(new[] { criterion }, assignment.CriterionContext);
+            Assert.All(assignment.Findings.Concat(assignment.CriterionContext), reference =>
+            {
+                Assert.Contains(reference, decision.Selected);
+                Assert.DoesNotContain(reference, decision.Dismissed);
+            });
         }
     }
 
