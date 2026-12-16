@@ -136,7 +136,9 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             await using var cmd = Cmd(conn, """
                 INSERT INTO task_recovery_claims (run_id, plan, task_number, execution_id, owner)
                 SELECT $run, $plan, $task, $execution, $owner
-                WHERE EXISTS (SELECT 1 FROM runs WHERE id = $run AND state = 'Failed')
+                WHERE EXISTS (SELECT 1 FROM runs WHERE id = $run AND (state = 'Failed' OR
+                    (state = 'NeedsClarification' AND EXISTS (SELECT 1 FROM task_checkpoints
+                      WHERE run_id=$run AND plan=$plan AND task_number=$task AND execution_id=$execution))))
                   AND EXISTS (SELECT 1 FROM tasks WHERE run_id = $run AND number = $task AND plan = $plan AND state = 'Failed')
                   AND $plan = (SELECT MAX(plan) FROM tasks WHERE run_id = $run)
                   AND EXISTS (SELECT 1 FROM executions WHERE id = $execution AND run_id = $run AND task = $task AND stage = 'implement' AND state = 'Failed')

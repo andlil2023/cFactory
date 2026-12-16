@@ -805,7 +805,7 @@ Each recorded replan decision shows both configured churn limits in the run page
 
 **Budget:** `maxReplans` (default 1; 0 disables) limits decisions over the **entire run ID**, across tasks, restart, clean retry and checkpoint resume. Each task's first replan execution reserves one slot; its single unreadable-answer correction shares that slot. Failed, stopped, interrupted and twice-unreadable decisions still consume it, even without an accepted plan. A usage-limited dispatch can continue the same task's reservation, not fund a different task. Legacy execution history counts from the beginning of the run; a legacy replan record without a matching execution also counts. The current configured limit applies to this history. There is no per-run reset command; explicitly submitting a new run creates a new budget and leaves the old audit trail intact.
 
-**Workspace:** Done commits stay. Only verified uncommitted edits from the final rejected ordinary review are eligible for retention: at least one configured verify command, all passed on that attempt, matching checked/reviewed tree and validated worktree identity, contents and accepted HEAD. The first replacement receives changed paths and its own assignments; it still has to pass fresh verification and review. Otherwise an accepted replacement starts from the reset committed baseline and must recreate required edits. A readable unsolvable decision resets failed-task edits; stopping without a decision or failing to read it does not install a plan or discard those edits. See [task review repair handoffs](docs/task-review-repair-handoffs.md).
+**Workspace:** Done commits stay. Only verified uncommitted edits from the final rejected ordinary review are eligible for retention: at least one configured verify command, all passed on that attempt, matching checked/reviewed tree and validated worktree identity, contents and accepted HEAD. The first replacement receives changed paths and its own assignments; it still has to pass fresh verification and review. Otherwise an accepted replacement starts from the reset committed baseline and must recreate required edits. The factory records eligible task checkpoints before replanning. An unsolvable decision, stopping without a decision, or failing to read the decision does not install a plan or discard the edits. A checkpoint identifies worktree contents; it is not a backup of edits replaced by an accepted new plan. See [task review repair handoffs](docs/task-review-repair-handoffs.md).
 
 ### The Tasks block
 
@@ -887,6 +887,12 @@ How to retry:
 - Command: `cfactory retry <run-id> [--note "<text>"]`. It prints `Retrying run #<id>.`, or the refusal message.
 - Endpoint: `POST /api/runs/{id}/retry` with an optional JSON body `{"note": "<text>"}`. It returns 200 with the queued run, 404 for an unknown run and 409 with `{"error": "<message>"}` on a refusal.
 - Button: Retry on the run page, with an optional note field, see "Run page action buttons".
+
+### Clarify an implementation task
+
+A checkpointed task can enter **Needs clarification** when the planner explicitly reports no solution, or when three successive ordinary task reviews on distinct attempts have a criterion-grounded Must for the same file and criterion, marked unresolved in both later reviews. The latter stops before another implementation attempt or replan. This signals a possible conflict, not a finding that the requirement is impossible.
+
+Read the current blockers, enter the required boundary and evidence in the note, and choose **Clarify and resume**. CLI: `cfactory retry <run-id> --mode resume --plan <plan> --task <task> --execution <execution> --note "<clarification>"` using `recovery.source` from run detail. The same run and retained worktree are revalidated. Clean retry, worktree cleanup and Proceed are refused for this decision. The note does not change the specification, waive findings, skip checks or reset run-wide limits. Investigation clarification still uses Proceed. No historical run acquires a checkpoint on upgrade.
 
 ### Resume a failed task without discarding its edits
 

@@ -350,7 +350,7 @@ public partial class RunSchedulerTests
     }
 
     [Fact]
-    public async Task Cannot_be_solved_fails_the_run_and_resets_the_worktree()
+    public async Task Cannot_be_solved_without_checkpoint_support_fails_without_resetting_the_worktree()
     {
         await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
         AnswerReviewReplan(h, ThreeTasks, Replanned("""{"solvable":false,"reason":"The PBI needs another repository."}"""));
@@ -360,7 +360,7 @@ public partial class RunSchedulerTests
 
         Assert.StartsWith("Task 2 of 3 'Second' failed and cannot be solved by a new plan: The PBI needs another repository. Open blockers:",
             await ReasonOf(h, run.Id));
-        Assert.Contains("reset", h.Workspaces.Calls);
+        Assert.DoesNotContain("reset", h.Workspaces.Calls);
         Assert.Equal([TaskState.Done, TaskState.Failed, TaskState.Pending], await States(h, run.Id));
         var stored = Assert.Single(await h.Store.ListReplansAsync(run.Id));
         Assert.False(stored.Solvable);

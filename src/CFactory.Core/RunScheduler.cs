@@ -81,6 +81,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             if (original is null) return null;
             if (original.State != RunState.NeedsClarification)
                 throw new ProceedRefusedException($"Run #{runId} is {original.State}. Only a run that needs clarification can be proceeded.");
+            if (await TaskRecoveryPlan.SourceAsync(store, original) is not null)
+                throw new ProceedRefusedException("This task requires a clarification note. Resume the saved task instead of starting a new run.");
             if (original.Repo is null || !config.TryGetRepo(original.Repo, out _, out var repo))
                 throw new ProceedRefusedException($"Repository '{original.Repo}' is no longer configured.");
             var specification = await store.GetSpecificationAsync(runId)
@@ -401,8 +403,11 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         {
             var run = await store.GetRunAsync(runId);
             if (run is null) return null;
-            if (run.State != RunState.Failed)
+            if (run.State is not (RunState.Failed or RunState.NeedsClarification))
                 throw new ProceedRefusedException($"Run #{runId} is {run.State}; the recovery source is stale or already handled.");
+            if (run.State == RunState.NeedsClarification &&
+                (request.Mode != TaskRecoveryMode.Resume || string.IsNullOrWhiteSpace(note)))
+                throw new ProceedRefusedException("Resume the saved task with a nonempty clarification note. Clean retry is not available.");
             if (await AgentSetupMismatchAsync(run) is { } mismatch) throw new ProceedRefusedException(mismatch);
             if (run.Repo is null || !config.TryGetRepo(run.Repo, out _, out var repo))
                 throw new ProceedRefusedException("The run's repository is no longer configured.");

@@ -24,7 +24,7 @@ public sealed class UsageLimitException(long executionId, DateTimeOffset? resets
 /// </summary>
 internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = null, int Attempt = 0, bool Final = false,
     long? ExecutionId = null, bool ProviderFailure = false, string FailureKind = "unknown failure",
-    IReadOnlyList<string>? ChangedFiles = null, bool UntrustedTestResults = false);
+    IReadOnlyList<string>? ChangedFiles = null, bool UntrustedTestResults = false, string? RecurringCriterion = null);
 
 /// <summary>
 /// Executes one step of a run and records its executions and output. Run state belongs to the scheduler:
@@ -462,6 +462,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     && linkedReview.Findings.Any(f => f.Severity == RuleSeverity.Must);
                 if (assignedBlockers || currentReviewBlockers) final = false;
             }
+            if (step is ImplementStep && context.FixRound is null && context.Scope?.Task.Evidence?.FinalSuiteRepair is null &&
+                context.TaskNumber is { } taskNumber && store is ITaskRecoveryStore && workspaces is IWorkspaceCheckpointProvider &&
+                feedback is { Source: ReviewFeedback.Source, Reason: ReviewFeedback.Reason, ReviewExecutionId: { } reviewId } &&
+                TaskRecoveryDecision.RecurringCriterion(taskNumber, reviewId, await store.ListReviewsAsync(runId)) is { } criterion)
+                return new AgentStepEnd($"Repeated review findings for {criterion}: {feedback.Summary}", feedback, attempt,
+                    ChangedFiles: rejectedPaths, RecurringCriterion: criterion);
             // A final rejection is not retried, however many attempts are left.
             if (final) return new AgentStepEnd($"Step '{step.Name}' stopped after attempt {attempt}: {feedback.Summary}", feedback, attempt, true, ChangedFiles: rejectedPaths);
             if (attempt >= maxAttempts)

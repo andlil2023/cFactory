@@ -181,6 +181,8 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
             return new(RunActionKind.Refused, $"Run #{id} is still {run.State}.");
         if (run.State == RunState.Blocked)
             return new(RunActionKind.Refused, $"Run #{id} is blocked. Unblock or stop it before cleaning its worktree.");
+        if (run.State == RunState.NeedsClarification && await TaskRecoveryPlan.SourceAsync(store, run) is not null)
+            return new(RunActionKind.Refused, $"Run #{id} is waiting for task clarification. Resume it with a note before cleaning.");
         if (run.WorktreePath is null || run.RepoPath is null)
             return new(RunActionKind.Refused, $"Run #{id} has no worktree.");
 

@@ -8,14 +8,14 @@
             <div class="action-buttons">
                 @foreach (var action in Visible)
                 {
-                    <button type="button" class="action-button action-@action.Key" disabled="@(!Connected || _busy is not null)" @onclick="() => Click(action)">
+                    <button type="button" class="action-button action-@action.Key" disabled="@(!Connected || _busy is not null || (Clarifying && string.IsNullOrWhiteSpace(_note)))" @onclick="() => Click(action)">
                         @(_busy == action.Key ? action.Working : action.Label)
                     </button>
                 }
             </div>
             @if (ShowRetry)
             {
-                <input type="text" class="retry-note" aria-label="Note" placeholder="Note (optional)" @bind="_note" @bind:event="oninput" />
+                <input type="text" class="retry-note" aria-label="Note" placeholder="@(Clarifying ? "Clarification required" : "Note (optional)")" @bind="_note" @bind:event="oninput" />
             }
             @if (Run.State == "Blocked")
             {
@@ -74,9 +74,10 @@
 
     private string? _note;
 
-    private bool ShowRetry => Run.Repo is not null && Run.HasWorktree && Run.State is "Failed" or "Stopped";
+    private bool Clarifying => Run.State == "NeedsClarification" && Recovery is not null;
+    private bool ShowRetry => Run.Repo is not null && Run.HasWorktree && (Clarifying || Run.State is "Failed" or "Stopped");
 
-    private ActionDef ResumeTask => new("resume-task", "Resume failed task", "Resuming task…", null, id => RetryTaskAsync(id, "resume"));
+    private ActionDef ResumeTask => new("resume-task", Clarifying ? "Clarify and resume" : "Resume failed task", "Resuming task…", null, id => RetryTaskAsync(id, "resume"));
     private ActionDef Retry => new("retry", Recovery is null ? "Retry" : "Restart cleanly", "Retrying…", null, id => RetryTaskAsync(id, Recovery is null ? null : "clean"));
 
     private async Task<RunActionResultDto> RetryTaskAsync(long id, string? mode)
@@ -106,6 +107,11 @@
             if (state == "Queued") list.Add(Run.IsHeld ? Unhold : Hold);
             if (state == "Blocked") list.Add(Unblock);
             if (state == "Paused") list.Add(Resume);
+            if (Clarifying)
+            {
+                if (Recovery!.CanResume) list.Add(ResumeTask);
+                return list;
+            }
             if (state == "NeedsClarification") list.Add(Proceed);
             if (ShowRetry)
             {

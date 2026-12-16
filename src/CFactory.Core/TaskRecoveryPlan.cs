@@ -7,7 +7,7 @@ public static class TaskRecoveryPlan
 {
     public static async Task<TaskRecoverySource?> SourceAsync(IRunStore store, Run run)
     {
-        if (run.State != RunState.Failed || run.WorktreePath is null || run.Repo is null) return null;
+        if (run.State is not (RunState.Failed or RunState.NeedsClarification) || run.WorktreePath is null || run.Repo is null) return null;
         var tasks = await store.ListTasksAsync(run.Id);
         var plan = tasks.Count == 0 ? 0 : tasks.Max(t => t.Plan);
         var failed = tasks.Where(t => t.Plan == plan).OrderBy(t => t.Number)

@@ -142,7 +142,8 @@
     private void Toggle() => _open = !_open;
 
     private bool needsClarification => Specification.Outcome == "needs-clarification";
-    private bool canProceed => State == "NeedsClarification";
+    [Parameter] public bool TaskClarification { get; set; }
+    private bool canProceed => State == "NeedsClarification" && !TaskClarification;
     private List<GapDto> blocking => [.. Specification.Gaps.Where(g => g.Severity == "blocking")];
     private List<CriterionDto> manual => [.. Specification.Criteria.Where(c => c.Check == "manual")];
 }

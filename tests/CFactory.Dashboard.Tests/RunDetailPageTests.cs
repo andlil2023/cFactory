@@ -2219,6 +2219,18 @@ public class RunDetailPageTests : BunitContext
         });
     }
 
+    [Fact]
+    public void Task_clarification_only_allows_source_bound_resume_with_a_note()
+    {
+        var source = new RecoverySourceDto(1, 7, 2675);
+        var cut = RenderActions(ActRun("NeedsClarification", worktree: true), new(source, true));
+        Assert.Equal("resume-task", Assert.Single(Buttons(cut)));
+        Assert.True(cut.Find(".action-resume-task").HasAttribute("disabled"));
+        cut.Find(".retry-note").Input("  clarify the boundary  ");
+        cut.Find(".action-resume-task").Click();
+        Assert.Equal(new RetryRequest("clarify the boundary", "resume", source), Assert.Single(_actions.Retries));
+    }
+
     [Theory]
     [InlineData("resume-task", "resume")]
     [InlineData("retry", "clean")]
