@@ -23,6 +23,23 @@ public sealed class AutomaticFinalReviewRepairTests
         ? """{"summary":"Acceptance passed","criteria":[{"id":"AC2","met":true,"reason":"proved"}],"findings":[]}"""
         : """{"summary":"Acceptance feedback","criteria":[{"id":"AC2","met":false,"reason":"Missing evidence"}],"findings":[]}""";
 
+    internal sealed class AllocationBoundary(SqliteRunStore store) : FlakyRunStore(store), IAutomaticFinalReviewRepairStore, IPanelRepairAssignmentReader
+    {
+        private SqliteRunStore _store = store;
+        public TaskCompletionSource Committed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<bool> TryAllocateAutomaticFinalReviewRepairAsync(long runId, int round, int maxReviewRounds,
+            IReadOnlyList<string> selected, IReadOnlyList<TaskDraft> repairs, string note)
+        {
+            var allocated = await _store.TryAllocateAutomaticFinalReviewRepairAsync(runId, round, maxReviewRounds, selected, repairs, note);
+            if (allocated) { Committed.TrySetResult(); await Release.Task; }
+            return allocated;
+        }
+        public Task<AutomaticFinalReviewRepairAllocation?> GetAutomaticFinalReviewRepairAsync(long runId) => _store.GetAutomaticFinalReviewRepairAsync(runId);
+        public Task<PanelRepairAssignment?> GetPanelRepairAssignmentAsync(long runId, int taskNumber) => _store.GetPanelRepairAssignmentAsync(runId, taskNumber);
+        public void ReplaceStore(SqliteRunStore replacement) { _store = replacement; ReplaceInner(replacement); }
+    }
+
     internal sealed class Harness : IAsyncDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "cf-auto-panel-" + Guid.NewGuid().ToString("N"));
@@ -34,6 +51,8 @@ public sealed class AutomaticFinalReviewRepairTests
         public FactoryConfig Config { get; private set; }
         public StartupObserver Observer { get; private set; } = new();
         private readonly bool _repairCapability;
+        private readonly bool _holdAllocation;
+        public AllocationBoundary? Boundary { get; private set; }
         public ScriptedRunner Runner { get; } = new() { AnswersInvestigation = false };
         public FakeWorkspaceProvider Workspaces { get; } = new();
         public FakeCommandRunner Commands { get; } = new();
@@ -46,7 +65,7 @@ public sealed class AutomaticFinalReviewRepairTests
         public Harness(bool? enabled = true, int maxRounds = 5, bool persistent = false,
             string? repairFailure = null, bool secondPanelError = false, bool repairCapability = true,
             bool review = true, int maxActiveRuns = 1, int maxAttempts = 1, int maxReplans = 2,
-            bool investigate = true, List<ReviewerConfig>? reviewers = null, List<string>? repoReviewers = null)
+            bool investigate = true, List<ReviewerConfig>? reviewers = null, List<string>? repoReviewers = null, bool holdAllocation = false)
         {
             Directory.CreateDirectory(_root);
             Store = new SqliteRunStore(Path.Combine(_root, "runs.db"), TimeProvider.System);
@@ -60,6 +79,7 @@ public sealed class AutomaticFinalReviewRepairTests
             if (enabled is { } optIn) config = config with { AutoFinalReviewRepair = optIn };
             Config = config;
             _repairCapability = repairCapability;
+            _holdAllocation = holdAllocation;
             Scheduler = CreateScheduler();
             var qualityCalls = 0;
             var acceptanceCalls = 0;
@@ -100,7 +120,8 @@ public sealed class AutomaticFinalReviewRepairTests
         {
             // Delegation intentionally hides the optional atomic final-review repair capability.
             FlakyStore = _repairCapability ? null : new FlakyRunStore(Store);
-            IRunStore schedulerStore = FlakyStore is { } flaky ? flaky : Store;
+            Boundary = _holdAllocation ? new AllocationBoundary(Store) : null;
+            IRunStore schedulerStore = Boundary is { } boundary ? boundary : FlakyStore is { } flaky ? flaky : Store;
             var pipelines = new PipelineSelector(schedulerStore, Workspaces, Config, Path.Combine(_root, "trees"), Commands,
                 new RulesLocation(Path.Combine(_root, "rules"), false));
             return new RunScheduler(schedulerStore, Runner, pipelines, Workspaces, Config, Notifier, _root,
@@ -146,6 +167,15 @@ public sealed class AutomaticFinalReviewRepairTests
             await Store.InitializeAsync();
             Observer = new StartupObserver();
             Scheduler = CreateScheduler();
+        }
+
+        public async Task ReopenAtAllocationAsync()
+        {
+            var old = Store;
+            Store = new SqliteRunStore(DatabasePath, TimeProvider.System);
+            await Store.InitializeAsync();
+            Boundary!.ReplaceStore(Store);
+            await old.DisposeAsync();
         }
 
         public async Task<Run> ExecuteAsync(RunState expected)
@@ -734,6 +764,272 @@ public sealed class AutomaticFinalReviewRepairTests
         var automatic = Assert.Single(decisions, d => d.Round == 2);
         Assert.Equal(ReviewAction.SendBack, automatic.Action);
         Assert.Equal(before.Interventions, JsonSerializer.Serialize(await store.ListInterventionsAsync(runId)));
+    }
+
+    private static async Task<Dictionary<long, string>> SnapshotDecisionRowsAsync(string databasePath, long runId)
+    {
+        await using var connection = new SqliteConnection($"Data Source={databasePath}");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT * FROM review_decisions WHERE run_id = $run ORDER BY id";
+        command.Parameters.AddWithValue("$run", runId);
+        await using var reader = await command.ExecuteReaderAsync();
+        var rows = new Dictionary<long, string>();
+        while (await reader.ReadAsync())
+        {
+            var values = new object[reader.FieldCount];
+            reader.GetValues(values);
+            rows.Add(reader.GetInt64(0), JsonSerializer.Serialize(values));
+        }
+        return rows;
+    }
+
+    private static void AssertRequestEvidence(string prompt, IEnumerable<(Review Review, int Index)> findings, IEnumerable<Review> criteria)
+    {
+        const string marker = "Panel repair source evidence (JSON).";
+        var start = prompt.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var jsonStart = prompt.IndexOf('\n', start) + 1;
+        var jsonEnd = prompt.IndexOf('\n', jsonStart);
+        using var document = JsonDocument.Parse(prompt[jsonStart..jsonEnd]);
+        var root = document.RootElement;
+        var expectedFindings = findings.Select(x => new { Reference = $"{x.Review.Id}:{x.Index}", x.Review.Reviewer, Finding = x.Review.Findings[x.Index] }).ToArray();
+        var expectedCriteria = criteria.SelectMany(r => r.Criteria.Where(c => !c.Met).Select(c => new { Reference = $"{r.Id}:criterion:{c.Id}", r.Reviewer, Criterion = c })).ToArray();
+        Assert.Equal(JsonSerializer.Serialize(expectedFindings), root.GetProperty("AssignedFindings").GetRawText());
+        Assert.Equal(JsonSerializer.Serialize(expectedCriteria), root.GetProperty("CriterionContext").GetRawText());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Automatic_first_reopened_dispatch_preserves_existing_panel_history(bool criterionOnly)
+    {
+        await using var h = new Harness(holdAllocation: true);
+        h.PanelResponse = (owner, call) => owner switch
+        {
+            "acceptance" => call > 1 ? Acceptance(true) : """{"summary":"Acceptance feedback","criteria":[{"id":"AC2","met":false,"reason":"Missing evidence","evidence":[{"file":"tests/repair.cs","line":12,"note":"original criterion proof"}]}],"findings":[]}""",
+            "code-quality" => call == 1 && !criterionOnly ? """{"summary":"Quality feedback","findings":[{"severity":"must","file":"a.cs","line":7,"problem":"First problem","fix":"First fix; proof: first trace"}]}""" : Pass,
+            _ => Pass,
+        };
+        var run = await h.BeginAsync();
+        try
+        {
+            await h.Boundary!.Committed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound == 1);
+            Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Task == repair.Number && e.Stage == "implement");
+            var callsBefore = h.Runner.Calls.Count(c => c.Request.Role == "implement");
+            var reviews = await h.Store.ListReviewsAsync(run.Id);
+            var acceptance = Assert.Single(reviews, r => r.Reviewer == "acceptance" && r.Round == 1);
+            Assert.Equal(new CriterionEvidence("tests/repair.cs", 12, "original criterion proof"), Assert.Single(Assert.Single(acceptance.Criteria).Evidence));
+            if (!criterionOnly)
+                Assert.Equal("First fix; proof: first trace", Assert.Single(Assert.Single(reviews, r => r.Reviewer == "code-quality" && r.Round == 1).Findings).Fix);
+            var reviewsBefore = reviews.ToDictionary(r => r.Id, r => JsonSerializer.Serialize(r));
+            var decisionsBefore = await SnapshotDecisionRowsAsync(h.DatabasePath, run.Id);
+            Assert.Single(decisionsBefore);
+            await h.ReopenAtAllocationAsync();
+            h.Boundary.Release.TrySetResult();
+            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+            var calls = h.Runner.Calls.Where(c => c.Request.Role == "implement").ToArray();
+            Assert.Equal(callsBefore + 1, calls.Length);
+            Assert.Equal(repair.Description, ImplementTaskDescription(calls[^1].Request.Prompt));
+            var quality = Assert.Single(reviews, r => r.Reviewer == "code-quality" && r.Round == 1);
+            AssertRequestEvidence(calls[^1].Request.Prompt, criterionOnly ? [] : [(quality, 0)], [acceptance]);
+            Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Task == repair.Number && e.Stage == "implement");
+            await h.ReopenAsync();
+            var after = await h.Store.ListReviewsAsync(run.Id);
+            Assert.Contains(after, r => r.Round > 1 && r.Task == null);
+            foreach (var (id, value) in reviewsBefore)
+                Assert.Equal(value, JsonSerializer.Serialize(Assert.Single(after, r => r.Id == id)));
+            var decisionsAfter = await SnapshotDecisionRowsAsync(h.DatabasePath, run.Id);
+            foreach (var (id, value) in decisionsBefore)
+            {
+                Assert.True(decisionsAfter.TryGetValue(id, out var retained));
+                Assert.Equal(value, retained);
+            }
+        }
+        finally { h.Boundary?.Release.TrySetResult(); }
+    }
+
+    [Fact]
+    public async Task Reopened_automatic_requests_contain_each_group_member_and_only_its_owner()
+    {
+        await using var h = new Harness(holdAllocation: true);
+        h.PanelResponse = (owner, call) =>
+        {
+            if (owner == "acceptance") return Acceptance(true);
+            if (owner != "code-quality" || call > 1) return Pass;
+            var findings = new List<object>();
+            for (var i = 0; i < 8; i++)
+            {
+                if (i == 3) findings.Add(new { severity = "should", file = "advice.cs", line = 1, problem = "Advice", fix = "No obligation" });
+                findings.Add(new { severity = "must", file = $"file{i}.cs", line = i + 1, problem = $"Problem {i}", fix = $"Fix {i}\nProof: distinct trace {i}\nsecond proof line {i}" });
+            }
+            findings.Add(new { severity = "must", file = "sibling.cs", line = 44, problem = "Sibling", fix = "Fix sibling\nDecision rule: Separate rule\nCase: sibling; Expected: corrected; Proof target: sibling test; Proof boundary: before commit" });
+            return JsonSerializer.Serialize(new { summary = "Feedback", findings });
+        };
+        var run = await h.BeginAsync();
+        try
+        {
+            await h.Boundary!.Committed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var repairs = (await h.Store.ListTasksAsync(run.Id)).Where(t => t.FixRound == 1).ToArray();
+            Assert.Equal(2, repairs.Length);
+            var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 1 && r.Reviewer == "code-quality");
+            Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => repairs.Any(t => t.Number == e.Task) && e.Stage == "implement");
+            await h.ReopenAtAllocationAsync();
+            h.Boundary.Release.TrySetResult();
+            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+            var calls = h.Runner.Calls.Where(c => c.Request.Role == "implement").ToArray();
+            var group = Assert.Single(repairs, t => t.Description.Contains("Problem 0"));
+            var sibling = Assert.Single(repairs, t => t.Description.Contains("Sibling"));
+            var groupCall = Assert.Single(calls, c => ImplementTaskDescription(c.Request.Prompt) == group.Description);
+            var siblingCall = Assert.Single(calls, c => ImplementTaskDescription(c.Request.Prompt) == sibling.Description);
+            AssertRequestEvidence(groupCall.Request.Prompt, new[] { 0, 1, 2, 4, 5, 6, 7, 8 }.Select(i => (review, i)), []);
+            AssertRequestEvidence(siblingCall.Request.Prompt, [(review, 9)], []);
+        }
+        finally { h.Boundary?.Release.TrySetResult(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Manual_first_reopened_dispatch_preserves_existing_panel_history(bool criterionOnly)
+    {
+        await using var h = new Harness(enabled: false);
+        h.PanelResponse = (owner, call) => owner switch
+        {
+            "acceptance" => call > 1 ? Acceptance(true) : """{"summary":"Acceptance feedback","criteria":[{"id":"AC2","met":false,"reason":"Missing evidence","evidence":[{"file":"tests/repair.cs","line":12,"note":"original criterion proof"}]}],"findings":[]}""",
+            "code-quality" => call == 1 ? """{"summary":"Quality feedback","findings":[{"severity":"must","file":"a.cs","line":7,"problem":"First problem","fix":"First fix; proof: first trace"},{"severity":"must","file":"b.cs","line":9,"problem":"Second problem","fix":"Second fix; proof: second trace"},{"severity":"should","file":"advice.cs","problem":"Advice","fix":"Not assigned"}]}""" : Pass,
+            _ => Pass,
+        };
+        var run = await h.ExecuteAsync(RunState.ReviewFailed);
+        await h.StopLoopAsync();
+        var source = await h.Store.ListReviewsAsync(run.Id);
+        var acceptance = Assert.Single(source, r => r.Reviewer == "acceptance" && r.Round == 1);
+        var quality = Assert.Single(source, r => r.Reviewer == "code-quality" && r.Round == 1);
+        Assert.Equal(new CriterionEvidence("tests/repair.cs", 12, "original criterion proof"), Assert.Single(Assert.Single(acceptance.Criteria).Evidence));
+        Assert.Equal("First fix; proof: first trace", quality.Findings[0].Fix);
+        Assert.Equal("Second fix; proof: second trace", quality.Findings[1].Fix);
+        var selected = new List<string> { $"{acceptance.Id}:criterion:AC2" };
+        if (!criterionOnly) selected.Add($"{quality.Id}:1");
+        Assert.Equal(RunState.Queued, (await h.Scheduler.FixAsync(run.Id, selected, false, $"Please fix {quality.Id}:0"))!.State);
+        var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound == 1);
+        var decision = Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
+        Assert.Contains($"{quality.Id}:0", decision.Dismissed);
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Task == repair.Number && e.Stage == "implement");
+        var callsBefore = h.Runner.Calls.Count(c => c.Request.Role == "implement");
+        var reviewsBefore = (await h.Store.ListReviewsAsync(run.Id)).ToDictionary(r => r.Id, r => JsonSerializer.Serialize(r));
+        var decisionsBefore = await SnapshotDecisionRowsAsync(h.DatabasePath, run.Id);
+
+        await h.ReopenAsync();
+        await h.StartLoopAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        var implementCalls = h.Runner.Calls.Where(c => c.Request.Role == "implement").ToArray();
+        Assert.Equal(callsBefore + 1, implementCalls.Length);
+        Assert.Equal(repair.Description, ImplementTaskDescription(implementCalls[^1].Request.Prompt));
+        AssertRequestEvidence(implementCalls[^1].Request.Prompt, criterionOnly ? [] : [(quality, 1)], [acceptance]);
+        Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Task == repair.Number && e.Stage == "implement");
+        await h.ReopenAsync();
+        var afterReviews = await h.Store.ListReviewsAsync(run.Id);
+        Assert.Contains(afterReviews, r => r.Round > 1 && r.Task == null);
+        foreach (var (id, value) in reviewsBefore)
+            Assert.Equal(value, JsonSerializer.Serialize(Assert.Single(afterReviews, r => r.Id == id)));
+        var afterDecisions = await SnapshotDecisionRowsAsync(h.DatabasePath, run.Id);
+        foreach (var (id, value) in decisionsBefore)
+        {
+            Assert.True(afterDecisions.TryGetValue(id, out var retained));
+            Assert.Equal(value, retained);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "accepted")]
+    [InlineData(true, "verify")]
+    [InlineData(true, "review")]
+    [InlineData(false, "accepted")]
+    [InlineData(false, "verify")]
+    [InlineData(false, "review")]
+    public async Task Reopened_criterion_only_repair_requires_checks_and_independent_judgment(bool automatic, string outcome)
+    {
+        await using var h = new Harness(enabled: automatic, holdAllocation: automatic,
+            repairFailure: outcome == "accepted" ? null : outcome);
+        h.PanelResponse = (owner, call) => owner == "acceptance" ? Acceptance(call > 1) : Pass;
+        var run = await h.BeginAsync();
+        try
+        {
+            if (automatic)
+                await h.Boundary!.Committed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            else
+            {
+                await h.Notifier.WaitForRunStateAsync(run.Id, RunState.ReviewFailed);
+                await h.StopLoopAsync();
+                var acceptance = Assert.Single(await h.Store.ListReviewsAsync(run.Id),
+                    r => r.Round == 1 && r.Reviewer == "acceptance");
+                Assert.Equal(RunState.Queued, (await h.Scheduler.FixAsync(run.Id,
+                    [$"{acceptance.Id}:criterion:AC2"], false, "Repair the selected criterion"))!.State);
+            }
+
+            var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound == 1);
+            Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Task == repair.Number && e.Stage == "implement");
+            var callsBefore = h.Runner.Calls.Count(c => c.Request.Role == "implement");
+            Assert.Equal(1, callsBefore);
+            if (automatic) await h.ReopenAtAllocationAsync();
+            else await h.ReopenAsync();
+
+            var source = Assert.Single(await h.Store.ListReviewsAsync(run.Id),
+                r => r.Round == 1 && r.Reviewer == "acceptance");
+            Assert.False(Assert.Single(source.Criteria).Met);
+            var assignment = Assert.IsType<PanelRepairAssignment>(await h.Store.GetPanelRepairAssignmentAsync(run.Id, repair.Number));
+            Assert.Empty(assignment.Findings);
+            Assert.Equal(new[] { $"{source.Id}:criterion:AC2" }, assignment.CriterionContext);
+
+            const string claim = "The repair is complete and the criterion is satisfied.";
+            var answer = h.Runner.Handler!;
+            h.Runner.Handler = async (call, index, ct) =>
+            {
+                var result = await answer(call, index, ct);
+                return call.Request.Role == "implement" ? result with { FinalText = claim } : result;
+            };
+            if (automatic) h.Boundary!.Release.TrySetResult();
+            else await h.StartLoopAsync();
+
+            var expected = outcome == "accepted" ? RunState.Succeeded : RunState.Failed;
+            await h.Notifier.WaitForRunStateAsync(run.Id, expected);
+            var calls = h.Runner.Calls.Where(c => c.Request.Role == "implement").ToArray();
+            Assert.True(calls.Length > callsBefore);
+            Assert.Equal(repair.Description, ImplementTaskDescription(calls[callsBefore].Request.Prompt));
+            var executions = await h.Store.ListExecutionsAsync(run.Id);
+            var implementation = Assert.Single(executions, e => e.Task == repair.Number && e.Stage == "implement");
+            var output = await h.Store.ListOutputAsync(implementation.Id);
+            Assert.Contains(output, o => o.Text.Contains("verify verify: check", StringComparison.Ordinal));
+            Assert.Contains(output, o => o.Text.Contains(outcome == "verify" ? "verify verify: failed with exit code 1" : "verify verify: passed", StringComparison.Ordinal));
+            Assert.All(h.Commands.CommandLines, line => Assert.Equal("check", line));
+            Assert.True(h.Commands.Requests.Count >= 2);
+
+            var reviews = await h.Store.ListReviewsAsync(run.Id);
+            var taskReviews = reviews.Where(r => r.Task == repair.Number).ToArray();
+            if (outcome == "verify") Assert.Empty(taskReviews);
+            else
+            {
+                var verdict = Assert.Single(taskReviews);
+                Assert.Equal(outcome == "accepted", verdict.Approved);
+                Assert.Null(verdict.Reviewer);
+                if (outcome == "accepted")
+                {
+                    var panel = Assert.Single(reviews, r => r.Round == 2 && r.Reviewer == "acceptance");
+                    Assert.True(panel.Approved);
+                    Assert.True(panel.Id > verdict.Id);
+                    Assert.Equal(TaskState.Done, Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Number == repair.Number).State);
+                }
+            }
+            if (outcome != "accepted")
+            {
+                Assert.DoesNotContain(executions, e => e.Stage.StartsWith("review:", StringComparison.Ordinal) && e.Stage.EndsWith("#2", StringComparison.Ordinal));
+                Assert.DoesNotContain(reviews, r => r.Task == null && r.Round > 1);
+                Assert.Equal(TaskState.Failed, Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.Number == repair.Number).State);
+                Assert.DoesNotContain(RunState.Succeeded, h.Notifier.StatesOf(run.Id));
+            }
+        }
+        finally { h.Boundary?.Release.TrySetResult(); }
     }
 
     [Fact]
