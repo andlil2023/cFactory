@@ -74,9 +74,10 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         }
     }
 
-    private async Task<RunActionOutcome> RecordAsync(RunActionOutcome outcome, long id, string kind)
+    // A retry or send-back note is an operator decision for the whole run: reviewers read it from here.
+    private async Task<RunActionOutcome> RecordAsync(RunActionOutcome outcome, long id, string kind, string? note = null)
     {
-        if (outcome.Success) await store.AddInterventionAsync(id, kind);
+        if (outcome.Success) await store.AddInterventionAsync(id, kind, string.IsNullOrWhiteSpace(note) ? null : note);
         return outcome;
     }
 
@@ -98,7 +99,7 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
         try
         {
             var run = await scheduler.FixAsync(id, request.Findings ?? [], request.All, request.Note);
-            return run is null ? NotFound(id) : await RecordAsync(new(RunActionKind.Ok, $"Sent run #{id} back for a fix round.", run), id, "fix");
+            return run is null ? NotFound(id) : await RecordAsync(new(RunActionKind.Ok, $"Sent run #{id} back for a fix round.", run), id, "fix", request.Note);
         }
         catch (ProceedRefusedException ex)
         {
@@ -136,7 +137,7 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
                 recovery = new(choice, new(source.Plan, source.TaskNumber, source.ExecutionId));
             }
             var run = await scheduler.RetryAsync(id, note, recovery);
-            return run is null ? NotFound(id) : await RecordAsync(new(RunActionKind.Ok, $"Retrying run #{id}.", run), id, "retry");
+            return run is null ? NotFound(id) : await RecordAsync(new(RunActionKind.Ok, $"Retrying run #{id}.", run), id, "retry", note);
         }
         catch (ProceedRefusedException ex)
         {

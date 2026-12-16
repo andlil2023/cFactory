@@ -142,6 +142,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff.Full, previous, context.Specification, context.Scope, repairDelta,
             claims is null ? attempt.FinalText : null, firstOrdinaryReview: !finalFix && !repair, ordinaryRepair: !finalFix && repair);
         if (!finalFix && prior is not null) prompt += ReviewPrompt.LegacyRecheckInstructions(prior);
+        prompt += OperatorDecisions.ReviewSection(await OperatorDecisions.ListAsync(store, run.Id));
         if (context.TaskTestEvidence.Count > 0)
         {
             var readCurrent = TestImpactInputs.ReadCurrent(workspace.Path);

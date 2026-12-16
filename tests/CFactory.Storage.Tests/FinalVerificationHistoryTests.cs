@@ -22,7 +22,7 @@ public sealed class FinalVerificationHistoryTests
             await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 1, 2, null);
             var legacy = await store.AddRunAsync("text", "legacy", PbiSnapshot.Create("body"));
             await store.SetRunStateAsync(legacy.Id, RunState.Running);
-            Assert.True(await store.TryAllocateAutomaticFinalReviewRepairAsync(legacy.Id, 1, 3, ["1:0"], new TaskDraft("fix", "repair", ["AC1"], ["src"]), "automatic"));
+            Assert.True(await store.TryAllocateAutomaticFinalReviewRepairAsync(legacy.Id, 1, 3, ["1:0"], [new TaskDraft("fix", "repair", ["AC1"], ["src"])], "automatic"));
             var allocation = await store.GetAutomaticFinalReviewRepairAsync(legacy.Id);
             var reviewExecution = await store.AddExecutionAsync(legacy.Id, "review", "reviewer", "");
             await store.AddReviewAsync(legacy.Id, new Review(1, reviewExecution.Id, true, "review", [], []));

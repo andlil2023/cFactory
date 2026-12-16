@@ -187,7 +187,8 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
             ordinaryFrame += "\n" + evidence;
             await FinalVerificationGate.RequirePassAsync(store, workspaces, run, workspace, ct);
         }
-        var priorMaterial = RepairMaterial(round, previous, tasks, reviews) + TaskAdvisories(tasks, reviews);
+        var priorMaterial = OperatorDecisions.ReviewSection(await OperatorDecisions.ListAsync(store, run.Id)) +
+            RepairMaterial(round, previous, tasks, reviews) + TaskAdvisories(tasks, reviews);
         acceptanceFrame += priorMaterial;
         ordinaryFrame += priorMaterial;
 

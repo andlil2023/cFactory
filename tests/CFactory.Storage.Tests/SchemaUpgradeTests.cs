@@ -858,7 +858,7 @@ public sealed class SchemaUpgradeTests : IDisposable
         var repairRun = await first.AddRunAsync("text", "Automatic repair", PbiSnapshot.Create("t"));
         await first.SetRunStateAsync(repairRun.Id, RunState.Running);
         Assert.True(await first.TryAllocateAutomaticFinalReviewRepairAsync(repairRun.Id, 1, 3,
-            ["1:0"], new TaskDraft("Fix task", "Repair finding", ["AC1"], ["src"]), "automatic"));
+            ["1:0"], [new TaskDraft("Fix task", "Repair finding", ["AC1"], ["src"])], "automatic"));
         var allocation = (await first.GetAutomaticFinalReviewRepairAsync(repairRun.Id))!;
         Assert.Equal(repairRun.Id, allocation.RunId);
         Assert.Equal(1, allocation.Round);

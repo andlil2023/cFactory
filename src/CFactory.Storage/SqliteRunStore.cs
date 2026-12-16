@@ -1044,10 +1044,11 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
     }
 
     public Task<bool> TryAllocateAutomaticFinalReviewRepairAsync(long runId, int round, int maxReviewRounds,
-        IReadOnlyList<string> selected, TaskDraft repair, string note)
+        IReadOnlyList<string> selected, IReadOnlyList<TaskDraft> repairs, string note)
     {
         if (selected.Count == 0) throw new ArgumentException("Automatic repair requires selected findings.", nameof(selected));
-        if (repair.BlockedOn is not null) throw new ArgumentException("Automatic repair must be Pending.", nameof(repair));
+        if (repairs.Count == 0) throw new ArgumentException("Automatic repair requires a task.", nameof(repairs));
+        if (repairs.Any(r => r.BlockedOn is not null)) throw new ArgumentException("Automatic repair must be Pending.", nameof(repairs));
         return WriteAsync(async conn =>
         {
             // Serialize validation and allocation across store instances/processes as well as local callers.
@@ -1090,20 +1091,25 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 decision.Parameters.AddWithValue("$now", now);
                 var decisionId = (long)(await decision.ExecuteScalarAsync())!;
 
-                await using var task = Cmd(conn, """
-                    INSERT INTO tasks (run_id, number, plan, title, description, criteria, areas, state, created_at, fix_round)
-                    VALUES ($run, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE run_id = $run),
-                        (SELECT COALESCE(MAX(plan), 1) FROM tasks WHERE run_id = $run),
-                        $title, $description, $criteria, $areas, 'Pending', $now, $round) RETURNING number
-                    """);
-                task.Parameters.AddWithValue("$run", runId);
-                task.Parameters.AddWithValue("$round", round);
-                task.Parameters.AddWithValue("$title", repair.Title);
-                task.Parameters.AddWithValue("$description", repair.Description);
-                task.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(repair.Criteria, FindingJson));
-                task.Parameters.AddWithValue("$areas", JsonSerializer.Serialize(repair.Areas, FindingJson));
-                task.Parameters.AddWithValue("$now", now);
-                var number = Convert.ToInt32(await task.ExecuteScalarAsync());
+                int? number = null;
+                foreach (var repair in repairs)
+                {
+                    await using var task = Cmd(conn, """
+                        INSERT INTO tasks (run_id, number, plan, title, description, criteria, areas, state, created_at, fix_round)
+                        VALUES ($run, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE run_id = $run),
+                            (SELECT COALESCE(MAX(plan), 1) FROM tasks WHERE run_id = $run),
+                            $title, $description, $criteria, $areas, 'Pending', $now, $round) RETURNING number
+                        """);
+                    task.Parameters.AddWithValue("$run", runId);
+                    task.Parameters.AddWithValue("$round", round);
+                    task.Parameters.AddWithValue("$title", repair.Title);
+                    task.Parameters.AddWithValue("$description", repair.Description);
+                    task.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(repair.Criteria, FindingJson));
+                    task.Parameters.AddWithValue("$areas", JsonSerializer.Serialize(repair.Areas, FindingJson));
+                    task.Parameters.AddWithValue("$now", now);
+                    var added = Convert.ToInt32(await task.ExecuteScalarAsync());
+                    number ??= added;
+                }
 
                 await using var marker = Cmd(conn, """
                     INSERT INTO automatic_final_review_repairs (run_id, round, task_number, decision_id, created_at)

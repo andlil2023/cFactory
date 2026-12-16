@@ -23,7 +23,7 @@ public sealed class AutomaticFinalReviewRepairStorageTests : IDisposable
     }
 
     private static Task<bool> AllocateAsync(SqliteRunStore store, long id, int round = 2, int max = 5) =>
-        store.TryAllocateAutomaticFinalReviewRepairAsync(id, round, max, ["42:0", "42:c:AC1"], Repair,
+        store.TryAllocateAutomaticFinalReviewRepairAsync(id, round, max, ["42:0", "42:c:AC1"], [Repair],
             $"Automatic final-review repair from round {round}");
 
     private static async Task<long> SeedAsync(SqliteRunStore store)
