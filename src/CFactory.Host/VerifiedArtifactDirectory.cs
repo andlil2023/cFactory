@@ -74,7 +74,7 @@ internal sealed class VerifiedArtifactDirectory : IDisposable
         {
             status = Native.NtCreateFile(out child, Native.GENERIC_READ | Native.FILE_READ_ATTRIBUTES | Native.SYNCHRONIZE,
                 ref attributes, out _, IntPtr.Zero, 0,
-                Native.FILE_SHARE_READ | Native.FILE_SHARE_WRITE,
+                directory ? Native.FILE_SHARE_READ | Native.FILE_SHARE_WRITE : Native.FILE_SHARE_READ,
                 Native.FILE_OPEN, Native.FILE_OPEN_REPARSE_POINT | Native.FILE_SYNCHRONOUS_IO_NONALERT |
                 (directory ? Native.FILE_DIRECTORY_FILE : Native.FILE_NON_DIRECTORY_FILE), IntPtr.Zero, 0);
         }
