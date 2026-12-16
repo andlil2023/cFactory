@@ -72,11 +72,21 @@ public sealed class ArtifactOutputTraversalTests
         File.WriteAllText(Path.Combine(tree.Root, "a.txt"), "a");
         File.WriteAllText(Path.Combine(tree.Root, "b.txt"), "b");
         var seen = new List<string>();
-        Assert.ThrowsAny<Exception>(() => ArtifactOutputTraversal.Traverse(tree.Root, Policy("*.txt"), (name, _) =>
+        var mutationCompleted = false;
+        var traversalFailure = Record.Exception(() => ArtifactOutputTraversal.Traverse(tree.Root, Policy("*.txt"), (name, _) =>
         {
             seen.Add(name);
-            File.Delete(Path.Combine(tree.Root, name == "a.txt" ? "b.txt" : "a.txt"));
+            var pending = Path.Combine(tree.Root, name == "a.txt" ? "b.txt" : "a.txt");
+            File.Delete(pending);
+            Assert.False(File.Exists(pending));
+            mutationCompleted = true;
         }));
+        Assert.True(mutationCompleted, "The callback must complete its fixture mutation before traversal continues.");
+        var openFailure = Assert.IsType<IOException>(traversalFailure);
+        Assert.Contains("Unable to open artifact child", openFailure.Message, StringComparison.Ordinal);
+        // NtCreateFile reports STATUS_OBJECT_NAME_NOT_FOUND when the snapshotted child
+        // was removed by the completed callback before the walker opened it.
+        Assert.Contains("NTSTATUS 0xC0000034", openFailure.Message, StringComparison.Ordinal);
         Assert.Single(seen);
     }
 
