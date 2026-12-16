@@ -140,7 +140,7 @@ public static class ConfigLoader
         if (pi.Models is null) return "pi.models must not be null.";
         foreach (var (role, model) in pi.Models)
         {
-            if (!FactoryConfig.AgentRoles.Contains(role) && role != "test-impact") return $"pi.models contains an unknown role: '{role}'.";
+            if (!FactoryConfig.AgentRoles.Contains(role) && role != "test-impact" && role != FactoryConfig.ImplementEscalationKey) return $"pi.models contains an unknown role: '{role}'.";
             if (!PiModelId.IsMatch(model ?? "")) return $"pi.models.{role} must be an OpenAI model ID.";
         }
         return null;

@@ -389,8 +389,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             if (context.Workspace is not null)
                                 prompt += precedingPass;
                             await VerifyRepairHeadAsync(context, ct);
+                            // The same model has now failed this check twice with the same diagnostic.
+                            var escalation = VerificationGuidance.Repeated(previous) ? config.ImplementEscalationModel() : null;
+                            if (escalation is not null)
+                                await services.WriteAsync("system", $"verification repair: the same failure repeated; this repair uses {escalation}");
                             var repaired = await services.RunPreparedAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
-                                prepared with { Text = prompt }, repairStep.Notes(context), ct);
+                                prepared with { Text = prompt }, repairStep.Notes(context), ct, escalation);
                             if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);
                             context.VerifyResults.Clear();
                             context.TaskTestEvidence.Clear();
@@ -739,9 +743,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             RunPreparedAgentAsync(stepName, role, tools, new PreparedPrompt(prompt), notes, ct);
 
         public Task<CheckAgentRun> RunPreparedAgentAsync(string stepName, string role, ToolProfile tools, PreparedPrompt prompt,
-            IReadOnlyList<string> notes, CancellationToken ct)
+            IReadOnlyList<string> notes, CancellationToken ct) => RunPreparedAgentAsync(stepName, role, tools, prompt, notes, ct, null);
+
+        public Task<CheckAgentRun> RunPreparedAgentAsync(string stepName, string role, ToolProfile tools, PreparedPrompt prompt,
+            IReadOnlyList<string> notes, CancellationToken ct, string? modelOverride)
         {
-            var model = owner.ModelFor(role);
+            var model = modelOverride ?? owner.ModelFor(role);
             var request = new AgentRequest(role, model, prompt.Text, context.WorkingDirectory, tools)
             {
                 ReadTestResults = role == "review" && tools == ToolProfile.WorktreeRead

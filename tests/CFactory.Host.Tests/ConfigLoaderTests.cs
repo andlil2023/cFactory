@@ -94,6 +94,14 @@ public sealed class ConfigLoaderTests : IDisposable
         [c.MaxCallsPerAttempt, c.TimeoutSeconds, c.MaxFiles, c.MaxFileBytes, c.MaxGenerationBytes, c.MaxRunBytes];
 
     [Fact]
+    public void Pi_models_accept_the_implement_escalation_entry()
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(_directory),
+            """{ "agentBackend": "pi", "pi": { "defaultModel": "gpt-5", "models": { "implement": "gpt-5-mini", "implement-escalation": "gpt-5" } } }""");
+        Assert.Equal("gpt-5", ConfigLoader.Load(_directory).ImplementEscalationModel());
+    }
+
+    [Fact]
     public void Artifact_limits_default_override_and_round_trip_per_repository()
     {
         var path = JsonSerializer.Serialize(Path.Combine(_directory, "missing-checkout"));
