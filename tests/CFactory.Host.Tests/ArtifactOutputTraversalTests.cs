@@ -103,13 +103,22 @@ public sealed class ArtifactOutputTraversalTests
         Assert.Single(seen);
     }
 
-    [Theory]
+    [SymbolicLinkTheory]
     [InlineData("root")]
     [InlineData("ancestor")]
     [InlineData("directory")]
     [InlineData("leaf")]
     [InlineData("replacement")]
-    public void RedirectStopsTraversalBeforeOutsideEnumerationOrDelivery(string kind)
+    public void SymbolicLinkStopsTraversal(string kind) => RedirectStopsTraversalBeforeOutsideEnumerationOrDelivery(kind, false);
+
+    [Theory]
+    [InlineData("root")]
+    [InlineData("ancestor")]
+    [InlineData("directory")]
+    [InlineData("replacement")]
+    public void JunctionStopsTraversal(string kind) => RedirectStopsTraversalBeforeOutsideEnumerationOrDelivery(kind, true);
+
+    private static void RedirectStopsTraversalBeforeOutsideEnumerationOrDelivery(string kind, bool junction)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var tree = new TempTree();
@@ -125,15 +134,15 @@ public sealed class ArtifactOutputTraversalTests
         {
             case "root":
                 Directory.Delete(assigned);
-                Directory.CreateSymbolicLink(assigned, outside);
+                RedirectTestSupport.CreateDirectoryRedirect(assigned, outside, junction);
                 break;
             case "ancestor":
                 Directory.CreateDirectory(Path.Combine(outside, "ordinary"));
                 File.Move(sentinel, Path.Combine(outside, "ordinary", "sentinel.txt"));
-                Directory.CreateSymbolicLink(child, outside);
+                RedirectTestSupport.CreateDirectoryRedirect(child, outside, junction);
                 assigned = Path.Combine(child, "ordinary");
                 break;
-            case "directory": Directory.CreateSymbolicLink(child, outside); break;
+            case "directory": RedirectTestSupport.CreateDirectoryRedirect(child, outside, junction); break;
             case "leaf": File.CreateSymbolicLink(Path.Combine(assigned, "sentinel.txt"), sentinel); break;
             case "replacement": Directory.CreateDirectory(child); break;
         }
@@ -146,7 +155,7 @@ public sealed class ArtifactOutputTraversalTests
                 enumerated.Add(prefix);
                 if (kind != "replacement" || prefix.Length != 0) return;
                 Directory.Delete(child);
-                Directory.CreateSymbolicLink(child, outside);
+                RedirectTestSupport.CreateDirectoryRedirect(child, outside, junction);
                 Assert.Equal("outside", File.ReadAllText(Path.Combine(child, "sentinel.txt")));
                 replaced = true;
             }));
@@ -329,7 +338,7 @@ public sealed class ArtifactOutputTraversalTests
                 throw;
             }
         }
-        public void Dispose() => Directory.Delete(_base, recursive: true);
+        public void Dispose() => RedirectTestSupport.DeleteTree(_base);
         private static Microsoft.Win32.SafeHandles.SafeFileHandle OpenDirectoryHandle(string path)
         {
             // SetFileInformationByHandle requires FILE_WRITE_ATTRIBUTES; FILE_READ_ATTRIBUTES alone

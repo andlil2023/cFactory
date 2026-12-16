@@ -113,19 +113,29 @@ public sealed class VerifiedArtifactDirectoryTests
         Assert.False(File.Exists(Path.Combine(movedPath, "sentinel.txt")));
     }
 
+    [SymbolicLinkFact]
+    public void SymbolicLinkRootIsRejected() => RedirectedRootIsRejected(false);
+
     [Fact]
-    public void RedirectedRootIsRejected()
+    public void JunctionRootIsRejected() => RedirectedRootIsRejected(true);
+
+    private static void RedirectedRootIsRejected(bool junction)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var tree = new TempTree();
         Directory.CreateDirectory(tree.Outside);
         Directory.Delete(tree.Root);
-        Directory.CreateSymbolicLink(tree.Root, tree.Outside);
+        RedirectTestSupport.CreateDirectoryRedirect(tree.Root, tree.Outside, junction);
         Assert.ThrowsAny<Exception>(() => VerifiedArtifactDirectory.OpenRoot(tree.Root));
     }
 
+    [SymbolicLinkFact]
+    public void SymbolicLinkAncestorIsRejected() => RedirectedAncestorOfOrdinaryAssignedRootIsRejected(false);
+
     [Fact]
-    public void RedirectedAncestorOfOrdinaryAssignedRootIsRejected()
+    public void JunctionAncestorIsRejected() => RedirectedAncestorOfOrdinaryAssignedRootIsRejected(true);
+
+    private static void RedirectedAncestorOfOrdinaryAssignedRootIsRejected(bool junction)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var tree = new TempTree();
@@ -145,12 +155,12 @@ public sealed class VerifiedArtifactDirectoryTests
         // target containing an otherwise ordinary directory and an eligible sentinel.
         var ordinaryMoved = Path.Combine(tree.Root, "assigned-parent-moved");
         Directory.Move(ancestor, ordinaryMoved);
-        Directory.CreateSymbolicLink(ancestor, tree.Outside);
+        RedirectTestSupport.CreateDirectoryRedirect(ancestor, tree.Outside, junction);
         var rejection = Assert.Throws<IOException>(() => VerifiedArtifactDirectory.OpenRoot(assignedRoot));
         Assert.Contains("reparse point", rejection.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
+    [SymbolicLinkFact]
     public void RedirectedInteriorDirectoryAndLeafAreRejected()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -167,7 +177,23 @@ public sealed class VerifiedArtifactDirectoryTests
     }
 
     [Fact]
-    public void ReplacementByRedirectAfterEnumerationIsRejectedWithoutDescent()
+    public void JunctionInteriorDirectoryIsRejected()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var tree = new TempTree();
+        Directory.CreateDirectory(tree.Outside);
+        RedirectTestSupport.CreateDirectoryRedirect(Path.Combine(tree.Root, "redirected"), tree.Outside, true);
+        using var root = VerifiedArtifactDirectory.OpenRoot(tree.Root);
+        Assert.ThrowsAny<Exception>(() => root.OpenChildDirectory("redirected"));
+    }
+
+    [SymbolicLinkFact]
+    public void SymbolicLinkReplacementIsRejected() => ReplacementByRedirectAfterEnumerationIsRejectedWithoutDescent(false);
+
+    [Fact]
+    public void JunctionReplacementIsRejected() => ReplacementByRedirectAfterEnumerationIsRejectedWithoutDescent(true);
+
+    private static void ReplacementByRedirectAfterEnumerationIsRejectedWithoutDescent(bool junction)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var tree = new TempTree();
@@ -178,7 +204,7 @@ public sealed class VerifiedArtifactDirectoryTests
         using var root = VerifiedArtifactDirectory.OpenRoot(tree.Root);
         Assert.Contains("swap", root.EnumerateEntries().Select(e => e.Name));
         Directory.Delete(Path.Combine(tree.Root, "swap"));
-        Directory.CreateSymbolicLink(Path.Combine(tree.Root, "swap"), tree.Outside);
+        RedirectTestSupport.CreateDirectoryRedirect(Path.Combine(tree.Root, "swap"), tree.Outside, junction);
         Assert.ThrowsAny<Exception>(() => root.OpenChildDirectory("swap"));
     }
 
@@ -188,6 +214,6 @@ public sealed class VerifiedArtifactDirectoryTests
         public string Root => Path.Combine(_base, "root");
         public string Outside => Path.Combine(_base, "outside");
         public TempTree() { Directory.CreateDirectory(Root); }
-        public void Dispose() => Directory.Delete(_base, recursive: true);
+        public void Dispose() => RedirectTestSupport.DeleteTree(_base);
     }
 }

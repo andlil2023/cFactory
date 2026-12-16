@@ -19,6 +19,7 @@ public class FinalReviewCasePromptTests
         Assert.Contains("only cases and proof supported by evidence", prompt);
         Assert.Contains(string.Join(Environment.NewLine, "Decision rule: <behavioral decision>",
             "Case: <distinguishing input>", "Expected: <outcome>",
-            "Proof: <test and assertion or concrete observation>"), prompt);
+            "Proof: Proof target: <test or concrete observation target>; Proof boundary: <when or where observed>; <test assertion or concrete observation>"), prompt);
+        Assert.Contains("Do not guess missing anchors", prompt);
     }
 }

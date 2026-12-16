@@ -197,6 +197,15 @@ public sealed class AutomaticFinalReviewRepairTests
     private static bool IsPanel(AgentRequest request) => request.Role == "review"
         && request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal);
 
+    private static string? ImplementTaskDescription(string prompt)
+    {
+        var start = prompt.IndexOf("<task>", StringComparison.Ordinal);
+        var end = prompt.IndexOf("</task>", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        using var task = JsonDocument.Parse(prompt[(start + "<task>".Length)..end]);
+        return task.RootElement.GetProperty("description").GetString();
+    }
+
     internal static async Task AssertNoRoutingAsync(Harness h, long runId)
     {
         Assert.DoesNotContain(await h.Store.ListExecutionsAsync(runId), e => e.Stage == ReviewerRoutingRound.Stage);
@@ -227,6 +236,140 @@ public sealed class AutomaticFinalReviewRepairTests
     }
 
     [Fact]
+    public async Task Structured_equivalent_reports_share_owner_but_other_trigger_does_not()
+    {
+        await using var h = new Harness();
+        h.PanelResponse = (owner, round) =>
+        {
+            if (round > 1) return owner == "acceptance" ? Acceptance(true) : Pass;
+            var findings = new List<object>
+            {
+                new { severity = "must", file = "callback.cs", line = 7, problem = $"Problem {owner}",
+                    fix = $"Fix {owner}\nDecision rule: Rule {owner}\nCase: provisional callback\nExpected: defer notification\nProof: Proof target: callback test; Proof boundary: before commit; detail {owner}" }
+            };
+            if (owner == "ui") findings.Add(new { severity = "must", file = "callback.cs", line = 7, problem = "Independent trigger",
+                fix = "Fix independent\nDecision rule: Rule ui\nCase: final callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit; Proof: independent" });
+            if (owner == "code-quality") findings.Add(new { severity = "should", file = "callback.cs", line = 7, problem = "Advice marker",
+                fix = "Advice fix\nDecision rule: advice\nCase: provisional callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit" });
+            return JsonSerializer.Serialize(new { summary = $"Feedback {owner}", findings,
+                criteria = owner == "acceptance" ? new[] { new { id = "AC2", met = false, reason = "Missing evidence" } } : null });
+        };
+        var run = await h.ExecuteAsync(RunState.Succeeded);
+        var panelCalls = h.Runner.Calls.Where(c => IsPanel(c.Request)).ToList();
+        Assert.NotEmpty(panelCalls);
+        Assert.All(panelCalls, c => Assert.Contains("Proof: Proof target: <test or concrete observation target>; Proof boundary: <when or where observed>", c.Request.Prompt));
+        var reviews = (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Round == 1).ToList();
+        var decision = Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
+        var repairs = (await h.Store.ListTasksAsync(run.Id)).Where(t => t.FixRound == 1).ToList();
+        Assert.Equal(2, repairs.Count);
+        var combined = Assert.Single(repairs, t => t.Description.Contains("Problem acceptance") && t.Description.Contains("Problem code-quality"));
+        var independent = Assert.Single(repairs, t => t.Description.Contains("Independent trigger"));
+        foreach (var owner in new[] { "acceptance", "code-quality", "ui" })
+        {
+            var review = Assert.Single(reviews, r => r.Reviewer == owner);
+            var reference = $"{review.Id}:0";
+            Assert.Contains(reference, decision.Selected);
+            Assert.Contains($"- {reference}: [{owner}] callback.cs:7 Problem {owner}{Environment.NewLine}Fix {owner}\nDecision rule: Rule {owner}\nCase: provisional callback\nExpected: defer notification\nProof: Proof target: callback test; Proof boundary: before commit; detail {owner}", combined.Description);
+            Assert.DoesNotContain($"- {reference}:", independent.Description);
+        }
+        var ui = Assert.Single(reviews, r => r.Reviewer == "ui");
+        Assert.Equal("Independent trigger", ui.Findings[1].Problem);
+        Assert.Equal("callback.cs", ui.Findings[1].File);
+        Assert.Equal(7, ui.Findings[1].Line);
+        Assert.Equal("Fix independent\nDecision rule: Rule ui\nCase: final callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit; Proof: independent", ui.Findings[1].Fix);
+        Assert.Contains($"- {ui.Id}:1: [ui] callback.cs:7 Independent trigger{Environment.NewLine}{ui.Findings[1].Fix}", independent.Description);
+        Assert.Contains($"- {ui.Id}:1:", independent.Description);
+        Assert.DoesNotContain($"- {ui.Id}:1:", combined.Description);
+        Assert.All(repairs, t => Assert.Contains("Missing evidence", t.Description));
+        var owned = repairs.SelectMany(t => System.Text.RegularExpressions.Regex.Matches(
+            t.Description.Split("## Unmet criteria")[0], @"(?m)^- (\d+:\d+):")
+            .Select(m => m.Groups[1].Value)).OrderBy(x => x).ToArray();
+        var selectedFindings = decision.Selected.Where(s => !s.Contains(":criterion:")).OrderBy(x => x).ToArray();
+        Assert.Equal(selectedFindings, owned);
+        Assert.Equal(4, owned.Length);
+        Assert.Empty(decision.Dismissed);
+        var quality = Assert.Single(reviews, r => r.Reviewer == "code-quality");
+        Assert.Equal("Advice marker", quality.Findings[1].Problem);
+        var adviceReference = $"{quality.Id}:1";
+        Assert.DoesNotContain(adviceReference, decision.Selected);
+        Assert.DoesNotContain(adviceReference, decision.Dismissed);
+        Assert.All(repairs, t =>
+        {
+            Assert.DoesNotContain($"- {adviceReference}:", t.Description);
+            Assert.DoesNotContain("Advice marker", t.Description);
+        });
+        Assert.All(h.Runner.Calls.Where(c => c.Request.Role == "implement"), c =>
+        {
+            var description = ImplementTaskDescription(c.Request.Prompt)!;
+            Assert.DoesNotContain($"- {adviceReference}:", description);
+            Assert.DoesNotContain("Advice marker", description);
+        });
+        foreach (var review in reviews)
+        {
+            Assert.Equal(review.Reviewer == "acceptance" ? 1 : 2, review.Findings.Count);
+            var finding = review.Findings[0];
+            Assert.Equal($"Problem {review.Reviewer}", finding.Problem);
+            Assert.Equal("callback.cs", finding.File);
+            Assert.Equal(7, finding.Line);
+            Assert.Equal($"Fix {review.Reviewer}\nDecision rule: Rule {review.Reviewer}\nCase: provisional callback\nExpected: defer notification\nProof: Proof target: callback test; Proof boundary: before commit; detail {review.Reviewer}", finding.Fix);
+        }
+        var orderedItems = decision.Selected.Where(s => !s.Contains(":criterion:")).Select(s =>
+        {
+            var parsed = ReviewItemRef.Parse(s)!;
+            var review = reviews.Single(r => r.Id == parsed.ReviewId);
+            var finding = review.Findings[parsed.Index!.Value];
+            return new FinalReviewRepairChecklist.Item(s, $"[{review.Reviewer}] {finding.File}:{finding.Line} {finding.Problem}", finding.Fix);
+        }).ToList();
+        var criterion = Assert.Single(reviews.Single(r => r.Reviewer == "acceptance").Criteria);
+        var criterionRef = decision.Selected.Single(s => s.Contains(":criterion:"));
+        orderedItems.Add(new FinalReviewRepairChecklist.Item(criterionRef,
+            "[acceptance] criterion AC2 is not met", criterion.Reason, criterion.Evidence));
+        var replay1 = AutomaticFinalReviewRepair.BuildTasks(1, orderedItems, reviews, null, []);
+        var replay2 = AutomaticFinalReviewRepair.BuildTasks(1, orderedItems, reviews, null, []);
+        Assert.Equal(replay1.Select(t => t.Description), replay2.Select(t => t.Description));
+        Assert.Equal(repairs.Select(t => t.Description.Split("\n\n## Repair checklist")[0]),
+            replay1.Select(t => t.Description.Split("\n\n## Repair checklist")[0]));
+        foreach (var repair in repairs)
+        {
+            var prompt = Assert.Single(h.Runner.Calls.Where(c => c.Request.Role == "implement"),
+                c => ImplementTaskDescription(c.Request.Prompt) == repair.Description);
+            Assert.Equal(repair.Description, ImplementTaskDescription(prompt.Request.Prompt));
+        }
+    }
+
+    [Theory]
+    [InlineData("Case: callback; Expected: notify; Proof target: test; Proof boundary: before", "Case: callback; Expected: defer; Proof target: test; Proof boundary: before")]
+    [InlineData("Case: callback; Expected: notify; Proof target: test; Proof boundary: before", "Case: callback; Expected: notify; Proof target: test; Proof boundary: after")]
+    [InlineData("Case: callback; Expected: notify; Proof target: test; Proof boundary: before", "Case: callback; Expected: notify; Proof target: test")]
+    [InlineData("Case: provisional callback\nExpected: defer notification\nProof: Proof target: callback test; Proof boundary: before commit", "Case: provisional callback\nExpected: defer notification\nProof: Proof target: callback test; Proof boundary: before commit\nProof: Proof boundary: after commit")]
+    [InlineData("Case: provisional callback\nExpected: defer notification\nProof: Proof target: callback test; Proof boundary: before commit", "Case: provisional callback\nExpected: defer notification\nProof: Proof: Proof target: callback test; Proof boundary: before commit")]
+    [InlineData("Case: provisional callback; Expected: defer notification; Proof: Proof target: callback test; Proof boundary: before commit", "Case: provisional callback; Expected: defer notification; Proof: Proof: Proof target: callback test; Proof boundary: before commit")]
+    [InlineData("Case: provisional callback\nExpected: defer notification\nProof: Proof target: callback test; Proof boundary: before commit", "Case: provisional callback\nProof: Proof target: callback test; Proof boundary: before commit\nProof: Expected: defer notification")]
+    [InlineData("Case: provisional callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit; Proof: assertion detail", "Case: provisional callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit; Proof: assertion detail; Expected: notify immediately")]
+    [InlineData("Case: provisional callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit; Proof: assertion detail", "Case: provisional callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit; Proof: assertion detail; Case: final callback")]
+    [InlineData("Case: provisional callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit; Proof: assertion detail", "Case: provisional callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit; Proof: Expected: notify immediately")]
+    [InlineData("Case: provisional callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit; Proof: assertion detail", "Case: provisional callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit; Proof: Case: final callback")]
+    [InlineData("Case: provisional callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit; Proof: assertion detail", "Case: provisional callback; Expected: defer notification; Proof target: callback test; Proof boundary: before commit; Proof: Proof boundary: after commit")]
+    [InlineData("Case: provisional callback\nExpected: defer notification\nProof: CallbackTest asserts notifications.Count == 0 before commit", "Case: provisional callback\nExpected: defer notification\nProof: CallbackTest asserts notifications.Count == 0 before commit")]
+    [InlineData("Case: raw input \"a b\"; Expected: notify; Proof target: test; Proof boundary: before", "Case: raw input \"a  b\"; Expected: notify; Proof target: test; Proof boundary: before")]
+    [InlineData("Case: callback; Expected: notify; Proof target: test; Proof boundary: before\nCase: callback; Expected: defer; Proof target: test; Proof boundary: before", "Case: callback; Expected: notify; Proof target: test; Proof boundary: before\nCase: callback; Expected: defer; Proof target: test; Proof boundary: before")]
+    public async Task Uncertain_or_different_evidence_has_separate_owners(string first, string second)
+    {
+        await using var h = new Harness();
+        h.PanelResponse = (owner, round) => round > 1 ? (owner == "acceptance" ? Acceptance(true) : Pass)
+            : owner == "code-quality" ? JsonSerializer.Serialize(new { summary = "controls", findings = new[] {
+                new { severity = "must", file = "same.cs", line = 1, problem = "first", fix = "Decision rule: same\n" + first },
+                new { severity = "must", file = "same.cs", line = 1, problem = "second", fix = "Decision rule: " + (second.Contains("Proof: Expected:") ? "other wording" : "same") + "\n" + second } } })
+            : owner == "acceptance" ? Acceptance(false) : Pass;
+        var run = await h.ExecuteAsync(RunState.Succeeded);
+        var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 1 && r.Reviewer == "code-quality");
+        var repairs = (await h.Store.ListTasksAsync(run.Id)).Where(t => t.FixRound == 1).ToList();
+        Assert.Equal(2, repairs.Count);
+        Assert.Single(repairs, t => t.Description.Contains($"- {review.Id}:0:") && !t.Description.Contains($"- {review.Id}:1:"));
+        Assert.Single(repairs, t => t.Description.Contains($"- {review.Id}:1:") && !t.Description.Contains($"- {review.Id}:0:"));
+    }
+
+    [Fact]
     public async Task Automatic_repair_carries_replay_cases_into_task_and_implement_request()
     {
         var cases = new[]
@@ -246,49 +389,32 @@ public sealed class AutomaticFinalReviewRepairTests
         var run = await h.ExecuteAsync(RunState.Succeeded);
         var decision = Assert.Single(await h.Store.ListReviewDecisionsAsync(run.Id));
         var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 1 && r.Reviewer == "code-quality");
-        var repair = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound == 1);
-        var prompt = h.Runner.Calls.Where(c => c.Request.Role == "implement").Last().Request.Prompt;
+        var repairs = (await h.Store.ListTasksAsync(run.Id)).Where(t => t.FixRound == 1).OrderBy(t => t.Number).ToList();
+        Assert.Equal(cases.Length, repairs.Count);
+        var prompts = h.Runner.Calls.Where(c => c.Request.Role == "implement").Select(c => c.Request.Prompt).ToList();
         Assert.Equal(7, decision.Selected.Count);
         Assert.Empty(decision.Dismissed);
         var acceptance = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 1 && r.Reviewer == "acceptance");
         var criterionRef = $"{acceptance.Id}:criterion:AC2";
         Assert.Contains(criterionRef, decision.Selected);
-        Assert.Contains("Replay feedback", repair.Description);
-        Assert.Contains("Check: test", repair.Description);
-        Assert.Contains("How: Exercise the repaired path", prompt);
+        Assert.All(repairs, repair => Assert.Contains("Replay feedback", repair.Description));
+        Assert.All(repairs, repair => Assert.Contains("Check: test", repair.Description));
         for (var i = 0; i < cases.Length; i++)
             Assert.Contains($"{review.Id}:{i}", decision.Selected);
 
-        // Inspect the checklist itself, not the earlier selected-reference and findings lists.
-        // Each member must bind its original ID to its own case, outcome and proof.
-        var taskStart = prompt.IndexOf("<task>", StringComparison.Ordinal);
-        var taskEnd = prompt.IndexOf("</task>", StringComparison.Ordinal);
-        Assert.True(taskStart >= 0 && taskEnd > taskStart);
-        using var taskJson = JsonDocument.Parse(prompt[(taskStart + "<task>".Length)..taskEnd]);
-        var promptDescription = taskJson.RootElement.GetProperty("description").GetString();
-        Assert.NotNull(promptDescription);
-        foreach (var description in new[] { repair.Description, promptDescription })
+        for (var i = 0; i < cases.Length; i++)
         {
-            var payload = description.Replace("\r\n", "\n", StringComparison.Ordinal);
-            var checklistStart = payload.IndexOf("## Repair checklist\n", StringComparison.Ordinal);
-            Assert.True(checklistStart >= 0);
-            var checklistEnd = payload.IndexOf("\n\nReviewer feedback:", checklistStart, StringComparison.Ordinal);
-            Assert.True(checklistEnd > checklistStart);
-            var checklist = payload[checklistStart..checklistEnd];
-            var groups = checklist.Split("### ", StringSplitOptions.RemoveEmptyEntries);
-            var group = Assert.Single(groups, g => g.StartsWith("Decision rule: Resolve rejection feedback\n", StringComparison.Ordinal));
-            var members = group.Split("\n- ", StringSplitOptions.None);
-            Assert.Equal(cases.Length + 1, members.Length);
-            for (var i = 0; i < cases.Length; i++)
+            var repair = repairs[i];
+            var prompt = Assert.Single(prompts, p => ImplementTaskDescription(p) == repair.Description);
+            var promptDescription = ImplementTaskDescription(prompt);
+            Assert.Equal(repair.Description, promptDescription);
+            foreach (var description in new[] { repair.Description, promptDescription! })
             {
-                var member = Assert.Single(members, m => m.StartsWith($"{review.Id}:{i}: ", StringComparison.Ordinal));
-                Assert.Contains($"Replay {i}", member);
-                Assert.Contains(cases[i], member);
+                Assert.Contains($"- {review.Id}:{i}: [code-quality] a.cs:{i + 1} Replay {i}{Environment.NewLine}Decision rule: Resolve rejection feedback\n{cases[i]}", description);
+                Assert.Contains(criterionRef, description);
+                Assert.Contains("Missing evidence", description);
+                Assert.Contains("How: Exercise the repaired path", description);
             }
-            var individual = Assert.Single(groups, g => g.StartsWith("Individual blocker\n", StringComparison.Ordinal));
-            Assert.Contains($"- {criterionRef}:", individual);
-            Assert.Contains("Missing evidence", individual);
-            Assert.DoesNotContain(criterionRef, group);
         }
         var rereviews = h.Runner.Calls.Where(c => c.Request.Prompt.Contains("<repair_material>", StringComparison.Ordinal)).ToList();
         Assert.Equal(2, rereviews.Count);
@@ -298,12 +424,16 @@ public sealed class AutomaticFinalReviewRepairTests
             var start = frame.IndexOf("<repair_material>", StringComparison.Ordinal) + "<repair_material>".Length;
             var end = frame.IndexOf("</repair_material>", StringComparison.Ordinal);
             using var material = JsonDocument.Parse(frame[start..end]);
-            var carried = Assert.Single(material.RootElement.EnumerateArray());
-            Assert.Equal(repair.Description, carried.GetProperty("description").GetString());
-            Assert.Contains(carried.GetProperty("taskReviews").EnumerateArray(), r => r.GetProperty("Approved").GetBoolean());
+            var carried = material.RootElement.EnumerateArray().ToList();
+            Assert.Equal(repairs.Count, carried.Count);
+            foreach (var repair in repairs)
+            {
+                var entry = Assert.Single(carried, c => c.GetProperty("description").GetString() == repair.Description);
+                Assert.Contains(entry.GetProperty("taskReviews").EnumerateArray(), r => r.GetProperty("Approved").GetBoolean());
+            }
             Assert.Contains("original ID, resolved or unresolved disposition", frame);
         }
-        Assert.Equal(2, (await h.Store.ListTasksAsync(run.Id)).Count);
+        Assert.Equal(1 + cases.Length, (await h.Store.ListTasksAsync(run.Id)).Count);
         Assert.NotNull(await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id));
     }
 

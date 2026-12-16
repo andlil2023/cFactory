@@ -105,19 +105,20 @@ public sealed class OperatorDecisionRepairTests
         var run = await h.ExecuteAsync(RunState.Succeeded);
 
         var repairs = (await h.Store.ListTasksAsync(run.Id)).Where(t => t.FixRound == 1).OrderBy(t => t.Number).ToList();
-        Assert.Equal(3, repairs.Count);
+        Assert.Equal(4, repairs.Count);
         Assert.All(repairs, t => Assert.Equal(TaskState.Done, t.State));
         Assert.Equal(repairs[0].Number, (await h.Store.GetAutomaticFinalReviewRepairAsync(run.Id))!.TaskNumber);
         var expected = new[]
         {
             (Own: new[] { "Root" }, Other: new[] { "Alias", "Query", "Loose" }),
-            (Own: new[] { "Alias", "Query" }, Other: new[] { "Root", "Loose" }),
+            (Own: new[] { "Alias" }, Other: new[] { "Root", "Query", "Loose" }),
+            (Own: new[] { "Query" }, Other: new[] { "Root", "Alias", "Loose" }),
             (Own: new[] { "Loose" }, Other: new[] { "Root", "Alias", "Query" }),
         };
         for (var i = 0; i < repairs.Count; i++)
         {
             var text = repairs[i].Description;
-            Assert.Contains($"part {i + 1} of 3", repairs[i].Title);
+            Assert.Contains($"part {i + 1} of 4", repairs[i].Title);
             Assert.Contains("leave them alone here", text);
             foreach (var own in expected[i].Own)
             {

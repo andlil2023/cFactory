@@ -1268,3 +1268,5 @@ The block shows for step 1 and step 3 only. Step 2 has none. Do not remove the c
 ## Development
 
 `dotnet build` and `dotnet test` at the repository root. `InstallScriptTests` and `SubmitPbiScriptTests` shell out to `install.ps1` and `submit-pbi.ps1` with temporary directories (the installer tests pass `-SkipPrereqChecks -SkipImage -NoPathUpdate`); the installer tests are slow because they publish the host.
+
+On Windows, artifact traversal tests exercise directory junctions without symbolic-link privileges. The separate symbolic-link security tests are reported as skipped if Windows denies link creation with error 1314. Run them on Windows with Developer Mode or the required privilege to verify symbolic-link and file-link coverage; junction coverage is not a substitute.
