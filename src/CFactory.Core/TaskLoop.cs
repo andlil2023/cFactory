@@ -195,6 +195,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             }
             await CaptureCheckpointAsync(context, running, implemented, ct);
             var diagnostic = pairUsed || replacementRefusal is not null ? gate : decision.Trigger != RecoveryTrigger.None ? $" Lifetime replan budget exhausted ({budget.Consumed}/{config.EffectiveMaxReplans})." : "";
+            if (rejection is { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason })
+                diagnostic += " Operator review needed: inspect the reported impediments in Attempts. Clarify any disputed requirement in the retry note; no blocker has been waived.";
             return StepEnd.FailedWith(failure.Reason + diagnostic + decision.Outstanding);
         }
         // An agent error, a review without a verdict, a tampered worktree or a failed commit is not a problem of the
@@ -226,6 +228,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             { ProviderFailure: true } => "provider-interruption",
             { Rejection.Source: ReviewFeedback.Source } => "review-exhaustion",
             _ when task.FixRound is not null || task.Evidence?.FinalSuiteRepair is not null => null,
+            { Rejection: { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason,
+                BlockedCandidateTree: { Length: > 0 }, BlockedIds.Count: > 0, ReviewExecutionId: not null } } => "blocked-handoff",
             { UntrustedTestResults: true } => "test-runner-failure",
             { Rejection.FactoryVerification: not null } => "verification-exhaustion",
             { Rejection: { Source: "implement", Reason: "no-changes" } } => "no-change",
@@ -246,7 +250,13 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             // A terminal rejection alone is not evidence that there is work to resume.
             if ((await workspaces.ChangedFilesAsync(workspace, ct)).Count == 0) return;
             var checkpoint = await provider.ProbeCheckpointAsync(workspace, ct);
-            if (failed.Rejection?.ReviewExecutionId is { } id && context.LastReviewedTree is { } reviewed &&
+            // Blocked edits never reached review. Bind them to the observed handoff tree,
+            // not the older tree whose review supplied the blocker IDs.
+            if (kind == "blocked-handoff")
+            {
+                if (failed.Rejection!.BlockedCandidateTree != checkpoint.Tree) return;
+            }
+            else if (failed.Rejection?.ReviewExecutionId is { } id && context.LastReviewedTree is { } reviewed &&
                 reviewed.Execution == id && reviewed.Tree != checkpoint.Tree) return;
             var acceptedHead = context.Run.CommitSha ?? workspace.BaseCommit;
             if (string.IsNullOrEmpty(acceptedHead) || !string.Equals(checkpoint.Head, acceptedHead, StringComparison.OrdinalIgnoreCase)) return;

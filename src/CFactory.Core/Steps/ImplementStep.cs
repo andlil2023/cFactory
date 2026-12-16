@@ -112,8 +112,27 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
                 "Earlier attempts at this PBI were rejected; the feedback below says why. Address it in this attempt.") +
             nl + nl +
             "<previous_attempts>" + nl +
-            AttemptFeedback.ToJsonArray(previousAttempts) + nl +
+            AttemptFeedback.ToJsonArray(RepairHistory(previousAttempts, taskReviewHandoff)) + nl +
             "</previous_attempts>";
+    }
+
+    // Compact the implementation prompt only. The store, replan and audit history keep full evidence.
+    internal static IEnumerable<AttemptFeedback> RepairHistory(IReadOnlyList<AttemptFeedback> history, bool checklist)
+    {
+        var lastReview = -1;
+        var lastCheck = -1;
+        for (var i = 0; i < history.Count; i++)
+        {
+            if (checklist && history[i].Source == ReviewFeedback.Source) lastReview = i;
+            if (history[i].FactoryVerification is not null) lastCheck = i;
+        }
+        for (var i = 0; i < history.Count; i++)
+        {
+            var row = history[i];
+            var superseded = (row.Source == ReviewFeedback.Source && i < lastReview) ||
+                (row.FactoryVerification is not null && i < Math.Max(lastCheck, lastReview));
+            yield return superseded ? row with { Details = "[superseded diagnostic omitted]", ChangedFiles = [] } : row;
+        }
     }
 
     private static string EscapeRequiredTest(string text) => text.Replace("&", "&amp;", StringComparison.Ordinal)

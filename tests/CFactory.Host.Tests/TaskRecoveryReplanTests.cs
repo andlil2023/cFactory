@@ -72,6 +72,29 @@ public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
         if (outcome == "churn") Assert.Contains("already used", run.FailureReason);
         if (outcome == "exhausted") Assert.Contains("budget exhausted", run.FailureReason);
         if (outcome is "stop" or "exhausted") Assert.Equal(2, h.Commands.Requests.Count);
+        if (outcome == "exhausted")
+        {
+            Assert.Contains("Operator review needed", run.FailureReason);
+            var request = await h.RequestAsync(run);
+            var source = request.Source;
+            var checkpoint = await h.Store.GetTaskCheckpointAsync(run.Id, source.Plan, source.TaskNumber, source.ExecutionId);
+            Assert.NotNull(checkpoint);
+            Assert.Equal("blocked-handoff", checkpoint.FailureKind);
+            Assert.Equal(gates[1].BlockedCandidateTree, checkpoint.Workspace.Tree);
+            h.Runner.Handler = original;
+            await h.ReopenAsync();
+            h.OnContinuation = agent =>
+            {
+                Assert.Equal("blocked 2\n", File.ReadAllText(Path.Combine(agent.WorkingDirectory, "seed.txt")));
+                Assert.Contains("The blocked candidate did not pass", agent.Prompt);
+                Assert.Contains("operator clarification", agent.Prompt);
+                return Task.CompletedTask;
+            };
+            await h.Scheduler.RetryAsync(run.Id, "operator clarification", request);
+            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+            Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task > 3 && r.Approved);
+            Assert.True(h.Commands.Requests.Count > 2);
+        }
         if (outcome == "replace")
         {
             Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Task > 3 && r.Approved);

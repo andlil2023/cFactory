@@ -44,8 +44,17 @@ internal static class TaskReviewHandoff
             omittedForLength = finalText?.Length > AttemptFeedback.MaxDetails
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web)) + "\n</prior_response>" + Contract(review);
 
+    internal static string RecurrenceGuidance(Review review)
+    {
+        var recurring = Blockers(review).Where(b => b.Finding.Origin == "unresolved").Select(b => b.Id).ToArray();
+        if (recurring.Length == 0) return "";
+        return "\n\nRecurring review blockers: " + string.Join(", ", recurring) + ". Change strategy. " +
+            "For each ID: reproduce its trigger, find the failed assumption, then test the exact failure branch with other prerequisites satisfied. " +
+            "Fix independent items first. Dispute scope only with the exact criterion and evidence. If blocked, name the operator decision and alternatives.";
+    }
+
     internal static string Prompt(Review review) =>
-        "\n\nFix each current blocker, and provide specific evidence or a reason for dispute for each current ID. " +
+        RecurrenceGuidance(review) + "\n\nFix each current blocker, and provide specific evidence or a reason for dispute for each current ID. " +
         "Continue implementing that work with available file tools, including any required regression tests. Lack of shell access is not a blocker to editing them. " +
         "Once the edits address a finding, cite the code or test assertion as addressed; do not claim an unobserved pass. " +
         "The factory runs configured checks on a reviewable handoff. A complete blocked handoff skips full verification and review. " +
