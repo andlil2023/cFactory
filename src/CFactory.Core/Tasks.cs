@@ -25,9 +25,17 @@ public sealed record TaskEvidence(string Criterion, string Condition, string Exp
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? RequiredTests { get; init; }
 
+    // Project-qualified execution requirements, optionally for an exact runtime row.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SelectedTest>? RequiredCases { get; init; }
+
     // A repair obligation created only by the factory; absent on planner tasks and manual retries.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public FinalSuiteRepairObligation? FinalSuiteRepair { get; init; }
+
+    // FinalRepairTask historically uses an empty criterion for final-suite diagnostic selection hints.
+    // TaskPlan requires an assigned criterion, so an ordinary task cannot use this reserved shape.
+    internal bool IsFinalCommandRepair => FinalSuiteRepair is not null || (Criterion == "" && RequiredTests?.Count > 0);
 }
 
 // Rebuilds can change a DLL's contents, but another output with the same filename cannot

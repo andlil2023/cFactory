@@ -1090,11 +1090,20 @@ public sealed class FakeWorkspaceProvider : IWorkspaceProvider
     public Task<ReviewDiff> BlockedCandidateDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
         Task.FromResult(new ReviewDiff(Diff, BlockedTree, previousTree is null || BlockedTree is null ? null : previousTree == BlockedTree ? "" : "changed"));
     private int _snapshotCalls;
+    public Func<string?> VerificationIdentity { get; set; } = () => "fake-candidate";
+    public Func<string?>? SnapshotIdentity { get; set; }
+
+    public Task<string?> VerificationCandidateAsync(Workspace workspace, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult(VerificationIdentity());
+    }
 
     public Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct)
     {
         lock (_lock)
-            return Task.FromResult(Snapshots.Count == 0 ? null : Snapshots[Math.Min(_snapshotCalls++, Snapshots.Count - 1)]);
+            return Task.FromResult(SnapshotIdentity is not null ? SnapshotIdentity() :
+                Snapshots.Count == 0 ? null : Snapshots[Math.Min(_snapshotCalls++, Snapshots.Count - 1)]);
     }
 
     public Task ResetAsync(Workspace workspace, CancellationToken ct) => EnterAsync("reset", ct);

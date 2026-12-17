@@ -33,6 +33,20 @@ public partial class RunSchedulerTests
         await using var h = new Harness(review: true, verify: BuildAndTest, maxAcceptanceCriteria: 6);
         var verdict = JsonSerializer.Serialize(new { approved = true, summary = "ok", findings = Array.Empty<object>(),
             criteria = Enumerable.Range(1, 6).Select(i => new { id = $"AC{i}", met = true, reason = "ok" }) });
+        h.Commands.OnRun = request =>
+        {
+            if (!request.Args.Contains("--results-directory")) return;
+            const string fixture = """
+                namespace Xunit { public class FactAttribute : System.Attribute {} }
+                public class Worker { [Xunit.Fact] public void SafeEmission() {} }
+                """;
+            var tests = Path.Combine(request.WorkingDirectory, "tests");
+            Directory.CreateDirectory(tests);
+            File.WriteAllText(Path.Combine(tests, "Worker.cs"), fixture);
+            File.WriteAllText(Path.Combine(tests, "Worker.csproj"), "<Project/>");
+            TaskGoalGateTests.CompileFixture(request.WorkingDirectory, "tests/bin/Worker.dll", "Worker", fixture);
+            TaskGoalGateTests.WriteReport(request, Path.Combine(tests, "bin", "Worker.dll"), ("Worker.SafeEmission", "Worker.SafeEmission", "Passed"));
+        };
         Answer(h, Ok with { FinalText = ActivityPlan(scenario) }, (call, _, _) => Task.FromResult(call.Request.Role != "review"
             ? Ok : IsFinalReview(call.Request) ? FinalApprove with { FinalText = verdict } : Approve));
         var run = await h.Scheduler.SubmitAsync("pbi:42", "Worker", "Report activity, preserve isolation, run SafeEmission, document timing.", "r", h.RepoPath);

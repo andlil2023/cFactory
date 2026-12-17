@@ -45,6 +45,9 @@ public sealed class RunContext(Run run, string workingDirectory)
 
     public List<TaskTestVerificationEvidence> TaskTestEvidence { get; } = [];
 
+    // Only the owning task gate sets this, after the current pass and applicable review. Never restored on reopen.
+    internal (long Run, int Task, string Candidate)? ReadyTaskCandidate { get; set; }
+
     /// <summary>The task being worked on; null outside the task loop.</summary>
     public int? TaskNumber { get; set; }
 

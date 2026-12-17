@@ -118,7 +118,8 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
             foreach (var criterion in criteria)
             {
                 var owner = criterion.Verification?.Ownership;
-                if (tasks.Any(t => t.Evidence is { FixtureFiles.Count: > 0 } evidence && evidence.Criterion == criterion.Id &&
+                if (tasks.Any(t => t.Evidence is { } evidence && evidence.Criterion == criterion.Id &&
+                    (evidence.FixtureFiles?.Count > 0 || evidence.RequiredCases?.Count > 0) &&
                     !t.Title.Equals(owner, StringComparison.OrdinalIgnoreCase)))
                 {
                     planRejection = $"Verification for {criterion.Id} must name the task requesting fixture execution as its owner.";

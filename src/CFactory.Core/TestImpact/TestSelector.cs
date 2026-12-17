@@ -6,7 +6,10 @@ public sealed record SelectionRequest(
     IReadOnlyList<string> ProjectFiles,
     IReadOnlyList<string> FixtureFiles,
     Func<string, string?> ReadCurrent,
-    IReadOnlyList<string> RequiredTests);
+    IReadOnlyList<string> RequiredTests)
+{
+    internal Func<TestCase, bool>? AdditionalDirect { get; init; }
+}
 
 /// <summary>Direct and OneHop are tests near a change. Unmappable has one list per test assembly, smallest first, excluding Direct and OneHop.
 /// UnmatchedRequiredTests are the task's required tests that name no test in the map.</summary>
@@ -42,7 +45,8 @@ public static class TestSelector
             if (request.ReadCurrent(file) is { } text)
                 fixtureTypes.UnionWith(ChangedMembers.DeclaredTypes(text));
         var required = request.RequiredTests.ToHashSet(StringComparer.Ordinal);
-        direct.UnionWith(map.Tests.Where(t => fixtureTypes.Contains(t.FixtureType) || required.Contains(t.FullyQualifiedName)));
+        direct.UnionWith(map.Tests.Where(t => fixtureTypes.Contains(t.FixtureType) || required.Contains(t.FullyQualifiedName) ||
+            request.AdditionalDirect?.Invoke(t) == true));
         var known = map.Tests.Select(t => t.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
         IReadOnlyList<string> unmatchedRequired = [.. request.RequiredTests.Where(name => !known.Contains(name)).Distinct(StringComparer.Ordinal)];
         oneHop.ExceptWith(direct);

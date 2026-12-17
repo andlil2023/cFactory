@@ -569,6 +569,7 @@ public sealed class FinalVerificationSchedulerTests
         public Task<Workspace> OpenAsync(string r, string b, string p, string n, CancellationToken ct) => Inner.OpenAsync(r,b,p,n,ct);
         public Task VerifyAsync(Workspace w, CancellationToken ct) => Inner.VerifyAsync(w,ct);
         public Task<IReadOnlyList<string>> ChangedFilesAsync(Workspace w, CancellationToken ct) => Inner.ChangedFilesAsync(w,ct);
+        public Task<string?> VerificationCandidateAsync(Workspace w, CancellationToken ct) => Inner.VerificationCandidateAsync(w, ct);
         internal string? Head;
         public Task VerifyRepairHeadAsync(Workspace w, string parent, CancellationToken ct) =>
             Head == parent ? Task.CompletedTask : throw new WorkspaceException("Final-suite repair parent changed.");

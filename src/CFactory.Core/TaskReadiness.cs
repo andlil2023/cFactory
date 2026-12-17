@@ -1,0 +1,85 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace CFactory.Core;
+
+/// <summary>One task check pass. Nothing from this object is restored after reopening or carried across an edit pass.</summary>
+internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider workspaces,
+    IReadOnlyList<IAttemptCheck> checks, AttemptInfo attempt, IAttemptServices services)
+{
+    private readonly TaskCompletionGoals? goals = TaskCompletionGoals.From(context);
+    private readonly IAttemptCheck[] mechanical = checks.Where(IsMechanical).ToArray();
+    private string? candidate;
+    private int completed;
+    private bool ready;
+
+    internal static bool IsMechanical(IAttemptCheck check) => check is VerifyCommandCheck or TestImpactCheck;
+
+    internal async Task<AttemptFeedback?> BeforeCheckAsync(IAttemptCheck check, CancellationToken ct)
+    {
+        if (goals?.HasExecutionRequests == true && check is VerifyCommandCheck { CanObserveCases: true, CanPrepareTestOutputs: false } &&
+            !mechanical.Take(completed).OfType<VerifyCommandCheck>().Any(c => c.CanPrepareTestOutputs))
+            return Feedback("check-unavailable", "A test-only command needs a configured task command that first prepares the candidate's test outputs.");
+        if (IsMechanical(check) && completed == 0)
+        {
+            candidate = context.Workspace is { } ws ? await workspaces.VerificationCandidateAsync(ws, ct) : null;
+            if (string.IsNullOrWhiteSpace(candidate)) return UnsafeCandidate("Cannot identify the candidate for task verification.");
+        }
+        return null;
+    }
+
+    internal async Task<AttemptFeedback?> AfterCheckAsync(IAttemptCheck check, CancellationToken ct)
+    {
+        if (candidate is not null && (IsMechanical(check) || check is ReviewCheck or SatisfactionCheck) && !await IsCurrentAsync(ct))
+            return UnsafeCandidate("Candidate changed during task verification or review; the pass cannot authorize it.");
+        if (IsMechanical(check)) completed++;
+        return null;
+    }
+
+    internal async Task<(AttemptFeedback? Failure, bool Final)> RequireReadyAsync(CancellationToken ct)
+    {
+        if (ready) return (null, false);
+        if (completed != mechanical.Length)
+            return (UnsafeCandidate("Configured checks did not finish before review."), true);
+        if (context.TaskTestEvidence.Any(e => e.Scope == TestImpactCheck.SelectionScope && e.Results.Count != 0) &&
+            !mechanical.TakeWhile(c => c is not TestImpactCheck { UsesImpactSelection: true })
+                .OfType<VerifyCommandCheck>().Any(c => c.CanPrepareTestOutputs))
+            return (Feedback("check-unavailable", "Selected rows are not authoritative without a configured task command that prepares the candidate's test outputs."), true);
+        if (goals?.HasExecutionRequests == true)
+        {
+            if (!mechanical.Any(c => c is TestImpactCheck { CanObserveCases: true } or VerifyCommandCheck { CanObserveCases: true }))
+                return (Feedback("check-unavailable", "No configured task check can produce the required case or fixture results."), true);
+            if (TaskExecutionProof.Missing(goals.PlannedEvidence!, context.TaskTestEvidence.SelectMany(e => e.Results).ToArray(),
+                    context.WorkingDirectory) is { } missing)
+                return (Feedback("missing-required-result", $"No passing task verification for '{missing}'. Check its project, fixture, runner filter and exact runtime case name.")
+                    with { FactoryVerification = context.VerifyResults.ToArray() }, false);
+        }
+        if (candidate is not null && !await IsCurrentAsync(ct))
+            return (UnsafeCandidate("Candidate changed before approval review; the pass cannot authorize it."), true);
+        await services.WriteAsync("task-readiness", JsonSerializer.Serialize(new
+        {
+            run = context.Run.Id, task = context.TaskNumber, attempt = attempt.Number,
+            candidate = candidate is null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(candidate))),
+            checks = mechanical.Select(c => c is VerifyCommandCheck v ? v.Command.Name : ((TestImpactCheck)c).CommandName),
+            results = context.VerifyResults,
+            observedCases = context.TaskTestEvidence.Sum(e => e.Results.Count)
+        }));
+        ready = true;
+        return (null, false);
+    }
+
+    internal void AuthorizeCommit()
+    {
+        if (ready && candidate is not null && context.TaskNumber is { } task)
+            context.ReadyTaskCandidate = (context.Run.Id, task, candidate);
+    }
+
+    private async Task<bool> IsCurrentAsync(CancellationToken ct) => context.Workspace is { } ws &&
+        await workspaces.VerificationCandidateAsync(ws, ct) == candidate;
+
+    private AttemptFeedback Feedback(string reason, string summary) => AttemptFeedback.Create(attempt.Number,
+        "task-readiness", reason, summary, null, context.PassChangedFiles ?? []);
+
+    private AttemptFeedback UnsafeCandidate(string summary) => Feedback("candidate-unavailable", summary);
+}

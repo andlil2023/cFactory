@@ -568,6 +568,12 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
     public async Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct) =>
         (await DiffAgainstAsync(workspace, "HEAD", true, null, ct)).Tree;
 
+    public async Task<string?> VerificationCandidateAsync(Workspace workspace, CancellationToken ct)
+    {
+        var checkpoint = await ProbeCheckpointAsync(workspace, ct);
+        return System.Text.Json.JsonSerializer.Serialize(checkpoint);
+    }
+
     public async Task<string> DiffFromBaseAsync(Workspace workspace, CancellationToken ct)
     {
         if (workspace.BaseCommit.Length == 0)

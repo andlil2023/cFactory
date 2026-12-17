@@ -15,6 +15,19 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
 
     public VerifyCommand Command { get; } = command;
 
+    internal bool CanObserveCases => ObservesCases(Command);
+
+    // Non-dotnet commands are repository-owned contracts (they may wrap a build).
+    // Known test-only invocations cannot serve as the producer for an impact run.
+    internal bool CanPrepareTestOutputs => !IsDotnet(Command) || Command.Args.FirstOrDefault() is "build" or "msbuild" ||
+        Command.Args.FirstOrDefault() == "test" && !Command.Args.Contains("--no-build");
+
+    private static bool IsDotnet(VerifyCommand command) => Path.GetFileNameWithoutExtension(command.Command).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool ObservesCases(VerifyCommand command) => IsDotnet(command) &&
+        command.Args.FirstOrDefault() == "test" && !command.Args.Any(a => a == "--" || a.StartsWith('@') ||
+            a is "--results-directory" or "-r" || a.StartsWith("--results-directory=", StringComparison.Ordinal));
+
     public async Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt, IAttemptServices services,
         CancellationToken ct)
     {
@@ -24,7 +37,11 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
         var tail = new OutputTail(AttemptFeedback.MaxDetails);
         var buffer = new Queue<string>();
         var lines = 0;
-        var request = new CommandRequest(Command.Command, [.. Command.Args], context.WorkingDirectory,
+        using var report = inspect is null && CanObserveCases && TaskCompletionGoals.From(context)?.HasExecutionRequests == true
+            ? TaskCommandReport.Create() : null;
+        IReadOnlyList<string> args = report is null ? Command.Args :
+            [.. Command.Args, "--results-directory", report.Path, "--logger", "trx;LogFilePrefix=cf-task"];
+        var request = new CommandRequest(Command.Command, [.. args], context.WorkingDirectory,
             TimeSpan.FromMinutes(Command.TimeoutMinutes),
             Command.Env.ToDictionary(pair => pair.Key, pair => Environment.ExpandEnvironmentVariables(pair.Value)));
         CommandResult result;
@@ -55,7 +72,10 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
                 $"{name} did not finish within {Command.TimeoutMinutes} minutes.", tail.ToString(), []);
         }
 
-        context.VerifyResults.Add(new VerifyResult(name, result.ExitCode == 0, result.ExitCode, result.Duration));
+        var evidenceFailure = result.ExitCode == 0 && report is not null
+            ? await report.ObserveAsync(context, name, attempt, services) : null;
+        context.VerifyResults.Add(new VerifyResult(name, result.ExitCode == 0 && evidenceFailure is null, result.ExitCode, result.Duration));
+        if (evidenceFailure is not null) return evidenceFailure;
         var duration = Format(result.Duration);
         if (result.ExitCode == 0)
         {

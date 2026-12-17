@@ -152,10 +152,15 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
             claims is null ? attempt.FinalText : null, firstOrdinaryReview: !finalFix && !repair, ordinaryRepair: !finalFix && repair);
         if (!finalFix && prior is not null) prompt += ReviewPrompt.LegacyRecheckInstructions(prior);
         prompt += OperatorDecisions.ReviewSection(await OperatorDecisions.ListAsync(store, run.Id));
+        if (context.TaskNumber is not null && context.Scope?.Task.Evidence?.IsFinalCommandRepair != true)
+            prompt += "\n\nFactory command outcomes for this candidate (empty means no command outcome was observed): " +
+                System.Text.Json.JsonSerializer.Serialize(context.VerifyResults) +
+                ". A configured command's success does not prove a specific assertion or unobserved execution. " +
+                "Inspect the candidate independently; distinguish test coverage, review evidence and manual observations.";
         if (context.TaskTestEvidence.Count > 0)
         {
             var readCurrent = TestImpactInputs.ReadCurrent(workspace.Path);
-            prompt += "\n\nFactory verification evidence follows. The check ran the tests that reach this change: direct tests always, " +
+            prompt += "\n\nFactory verification evidence follows. Configured test commands retain their configured scope. For impact selection the check ran the tests that reach this change: direct tests always, " +
                 "one-hop tests and the tests of unmappable files' projects when the time budget allowed. Untouched tests are left to the " +
                 "independent final candidate's full verification run. " +
                 "The evidence lists exactly which selected tests ran and their outcomes, as actual TRX method identities, case names and outcomes " +

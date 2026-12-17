@@ -70,7 +70,7 @@ public static class PanelRepairRequestEvidence
             if (assignment.Findings.Distinct(StringComparer.Ordinal).Count() != assignment.Findings.Count ||
                 assignment.CriterionContext.Distinct(StringComparer.Ordinal).Count() != assignment.CriterionContext.Count)
                 return (null, Missing("Duplicate assigned source reference."));
-            var source = TaskReviewHandoff.Resolve(task, history, reviews);
+            var source = TaskReviewHandoff.ForDispatch(task, history, reviews);
             // An absent rejection is normal on the first panel-fix attempt; its assigned
             // findings remain authoritative. If a rejection exists but cannot be resolved,
             // Resolve returns a source with no review and the fail-closed branch below applies.
