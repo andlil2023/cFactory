@@ -77,6 +77,7 @@ public static class FactoryApp
         {
             link.Actions = actions;
             link.Config = config;
+            link.PiActivities = app.Services.GetRequiredService<RunScheduler>().PiActivities;
         }
         // Browsers can reach loopback: refuse cross-site requests (Origin) and DNS rebinding (foreign Host).
         var allowedHosts = new[] { $"127.0.0.1:{config.ApiPort}", $"localhost:{config.ApiPort}" };

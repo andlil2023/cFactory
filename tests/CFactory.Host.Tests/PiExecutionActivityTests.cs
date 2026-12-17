@@ -1,7 +1,13 @@
 using System.Text.Json;
+using Bunit;
+using CFactory.Contracts;
 using CFactory.Core;
 using CFactory.Core.Tests;
+using CFactory.Dashboard;
+using CFactory.Dashboard.Components.Pages;
 using CFactory.Storage;
+using Microsoft.AspNetCore.Components;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CFactory.Host.Tests;
 
@@ -60,8 +66,10 @@ public sealed class PiExecutionActivityTests : IAsyncDisposable
                 activity({signal:'phase',phase:'tools',tools:['sentinel-tool'],retry:'sentinel-retry',
                     args:'sentinel-args',result:'sentinel-result',payload:'sentinel-payload',reasoning:'sentinel-private'});
                 marker('filtered');
-                activity({signal:'phase',phase:'tools',tools:['workspace_read'],executionId:9999});
+                activity({signal:'phase',phase:'tools',tools:['workspace_read'],executionId:9999,
+                    metadata:{'sentinel-key':['sentinel-nested']},args:'sentinel-live-args'});
             }
+            // Result ends the output stream: only late activity is legal after it.
             marker('live');
             send({type:'result',success:true,finalText:'done'});
             if(scenario !== 'legacy') { beat(); progress(); }
@@ -84,7 +92,9 @@ public sealed class PiExecutionActivityTests : IAsyncDisposable
         }
     }
 
-    private async Task<string[]> Dispatch(string scenario, Func<string, PiActivitySnapshot, Task> inspect)
+    private Task<string[]> Dispatch(string scenario, Func<string, PiActivitySnapshot, Task> inspect) => Dispatch(runId, scenario, inspect);
+
+    private async Task<string[]> Dispatch(long targetRunId, string scenario, Func<string, PiActivitySnapshot, Task> inspect)
     {
         long id = 0;
         PiExecutionActivity? captured = null;
@@ -101,10 +111,10 @@ public sealed class PiExecutionActivityTests : IAsyncDisposable
         });
         var steps = new StepRunner(store!, runner, new FakeWorkspaceProvider(), config, _ => Task.CompletedTask, piActivities: slots);
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-        var answer = await steps.RunExecutionAsync<string>(runId, null, scenario, "investigate", "fixture", 1,
+        var answer = await steps.RunExecutionAsync<string>(targetRunId, null, scenario, "investigate", "fixture", 1,
             "header", [], null, async () =>
             {
-                id = (await store!.ListExecutionsAsync(runId)).Single(e => e.Stage == scenario).Id;
+                id = (await store!.ListExecutionsAsync(targetRunId)).Single(e => e.Stage == scenario).Id;
                 return new PreparedAgentRequest(new("investigate", "fixture", scenario, root));
             }, (_, result, _) => Task.FromResult((result.FinalText!, ExecutionState.Succeeded, (string?)null)), limit.Token);
         Assert.Equal("done", answer);
@@ -113,7 +123,7 @@ public sealed class PiExecutionActivityTests : IAsyncDisposable
         Assert.Null(slots.GetSnapshot(id));
         var rows = await store!.ListOutputAsync(id);
         Assert.Equal(new[] { "header" }.Concat(observed), rows.Select(r => r.Text));
-        Assert.DoesNotContain("sentinel", JsonSerializer.Serialize(new { rows, observed, last, executions = await store.ListExecutionsAsync(runId) }));
+        Assert.DoesNotContain("sentinel", JsonSerializer.Serialize(new { rows, observed, last, executions = await store.ListExecutionsAsync(targetRunId) }));
         return observed.ToArray();
     }
 
@@ -194,6 +204,122 @@ public sealed class PiExecutionActivityTests : IAsyncDisposable
         }
         finally { release.TrySetResult(); await other; }
         Assert.Equal(3, (await store!.ListExecutionsAsync(runId)).Count);
+    }
+
+    [Fact]
+    public async Task Production_dashboard_query_returns_only_safe_current_execution_activity()
+    {
+        await Setup();
+        var runs = store!;
+        var otherRunId = (await runs.AddRunAsync("text", "fixture", PbiSnapshot.Create("other"), agentBackend: AgentBackends.Pi)).Id;
+        await runs.SetRunStateAsync(runId, RunState.Running);
+        await runs.SetRunStateAsync(otherRunId, RunState.Running);
+        await using var hub = await HubHost.StartAsync();
+        using var link = new DashboardLink(hub.Url, runs, TimeSpan.FromMilliseconds(50)) { PiActivities = slots };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnChanged()
+        {
+            if (hub.Store.FactoryConnected) connected.TrySetResult();
+        }
+        hub.Store.Changed += OnChanged;
+        try
+        {
+            await link.StartAsync(deadline.Token);
+            await connected.Task.WaitAsync(deadline.Token);
+
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var targetReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var otherReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task HoldAtLiveMarker(string marker, TaskCompletionSource ready)
+            {
+                if (marker != "live") return Task.CompletedTask;
+                ready.SetResult();
+                return release.Task;
+            }
+            async Task AwaitLiveAsync(Task ready, Task dispatch)
+            {
+                // Report setup/protocol failures directly rather than timing out waiting for a marker.
+                if (await Task.WhenAny(ready, dispatch).WaitAsync(deadline.Token) == dispatch)
+                {
+                    await dispatch;
+                    Assert.Fail("Dispatch ended before its live observation could be read.");
+                }
+            }
+
+            var target = Dispatch("privacy", (marker, _) => HoldAtLiveMarker(marker, targetReady));
+            var other = Dispatch(otherRunId, "other", (marker, _) => HoldAtLiveMarker(marker, otherReady));
+            try
+            {
+                await AwaitLiveAsync(targetReady.Task, target);
+                await AwaitLiveAsync(otherReady.Task, other);
+                var executionId = Assert.Single(await runs.ListExecutionsAsync(runId)).Id;
+                var otherExecutionId = Assert.Single(await runs.ListExecutionsAsync(otherRunId)).Id;
+                Assert.NotEqual(9999L, executionId);
+
+                // Read the actual SignalR completion before DTO binding can discard extra fields.
+                var raw = await hub.InvokeQueryAsync<JsonElement>(HubContract.GetExecutionActivity,
+                    new ExecutionActivityQuery(runId, executionId), deadline.Token);
+                Assert.Equal(JsonValueKind.Object, raw.ValueKind);
+                Assert.DoesNotContain("sentinel", raw.GetRawText(), StringComparison.Ordinal);
+                Assert.Equal(new[] { "activeTools", "executionId", "lastHeartbeatAt", "lastProgressAt", "phase",
+                        "phaseStartedAt", "retryAttempt", "runId" },
+                    raw.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+                Assert.Equal(runId, raw.GetProperty("runId").GetInt64());
+                Assert.Equal(executionId, raw.GetProperty("executionId").GetInt64());
+                Assert.Equal("tools", raw.GetProperty("phase").GetString());
+                Assert.Equal(Clock.Start, raw.GetProperty("phaseStartedAt").GetDateTimeOffset());
+                Assert.Equal("workspace_read", Assert.Single(raw.GetProperty("activeTools").EnumerateArray()).GetString());
+                foreach (var unknown in new[] { "lastHeartbeatAt", "lastProgressAt", "retryAttempt" })
+                    Assert.Equal(JsonValueKind.Null, raw.GetProperty(unknown).ValueKind);
+
+                var reply = await hub.Store.GetExecutionActivityAsync(runId, executionId, deadline.Token);
+                Assert.NotNull(reply);
+                Assert.Equal(runId, reply.RunId);
+                Assert.Equal(executionId, reply.ExecutionId);
+                Assert.Equal("tools", reply.Phase);
+                Assert.Equal(["workspace_read"], reply.ActiveTools);
+                var otherReply = await hub.Store.GetExecutionActivityAsync(otherRunId, otherExecutionId, deadline.Token);
+                Assert.NotNull(otherReply);
+                Assert.Equal("backoff", otherReply.Phase);
+                Assert.Equal(2, otherReply.RetryAttempt);
+                // Bypass the store's reply guard here so only the factory's membership check can reject it.
+                Assert.Null(await hub.InvokeQueryAsync<ExecutionActivityDto?>(HubContract.GetExecutionActivity,
+                    new ExecutionActivityQuery(otherRunId, executionId), deadline.Token));
+
+                using var ui = new BunitContext();
+                ui.JSInterop.Mode = JSRuntimeMode.Loose;
+                ui.Services.AddFactoryHub();
+                ui.Services.AddSingleton(hub.Store);
+                ui.Services.GetRequiredService<NavigationManager>().NavigateTo($"/runs/{runId}?execution={executionId}");
+                var page = ui.Render<RunDetail>(p => p.Add(c => c.Id, runId));
+                const string outputToggle = ".output-toggle[aria-controls='run-agent-output']";
+                page.WaitForAssertion(() =>
+                {
+                    Assert.Equal("true", page.Find($"#execution-{executionId}").GetAttribute("aria-current"));
+                    Assert.Equal("false", page.Find(outputToggle).GetAttribute("aria-expanded"));
+                    Assert.DoesNotContain("sentinel", page.Markup, StringComparison.Ordinal);
+                }, TimeSpan.FromSeconds(8));
+                page.Find(outputToggle).Click();
+                page.WaitForAssertion(() =>
+                {
+                    Assert.Equal("true", page.Find(outputToggle).GetAttribute("aria-expanded"));
+                    Assert.Contains("filtered", page.FindAll("#run-agent-output:not([hidden]) .output-log .line .text")
+                        .Select(line => line.TextContent));
+                    Assert.DoesNotContain("sentinel", page.Markup, StringComparison.Ordinal);
+                }, TimeSpan.FromSeconds(8));
+            }
+            finally
+            {
+                release.TrySetResult();
+                await Task.WhenAll(target, other);
+            }
+        }
+        finally
+        {
+            hub.Store.Changed -= OnChanged;
+            await link.StopAsync(CancellationToken.None);
+        }
     }
 
     [Fact]

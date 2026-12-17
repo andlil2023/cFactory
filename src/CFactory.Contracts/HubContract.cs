@@ -16,6 +16,7 @@ public static class HubContract
 
     // dashboard -> factory (client result invocation)
     public const string GetRunDetail = "GetRunDetail";
+    public const string GetExecutionActivity = "GetExecutionActivity";
     public const string GetRunPolicyChunk = "GetRunPolicyChunk";
     public const string GetExternalCompletion = "GetExternalCompletion";
     public const string ListExternalCompletionRevisions = "ListExternalCompletionRevisions";

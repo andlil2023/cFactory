@@ -49,6 +49,26 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
     /// <summary>The shared run actions; set by FactoryApp.Build once the app exists. Until then actions report "not ready".</summary>
     public RunActions? Actions { get; set; }
 
+    /// <summary>Store-scoped transient Pi activity reader supplied by the composed scheduler.</summary>
+    public PiExecutionActivities? PiActivities { get; set; }
+
+    private async Task<ExecutionActivityDto?> ReadExecutionActivityAsync(ExecutionActivityQuery? query)
+    {
+        if (query is null || query.RunId <= 0 || query.ExecutionId <= 0 || PiActivities is null) return null;
+        var run = await store.GetRunAsync(query.RunId);
+        if (run is null || run.AgentBackend != AgentBackends.Pi) return null;
+        var executions = await store.ListExecutionsAsync(query.RunId);
+        if (!executions.Any(e => e.Id == query.ExecutionId && e.RunId == query.RunId && e.State == ExecutionState.Running)) return null;
+        var snapshot = PiActivities.GetSnapshot(query.ExecutionId);
+        if (snapshot is null) return null;
+        var phases = new[] { "tools", "waiting", "streaming", "backoff" };
+        var phase = phases.Contains(snapshot.Phase) ? snapshot.Phase : null;
+        var toolNames = new[] { "workspace_read", "workspace_search", "workspace_list", "workspace_edit", "workspace_write", "factory_check", "factory_test_results" };
+        var tools = snapshot.ActiveTools is { Count: <= 64 } values && values.All(toolNames.Contains) ? values.ToArray() : null;
+        return new(query.RunId, query.ExecutionId, phase, snapshot.PhaseStartedAt, snapshot.LastProgressAt,
+            snapshot.LastHeartbeatAt, tools, snapshot.RetryAttempt is >= 0 ? snapshot.RetryAttempt : null);
+    }
+
     /// <summary>The factory configuration, for the reviewer order and maxReviewRounds in the evidence; set by FactoryApp.Build.</summary>
     public FactoryConfig? Config
     {
@@ -144,6 +164,8 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
 
         // Keep the existing completion's wire size unchanged; it can already be close to the hub limit.
         connection.On<long, RunDetailDto?>(HubContract.GetRunDetail, runId => _mapper.BuildDetailAsync(store, runId, includePolicy: false));
+        connection.On<ExecutionActivityQuery, ExecutionActivityDto?>(HubContract.GetExecutionActivity,
+            query => ReadExecutionActivityAsync(query));
         connection.On<RunPolicyChunkQuery, RunPolicyChunkDto?>(HubContract.GetRunPolicyChunk, ReadRunPolicyChunkAsync);
         connection.On<long, ExternalCompletionMarkerDto?>(HubContract.GetExternalCompletion, id =>
             store is IExternalCompletionStore reports ? DtoMapper.GetExternalCompletionMarkerAsync(reports, id)
