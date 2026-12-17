@@ -187,6 +187,16 @@ public sealed record EvidenceDto(IReadOnlyList<EvidenceCriterionDto> Criteria, I
 }
 
 /// <summary>Failed final-run tests by how task-time test selection treated them.</summary>
+public sealed record TaskCompletionDto(long RunId, int Number, string State, string Evidence, string Review,
+    IReadOnlyList<TaskProofDto> Criteria, IReadOnlyList<TaskFindingDto> Findings, IReadOnlyList<string> Required,
+    IReadOnlyList<string> Actions, TaskObservationDto? Observation, string? PlannedObservation = null);
+public sealed record TaskProofDto(string Id, string? Text, string Check, string? How);
+public sealed record TaskFindingDto(string Id, string Problem, string? Fix);
+public sealed record TaskObservationDto(long Edit, int Attempt, int Limit, string? Candidate, string? Reason,
+    string? Diagnostic, IReadOnlyList<TaskCheckDto> Commands, IReadOnlyList<TaskCaseDto> Cases, int Omitted);
+public sealed record TaskCheckDto(string Name, bool Passed, int? ExitCode);
+public sealed record TaskCaseDto(string Scope, string Method, string Name, string Outcome, string? Project);
+
 public sealed record FinalRunMissesDto(int Selected, int Trimmed, int Unselected);
 public sealed record FinalVerificationRetryDto(string CandidateSha, long FailedExecutionId, long RetryExecutionId,
     string RetryState, IReadOnlyList<string> OriginalFailures, IReadOnlyList<string> RetryFailures,
@@ -199,6 +209,7 @@ public sealed record RunDetailDto(RunDto Run, string SnapshotText, IReadOnlyList
     IReadOnlyList<TaskDto>? Tasks = null, IReadOnlyList<ReplanDto>? Replans = null,
     EvidenceDto? Evidence = null)
 {
+    public IReadOnlyList<TaskCompletionDto> TaskCompletion { get; init; } = [];
     /// <summary>The run's unblocks, oldest first.</summary>
     public IReadOnlyList<UnblockDto> Unblocks { get; init; } = [];
     public IReadOnlyList<VerdictAuditDto> VerdictAudits { get; init; } = [];

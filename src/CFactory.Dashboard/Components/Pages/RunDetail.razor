@@ -113,6 +113,11 @@
                 </RunDetailSection>
             }
 
+            @if (_detail.Run.Id == Id && _detail.TaskCompletion.Count > 0 && _loadedVersion == Store.ConnectionVersion)
+            {
+                <TaskCompletionBlock @key="Id" RunId="Id" Items="_detail.TaskCompletion" />
+            }
+
             @if (_tasksMounted)
             {
                 @* Retain disclosure state through incomplete same-run snapshots. *@
@@ -861,9 +866,15 @@
     private void OnOutputAppended(long runId, OutputEventDto line)
     {
         if (runId != Id) return;
-        _ = InvokeAsync(() =>
+        _ = InvokeAsync(async () =>
         {
             if (_disposed || runId != Id) return;
+            if (line.Kind == "task-gate")
+            {
+                await TryLoadAsync();
+                if (!_disposed && runId == Id) StateHasChanged();
+                return;
+            }
             SyncVerificationEpoch(Store.ConnectionVersion.Epoch);
             if (!AddOutput(line)) return;
             Trim();

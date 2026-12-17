@@ -15,15 +15,22 @@ public sealed class TaskGoalGateTests
     private const string MissingAssertion = "Assert the persisted value, not just that Save returns.";
 
     [Fact]
-    public async Task Current_selected_checks_gate_review_and_green_is_not_approval()
+    public async Task Current_selected_checks_gate_review_and_green_is_not_approval() =>
+        await ExerciseAsync(new InMemoryRunStore());
+
+    public static async Task<long> ExerciseAsync(IRunStore store, IRunNotifier? observer = null)
     {
         using var root = new DisposableDirectory();
-        var store = new InMemoryRunStore();
         var run = (await store.AddRunAsync("text", "save", PbiSnapshot.Create("save must persist the actual value"), "r"))
             with { FinalVerificationEnrolled = true };
         await store.AddTasksAsync(run.Id, 1, [Draft()]);
         var task = Assert.Single(await store.ListTasksAsync(run.Id));
         var context = Context(run, task, root.Path);
+        var spec = await store.AddExecutionAsync(run.Id, "investigate", "investigate", "script");
+        await store.FinishExecutionAsync(spec.Id, ExecutionState.Succeeded, 0, 0, null);
+        context.Specification = context.Specification! with { ExecutionId = spec.Id };
+        await store.AddSpecificationAsync(run.Id, context.Specification);
+        await store.SetTaskStateAsync(run.Id, task.Number, TaskState.Running);
         var workspace = new FakeWorkspaceProvider { ChangedFiles = [[Source]] };
         var file = Path.Combine(root.Path, Source);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
@@ -77,11 +84,20 @@ public sealed class TaskGoalGateTests
             Assert.Contains("inspection only", prompt);
             Assert.Contains(Project, prompt);
             Assert.DoesNotContain("unowned goal", GoalBlock(prompt));
-            if (index == 1) Assert.Contains("CS1002", prompt);
+            if (index == 1)
+            {
+                Assert.Contains("CS1002", prompt);
+                Assert.Contains("1 further verification repairs", prompt);
+                Assert.DoesNotContain("historical only): unknown", prompt);
+            }
             if (index == 2) Assert.Contains("Selected test failed", prompt);
             if (index == 4)
             {
                 Assert.Contains(MissingAssertion, prompt);
+                Assert.Contains("Remaining actions: Resolve the open findings", prompt);
+                Assert.DoesNotContain("historical only): unknown", prompt);
+                Assert.DoesNotContain("Problem: " + MissingAssertion, prompt);
+                Assert.DoesNotContain("<required_tests>", prompt);
                 using var goals = JsonDocument.Parse(GoalBlock(prompt));
                 blocker = Assert.Single(goals.RootElement.GetProperty("currentReview").EnumerateArray()).GetProperty("id").GetString();
                 Assert.Contains(blocker!, prompt.Split("<task_review_checklist>")[1]);
@@ -104,7 +120,8 @@ public sealed class TaskGoalGateTests
         var checks = new IAttemptCheck[] { new NoChangesCheck(workspace, store), new VerifyCommandCheck(build, commands),
             new TestImpactCheck(test, new TestImpactConfig { TestAssemblies = [Assembly] }, workspace, commands),
             new ReviewCheck(store, workspace, [build, test]) };
-        var runner = new StepRunner(store, agents, workspace, new() { MaxAttempts = 2, MaxVerifyRepairs = 2 }, _ => Task.CompletedTask);
+        var runner = new StepRunner(store, agents, workspace, new() { MaxAttempts = 2, MaxVerifyRepairs = 2 },
+            action => observer is null ? Task.CompletedTask : action(observer));
 
         Assert.Null(await runner.RunAgentStepAsync(new ImplementStep(checks), context, default));
         Assert.Equal(["implement", "build", "implement", "build", "selected", "implement", "build", "selected", "review",
@@ -114,6 +131,7 @@ public sealed class TaskGoalGateTests
             (await store.ListFeedbackAsync(run.Id, "implement", task.Number)).Select(f => f.Feedback.Reason));
         Assert.True((await new CommitStep(store, workspace).ExecuteAsync(context, (_, _) => Task.CompletedTask, default)).Success);
         Assert.Single(workspace.CommitMessages);
+        return run.Id;
     }
 
     [Theory]

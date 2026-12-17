@@ -18,6 +18,9 @@ public class TaskReviewHandoffTests
         var compact = ImplementStep.RepairHistory(history, true).ToArray();
         Assert.DoesNotContain("prior finding", AttemptFeedback.ToJsonArray(compact));
         Assert.True(compact[1].Details.Length < 100);
+        Assert.StartsWith("[superseded historical feedback]", compact[0].Summary);
+        Assert.StartsWith("[superseded historical feedback]", compact[1].Summary);
+        Assert.Equal("review", history[0].Summary);
         Assert.Equal(history[1].FactoryVerification, compact[1].FactoryVerification);
         Assert.Equal(8000, history[1].Details.Length);
         Assert.Equal(history[2..], compact[2..]);

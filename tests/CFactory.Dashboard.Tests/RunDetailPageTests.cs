@@ -1004,6 +1004,33 @@ public class RunDetailPageTests : BunitContext
     }
 
     [Fact]
+    public void Task_completion_reloads_on_gate_update_task_change_and_reconnect_without_leaking_into_legacy_runs()
+    {
+        var run = Run(7);
+        var legacy = Run(8);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run, legacy]));
+        TaskCompletionDto Goal(int number, string state) => new(7, number, state, "Unknown", "Not established",
+            [new("AC" + number, "Inspect boundary " + number, "Test", null)], [], [], [], null);
+        _source.Details[7] = Detail(run) with { TaskCompletion = [Goal(1, "Work remaining")] };
+        _source.Details[8] = Detail(legacy);
+        var cut = RenderDetail(7);
+        Assert.Contains("Inspect boundary 1", cut.Find(".task-completion").TextContent);
+        _source.Details[7] = Detail(run) with { TaskCompletion = [Goal(2, "External decision needed")] };
+        _store.Append(7, Out(1, "", "task-gate"));
+        cut.WaitForAssertion(() => Assert.Contains("External decision needed", cut.Find(".task-completion").TextContent));
+        Assert.DoesNotContain("Inspect boundary 1", cut.Markup);
+        _store.SetDisconnected("c1");
+        _source.Details[7] = Detail(run) with { TaskCompletion = [Goal(3, "Factory budget exhausted")] };
+        _store.SetConnected("c2", new FactoryStateDto("BOX", [run, legacy]));
+        cut.WaitForAssertion(() => Assert.Contains("Factory budget exhausted", cut.Find(".task-completion").TextContent));
+        Assert.DoesNotContain("Inspect boundary 2", cut.Markup);
+        cut.Render(p => p.Add(c => c.Id, 8));
+        _store.Append(7, Out(2, "", "task-gate"));
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".task-completion")));
+        Assert.DoesNotContain("Inspect boundary", cut.Markup);
+    }
+
+    [Fact]
     public void A_run_with_several_tasks_shows_the_tasks_block_above_executions()
     {
         var cut = RenderWith(d => d with { Tasks = [TaskOf(1), TaskOf(2, "Running")], Executions = [ExecOf(1, 1)] });

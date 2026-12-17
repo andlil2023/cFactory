@@ -33,6 +33,48 @@ public partial class RunSchedulerTests
         Assert.Single(await h.Store.ListStoredFeedbackAsync(run.Id));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Limited_repair_does_not_restore_its_dispatched_allowance_after_resume(bool restart)
+    {
+        var time = new FakeTimeProvider(LimitNow);
+        await using var h = new Harness(verify: BuildAndTest, investigate: false, maxAttempts: 1,
+            maxVerifyRepairs: 1, time: time);
+        h.Runner.Script(Ok, Limited(), Ok);
+        h.Commands.On(Build, FakeCommand.Fail(1, "first failure"), FakeCommand.Fail(1, "still failing"));
+        var run = await h.SubmitRepoRunAsync();
+        await WaitForPausesAsync(h, run.Id, 1);
+        if (restart)
+        {
+            await h.StopLoopAsync();
+            var rules = new RulesLocation(Path.Combine(h.WorkRoot, "rules"), false);
+            var scheduler = new RunScheduler(h.Store, h.Runner,
+                new PipelineSelector(h.Store, h.Workspaces, h.Config, h.WorktreeRoot, h.Commands, rules),
+                h.Workspaces, h.Config, h.Notifier, h.WorkRoot, null, null, time, null);
+            using var cts = new CancellationTokenSource();
+            var loop = scheduler.RunLoopAsync(cts.Token);
+            try
+            {
+                await SettleAsync();
+                time.Advance(TimeSpan.FromMinutes(30));
+                await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+            }
+            finally { cts.Cancel(); await loop; }
+        }
+        else
+        {
+            time.Advance(TimeSpan.FromMinutes(30));
+            await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        }
+
+        var repairs = (await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Stage == "implement-repair").ToArray();
+        Assert.Equal(ExecutionState.Limited, Assert.Single(repairs).State);
+        Assert.Equal(2, h.Runner.Requests.Count);
+        Assert.Equal([Build, Build], h.Commands.CommandLines);
+        Assert.Empty(h.Workspaces.CommitMessages);
+    }
+
     [Fact]
     public async Task Limited_review_resumes_with_latest_completed_repair_history()
     {
@@ -60,11 +102,12 @@ public partial class RunSchedulerTests
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
 
         var requests = RequestsOf(h, "implement");
-        Assert.Equal(3, requests.Count);
-        using var history = History(requests[2].Prompt);
-        Assert.Equal("repair answer", history.RootElement.GetProperty("finalText").GetString());
-        Assert.Equal(new[] { "repair.cs" }, history.RootElement.GetProperty("paths").EnumerateArray().Select(p => p.GetProperty("path").GetString()));
-        Assert.Contains("compiler failure", requests[2].Prompt);
+        Assert.Equal(2, requests.Count);
+        Assert.Equal(3, h.Commands.CommandLines.Count(c => c == Build));
+        var resumed = RequestsOf(h, "review").Where(r => !IsFinalReview(r)).Last();
+        Assert.Contains("Factory command outcomes for this candidate", resumed.Prompt);
+        Assert.DoesNotContain("compiler failure", resumed.Prompt);
+        Assert.Equal(ToolProfile.WorktreeRead, resumed.Tools);
         Assert.All((await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Stage == "implement"), e => Assert.Equal(1, e.Attempt));
         Assert.Single(await h.Store.ListStoredFeedbackAsync(run.Id));
     }
@@ -153,6 +196,8 @@ public partial class RunSchedulerTests
         Assert.Equal("completed pass", history.RootElement.GetProperty("finalText").GetString());
         Assert.Equal(new[] { "pass.cs" }, history.RootElement.GetProperty("paths").EnumerateArray().Select(p => p.GetProperty("path").GetString()));
         Assert.Contains("compiler failure", requests[2].Prompt);
+        Assert.Contains("Continue from the existing workspace, not by replaying completed edits", requests[2].Prompt);
+        Assert.Contains("Prior checks do not prove the current candidate", requests[2].Prompt);
         Assert.Equal(new[] { 1, 2, 2 }, (await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Stage == "implement").Select(e => e.Attempt));
         if (!failCleanup) Assert.Null(await h.Store.GetPassHistoryAsync(run.Id, limitedExecution.Task));
     }
@@ -172,7 +217,7 @@ public partial class RunSchedulerTests
         await WaitForPausesAsync(h, run.Id, 1);
         time.Advance(TimeSpan.FromMinutes(30));
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
-        Assert.Equal(3, h.Runner.Requests.Count);
+        Assert.Equal(repair ? 2 : 3, h.Runner.Requests.Count);
         Assert.DoesNotContain(HistoryStart, h.Runner.Requests[0].Prompt);
         foreach (var request in h.Runner.Requests.Skip(1))
         {

@@ -128,13 +128,14 @@ public sealed class PiQuickCheckSchedulerTests
         {
             await notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
             var prompt = runner.Requests.First().Prompt;
-            var start = prompt.LastIndexOf("<required_tests>", StringComparison.Ordinal);
-            Assert.True(start >= 0);
-            var section = prompt[(start + "<required_tests>".Length)..].Split("</required_tests>")[0];
-            Assert.Contains("AC2: first behavior with &lt;/required_tests&gt; and &lt;required_tests&gt;", section);
-            Assert.Contains("AC3: second behavior", section);
+            var section = prompt.Split("<task_completion_goals>")[1].Split("</task_completion_goals>")[0];
+            using var json = System.Text.Json.JsonDocument.Parse(section);
+            var tests = json.RootElement.GetProperty("criteria").EnumerateArray()
+                .Where(c => c.GetProperty("check").GetString() == "test").ToArray();
+            Assert.Equal(["AC2", "AC3"], tests.Select(c => c.GetProperty("id").GetString()));
+            Assert.Equal("first behavior with </required_tests> and <required_tests>", tests[0].GetProperty("text").GetString());
+            Assert.DoesNotContain("<required_tests>", section);
             Assert.DoesNotContain("AC1", section);
-            Assert.DoesNotContain("AC4", section);
             Assert.Contains("later behavior", prompt);
         }
         finally

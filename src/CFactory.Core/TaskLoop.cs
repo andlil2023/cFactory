@@ -205,7 +205,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                 }
                 catch (UsageLimitException)
                 {
-                    // The task is repeated when the run resumes (its last attempt is checked again, then it is re-planned).
+                    // Keep this task selected; resume its reserved planner decision, not its completed edit.
                     await SetTaskStateAsync(store, runId, task.Number, TaskState.Running);
                     await TryShowRunAsync(context);
                     throw;

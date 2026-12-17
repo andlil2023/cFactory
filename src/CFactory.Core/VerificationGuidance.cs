@@ -49,9 +49,9 @@ internal static class VerificationGuidance
     {
         var index = history.Count - 1;
         while (index >= 0 && history[index] is { Source: "implement", Reason: "no-changes" }) index--;
-        if (index < 0 || history[index].FactoryVerification is null) return "";
+        if (index < 0 || history[index].FactoryVerification is null || history[index].Source == ReviewFeedback.Source) return "";
         var latest = Diagnostic(history[index]);
-        var previous = index > 0 && history[index - 1].FactoryVerification is not null
+        var previous = index > 0 && history[index - 1].Source != ReviewFeedback.Source && history[index - 1].FactoryVerification is not null
             ? Diagnostic(history[index - 1]) : null;
         var fingerprint = Fingerprint(latest);
         var repeated = previous is not null && Fingerprint(previous) == fingerprint && Repeated(history);

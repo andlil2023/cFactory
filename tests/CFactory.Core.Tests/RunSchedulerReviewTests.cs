@@ -92,7 +92,7 @@ public partial class RunSchedulerTests
         Assert.Equal("ok", storedReview.Summary);
         Assert.Empty(await h.Store.ListFeedbackAsync(run.Id));
 
-        Assert.Equal(("system", "review: approved (0 blocking, 0 advisory)"), (await OutputOf(h.Store, executions[3]))[^1]);
+        Assert.Equal(("system", "review: approved (0 blocking, 0 advisory)"), (await OutputOf(h.Store, executions[3])).Last(o => o.Kind == "system"));
     }
 
     [Fact]
@@ -109,7 +109,7 @@ public partial class RunSchedulerTests
         var implements = await Implements(h.Store, run.Id);
         Assert.Equal([ExecutionState.Failed, ExecutionState.Succeeded], implements.Select(e => e.State));
         Assert.Equal("Review found 1 blocking finding.", implements[0].Error);
-        Assert.Equal(("system", "review: rejected (1 blocking, 1 advisory)"), (await OutputOf(h.Store, implements[0]))[^1]);
+        Assert.Equal(("system", "review: rejected (1 blocking, 1 advisory)"), (await OutputOf(h.Store, implements[0])).Last(o => o.Kind == "system"));
         var executions = await Reviews(h.Store, run.Id);
         Assert.Equal([1, 2], executions.Select(e => e.Attempt));
         Assert.All(executions, e => Assert.Equal(1, e.Task));
@@ -125,7 +125,8 @@ public partial class RunSchedulerTests
         await AssertReviewReceiptAsync(h, executions[1], h.Runner.Requests[3], ["general"]);
         var secondImplement = h.Runner.Requests[2].Prompt;
         Assert.Contains("review-rejected", secondImplement);
-        Assert.Contains("Problem: P", secondImplement);
+        Assert.Contains("Regression trigger: Save an edited order", secondImplement);
+        Assert.DoesNotContain("Problem: P", secondImplement);
         var firstReview = h.Runner.Requests[1].Prompt;
         Assert.DoesNotContain("<previous_reviews>", firstReview);
         Assert.Contains("\"origin\": \"regression\"", firstReview);
@@ -485,7 +486,7 @@ public partial class RunSchedulerTests
         Assert.Single(await Reviews(h.Store, run.Id));
         Assert.Equal(["implement", "review", "review", "review"], h.Runner.Requests.Select(r => r.Role));
         var implement = Assert.Single(await Implements(h.Store, run.Id));
-        Assert.Equal(("system", "review: approved (0 blocking, 1 advisory)"), (await OutputOf(h.Store, implement))[^1]);
+        Assert.Equal(("system", "review: approved (0 blocking, 1 advisory)"), (await OutputOf(h.Store, implement)).Last(o => o.Kind == "system"));
     }
 
     [Fact]
