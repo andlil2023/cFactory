@@ -176,6 +176,17 @@ public static class TaskPlan
                 }
                 evidence = evidence with { FixtureFiles = fixtures };
             }
+            if (TryEvidenceProperty(example, "requiredCases", out var cases))
+            {
+                var parsed = new List<SelectedTest>();
+                if (cases.ValueKind != JsonValueKind.Array || cases.GetArrayLength() > 32 ||
+                    !cases.EnumerateArray().All(item => TryRequiredCase(item, parsed)))
+                {
+                    reason = $"task {number} evidence requiredCases must contain at most 32 distinct project/method/caseName requests";
+                    return null;
+                }
+                evidence = evidence with { RequiredCases = parsed };
+            }
         }
 
         var areas = new List<string>();
@@ -206,6 +217,22 @@ public static class TaskPlan
 
         return new TaskDraft(title, Text(item, "description") ?? "", criteria, areas,
             BlockedOn: blockedOn, BlockedReason: blockedReason, Evidence: evidence);
+    }
+
+    private static bool TryRequiredCase(JsonElement item, List<SelectedTest> cases)
+    {
+        if (item.ValueKind != JsonValueKind.Object || !TryEvidenceProperty(item, "project", out var project)) return false;
+        var paths = new List<string>();
+        if (!TryFixturePath(project, paths) || !paths[0].EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
+            EvidenceText(item, "method") is not { Length: > 0 and <= 512 } method ||
+            method.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || !method.Contains('.')) return false;
+        var name = EvidenceText(item, "caseName");
+        if (TryEvidenceProperty(item, "caseName", out _) &&
+            (string.IsNullOrWhiteSpace(name) || name.Length > 1500 || name.Any(char.IsControl))) return false;
+        var request = new SelectedTest(paths[0], method, name);
+        if (cases.Contains(request)) return false;
+        cases.Add(request);
+        return true;
     }
 
     private static bool TryFixturePath(JsonElement item, List<string> paths)

@@ -25,14 +25,15 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
         var satisfaction = configured && repo.Review && verify.Count > 0 && pilot is null;
         var checks = new List<IAttemptCheck> { new NoChangesCheck(workspaces, store, satisfaction) };
         pilot?.Validate(verify);
-        var taskVerify = pilot is null ? verify : verify.Where(v => !pilot.Replaces.Contains(v.Name)).ToArray();
+        var replaced = pilot is null ? [] : verify.Where(v => pilot.Replaces.Contains(v.Name)).ToArray();
+        var taskVerify = verify.Where(v => !replaced.Contains(v)).ToArray();
         foreach (var command in taskVerify)
             checks.Add(new VerifyCommandCheck(command, commands));
         // The selection reads the assemblies the build commands just produced, so it runs after all of them. One check
         // covers every replaced command: a second selection would only repeat the first with its own budget.
-        var replaced = pilot is null ? [] : verify.Where(v => pilot.Replaces.Contains(v.Name)).ToArray();
         if (replaced.Length > 0)
-            checks.Add(new TestImpactCheck(replaced[0], pilot!, workspaces, commands, alsoReplaces: [.. replaced.Skip(1).Select(v => v.Name)]));
+            checks.Add(new TestImpactCheck(replaced[0], pilot!, workspaces, commands,
+                alsoReplaces: [.. replaced.Skip(1).Select(v => v.Name)], configuredCommands: replaced));
         if (satisfaction) checks.Add(new SatisfactionCheck(workspaces, verify));
         if (configured && repo.Review) checks.Add(new ReviewCheck(store, workspaces, taskVerify));
 

@@ -66,6 +66,9 @@ public interface IWorkspaceProvider
     /// Null when the provider cannot tell. Same checks and temporary index as <see cref="DiffAsync"/>.
     /// </summary>
     Task<string?> SnapshotAsync(Workspace workspace, CancellationToken ct) => Task.FromResult<string?>(null);
+
+    /// <summary>Identity of the proposed task candidate. Null cannot authorize a verification pass.</summary>
+    Task<string?> VerificationCandidateAsync(Workspace workspace, CancellationToken ct) => SnapshotAsync(workspace, ct);
     /// <summary>Capture and compare blocked candidates, when supported.</summary>
     Task<ReviewDiff> BlockedCandidateDiffAsync(Workspace workspace, string? previousTree, CancellationToken ct) =>
         ReviewDiffAsync(workspace, previousTree, ct);

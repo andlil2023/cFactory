@@ -24,6 +24,17 @@ internal static class TaskReviewHandoff
         return new Resolved(review, execution is { } sourceId ? $"execution {sourceId}" : $"attempt {rejection.Attempt}");
     }
 
+    // A persisted rejection without its mandatory feedback link is not a clean initial pass.
+    // Keep Resolve's legacy contract for history consumers; dispatch needs the stronger check.
+    internal static Resolved? ForDispatch(int? task, IReadOnlyList<AttemptFeedback> feedback, IReadOnlyList<Review> reviews)
+    {
+        var linked = Resolve(task, feedback, reviews);
+        if (task is not null && linked is null && reviews.Where(r => r.Task == task && r.Round is null && r.Reviewer is null)
+                .MaxBy(r => r.ExecutionId) is { Approved: false } latest)
+            return new(null, $"execution {latest.ExecutionId} (rejection link missing)");
+        return linked;
+    }
+
     internal static AttemptFeedback Unavailable(int attempt, Resolved resolved) => AttemptFeedback.Create(attempt,
         ReviewCheck.HandoffSource, ReviewCheck.SourceUnavailable, "Restore the missing or ambiguous source review before retrying.",
         $"The authoritative task review for {resolved.Source} is unavailable or ambiguous; do not invent blocker IDs.", []);

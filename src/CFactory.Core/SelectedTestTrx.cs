@@ -6,7 +6,10 @@ namespace CFactory.Core;
 /// <summary>Reads evidence from the TRX belonging to one project invocation. It does not search for result files.</summary>
 public static class SelectedTestTrx
 {
-    public static SelectedTestProjectEvidence Read(string project, IReadOnlyList<SelectedTest> requests, string path)
+    public static SelectedTestProjectEvidence Read(string project, IReadOnlyList<SelectedTest> requests, string path) =>
+        Read(project, requests, path, captureProducer: false);
+
+    internal static SelectedTestProjectEvidence Read(string project, IReadOnlyList<SelectedTest> requests, string path, bool captureProducer)
     {
         ArgumentNullException.ThrowIfNull(requests);
         if (requests.Any(r => r.Project != project))
@@ -33,7 +36,7 @@ public static class SelectedTestTrx
                 results = new XElement(ns + "Results");
             }
             var definitions = root.Element(ns + "TestDefinitions");
-            var byId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var byId = new Dictionary<string, (string Method, string? CodeBase)>(StringComparer.OrdinalIgnoreCase);
             if (definitions is not null)
             {
                 foreach (var definition in definitions.Elements(ns + "UnitTest"))
@@ -42,7 +45,7 @@ public static class SelectedTestTrx
                     var method = definition.Element(ns + "TestMethod") ?? throw new FormatException("Missing test method.");
                     var className = Required(method, "className").Split(',')[0].Trim();
                     var name = Required(method, "name");
-                    if (!byId.TryAdd(id, className + "." + name))
+                    if (!byId.TryAdd(id, (className + "." + name, (string?)method.Attribute("codeBase"))))
                         throw new FormatException("Duplicate test definition.");
                 }
             }
@@ -61,7 +64,7 @@ public static class SelectedTestTrx
                     "NotExecuted" => SelectedTestOutcome.Skipped,
                     _ => throw new FormatException("Unsupported TRX outcome.")
                 };
-                actual.Add(new SelectedTestActual(method, Required(result, "testName"), outcome));
+                actual.Add(new SelectedTestActual(method.Method, Required(result, "testName"), outcome) { CodeBase = captureProducer ? method.CodeBase : null });
             }
 
             var evidence = requests.Select(request =>
