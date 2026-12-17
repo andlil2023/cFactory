@@ -66,7 +66,8 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
         await services.WriteAsync("system", $"verify {name}: failed with exit code {result.ExitCode} after {duration}");
         return AttemptFeedback.Create(attempt.Number, name, "exit-code",
             $"{name} failed with exit code {result.ExitCode}.",
-            VerifyOutputDigest.Build([.. buffer], context.WorkingDirectory, AttemptFeedback.MaxDetails) ?? tail.ToString(), []);
+            VerifyOutputDigest.Build([.. buffer], context.WorkingDirectory, AttemptFeedback.MaxDetails) ?? tail.ToString(), [])
+            with { FailedCases = VerifyOutputDigest.CaseIdentities(buffer) };
     }
 
     private static string Format(TimeSpan duration) => $"{(int)duration.TotalMinutes}:{duration.Seconds:00}";

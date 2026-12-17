@@ -22,6 +22,17 @@ public static class VerifyOutputDigest
         @"^\s+Failed\s+(?<name>\S.*?)\s+\[[^\]]*\]\s*$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    // Match before digest clipping. Never fold arguments, paths or case for identity.
+    internal static IReadOnlyList<string>? CaseIdentities(IEnumerable<string> lines)
+    {
+        var names = lines.Select(line => FailedTest.Match(line)).Where(m => m.Success)
+            .Select(m => m.Groups["name"].Value)
+            .Where(name => name.Length <= 512 && name.Contains('.') && !name.Contains('…') &&
+                !name.Contains("···", StringComparison.Ordinal) && !name.Contains("...", StringComparison.Ordinal))
+            .Distinct(StringComparer.Ordinal).Take(16).ToArray();
+        return names.Length == 0 ? null : names;
+    }
+
     private static readonly Regex Frame = new(
         @"^\s*at\s+(?<frame>.+?)\s+in\s+(?<path>.+):line\s+(?<n>\d+)\s*$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);

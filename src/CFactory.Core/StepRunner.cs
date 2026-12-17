@@ -408,7 +408,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             // The same model has now failed this check twice with the same diagnostic.
                             var escalation = VerificationGuidance.Repeated(previous) ? config.ImplementEscalationModel() : null;
                             if (escalation is not null)
-                                await services.WriteAsync("system", $"verification repair: the same failure repeated; this repair uses {escalation}");
+                                await services.WriteAsync("system", VerificationGuidance.RecurringCase(previous) is not null
+                                    ? $"verification repair: same failing test in consecutive checks; this repair uses {escalation}"
+                                    : $"verification repair: the same failure repeated; this repair uses {escalation}");
                             var repaired = await services.RunPreparedAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
                                 prepared with { Text = prompt }, repairStep.Notes(context), ct, escalation);
                             if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);
