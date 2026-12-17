@@ -26,16 +26,13 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24.19.0'
-      - name: Use runner-local storage for process fixtures and the offline npm cache
+      - name: Use runner-local storage for the offline npm cache
         shell: pwsh
         run: |
-          # Keep the prewarm and hermetic test installs on the same runner volume.
-          # Do not unpack the staged worker into the Windows user-profile temp tree.
-          $temp = Join-Path $env:RUNNER_TEMP 'cfactory-tests'
+          # The Pi gate stages under RUNNER_TEMP as well. Keep other fixtures on
+          # their original volume: filesystem aliases and executable shims depend on it.
           $cache = Join-Path $env:RUNNER_TEMP 'cfactory-npm-cache'
-          New-Item -ItemType Directory -Force -Path $temp, $cache | Out-Null
-          "TEMP=$temp" >> $env:GITHUB_ENV
-          "TMP=$temp" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force -Path $cache | Out-Null
           "npm_config_cache=$cache" >> $env:GITHUB_ENV
       - name: Prewarm this job's npm cache without lifecycle scripts
         shell: pwsh

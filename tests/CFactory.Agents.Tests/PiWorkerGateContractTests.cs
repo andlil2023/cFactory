@@ -274,6 +274,38 @@ public sealed class PiWorkerGateContractTests
     }
 
     [Fact]
+    public void Runner_local_stages_are_unique_and_do_not_change_global_temp()
+    {
+        using var root = new FixtureDirectory();
+        var originalTemp = Path.GetTempPath();
+        var first = PiWorkerGate.CreateStage(root.Path);
+        var second = PiWorkerGate.CreateStage(root.Path);
+        Assert.Equal(Path.GetFullPath(root.Path), Path.GetDirectoryName(first));
+        Assert.Equal(Path.GetFullPath(root.Path), Path.GetDirectoryName(second));
+        Assert.NotEqual(first, second);
+        Assert.True(Directory.Exists(first));
+        Assert.True(Directory.Exists(second));
+        Assert.Equal(originalTemp, Path.GetTempPath());
+        Assert.Throws<ArgumentException>(() => PiWorkerGate.CreateStage("relative-runner-temp"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void Local_stages_keep_using_system_temp_without_a_runner(string? runnerTemp)
+    {
+        var stage = PiWorkerGate.CreateStage(runnerTemp);
+        try
+        {
+            Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())),
+                Path.GetDirectoryName(stage));
+            Assert.True(Directory.Exists(stage));
+        }
+        finally { Directory.Delete(stage); }
+    }
+
+    [Fact]
     public async Task Private_stages_start_clean_and_are_removed_after_success_and_named_case_failure()
     {
         using var source = WorkerFixture();
