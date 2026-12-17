@@ -336,9 +336,20 @@ internal static class PiWorkerGate
         }
     }
 
+    internal static string CreateStage(string? runnerTemp)
+    {
+        if (string.IsNullOrWhiteSpace(runnerTemp))
+            return Directory.CreateTempSubdirectory("pi-worker-gate-").FullName;
+        if (!Path.IsPathFullyQualified(runnerTemp))
+            throw new ArgumentException("RUNNER_TEMP must be an absolute directory path.", nameof(runnerTemp));
+        return Directory.CreateDirectory(Path.Combine(runnerTemp, $"pi-worker-gate-{Guid.NewGuid():N}")).FullName;
+    }
+
     internal static async Task<T> InStagedWorker<T>(string source, Func<string, Task<T>> run)
     {
-        var stage = Directory.CreateTempSubdirectory("pi-worker-gate-").FullName;
+        // Only this fixture needs runner-local extraction storage. Do not change
+        // TEMP/TMP globally: other tests depend on their original volume semantics.
+        var stage = CreateStage(Environment.GetEnvironmentVariable("RUNNER_TEMP"));
         try
         {
             // Copy only registered checkout inputs; never silently omit executable files
