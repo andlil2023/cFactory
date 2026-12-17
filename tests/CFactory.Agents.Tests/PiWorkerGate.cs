@@ -144,7 +144,8 @@ internal static class PiWorkerGate
 
     internal static Task<ProcessResult> RunOfflineInstall(string directory, string cacheDirectory) =>
         RunNpm(["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier",
-            "--cache", Path.GetFullPath(cacheDirectory), "--loglevel=error"], directory, "npm ci --offline", TimeSpan.FromMinutes(2));
+            "--cache", Path.GetFullPath(cacheDirectory), "--logs-dir", Path.Combine(directory, ".gate-temp", "npm-logs"),
+            "--loglevel=error"], directory, "npm ci --offline", TimeSpan.FromMinutes(2));
 
     private static Task<ProcessResult> RunNpm(string[] arguments, string directory, string stage, TimeSpan timeout)
     {
@@ -210,17 +211,24 @@ internal static class PiWorkerGate
         using var deadline = new CancellationTokenSource(timeout);
         ProcessContainment? containment = null;
         var drained = false;
+        var outputTail = new System.Text.StringBuilder();
+        var errorTail = new System.Text.StringBuilder();
+        Task<string>? stdout = null;
+        Task<string>? stderr = null;
+        Task? exited = null;
+        Task? jobEmpty = null;
         try
         {
-            var stderr = process.StandardError.ReadToEndAsync(deadline.Token);
+            stderr = CaptureOutput(process.StandardError, errorTail, deadline.Token);
             if (windows) containment = ProcessContainment.AttachWindowsJob(process);
 
             // Use the raw stream so no encoding preamble precedes the release byte.
             await process.StandardInput.BaseStream.WriteAsync("1"u8.ToArray(), deadline.Token).ConfigureAwait(false);
             if (windows) process.StandardInput.Close();
-            var stdout = process.StandardOutput.ReadToEndAsync(deadline.Token);
-            await Task.WhenAll(process.WaitForExitAsync(deadline.Token), stdout, stderr,
-                containment?.WaitForWindowsJobToEmpty(deadline.Token) ?? Task.CompletedTask).WaitAsync(deadline.Token).ConfigureAwait(false);
+            stdout = CaptureOutput(process.StandardOutput, outputTail, deadline.Token);
+            exited = process.WaitForExitAsync(deadline.Token);
+            jobEmpty = containment?.WaitForWindowsJobToEmpty(deadline.Token) ?? Task.CompletedTask;
+            await Task.WhenAll(exited, stdout, stderr, jobEmpty).WaitAsync(deadline.Token).ConfigureAwait(false);
             drained = true;
             if (!windows && File.Exists(startupError))
                 return new(null, StandardError: $"Could not start '{executable}': {File.ReadAllText(startupError)}");
@@ -228,7 +236,17 @@ internal static class PiWorkerGate
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
-            throw new TimeoutException(PrerequisiteFailure(stage, $"timed out after {timeout.TotalSeconds} seconds"));
+            // Capture before stage cleanup removes npm's logs. Task status separates a
+            // running root from descendants holding pipes or the Windows job open.
+            string Tail(System.Text.StringBuilder buffer)
+            {
+                lock (buffer) return buffer.ToString();
+            }
+            var details = $"timed out after {timeout.TotalSeconds} seconds; " +
+                $"process-exited={process.HasExited}; stdout-drained={stdout?.IsCompletedSuccessfully == true}; " +
+                $"stderr-drained={stderr?.IsCompletedSuccessfully == true}; job-empty={jobEmpty?.IsCompletedSuccessfully == true}";
+            throw new TimeoutException(PrerequisiteFailure(stage, details) +
+                $"\nstdout tail: {Tail(outputTail)}\nstderr tail: {Tail(errorTail)}\nnpm log tail: {NpmLogTail(temp)}");
         }
         catch (Win32Exception ex) when (windows)
         {
@@ -262,6 +280,43 @@ internal static class PiWorkerGate
                 }
                 File.Delete(startupError);
             }
+        }
+    }
+
+    private static async Task<string> CaptureOutput(StreamReader reader, System.Text.StringBuilder tail, CancellationToken token)
+    {
+        var output = new System.Text.StringBuilder();
+        var buffer = new char[1024];
+        int count;
+        while ((count = await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) != 0)
+        {
+            output.Append(buffer, 0, count);
+            lock (tail)
+            {
+                tail.Append(buffer, 0, count);
+                if (tail.Length > 4096) tail.Remove(0, tail.Length - 4096);
+            }
+        }
+        return output.ToString();
+    }
+
+    private static string NpmLogTail(string temp)
+    {
+        try
+        {
+            var logs = Path.Combine(temp, "npm-logs");
+            if (!Directory.Exists(logs)) return "(none)";
+            var latest = new DirectoryInfo(logs).EnumerateFiles("*.log")
+                .OrderByDescending(file => file.LastWriteTimeUtc).FirstOrDefault();
+            if (latest is null) return "(none)";
+            using var stream = new FileStream(latest.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (stream.Length > 4096) stream.Seek(-4096, SeekOrigin.End);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return "(unavailable)";
         }
     }
 
