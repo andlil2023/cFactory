@@ -143,7 +143,13 @@ public sealed class ReviewRoutingRoundTests
         try
         {
             await h.Scheduler.FixAsync(run.Id, [$"{sent.Id}:0"], false, "Fix only the quality finding");
-            await fixStarted.Task.WaitAsync(Timeout);
+            if (reviewAtSendBack) await fixStarted.Task.WaitAsync(Timeout);
+            else
+            {
+                await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+                Assert.Contains("requires independent task review", (await h.Store.GetRunAsync(run.Id))!.FailureReason);
+                Assert.False(fixStarted.Task.IsCompleted);
+            }
             await AssertDismissalAsync();
         }
         finally

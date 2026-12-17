@@ -363,7 +363,9 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 }
                 else if (replacesTasks)
                 {
-                    var (replaceNumbers, drafts) = TaskRecoveryPlan.Replacements(latest, run, note, await store.ListReviewsAsync(runId));
+                    var (replaceNumbers, drafts) = await TaskRecoveryPlan.ReplacementsAsync(latest, run, note,
+                        await store.ListReviewsAsync(runId), number => store is IPanelRepairAssignmentReader reader
+                            ? reader.GetPanelRepairAssignmentAsync(runId, number) : Task.FromResult<PanelRepairAssignment?>(null));
                     await store.ReplaceTasksAsync(runId, latestPlan, replaceNumbers, drafts);
                 }
                 execution = await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);

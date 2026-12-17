@@ -302,6 +302,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             bool final;
             AttemptFeedback? unavailable = null;
             var reviewHandoff = "";
+            PanelRepairRequestEvidence.ResolvedHandoff? panel = null;
             try
             {
                 (feedback, final) = await RunExecutionAsync<(AttemptFeedback?, bool)>(runId, context.TaskNumber, step.Name, step.Role, model,
@@ -324,32 +325,26 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             throw new StepFailedException(step.Name, missing.Summary);
                         }
                         if (source?.Review is { } review) reviewHandoff = TaskReviewHandoff.Prompt(review);
-                        string? panelRetryEvidence = null;
-                        if (step is ImplementStep && context.FixRound is { } retryRound && context.TaskNumber is { } retryTask &&
-                            previous.Any(f => f.Source == ReviewFeedback.Source && f.Reason == ReviewFeedback.Reason))
+                        if (step is ImplementStep && context.FixRound is { } round && context.TaskNumber is { } panelTask)
                         {
-                            var retry = await PanelRepairRequestEvidence.ResolveRetryAsync(store, runId, retryTask, retryRound, current, previous);
-                            if (retry.Failure is { } failure)
+                            if (!step.Checks.OfType<ReviewCheck>().Any())
+                                throw new StepFailedException(step.Name, "Panel repair requires independent task review.");
+                            var resolved = await PanelRepairRequestEvidence.ResolveHandoffAsync(store, runId, panelTask, round, current, previous);
+                            if (resolved.Failure is { } failure)
                             {
-                                await store.AddFeedbackAsync(runId, step.Name, failure, retryTask);
+                                await store.AddFeedbackAsync(runId, step.Name, failure, panelTask);
                                 unavailable = failure;
                                 throw new StepFailedException(step.Name, failure.Summary);
                             }
-                            panelRetryEvidence = retry.Evidence;
+                            panel = resolved.Handoff ?? throw new StepFailedException(step.Name, "Panel repair handoff unavailable.");
                         }
                         var checks = (step as ImplementStep)?.QuickChecks;
                         var prepared = step is ImplementStep implement
-                            ? implement.PreparePrompt(context, previous, reviewHandoff.Length > 0, panelRetryEvidence is not null)
+                            ? implement.PreparePrompt(context, previous, reviewHandoff.Length > 0, panel is not null)
                             : step is IPreparesAgentPrompt builder ? builder.PreparePrompt(context, previous)
                             : new PreparedPrompt(step.BuildPrompt(context, previous));
                         var prompt = reviewHandoff.Length > 0 ? prepared.Text + reviewHandoff : prepared.Text;
                         if (step is ImplementStep) prompt += VerificationGuidance.For(previous);
-                        if (panelRetryEvidence is not null) prompt += panelRetryEvidence;
-                        else if (step is ImplementStep && context.FixRound is { } panelRound && context.TaskNumber is { } panelTask
-                            && store is IPanelRepairAssignmentReader assignments
-                            && (await store.ListExecutionsAsync(runId)).Count(e => e.Task == panelTask && e.Stage == step.Name) == 1
-                            && await assignments.GetPanelRepairAssignmentAsync(runId, panelTask) is { } assignment)
-                            prompt += PanelRepairRequestEvidence.Render(assignment, await store.ListReviewsAsync(runId), panelRound);
                         if (step is ImplementStep && context.TaskNumber is { } task && store is ITaskRecoveryFinalizationStore recovery
                             && await recovery.GetTaskRecoveryHandoffAsync(runId, task) is { } handoff
                             && (await store.ListExecutionsAsync(runId)).Count(e => e.Task == task && e.Stage == step.Name) == 1)
@@ -367,6 +362,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         }
                         if (step is ImplementStep && precedingPass is not null)
                             prompt += precedingPass;
+                        if (panel is not null) prompt += panel.ContractPrompt();
                         if (step is ImplementStep) await VerifyRepairHeadAsync(context, ct);
                         var trackedCheck = checks?.BindTracked(context.Workspace ?? throw new InvalidOperationException("No implementation worktree."));
                         return new PreparedAgentRequest(new AgentRequest(step.Role, model, prompt,
@@ -384,7 +380,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         var services = new AttemptServices(this, context, execution.Id, current, maxAttempts);
                         context.PassChangedFiles = null;
                         var info = new AttemptInfo(current, output, agent.FinalText);
-                        var (checkedPass, rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, ct);
+                        var (checkedPass, rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, panel, ct);
                         for (var repair = 1; step is ImplementStep && verificationFailed &&
                              repair <= Math.Max(0, config.MaxVerifyRepairs); repair++)
                         {
@@ -398,7 +394,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
                             // Repairs use file tools only on both backends. The factory owns the verification loop.
                             var repairStep = new ImplementStep([], ((ImplementStep)step).Verify);
-                            var prepared = repairStep.PreparePrompt(context, previous, reviewHandoff.Length > 0);
+                            var prepared = repairStep.PreparePrompt(context, previous, reviewHandoff.Length > 0, panel is not null);
                             var prompt = prepared.Text + Environment.NewLine + Environment.NewLine +
                                 "This is a verification repair pass, not a new task. Fix the reported compiler, build or test failures " +
                                 "in the existing changes. Do not weaken tests or verification to make them pass. " +
@@ -407,6 +403,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             prompt += reviewHandoff + VerificationGuidance.For(previous);
                             if (context.Workspace is not null)
                                 prompt += precedingPass;
+                            if (panel is not null) prompt += panel.ContractPrompt();
                             await VerifyRepairHeadAsync(context, ct);
                             // The same model has now failed this check twice with the same diagnostic.
                             var escalation = VerificationGuidance.Repeated(previous) ? config.ImplementEscalationModel() : null;
@@ -419,7 +416,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             context.TaskTestEvidence.Clear();
                             context.PassChangedFiles = null;
                             info = new AttemptInfo(current, repaired.Output, repaired.FinalText);
-                            (checkedPass, rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, ct);
+                            (checkedPass, rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, panel, ct);
                         }
                         ct.ThrowIfCancellationRequested();
 
@@ -710,11 +707,11 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
     /// <summary>The first rejection and whether its check makes it final, or null when every check accepts the attempt.</summary>
     private async Task<(AttemptInfo Pass, AttemptFeedback? Feedback, bool Final, bool VerificationFailed)> CheckAsync(IAgentStep step, RunContext context,
-        AttemptInfo attempt, IAttemptServices services, CancellationToken ct)
+        AttemptInfo attempt, IAttemptServices services, PanelRepairRequestEvidence.ResolvedHandoff? panel, CancellationToken ct)
     {
         if (step is ImplementStep && step.Checks.OfType<ReviewCheck>().FirstOrDefault() is { } review)
         {
-            var handoff = await review.PrepareHandoffAsync(context, attempt, services, ct);
+            var handoff = await review.PrepareHandoffAsync(context, attempt, services, panel, ct);
             if (handoff.Rejection is { } rejection)
             {
                 await services.WriteAsync("system", "task repair: skipping verification and review. " + rejection.Summary);

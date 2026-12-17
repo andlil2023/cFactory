@@ -21,16 +21,24 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
     internal const string CorrectionExhausted = "handoff-correction-exhausted";
 
     internal async Task<(AttemptInfo Attempt, AttemptFeedback? Rejection, bool Final)> PrepareHandoffAsync(
-        RunContext context, AttemptInfo attempt, IAttemptServices services, CancellationToken ct)
+        RunContext context, AttemptInfo attempt, IAttemptServices services, PanelRepairRequestEvidence.ResolvedHandoff? panel, CancellationToken ct)
     {
-        if (context.TaskNumber is null || context.FixRound is not null) return (attempt, null, false);
+        if (context.TaskNumber is null) return (attempt, null, false);
         ct.ThrowIfCancellationRequested();
         var previous = (await store.ListFeedbackAsync(context.Run.Id, "implement", context.TaskNumber)).Select(f => f.Feedback).ToArray();
-        var handoff = TaskReviewHandoff.Resolve(context.TaskNumber, previous, await store.ListReviewsAsync(context.Run.Id));
-        if (handoff is null) return (attempt, null, false);
+        // Both edit passes use the same dispatched obligations. Only ordinary repairs require
+        // a preceding task review; panel-only assignments have no task-review execution ID.
+        var review = panel?.TaskReview;
+        if (panel is null)
+        {
+            var handoff = TaskReviewHandoff.Resolve(context.TaskNumber, previous, await store.ListReviewsAsync(context.Run.Id));
+            if (handoff is null) return (attempt, null, false);
+            if (handoff.Review is null) return (attempt, TaskReviewHandoff.Unavailable(attempt.Number, handoff), true);
+            review = handoff.Review;
+        }
         var workspace = context.Workspace ?? throw new InvalidOperationException("The run has no workspace to check.");
-        if (handoff.Review is not { } review) return (attempt, TaskReviewHandoff.Unavailable(attempt.Number, handoff), true);
-        var claims = TaskReviewDispositions.Parse(attempt.FinalText, handoff.Ids);
+        var ids = panel?.ExpectedIds ?? TaskReviewHandoff.Blockers(review!).Select(b => b.Id).ToArray();
+        var claims = TaskReviewDispositions.Parse(attempt.FinalText, ids);
         if (claims.Reviewable) return (attempt, null, false);
         await workspaces.VerifyAsync(workspace, ct);
         var changed = await workspaces.ChangedFilesAsync(workspace, ct);
@@ -43,27 +51,28 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
             {
                 var request = AttemptFeedback.Create(attempt.Number, HandoffSource, CorrectionRequested,
                     "Correct the incomplete handoff without editing the worktree.", string.Join("\n", claims.Corrections), changed)
-                    with { ReviewExecutionId = review.ExecutionId };
+                    with { ReviewExecutionId = review?.ExecutionId };
                 await store.AddFeedbackAsync(context.Run.Id, "implement", request, context.TaskNumber);
                 context.RejectedPassHistory = (context.TaskNumber, StepRunner.PassHistory(attempt.FinalText, changed));
-                var prompt = TaskReviewHandoff.CorrectionPrompt(review, [.. previous, request], attempt.FinalText, claims);
+                var prompt = panel?.CorrectionPrompt(attempt.FinalText, claims) ??
+                    TaskReviewHandoff.CorrectionPrompt(review!, [.. previous, request], attempt.FinalText, claims);
                 var corrected = await services.RunPreparedAgentAsync("handoff-correction", "implement", ToolProfile.WorktreeRead,
                     new PreparedPrompt(prompt, new PromptPolicy([])), [], ct);
                 await workspaces.VerifyAsync(workspace, ct);
                 attempt = attempt with { FinalText = corrected.FinalText };
-                claims = TaskReviewDispositions.Parse(corrected.FinalText, handoff.Ids);
+                claims = TaskReviewDispositions.Parse(corrected.FinalText, ids);
             }
             if (!claims.Complete)
                 return (attempt, AttemptFeedback.Create(attempt.Number, HandoffSource, CorrectionExhausted,
                     "Task repair handoff is still incomplete; operator action required. Review was not dispatched.",
-                    string.Join("\n", claims.Corrections), changed) with { ReviewExecutionId = review.ExecutionId }, true);
+                    string.Join("\n", claims.Corrections), changed) with { ReviewExecutionId = review?.ExecutionId }, true);
             if (claims.Reviewable) return (attempt, null, false);
         }
         // A durable correction reservation is not an intervening implementation rejection.
         var priorRejection = previous.LastOrDefault(f => f.Source != HandoffSource || f.Reason != CorrectionRequested);
         var blocked = BlockedFeedback(attempt.Number, claims, changed, priorRejection);
         // Compare rejected candidates, not the last reviewed tree or a correction reservation.
-        var comparable = blocked.Final && priorRejection?.ReviewExecutionId == review.ExecutionId;
+        var comparable = blocked.Final && priorRejection is not null && priorRejection.ReviewExecutionId == review?.ExecutionId;
         var diff = await workspaces.BlockedCandidateDiffAsync(workspace, comparable ? priorRejection!.BlockedCandidateTree : null, ct);
         string? comparison = null;
         string? delta = null;
@@ -80,7 +89,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 }
             }
         }
-        var feedback = blocked.Feedback with { ReviewExecutionId = review.ExecutionId, BlockedCandidateTree = diff.Tree,
+        var feedback = blocked.Feedback with { ReviewExecutionId = review?.ExecutionId, BlockedCandidateTree = diff.Tree,
             BlockedComparison = comparison, BlockedRepairDelta = delta };
         if (comparison is not null)
             feedback = feedback with { Summary = feedback.Summary + $" Blocked candidate comparison: {comparison}." };

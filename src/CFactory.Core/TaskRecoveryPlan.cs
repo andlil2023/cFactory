@@ -19,9 +19,14 @@ public static class TaskRecoveryPlan
             ? new TaskRecoverySource(failed.Plan, failed.Number, execution.Id) : null;
     }
 
-    public static (IReadOnlyList<int> Numbers, IReadOnlyList<TaskDraft> Drafts) Replacements(
-        IReadOnlyList<PlanTask> latest, Run run, string? note, IReadOnlyList<Review>? reviews = null)
+    public static async Task<(IReadOnlyList<int> Numbers, IReadOnlyList<TaskDraft> Drafts)> ReplacementsAsync(
+        IReadOnlyList<PlanTask> latest, Run run, string? note, IReadOnlyList<Review> reviews,
+        Func<int, Task<PanelRepairAssignment?>> readAssignment)
     {
+        // Replacement changes the task number, not the selection. Never reconstruct ownership
+        // from the description or a sibling. Missing legacy sources stay unavailable.
+        async Task<PanelRepairAssignment?> Assignment(PlanTask task) =>
+            task.FixRound is null ? null : await readAssignment(task.Number);
         var why = run.State == RunState.Stopped ? "stopped by the developer" : run.FailureReason ?? "it failed";
         var drafts = new List<TaskDraft>();
         var numbers = latest.Where(t => t.State == TaskState.Blocked).Select(t => t.Number).ToList();
@@ -41,10 +46,12 @@ public static class TaskRecoveryPlan
                 if (AssignedBlocker.FromReview(last) is { Length: > 0 } open)
                     assigned = open.Concat(assigned ?? []).DistinctBy(b => b.Id).ToArray();
             }
-            drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound, Evidence: t.Evidence, AssignedBlockers: assigned));
+            drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound, Evidence: t.Evidence, AssignedBlockers: assigned)
+                { PanelAssignment = await Assignment(t) });
         }
-        drafts.AddRange(latest.Where(t => t.State == TaskState.Blocked)
-            .Select(t => new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason, t.Evidence, t.AssignedBlockers)));
+        foreach (var t in latest.Where(t => t.State == TaskState.Blocked))
+            drafts.Add(new TaskDraft(t.Title, t.Description, t.Criteria, t.Areas, t.FixRound, t.BlockedOn, t.BlockedReason, t.Evidence, t.AssignedBlockers)
+                { PanelAssignment = await Assignment(t) });
         return (numbers, drafts);
     }
 

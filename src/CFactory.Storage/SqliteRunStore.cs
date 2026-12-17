@@ -838,7 +838,13 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
     public async Task<PanelRepairAssignment?> GetPanelRepairAssignmentAsync(long runId, int taskNumber)
     {
         await using var conn = await OpenAsync();
+        return await ReadPanelAssignmentAsync(conn, null, runId, taskNumber);
+    }
+
+    private static async Task<PanelRepairAssignment?> ReadPanelAssignmentAsync(SqliteConnection conn, SqliteTransaction? tx, long runId, int taskNumber)
+    {
         await using var cmd = Cmd(conn, "SELECT findings, criterion_context FROM panel_repair_assignments WHERE run_id = $run AND task_number = $task");
+        cmd.Transaction = tx;
         cmd.Parameters.AddWithValue("$run", runId);
         cmd.Parameters.AddWithValue("$task", taskNumber);
         await using var reader = await cmd.ExecuteReaderAsync();
