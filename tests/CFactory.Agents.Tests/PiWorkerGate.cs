@@ -43,6 +43,11 @@ internal static class PiWorkerGate
         "only the final completed message is returned, and usage includes cache exactly once",
         "workspace failures carry an allowlisted outcome, never the requested path or contents",
         "a failed tool logs the reason the tool gave, on one bounded line",
+        "run heartbeat follows the configured interval and stops at termination",
+        "overlapping tool calls close independently on success failure and cancellation",
+        "tool activity is bounded and excludes argument and result sentinels",
+        "provider wait stream and backoff reflect observed signals",
+        "provider activity flood retains bounded metadata and no private payloads",
         "a provider request that fails for a passing reason is run again, and each failure is logged",
         "a provider request that keeps failing ends the step after three retries with the reason logged once",
         "a failure that a retry cannot cure is not run again",
@@ -262,7 +267,7 @@ internal static class PiWorkerGate
 
     internal const string Reporter = "PiWorkerGateReporter.mjs";
     private static readonly string[] WorkerInputs = ["package.json", "package-lock.json", "worker.mjs", "events.mjs",
-        "session.mjs", "workspace.mjs", "worker.test.mjs", "test-results.test.mjs"];
+        "session.mjs", "workspace.mjs", "activity.mjs", "worker.test.mjs", "test-results.test.mjs"];
     private static readonly EnumerationOptions WorkerSourceEntries = new() { AttributesToSkip = 0, IgnoreInaccessible = false };
 
     private static IEnumerable<string> WorkerCodeFiles(string directory)

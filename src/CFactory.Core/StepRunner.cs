@@ -32,7 +32,8 @@ internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = 
 /// was requested.
 /// </summary>
 internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspaceProvider workspaces, FactoryConfig config,
-    Func<Func<IRunNotifier, Task>, Task> notify, TimeProvider? policyWriteTimeProvider = null)
+    Func<Func<IRunNotifier, Task>, Task> notify, TimeProvider? policyWriteTimeProvider = null,
+    PiExecutionActivities? piActivities = null)
 {
     private const string FactoryRole = "factory";
 
@@ -539,7 +540,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     /// Once stop was requested the row finishes Stopped and OperationCanceledException is thrown.
     /// The row carries <paramref name="task"/>, the number of the task it belongs to, or null.
     /// </summary>
-    private async Task<T> RunExecutionAsync<T>(long runId, int? task, string stage, string role, string model, int attempt,
+    internal async Task<T> RunExecutionAsync<T>(long runId, int? task, string stage, string role, string model, int attempt,
         string header, IReadOnlyList<string> notes, RuleSnapshot? snapshot, Func<Task<PreparedAgentRequest>> prepare,
         Func<AgentExecution, AgentResult, IReadOnlyList<AgentOutput>, Task<(T Value, ExecutionState State, string? Error)>> judge,
         CancellationToken ct)
@@ -589,13 +590,20 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
             var output = new List<AgentOutput>();
             var agentClock = System.Diagnostics.Stopwatch.StartNew();
-            var result = await runner.RunAsync(prepared.Request, async line =>
+            var activity = config.AgentBackend == AgentBackends.Pi ? piActivities?.Register(execution.Id) : null;
+            var dispatchRequest = activity is null ? prepared.Request : prepared.Request with { PiActivity = activity };
+            AgentResult result;
+            try
             {
-                await WriteAsync(runId, execution.Id, line.Kind, line.Text);
-                if (line is { Kind: "error", ToolOutcome: { } observed })
-                    await WriteAsync(runId, execution.Id, "workspace-tool-outcome", observed.ToString());
-                output.Add(line);
-            }, ct);
+                result = await runner.RunAsync(dispatchRequest, async line =>
+                {
+                    await WriteAsync(runId, execution.Id, line.Kind, line.Text);
+                    if (line is { Kind: "error", ToolOutcome: { } observed })
+                        await WriteAsync(runId, execution.Id, "workspace-tool-outcome", observed.ToString());
+                    output.Add(line);
+                }, ct);
+            }
+            finally { if (activity is not null) piActivities!.Remove(execution.Id); }
             agentClock.Stop();
             await SavePolicyAsync(journal, receipt with { Dispatch = RequestDispatchEvidence.RunnerReturned });
             if (stage is "implement" or "implement-repair")

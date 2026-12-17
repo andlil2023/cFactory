@@ -438,7 +438,7 @@ public sealed class PiWorkerGateContractTests
         {
             source.Write("package.json", "{}");
             source.Write("package-lock.json", "{}");
-            foreach (var file in new[] { "worker.mjs", "events.mjs", "session.mjs", "workspace.mjs" })
+            foreach (var file in new[] { "worker.mjs", "events.mjs", "session.mjs", "workspace.mjs", "activity.mjs" })
                 source.Write(file, $"// fixture input: {file}");
             source.Write("worker.test.mjs", $$"""
                 import { test } from 'node:test';

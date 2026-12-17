@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import path from "node:path";
 import { classifyFailure, observeSession } from "./events.mjs";
+import { startActivity } from "./activity.mjs";
 
 // First stdin line is the request; optional subsequent lines are host-owned quick-check replies.
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -61,17 +62,21 @@ async function main() {
     } catch { return reject("workspace"); }
     const observer = observeSession(emit);
     const unsubscribe = session.subscribe(observer.event);
+    const stopActivity = startActivity(session, modelRuntime, request.heartbeatIntervalSeconds, emit);
     try {
         emit({ type: "output", kind: "system", text: `Pi session started (openai/${request.model})` });
         await session.prompt(request.prompt, { expandPromptTemplates: false });
         await session.waitForIdle();
+        stopActivity();
         result({ model: request.model, ...observer.result(session.messages) });
     } catch (error) {
+        stopActivity();
         const message = error instanceof Error ? error.message : undefined;
         observer.logFailure(message);
         const failure = classifyFailure(message);
         reject(failure.error, { model: request.model, limitResetsAt: failure.limitResetsAt });
     } finally {
+        stopActivity();
         unsubscribe();
         session.dispose();
         await modelRuntime.settleCredentialWrites();
