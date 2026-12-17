@@ -1003,6 +1003,33 @@ public class RunDetailPageTests : BunitContext
         return RenderDetail(7);
     }
 
+    [Theory]
+    [InlineData("Succeeded")]
+    [InlineData("Failed")]
+    [InlineData("NeedsClarification")]
+    public async Task Finished_run_opens_when_task_evidence_arrives_after_external_completion_mounts(string state)
+    {
+        var run = Run(7, state) with { Repo = "repo", FinishedAt = T0 };
+        var reports = new FakeReliabilitySource();
+        reports.Histories[7] = new(7, []);
+        Services.AddSingleton<IReliabilitySource>(reports);
+        _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _source.Gate = gate.Task;
+        _source.Detail = Detail(run) with
+        {
+            TaskCompletion = [new(7, 1, "Work remaining", "Unknown", "Not established",
+                [new("AC1", "Inspect boundary", "Test", null)], [], [], [], null)]
+        };
+
+        var cut = RenderDetail(7);
+        var external = cut.FindComponent<ExternalCompletionBlock>().Instance;
+        Assert.Empty(cut.FindAll(".task-completion"));
+        await cut.InvokeAsync(() => gate.SetResult());
+        cut.WaitForAssertion(() => Assert.Contains("Inspect boundary", cut.Find(".task-completion").TextContent));
+        Assert.Same(external, cut.FindComponent<ExternalCompletionBlock>().Instance);
+    }
+
     [Fact]
     public void Task_completion_reloads_on_gate_update_task_change_and_reconnect_without_leaking_into_legacy_runs()
     {

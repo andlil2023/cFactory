@@ -115,7 +115,7 @@
 
             @if (_detail.Run.Id == Id && _detail.TaskCompletion.Count > 0 && _loadedVersion == Store.ConnectionVersion)
             {
-                <TaskCompletionBlock @key="Id" RunId="Id" Items="_detail.TaskCompletion" />
+                <TaskCompletionBlock RunId="Id" Items="_detail.TaskCompletion" />
             }
 
             @if (_tasksMounted)
