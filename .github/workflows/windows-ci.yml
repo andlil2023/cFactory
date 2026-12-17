@@ -26,10 +26,21 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24.19.0'
+      - name: Use runner-local storage for process fixtures and the offline npm cache
+        shell: pwsh
+        run: |
+          # Keep the prewarm and hermetic test installs on the same runner volume.
+          # Do not unpack the staged worker into the Windows user-profile temp tree.
+          $temp = Join-Path $env:RUNNER_TEMP 'cfactory-tests'
+          $cache = Join-Path $env:RUNNER_TEMP 'cfactory-npm-cache'
+          New-Item -ItemType Directory -Force -Path $temp, $cache | Out-Null
+          "TEMP=$temp" >> $env:GITHUB_ENV
+          "TMP=$temp" >> $env:GITHUB_ENV
+          "npm_config_cache=$cache" >> $env:GITHUB_ENV
       - name: Prewarm this job's npm cache without lifecycle scripts
         shell: pwsh
         run: |
-          $cache = Join-Path $env:LOCALAPPDATA 'npm-cache'
+          $cache = $env:npm_config_cache
           $stage = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "pi-cache-$([guid]::NewGuid())")
           try {
             Copy-Item src/CFactory.Agents/pi-worker/package.json, src/CFactory.Agents/pi-worker/package-lock.json -Destination $stage.FullName
@@ -39,7 +50,6 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "Pinned Pi worker npm cache preparation failed ($LASTEXITCODE)" }
             } finally { Pop-Location }
           } finally { Remove-Item -Recurse -Force $stage.FullName }
-          "npm_config_cache=$cache" >> $env:GITHUB_ENV
       # Keep the isolated npm install and process-tree tests from competing with
       # the Git-heavy test projects on the same hosted Windows runner.
       - name: Build and test solution
