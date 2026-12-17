@@ -64,7 +64,7 @@ public sealed class InMemoryBenchStore(InMemoryRunStore runs) : IBenchStore
     }
 }
 
-public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore, IRuleSnapshotStore, IRequestPolicyStore, IReviewVerdictStore, IArtifactPolicyStore
+public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryStore, IRuleSnapshotStore, IRequestPolicyStore, IReviewVerdictStore, IArtifactPolicyStore, IPanelRepairAssignmentReader
 {
     private readonly Dictionary<long, ArtifactPolicyCapture> _artifactPolicies = [];
     public Task<ArtifactPolicyCapture?> GetArtifactPolicyAsync(long runId)
@@ -193,6 +193,12 @@ public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryS
     }
     private readonly Dictionary<long, Specification> _specifications = [];
     private readonly List<(long RunId, PlanTask Task)> _tasks = [];
+    private readonly Dictionary<(long, int), PanelRepairAssignment> _panelAssignments = [];
+
+    public Task<PanelRepairAssignment?> GetPanelRepairAssignmentAsync(long runId, int taskNumber)
+    {
+        lock (_lock) return Task.FromResult(_panelAssignments.GetValueOrDefault((runId, taskNumber)));
+    }
     private readonly List<(long RunId, Replan Replan)> _replans = [];
     private long _nextRunId = 1;
     private long _nextExecutionId = 1;
@@ -528,6 +534,8 @@ public class InMemoryRunStore : IRunStore, IAlreadySatisfiedStore, IPassHistoryS
                 BlockedOn: d.BlockedOn, BlockedReason: d.BlockedOn is null ? null : d.BlockedReason, Evidence: d.Evidence, AssignedBlockers: d.AssignedBlockers))
             .ToList();
         _tasks.AddRange(added.Select(t => (runId, t)));
+        for (var i = 0; i < drafts.Count; i++)
+            if (drafts[i].PanelAssignment is { } assignment) _panelAssignments.Add((runId, added[i].Number), assignment);
         return added;
     }
 
@@ -1411,7 +1419,7 @@ public class FlakyRunStore(IRunStore inner) : IRunStore, IRuleSnapshotStore, IAr
     public Task<Run> ClearRunWorktreeAsync(long id) => inner.ClearRunWorktreeAsync(id);
     public Task<Run> SetRunPullRequestAsync(long id, long pullRequestId, string pullRequestUrl) => inner.SetRunPullRequestAsync(id, pullRequestId, pullRequestUrl);
 
-    public async Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null)
+    public virtual async Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null)
     {
         if (FailAddFeedback) throw new InvalidOperationException("cannot add feedback");
         if (HoldAddFeedback is { } hold)

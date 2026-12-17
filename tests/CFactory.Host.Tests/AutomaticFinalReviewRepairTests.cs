@@ -7,7 +7,7 @@ using ScriptedRunner = CFactory.Core.Tests.FakeAgentRunner;
 
 namespace CFactory.Host.Tests;
 
-public sealed class AutomaticFinalReviewRepairTests
+public sealed partial class AutomaticFinalReviewRepairTests
 {
     private const string Investigation = """
         {"summary":"S","criteria":[{"id":"AC2","text":"Repair is verified","check":"test","how":"Exercise the repaired path"}],"gaps":[],
@@ -37,6 +37,13 @@ public sealed class AutomaticFinalReviewRepairTests
         }
         public Task<AutomaticFinalReviewRepairAllocation?> GetAutomaticFinalReviewRepairAsync(long runId) => _store.GetAutomaticFinalReviewRepairAsync(runId);
         public Task<PanelRepairAssignment?> GetPanelRepairAssignmentAsync(long runId, int taskNumber) => _store.GetPanelRepairAssignmentAsync(runId, taskNumber);
+        public Func<long, int, AttemptFeedback, Task>? AfterRejection { get; set; }
+        public override async Task AddFeedbackAsync(long runId, string step, AttemptFeedback feedback, int? task = null)
+        {
+            await base.AddFeedbackAsync(runId, step, feedback, task);
+            if (feedback.Reason == ReviewFeedback.Reason && task is int number && AfterRejection is { } observe)
+                await observe(runId, number, feedback);
+        }
         public void ReplaceStore(SqliteRunStore replacement) { _store = replacement; ReplaceInner(replacement); }
     }
 
@@ -52,6 +59,7 @@ public sealed class AutomaticFinalReviewRepairTests
         public StartupObserver Observer { get; private set; } = new();
         private readonly bool _repairCapability;
         private readonly bool _holdAllocation;
+        private readonly IWorkspaceProvider _provider;
         public AllocationBoundary? Boundary { get; private set; }
         public ScriptedRunner Runner { get; } = new() { AnswersInvestigation = false };
         public FakeWorkspaceProvider Workspaces { get; } = new();
@@ -65,14 +73,15 @@ public sealed class AutomaticFinalReviewRepairTests
         public Harness(bool? enabled = true, int maxRounds = 5, bool persistent = false,
             string? repairFailure = null, bool secondPanelError = false, bool repairCapability = true,
             bool review = true, int maxActiveRuns = 1, int maxAttempts = 1, int maxReplans = 2,
-            bool investigate = true, List<ReviewerConfig>? reviewers = null, List<string>? repoReviewers = null, bool holdAllocation = false)
+            bool investigate = true, List<ReviewerConfig>? reviewers = null, List<string>? repoReviewers = null, bool holdAllocation = false, string? gitRepo = null)
         {
             Directory.CreateDirectory(_root);
+            _provider = gitRepo is null ? Workspaces : new CFactory.Workspaces.GitWorkspaceProvider();
             Store = new SqliteRunStore(Path.Combine(_root, "runs.db"), TimeProvider.System);
             var config = new FactoryConfig
             {
                 MaxAttempts = maxAttempts, MaxReplans = maxReplans, MaxReviewRounds = maxRounds, MaxActiveRuns = maxActiveRuns,
-                Repos = new() { ["r"] = new RepoConfig { Path = Path.Combine(_root, "repo"), Review = review, Investigate = investigate,
+                Repos = new() { ["r"] = new RepoConfig { Path = gitRepo ?? Path.Combine(_root, "repo"), Review = review, Investigate = investigate,
                     Reviewers = repoReviewers, Verify = [new VerifyCommand { Name = "verify", Command = "check" }] } },
                 Reviewers = reviewers ?? [new() { Name = "acceptance" }, new() { Name = "code-quality" }, new() { Name = "ui" }],
             };
@@ -122,9 +131,9 @@ public sealed class AutomaticFinalReviewRepairTests
             FlakyStore = _repairCapability ? null : new FlakyRunStore(Store);
             Boundary = _holdAllocation ? new AllocationBoundary(Store) : null;
             IRunStore schedulerStore = Boundary is { } boundary ? boundary : FlakyStore is { } flaky ? flaky : Store;
-            var pipelines = new PipelineSelector(schedulerStore, Workspaces, Config, Path.Combine(_root, "trees"), Commands,
+            var pipelines = new PipelineSelector(schedulerStore, _provider, Config, Path.Combine(_root, "trees"), Commands,
                 new RulesLocation(Path.Combine(_root, "rules"), false));
-            return new RunScheduler(schedulerStore, Runner, pipelines, Workspaces, Config, Notifier, _root,
+            return new RunScheduler(schedulerStore, Runner, pipelines, _provider, Config, Notifier, _root,
                 passRetryDelay: TimeSpan.Zero, grader: Observer);
         }
 

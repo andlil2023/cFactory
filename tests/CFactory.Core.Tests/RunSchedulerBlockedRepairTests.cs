@@ -204,8 +204,11 @@ public partial class RunSchedulerTests
         var run = await h.SubmitRepoRunAsync();
         if (fixRound)
         {
-            await h.Store.AddTasksAsync(run.Id, 1, [new TaskDraft("Fix", "Fix panel findings", [], [], FixRound: 1)]);
             var finding = new ReviewFinding(RuleSeverity.Must, null, "a.cs", 1, "old problem", "fix");
+            var panel = await h.Store.AddReviewAsync(run.Id, new Review(1, 9000, false, "panel", [], [finding])
+                { Reviewer = "code-quality", Round = 1 });
+            await h.Store.AddTasksAsync(run.Id, 1, [new TaskDraft("Fix", "Fix panel findings", [], [], FixRound: 1)
+                { PanelAssignment = new PanelRepairAssignment([$"{panel}:0"], []) }]);
             await h.Store.AddReviewAsync(run.Id, new Review(1, 9001, false, "old rejection", [], [finding], Task: 1));
             await h.Store.AddFeedbackAsync(run.Id, "implement", ReviewFeedback.Create(1, new ReviewVerdict("reject", [finding]), [], 9001), 1);
         }
@@ -214,7 +217,10 @@ public partial class RunSchedulerTests
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
         Assert.Equal(2, h.Commands.Requests.Count);
         Assert.Equal(["implement", "review"], h.Runner.Requests.Select(r => r.Role));
-        Assert.DoesNotContain("<task_review_checklist>", h.Runner.Requests[0].Prompt);
+        var prompt = h.Runner.Requests[0].Prompt;
+        if (fixRound) Assert.Contains("R9001-B1", prompt);
+        else Assert.DoesNotContain("<task_review_checklist>", prompt);
+        Assert.DoesNotContain("\"dispositions\"", prompt);
         Assert.DoesNotContain(await h.Store.ListFeedbackAsync(run.Id), f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason);
     }
 
