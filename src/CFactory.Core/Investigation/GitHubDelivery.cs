@@ -8,21 +8,30 @@ public sealed record GitHubDelivery(string Issue, int[]? PullRequests = null, in
 {
     internal const int Limit = 12;
 
-    public static bool Valid(IReadOnlyList<GitHubDelivery> deliveries, GitHubRepository? repository)
+    public static bool Valid(IReadOnlyList<GitHubDelivery> deliveries, GitHubRepository? repository) =>
+        BuildIndex(deliveries, repository) is not null;
+
+    internal sealed record Index(Dictionary<long, GitHubDelivery> Links, HashSet<long> Issues, HashSet<long> Pulls);
+
+    internal static Index? BuildIndex(IReadOnlyList<GitHubDelivery> deliveries, GitHubRepository? repository)
     {
-        var seen = new HashSet<long>();
-        var trackers = new HashSet<long>();
+        var index = new Index([], [], []);
         foreach (var delivery in deliveries)
         {
             if (delivery is null || GitHubRepository.FromIssueUrl(delivery.Issue) is not { } issue ||
-                issue.Repo != repository || issue.Number > int.MaxValue || !seen.Add(issue.Number) ||
-                (delivery.PullRequests is null) == (delivery.RequiredIssues is null)) return false;
+                issue.Repo != repository || issue.Number > int.MaxValue || !index.Links.TryAdd(issue.Number, delivery) ||
+                (delivery.PullRequests is null) == (delivery.RequiredIssues is null)) return null;
             var ids = delivery.PullRequests ?? delivery.RequiredIssues!;
             if (ids.Length is 0 or > Limit || ids.Any(id => id <= 0 || id == issue.Number) ||
-                ids.Distinct().Count() != ids.Length) return false;
-            if (delivery.RequiredIssues is not null) trackers.Add(issue.Number);
+                ids.Distinct().Count() != ids.Length) return null;
+            index.Issues.Add(issue.Number);
+            var identities = delivery.RequiredIssues is null ? index.Pulls : index.Issues;
+            foreach (var id in ids) identities.Add(id);
         }
-        return !deliveries.Any(d => d.RequiredIssues?.Any(id => trackers.Contains(id)) == true);
+        // Issues and PRs share one number namespace, including children without their own entry.
+        if (index.Issues.Overlaps(index.Pulls) || deliveries.Any(d =>
+            d.RequiredIssues?.Any(id => index.Links.GetValueOrDefault(id)?.RequiredIssues is not null) == true)) return null;
+        return index;
     }
 }
 

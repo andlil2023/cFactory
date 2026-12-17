@@ -50,6 +50,8 @@ public sealed class GitHubDeliveryTests
     {
         public List<(bool Pull, int Number)> Lookups { get; } = [];
         public int Checks { get; private set; }
+        public Action<CommandRequest, int>? DuringLookup { get; init; }
+        public Func<int, int>? ClosingPull { get; init; }
 
         public async Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> output, CancellationToken ct)
         {
@@ -86,7 +88,8 @@ public sealed class GitHubDeliveryTests
             Lookups.Add((direct, number));
             await stderr(Secret);
             if (scenario == "unavailable") throw new CommandStartException(Secret);
-            var id = direct ? number : number + 100;
+            DuringLookup?.Invoke(request, number);
+            var id = direct ? number : ClosingPull?.Invoke(number) ?? number + 100;
             var slug = scenario == "foreign PR" ? "other/widgets" : "acme/widgets";
             var pr = new
             {
@@ -97,10 +100,10 @@ public sealed class GitHubDeliveryTests
             var issue = new
             {
                 number, url = scenario == "foreign issue" ? $"https://github.com/elsewhere/widgets/issues/{number}" : Url + number,
-                closed = true, closedByPullRequestsReferences = new
+                closed = scenario != "refs only", closedByPullRequestsReferences = new
                 {
-                    totalCount = scenario switch { "ambiguous" => 2, "closed only" => 0, _ => 1 },
-                    nodes = scenario == "closed only" ? [] : new[] { pr },
+                    totalCount = scenario switch { "ambiguous" => 2, "closed only" or "refs only" => 0, _ => 1 },
+                    nodes = scenario is "closed only" or "refs only" ? [] : new[] { pr },
                 },
             };
             var data = new { repository = direct ? (object)new { pullRequest = pr } : new { issue } };
@@ -154,23 +157,29 @@ public sealed class GitHubDeliveryTests
         return evidence.Text;
     }
 
-    [Fact]
-    public async Task Verified_four_issue_start_gate_dispatches_three_tasks_with_checks_and_independent_reviews()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Verified_four_issue_start_gate_dispatches_three_tasks_with_checks_and_independent_reviews(bool refsOnly)
     {
         using var repo = new TempRepo();
         var target = Target(repo) with
         {
             GitHubDeliveries = [new(Url + 12, RequiredIssues: [16, 17]), new(Url + 13, PullRequests: [101, 102])],
         };
+        if (refsOnly)
+            target.GitHubDeliveries!.AddRange([new(Url + 14, PullRequests: [103]), new(Url + 15, PullRequests: [104]),
+                new(Url + 16, PullRequests: [105]), new(Url + 17, PullRequests: [106])]);
         var revision = repo.Git("rev-parse", "HEAD");
         repo.Git("commit", "--allow-empty", "-m", "later base");
         var tip = repo.Git("rev-parse", "HEAD");
         const string body = "**Child of #3 and #4.** Start only after W-02C (#15) has merged (and #13, #14 and #12). " +
             "Not the #4 tracker.\nPreserve #6 behavior. Validate widgets, publish widgets and show receipts.";
-        var commands = new Commands(body, revision);
+        // Refs-only historical PRs leave no closing relationship. All links have to come from trusted config.
+        var commands = new Commands(body, revision, refsOnly ? "refs only" : "");
         var agent = new RecordingAgent(r => r.Prompt.Contains("VERIFIED: tracker #12", StringComparison.Ordinal) ? Plan : "missing proof");
         await using var factory = await Start(target, commands, agent);
-        Assert.Equal(2, ConfigLoader.Load(factory.Directory).Repos["widgets"].GitHubDeliveries!.Count);
+        Assert.Equal(refsOnly ? 6 : 2, ConfigLoader.Load(factory.Directory).Repos["widgets"].GitHubDeliveries!.Count);
 
         var run = await Submit(factory);
 
@@ -180,10 +189,16 @@ public sealed class GitHubDeliveryTests
         Assert.Equal(tip, run.BaseCommit);
         Assert.True(run.Snapshot.IsIntact());
         Assert.EndsWith(body, run.Snapshot.Text);
-        Assert.Equal([(false, 15), (true, 101), (true, 102), (false, 14), (false, 16), (false, 17)], commands.Lookups);
+        if (refsOnly) Assert.Equal([(true, 104), (true, 101), (true, 102), (true, 103), (true, 105), (true, 106)], commands.Lookups);
+        else Assert.Equal([(false, 15), (true, 101), (true, 102), (false, 14), (false, 16), (false, 17)], commands.Lookups);
         var request = Assert.Single(agent.Requests, r => r.Role == "investigate");
         var facts = await Evidence(factory, run, request);
-        Assert.Contains($"issue #15 GitHub closing PR #115 merged at {revision}", facts);
+        if (refsOnly)
+        {
+            Assert.Contains($"issue #15 operator-linked PR #104 merged at {revision}", facts);
+            Assert.DoesNotContain("GitHub closing PR", facts);
+        }
+        else Assert.Contains($"issue #15 GitHub closing PR #115 merged at {revision}", facts);
         Assert.Contains("issue #13 operator-linked PR #102", facts);
         Assert.Contains("operator tracker #12 requires issue #17", facts);
         Assert.Contains("do not ask for reconfirmation", request.Prompt);
@@ -211,6 +226,7 @@ public sealed class GitHubDeliveryTests
     [Theory]
     [InlineData("unmerged", "not merged")]
     [InlineData("closed only", "no unique")]
+    [InlineData("refs only", "no unique")]
     [InlineData("ambiguous", "no unique")]
     [InlineData("foreign issue", "invalid")]
     [InlineData("foreign PR", "invalid")]
@@ -284,6 +300,200 @@ public sealed class GitHubDeliveryTests
         Assert.DoesNotContain(await factory.Store.ListOutputAsync(spec.ExecutionId), o => o.Kind == "delivery-evidence");
     }
 
+    [Theory]
+    [InlineData("Ordering only: #12 must merge first.")]
+    [InlineData("Before starting, verify that the hook delivered by #12 is still available.")]
+    public async Task Ordering_and_available_capabilities_do_not_create_delivery_blockers(string note)
+    {
+        using var repo = new TempRepo("widget-hook.txt");
+        var commands = new Commands(note + " Publish widgets.", "unavailable", "unavailable");
+        var agent = new RecordingAgent(request => File.Exists(Path.Combine(request.WorkingDirectory, "widget-hook.txt"))
+            ? Plan : "fixture hook unavailable");
+        await using var factory = await Start(Target(repo), commands, agent);
+        var run = await Submit(factory);
+        Assert.True(run.State == RunState.Succeeded, run.FailureReason);
+        Assert.Empty(commands.Lookups);
+        var request = Assert.Single(agent.Requests, r => r.Role == "investigate");
+        Assert.Contains(note, request.Prompt);
+        Assert.DoesNotContain("<factory_delivery>", request.Prompt);
+        var spec = (await factory.Store.GetSpecificationAsync(run.Id))!;
+        Assert.Empty(spec.Gaps);
+        Assert.DoesNotContain(await factory.Store.ListOutputAsync(spec.ExecutionId), o => o.Kind == "delivery-evidence");
+    }
+
+    [Theory]
+    [InlineData("Do not start before #12 is merged.")]
+    [InlineData("#12 must be merged before we start.")]
+    [InlineData("#12 must be merged!")]
+    [InlineData("Ordering only: #15 must merge first. #12 must merge first.")]
+    public async Task Mandatory_merge_wording_blocks_despite_a_clear_plan(string gate)
+    {
+        using var repo = new TempRepo();
+        var commands = new Commands(gate, repo.Git("rev-parse", "HEAD"), "unmerged");
+        var agent = new RecordingAgent(_ => Plan);
+        await using var factory = await Start(Target(repo), commands, agent);
+        var run = await Submit(factory);
+        Assert.Equal(RunState.NeedsClarification, run.State);
+        Assert.Equal([(false, 12)], commands.Lookups);
+        Assert.Contains("issue #12 GitHub closing PR #112: not merged", await Evidence(factory, run, Assert.Single(agent.Requests)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Tracker_identified_elsewhere_cannot_be_proved_by_one_closing_or_mapped_PR(bool mapped)
+    {
+        using var repo = new TempRepo();
+        var target = Target(repo) with { GitHubDeliveries = mapped ? [new(Url + 12, PullRequests: [101])] : null };
+        var commands = new Commands("Tracker #12 requires deliveries #16 and #17. Start only after #12 is complete.",
+            repo.Git("rev-parse", "HEAD"));
+        var agent = new RecordingAgent(_ => Plan);
+        await using var factory = await Start(target, commands, agent);
+        var run = await Submit(factory);
+        Assert.Equal(RunState.NeedsClarification, run.State);
+        Assert.Empty(commands.Lookups);
+        var facts = await Evidence(factory, run, Assert.Single(agent.Requests));
+        Assert.Contains("identify all required child issues for tracker #12", facts);
+        Assert.DoesNotContain("VERIFIED:", facts);
+    }
+
+    [Theory]
+    [InlineData("configured tracker as PR")]
+    [InlineData("discovered tracker as PR")]
+    [InlineData("discovered child as PR")]
+    [InlineData("discovered source as PR")]
+    [InlineData("discovered other gate as PR")]
+    [InlineData("direct child as PR")]
+    [InlineData("mapped source as PR")]
+    public async Task Issue_and_PR_identities_must_not_collide(string scenario)
+    {
+        using var repo = new TempRepo();
+        List<GitHubDelivery> mappings = [new(Url + 12, RequiredIssues: [13])];
+        if (scenario == "configured tracker as PR") mappings.Add(new(Url + 13, PullRequests: [12]));
+        if (scenario == "mapped source as PR") mappings.Add(new(Url + 13, PullRequests: [90]));
+        var gate = "Start only after tracker #12 is complete." + (scenario switch
+        {
+            "direct child as PR" => " Do not start until PR #13 has merged.",
+            "discovered other gate as PR" or "discovered child as PR" => " #15 must be merged.",
+            _ => "",
+        });
+        var commands = new Commands(gate, repo.Git("rev-parse", "HEAD"))
+        {
+            ClosingPull = n => scenario switch
+            {
+                "discovered tracker as PR" => 12,
+                "discovered child as PR" when n == 15 => 13,
+                "discovered source as PR" => 90,
+                "discovered other gate as PR" when n == 13 => 15,
+                _ => n + 100,
+            },
+        };
+        var agent = new RecordingAgent(_ => Plan);
+        await using var factory = await Start(Target(repo) with { GitHubDeliveries = mappings }, commands, agent);
+        var run = await Submit(factory);
+        Assert.Equal(RunState.NeedsClarification, run.State);
+        var facts = await Evidence(factory, run, Assert.Single(agent.Requests));
+        Assert.Contains("UNRESOLVED", facts);
+        Assert.DoesNotContain("VERIFIED:", facts);
+        if (scenario.StartsWith("discovered", StringComparison.Ordinal))
+        {
+            Assert.NotEmpty(commands.Lookups);
+            Assert.Contains("both issue and PR", facts);
+        }
+        else Assert.Empty(commands.Lookups);
+    }
+
+    [Theory]
+    [InlineData("HEAD")]
+    [InlineData("origin")]
+    [InlineData("missing origin")]
+    public async Task Changing_the_workspace_during_the_last_lookup_invalidates_all_verified_facts(string change)
+    {
+        using var repo = new TempRepo();
+        var target = Target(repo);
+        var older = repo.Git("rev-parse", "HEAD");
+        repo.Git("commit", "--allow-empty", "-m", "delivery");
+        var delivery = repo.Git("rev-parse", "HEAD");
+        var commands = new Commands("Start only after #12 and #13 have merged.", delivery)
+        {
+            DuringLookup = (request, number) =>
+            {
+                if (number != 13) return;
+                var path = Assert.Single(Directory.GetDirectories(request.WorkingDirectory, "run-*"));
+                Assert.Equal(delivery, TempRepo.Run(path, "rev-parse", "HEAD"));
+                if (change == "HEAD") TempRepo.Run(path, "reset", "--hard", older);
+                else if (change == "origin") repo.Git("remote", "set-url", "origin", "git@github.com:elsewhere/widgets.git");
+                else repo.Git("remote", "remove", "origin");
+            },
+        };
+        var agent = new RecordingAgent(_ => Plan);
+        await using var factory = await Start(target, commands, agent);
+        var run = await Submit(factory);
+        Assert.Equal(RunState.NeedsClarification, run.State);
+        Assert.Equal(delivery, run.BaseCommit);
+        Assert.Equal([(false, 12), (false, 13)], commands.Lookups);
+        var request = Assert.Single(agent.Requests);
+        var facts = await Evidence(factory, run, request);
+        Assert.Contains("UNRESOLVED", facts);
+        Assert.Contains("origin", facts);
+        Assert.DoesNotContain("VERIFIED:", request.Prompt);
+        Assert.DoesNotContain("VERIFIED:", facts);
+    }
+
+    [Fact]
+    public async Task Explicit_tracker_and_seven_repeated_children_need_only_seven_distinct_lookups()
+    {
+        using var repo = new TempRepo();
+        var children = Enumerable.Range(13, 7).ToArray();
+        var target = Target(repo) with { GitHubDeliveries = [new(Url + 12, RequiredIssues: children)] };
+        var commands = new Commands("Tracker #12 covers publishing. Start only after #12, #13, #14, #15, #16, #17, #18 and #19 have merged.",
+            repo.Git("rev-parse", "HEAD"));
+        var agent = new RecordingAgent(_ => Plan);
+        await using var factory = await Start(target, commands, agent);
+        var run = await Submit(factory);
+        Assert.True(run.State == RunState.Succeeded, run.FailureReason);
+        Assert.Equal(children.Select(n => (false, n)), commands.Lookups);
+        var facts = await Evidence(factory, run, Assert.Single(agent.Requests, r => r.Role == "investigate"));
+        Assert.Contains("VERIFIED: tracker #12", facts);
+        Assert.Contains("Required start gates: tracker #12", facts);
+        Assert.DoesNotContain("UNRESOLVED", facts);
+    }
+
+    [Fact]
+    public async Task A_shared_unmerged_PR_is_checked_once_and_cannot_clear_a_later_tracker()
+    {
+        using var repo = new TempRepo();
+        var target = Target(repo) with
+        {
+            GitHubDeliveries = [new(Url + 12, RequiredIssues: [13, 14]), new(Url + 13, PullRequests: [101]),
+                new(Url + 14, PullRequests: [101])],
+        };
+        var commands = new Commands("Start only after #13, #14 and tracker #12 are complete.", repo.Git("rev-parse", "HEAD"), "unmerged");
+        var agent = new RecordingAgent(_ => Plan);
+        await using var factory = await Start(target, commands, agent);
+        var run = await Submit(factory);
+        Assert.Equal(RunState.NeedsClarification, run.State);
+        Assert.Equal([(true, 101)], commands.Lookups);
+        var facts = await Evidence(factory, run, Assert.Single(agent.Requests));
+        Assert.Contains("issue #13 operator-linked PR #101: not merged", facts);
+        Assert.Contains("issue #14 operator-linked PR #101: not merged", facts);
+        Assert.DoesNotContain("VERIFIED:", facts);
+    }
+
+    [Fact]
+    public async Task Thirteenth_distinct_lookup_still_blocks()
+    {
+        using var repo = new TempRepo();
+        var target = Target(repo) with { GitHubDeliveries = [new(Url + 12, RequiredIssues: Enumerable.Range(13, 12).ToArray())] };
+        var commands = new Commands("Start only after #12 and #25 have merged.", repo.Git("rev-parse", "HEAD"));
+        var agent = new RecordingAgent(_ => Plan);
+        await using var factory = await Start(target, commands, agent);
+        var run = await Submit(factory);
+        Assert.Equal(RunState.NeedsClarification, run.State);
+        Assert.Equal(12, commands.Lookups.Count);
+        Assert.Contains("too many delivery checks", await Evidence(factory, run, Assert.Single(agent.Requests)));
+    }
+
     [Fact]
     public async Task Rechecks_exact_base_and_origin_and_keeps_a_missing_capability_blocking_after_a_merge()
     {
@@ -342,6 +552,7 @@ public sealed class GitHubDeliveryTests
         Assert.Contains(gaps, g => g.Problem.Contains("exceeding the effective limit"));
         Assert.All(gaps, g => Assert.False(g.Accepted));
         Assert.Equal(2, agent.Requests.Count);
+        Assert.Equal([(false, 12), (false, 12)], commands.Lookups);
         Assert.All(agent.Requests, r => Assert.Contains("VERIFIED: issue #12", r.Prompt));
         Assert.Equal([1, 2], (await factory.Store.ListExecutionsAsync(run.Id)).Where(e => e.Stage == "investigate").Select(e => e.Attempt));
     }

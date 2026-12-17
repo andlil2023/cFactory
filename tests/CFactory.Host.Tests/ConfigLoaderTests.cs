@@ -471,6 +471,9 @@ public sealed class ConfigLoaderTests : IDisposable
     [InlineData("""[{"issue":"https://github.com/acme/web/issues/4","pullRequests":[7],"requiredIssues":[8]}]""")]
     [InlineData("""[{"issue":"https://github.com/acme/web/issues/4","pullRequests":[7]},{"issue":"https://github.com/Acme/Web/issues/4","pullRequests":[9]}]""")]
     [InlineData("""[{"issue":"https://github.com/acme/web/issues/4","requiredIssues":[5]},{"issue":"https://github.com/acme/web/issues/5","requiredIssues":[6]}]""")]
+    [InlineData("""[{"issue":"https://github.com/acme/web/issues/12","requiredIssues":[13]},{"issue":"https://github.com/acme/web/issues/13","pullRequests":[12]}]""")]
+    [InlineData("""[{"issue":"https://github.com/acme/web/issues/4","pullRequests":[7]},{"issue":"https://github.com/acme/web/issues/5","requiredIssues":[7]}]""")]
+    [InlineData("""[{"issue":"https://github.com/acme/web/issues/4","pullRequests":[7]},{"issue":"https://github.com/acme/web/issues/7","pullRequests":[8]}]""")]
     public void GitHub_delivery_links_reject_mis_scoped_or_ambiguous_mappings(string mappings) =>
         Assert.StartsWith("repos.web.githubDeliveries", Reason($$"""
             { "hostingProvider":"github", "repos": { "web": {
