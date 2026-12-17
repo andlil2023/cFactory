@@ -106,27 +106,45 @@ internal static class PiWorkerGate
     // A missing exit code means the executable never started, not that it ran and failed.
     internal sealed record ProcessResult(int? ExitCode, string StandardOutput = "", string StandardError = "");
     internal static string NodeExecutable => Environment.GetEnvironmentVariable("NODE_EXE") ?? "node";
-    internal delegate ProcessResult ProcessProbe(string executable, string arguments);
+    internal delegate Task<ProcessResult> ProcessProbe(string executable, string arguments);
 
-    internal static IReadOnlyList<string> CheckPrerequisites(ProcessProbe run)
+    internal static async Task<IReadOnlyList<string>> CheckPrerequisites(ProcessProbe run)
     {
-        ArgumentNullException.ThrowIfNull(run);
-        var node = Probe(run, "node", "--version");
-        if (node is null) return [PrerequisiteFailure("node --version", "Node is unavailable or returned an error")];
-        var version = node.Trim();
+        var node = await Probe(run, "node", "--version");
+        if (node.ExitCode != 0 || string.IsNullOrWhiteSpace(node.StandardOutput))
+            return [PrerequisiteFailure("node --version", $"Node is unavailable or returned an error: {node.StandardError}")];
+        var version = node.StandardOutput.Trim();
         if (version.StartsWith('v')) version = version[1..];
         // npm's >=22.19.0 engine range requires a release; prereleases are not equivalent.
         if (version.Contains('-', StringComparison.Ordinal) || !Version.TryParse(version, out var parsed) || parsed < new Version(22, 19, 0))
-            return [PrerequisiteFailure("Node version", $"found '{node.Trim()}'; Node >=22.19.0 is required")];
-        var npm = Probe(run, "npm", "--version");
-        if (npm is null) return [PrerequisiteFailure("npm --version", "npm is unavailable or returned an error")];
+            return [PrerequisiteFailure("Node version", $"found '{node.StandardOutput.Trim()}'; Node >=22.19.0 is required")];
+        var npm = await Probe(run, "npm", "--version");
+        if (npm.ExitCode != 0 || string.IsNullOrWhiteSpace(npm.StandardOutput))
+            return [PrerequisiteFailure("npm --version", $"npm is unavailable or returned an error: {npm.StandardError}")];
         return [];
     }
 
-    internal static Task<ProcessResult> RunOfflineInstall(string directory, string cacheDirectory)
+    internal static string DefaultCacheDirectory(string home, string? localAppData, bool isWindows) =>
+        isWindows
+            ? Path.Combine(string.IsNullOrEmpty(localAppData) ? Path.Combine(home, "AppData", "Local") : localAppData, "npm-cache")
+            : Path.Combine(home, ".npm");
+
+    internal static string CacheDirectory()
     {
-        string[] arguments = ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
-            "--cache", Path.GetFullPath(cacheDirectory), "--loglevel=error"];
+        var configured = Environment.GetEnvironmentVariable("npm_config_cache");
+        return Path.GetFullPath(string.IsNullOrWhiteSpace(configured) ? DefaultCacheDirectory(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.GetEnvironmentVariable("LOCALAPPDATA"),
+            OperatingSystem.IsWindows()) : configured);
+    }
+
+    internal static Task<ProcessResult> RunOfflineInstall(string directory, string cacheDirectory) =>
+        RunNpm(["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier",
+            "--cache", Path.GetFullPath(cacheDirectory), "--loglevel=error"], directory, "npm ci --offline", TimeSpan.FromMinutes(2));
+
+    private static Task<ProcessResult> RunNpm(string[] arguments, string directory, string stage, TimeSpan timeout)
+    {
+        arguments = [..arguments, "--userconfig", Path.Combine(directory, ".gate-user-npmrc"),
+            "--globalconfig", Path.Combine(directory, ".gate-global-npmrc")];
         var npmCli = Environment.GetEnvironmentVariable("NPM_CLI_JS");
         if (OperatingSystem.IsWindows() && string.IsNullOrWhiteSpace(npmCli))
         {
@@ -141,52 +159,209 @@ internal static class PiWorkerGate
                     "npm-cli.js was not found on PATH. Install npm with Node or set NPM_CLI_JS to its full path."));
         }
         return string.IsNullOrWhiteSpace(npmCli)
-            ? RunProcess("npm", arguments, directory, "npm ci --offline", TimeSpan.FromSeconds(30))
-            : RunProcess(NodeExecutable, [Path.GetFullPath(npmCli), .. arguments], directory, "npm ci --offline", TimeSpan.FromSeconds(30));
+            ? RunProcess("npm", arguments, directory, stage, timeout)
+            : RunProcess(NodeExecutable, [Path.GetFullPath(npmCli), .. arguments], directory, stage, timeout);
     }
 
-    private static async Task<ProcessResult> RunProcess(string executable, IReadOnlyList<string> arguments,
+    internal static async Task<ProcessResult> RunProcess(string executable, IReadOnlyList<string> arguments,
         string directory, string stage, TimeSpan timeout)
     {
-        var start = new ProcessStartInfo(executable)
+        var windows = OperatingSystem.IsWindows();
+        if (!windows && !OperatingSystem.IsLinux())
+            throw new PlatformNotSupportedException("The Pi worker gate requires Windows jobs or a Linux child subreaper.");
+        var launcher = Path.Combine(AppContext.BaseDirectory, windows ? "PiWorkerGateLaunch.cjs" : "PiWorkerGateLaunch.py");
+        var temp = Directory.CreateDirectory(Path.Combine(directory, ".gate-temp")).FullName;
+        var startupError = Path.Combine(temp, $"startup-{Guid.NewGuid():N}");
+        var start = new ProcessStartInfo(windows ? executable : "python3")
         {
             WorkingDirectory = directory,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false
         };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        string[] invocation = windows
+            ? ["--require", launcher, .. arguments]
+            : ["-I", "-S", launcher, startupError, executable, .. arguments];
+        foreach (var argument in invocation) start.ArgumentList.Add(argument);
+
+        // Tool lookup and OS process plumbing only. Never inherit provider credentials,
+        // Node preload options, npm config, or a live Pi profile.
+        start.Environment.Clear();
+        foreach (var key in new[] { "PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT" })
+            if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+        var home = Directory.CreateDirectory(Path.Combine(directory, ".gate-home")).FullName;
+        foreach (var key in new[] { "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME" })
+            start.Environment[key] = home;
+        foreach (var key in new[] { "TMP", "TEMP", "TMPDIR" }) start.Environment[key] = temp;
+        start.StandardInputEncoding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        start.StandardOutputEncoding = System.Text.Encoding.UTF8;
+        start.StandardErrorEncoding = System.Text.Encoding.UTF8;
         Process? started;
         try { started = Process.Start(start); }
         catch (Win32Exception ex) { return new(null, StandardError: $"Could not start '{executable}': {ex.Message}"); }
         if (started is null) return new(null, StandardError: $"Could not start '{executable}'.");
         using var process = started;
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        var exit = process.WaitForExitAsync();
+        using var deadline = new CancellationTokenSource(timeout);
+        ProcessContainment? containment = null;
+        var drained = false;
         try
         {
-            await Task.WhenAll(exit, stdout, stderr).WaitAsync(timeout).ConfigureAwait(false);
+            var stderr = process.StandardError.ReadToEndAsync(deadline.Token);
+            if (windows) containment = ProcessContainment.AttachWindowsJob(process);
+
+            // Use the raw stream so no encoding preamble precedes the release byte.
+            await process.StandardInput.BaseStream.WriteAsync("1"u8.ToArray(), deadline.Token).ConfigureAwait(false);
+            if (windows) process.StandardInput.Close();
+            var stdout = process.StandardOutput.ReadToEndAsync(deadline.Token);
+            await Task.WhenAll(process.WaitForExitAsync(deadline.Token), stdout, stderr,
+                containment?.WaitForWindowsJobToEmpty(deadline.Token) ?? Task.CompletedTask).WaitAsync(deadline.Token).ConfigureAwait(false);
+            drained = true;
+            if (!windows && File.Exists(startupError))
+                return new(null, StandardError: $"Could not start '{executable}': {File.ReadAllText(startupError)}");
+            return new(process.ExitCode, await stdout.ConfigureAwait(false), await stderr.ConfigureAwait(false));
         }
-        catch (TimeoutException)
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
-            if (!process.HasExited)
-            {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) when (process.HasExited) { }
-                process.WaitForExit(5000);
-            }
             throw new TimeoutException(PrerequisiteFailure(stage, $"timed out after {timeout.TotalSeconds} seconds"));
         }
-        return new(process.ExitCode, await stdout.ConfigureAwait(false), await stderr.ConfigureAwait(false));
+        catch (Win32Exception ex) when (windows)
+        {
+            return new(null, StandardError: $"{ex.Message} (OS error {ex.NativeErrorCode}). Ensure the test host permits a nested job.");
+        }
+        finally
+        {
+            // The Linux supervisor reaps its entire tree before exiting on control pipe EOF.
+            await deadline.CancelAsync().ConfigureAwait(false);
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try
+            {
+                if (!windows)
+                {
+                    process.StandardInput.Close();
+                    await process.WaitForExitAsync(cleanup.Token).ConfigureAwait(false);
+                    if (!drained && File.Exists(startupError))
+                        throw new IOException($"Linux worker supervision failed: {File.ReadAllText(startupError)}");
+                }
+                using (containment)
+                    if (!drained && containment is not null)
+                        await containment.StopWindowsJob(cleanup.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    try { process.Kill(); }
+                    catch (InvalidOperationException) when (process.HasExited) { }
+                    await process.WaitForExitAsync(cleanup.Token).ConfigureAwait(false);
+                }
+                File.Delete(startupError);
+            }
+        }
     }
 
-    internal static async Task<IReadOnlyList<string>> RunSuiteReport(string executable, IReadOnlyList<string> arguments,
+    internal const string Reporter = "PiWorkerGateReporter.mjs";
+    private static readonly string[] WorkerInputs = ["package.json", "package-lock.json", "worker.mjs", "events.mjs",
+        "session.mjs", "workspace.mjs", "worker.test.mjs", "test-results.test.mjs"];
+    private static readonly EnumerationOptions WorkerSourceEntries = new() { AttributesToSkip = 0, IgnoreInaccessible = false };
+
+    private static IEnumerable<string> WorkerCodeFiles(string directory)
+    {
+        foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos("*", WorkerSourceEntries))
+        {
+            if (entry is DirectoryInfo)
+            {
+                if (entry.Name is "node_modules" or ".git") continue;
+                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    throw new InvalidDataException($"Worker directory '{entry.FullName}' is a link; the gate cannot verify its inputs.");
+                foreach (var file in WorkerCodeFiles(entry.FullName)) yield return file;
+            }
+            else if (entry.Extension.ToLowerInvariant() is ".js" or ".mjs" or ".cjs" or ".ts" or ".mts" or ".cts")
+                yield return entry.FullName;
+        }
+    }
+
+    internal static async Task<T> InStagedWorker<T>(string source, Func<string, Task<T>> run)
+    {
+        var stage = Directory.CreateTempSubdirectory("pi-worker-gate-").FullName;
+        try
+        {
+            // Copy only registered checkout inputs; never silently omit executable files
+            // that standalone Node discovery could load, including files under test/.
+            foreach (var file in WorkerCodeFiles(source))
+            {
+                var relative = Path.GetRelativePath(source, file).Replace(Path.DirectorySeparatorChar, '/');
+                if (!WorkerInputs.Contains(relative, StringComparer.Ordinal))
+                    throw new InvalidDataException($"Worker source '{relative}' is not registered in the Pi worker gate. " +
+                        "Add the tracked file to WorkerInputs and register any required test names before verification.");
+            }
+            foreach (var file in WorkerInputs)
+            {
+                var input = Path.Combine(source, file);
+                if (File.GetAttributes(input).HasFlag(FileAttributes.ReparsePoint))
+                    throw new InvalidDataException($"Worker input '{file}' must be a regular checkout file, not a link.");
+                var target = Path.Combine(stage, file);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(input, target);
+            }
+            File.Copy(Path.Combine(AppContext.BaseDirectory, Reporter), Path.Combine(stage, Reporter));
+            return await run(stage).ConfigureAwait(false);
+        }
+        finally
+        {
+            DeleteStage(stage);
+        }
+    }
+
+    private static void DeleteStage(string stage)
+    {
+        // Windows may briefly retain handles to files a terminated descendant had
+        // open. Retry boundedly after process containment has been disposed.
+        IOException? last = null;
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            try
+            {
+                Directory.Delete(stage, recursive: true);
+                return;
+            }
+            catch (IOException ex) when (attempt < 29)
+            {
+                last = ex;
+                Thread.Sleep(100);
+            }
+            catch (UnauthorizedAccessException ex) when (attempt < 29)
+            {
+                last = new IOException(ex.Message, ex);
+                Thread.Sleep(100);
+            }
+        }
+        if (Directory.Exists(stage)) throw new IOException($"Could not remove private Pi worker stage '{stage}'.", last);
+    }
+
+    internal static string CandidateSource()
+    {
+        for (DirectoryInfo? current = new(AppContext.BaseDirectory); current is not null; current = current.Parent)
+            if (File.Exists(Path.Combine(current.FullName, "CFactory.slnx")))
+                return Path.Combine(current.FullName, "src", "CFactory.Agents", "pi-worker");
+        throw new DirectoryNotFoundException("Could not locate candidate checkout from test assembly.");
+    }
+
+    internal sealed record CandidateRun(IReadOnlyList<PiWorkerCaseResult> Cases, IReadOnlyList<string> Errors);
+
+    internal static Task<CandidateRun> RunCandidateTests(string directory, bool isWindows) =>
+        RunReportedTests(NodeExecutable, ["--test", $"--test-reporter=./{Reporter}"], directory, isWindows, TimeSpan.FromMinutes(2));
+
+    internal static async Task<CandidateRun> RunReportedTests(string executable, IReadOnlyList<string> arguments,
         string directory, bool isWindows, TimeSpan timeout)
     {
         var result = await RunProcess(executable, arguments, directory, "Node test process", timeout).ConfigureAwait(false);
-        return ValidateProcessReport(result, isWindows);
+        return ReadProcessReport(result, isWindows);
     }
+
+    internal static async Task<IReadOnlyList<string>> RunSuiteReport(string executable, IReadOnlyList<string> arguments,
+        string directory, bool isWindows, TimeSpan timeout) =>
+        (await RunReportedTests(executable, arguments, directory, isWindows, timeout).ConfigureAwait(false)).Errors;
 
     internal static IReadOnlyList<string> ValidateOfflineInstall(ProcessResult result)
     {
@@ -200,30 +375,36 @@ internal static class PiWorkerGate
         return [PrerequisiteFailure("npm ci --offline", $"offline install exited with code {result.ExitCode}: {detail}{result.StandardError}")];
     }
 
-    internal static IReadOnlyList<string> ValidateProcessReport(ProcessResult result, bool isWindows)
+    private static CandidateRun ReadProcessReport(ProcessResult result, bool isWindows)
     {
         if (result.ExitCode is not int exitCode)
-            return [PrerequisiteFailure("Node test process startup", result.StandardError)];
-        try { return ValidateReport(result.StandardOutput, exitCode, isWindows); }
+            return new([], [PrerequisiteFailure("Node test process startup", result.StandardError)]);
+        try
+        {
+            var cases = Parse(result.StandardOutput);
+            return new(cases, Validate(RequiredCases, cases, exitCode, isWindows));
+        }
         catch (Exception ex) when (ex is JsonException or FormatException)
         {
-            var reportFailure = PrerequisiteFailure("Node test report", ex.Message);
-            return exitCode == 0 ? [reportFailure] : [NodeExitFailure(exitCode), reportFailure];
+            var reportFailure = PrerequisiteFailure("Node test report", $"{ex.Message} {result.StandardError}");
+            return new([], exitCode == 0 ? [reportFailure] : [NodeExitFailure(exitCode), reportFailure]);
         }
     }
 
     private static string NodeExitFailure(int exitCode) =>
         $"Node test process exited with code {exitCode}; investigate the worker test output.";
 
-    private static string? Probe(ProcessProbe run, string executable, string arguments)
+    private static async Task<ProcessResult> Probe(ProcessProbe run, string executable, string arguments)
     {
-        try
-        {
-            var result = run(executable, arguments);
-            return result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.StandardOutput) ? result.StandardOutput : null;
-        }
-        catch { return null; }
+        try { return await run(executable, arguments); }
+        catch (FileNotFoundException ex) { return new(null, StandardError: ex.Message); }
     }
+
+    internal static Task<IReadOnlyList<string>> CheckPrerequisites(string directory) =>
+        CheckPrerequisites((executable, argument) => executable == "node"
+            // '--version' exits before Node runs preloads; print the same version after the launch barrier.
+            ? RunProcess(NodeExecutable, ["-p", "process.version"], directory, "node --version", TimeSpan.FromSeconds(10))
+            : RunNpm([argument], directory, "npm --version", TimeSpan.FromSeconds(10)));
 
     internal static string PrerequisiteFailure(string stage, string detail) =>
         $"Pi worker gate {Bound(stage)} prerequisite failed: {Bound(detail)}. Prepare Node/npm and the trusted offline npm cache, then retry.";

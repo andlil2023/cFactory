@@ -25,6 +25,9 @@
 
   <ItemGroup>
     <Content Include="Samples\*.jsonl" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="PiWorkerGateReporter.mjs" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="PiWorkerGateLaunch.cjs" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="PiWorkerGateLaunch.py" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

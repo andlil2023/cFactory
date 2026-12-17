@@ -31,7 +31,7 @@ For the standalone, opt-in xUnit v2 selection executor and its evidence contract
 
 The **Windows CI** GitHub Actions workflow runs on every pull request targeting `main` and every push to `main`. Independent **.NET solution tests**, **Pi worker offline tests**, and **Offline reliability report tests** jobs run on Windows Server 2022; Pi worker tests also run on Linux. Actions shows which suite failed independently. The report tests use Python 3.11. The workflow uses a read-only GitHub token, does not persist checkout credentials, and needs no provider credentials.
 
-To run the same checks locally, use Windows with the .NET SDK specified in `global.json` (currently 10.0.404) and Node.js 24 with npm. From the repository root:
+To run the same checks locally, use Windows with the .NET SDK specified in `global.json` (currently 10.0.404) and Node.js 24 with npm. **First [prepare the trusted npm cache](docs/pi-worker-gate.md)** under the account running verification. The .NET suite now runs the candidate worker offline, even in a checkout without `node_modules`. From the repository root:
 
 ```powershell
 dotnet test CFactory.slnx --nologo -nodeReuse:false -p:UseSharedCompilation=false
