@@ -56,7 +56,7 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
     {
         if (query is null || query.RunId <= 0 || query.ExecutionId <= 0 || PiActivities is null) return null;
         var run = await store.GetRunAsync(query.RunId);
-        if (run is null || run.AgentBackend != AgentBackends.Pi) return null;
+        if (run is not { State: RunState.Running, AgentBackend: AgentBackends.Pi }) return null;
         var executions = await store.ListExecutionsAsync(query.RunId);
         if (!executions.Any(e => e.Id == query.ExecutionId && e.RunId == query.RunId && e.State == ExecutionState.Running)) return null;
         var snapshot = PiActivities.GetSnapshot(query.ExecutionId);
@@ -66,7 +66,9 @@ public sealed class DashboardLink(Uri dashboardUrl, IRunStore store, TimeSpan? r
         var toolNames = new[] { "workspace_read", "workspace_search", "workspace_list", "workspace_edit", "workspace_write", "factory_check", "factory_test_results" };
         var tools = snapshot.ActiveTools is { Count: <= 64 } values && values.All(toolNames.Contains) ? values.ToArray() : null;
         return new(query.RunId, query.ExecutionId, phase, snapshot.PhaseStartedAt, snapshot.LastProgressAt,
-            snapshot.LastHeartbeatAt, tools, snapshot.RetryAttempt is >= 0 ? snapshot.RetryAttempt : null);
+            snapshot.LastHeartbeatAt, tools, snapshot.RetryAttempt is >= 0 ? snapshot.RetryAttempt : null,
+            PiActivities.GetUtcNow(), Config?.Pi?.HeartbeatIntervalSeconds ?? PiConfig.DefaultHeartbeatIntervalSeconds,
+            Config?.Pi?.ProviderSilenceWarningSeconds ?? PiConfig.DefaultProviderSilenceWarningSeconds);
     }
 
     /// <summary>The factory configuration, for the reviewer order and maxReviewRounds in the evidence; set by FactoryApp.Build.</summary>

@@ -8,6 +8,7 @@
                     <th>Stage</th>
                     @if (ShowTask) { <th>Task</th> }
                     <th>Attempt</th><th>Role</th>@if (withBackend) { <th>Backend</th> }<th>Model</th><th>State</th><th class="num">Duration</th>
+                    @if (withActivity) { <th>Live activity</th> }
                     @if (withTiming) { <th class="num">Agent work</th><th class="num">Factory verification</th><th class="num">Test runner (observed)</th> }
                     <th class="num">Input tokens</th><th class="num">Output tokens</th>
                     @if (withError) { <th>Error</th> }
@@ -35,6 +36,29 @@
                         <td>@RunFormat.Model(execution)</td>
                         <td class="@RunFormat.ExecutionStateClass(execution.State)">@RunFormat.ExecutionStateLabel(execution.State)</td>
                         <td class="num">@RunFormat.Duration(execution, Now ?? DateTimeOffset.UtcNow, RunState is null or "Running")</td>
+                        @if (withActivity)
+                        {
+                            @if (ExecutionActivityView.IsLive(execution))
+                            {
+                                var sample = Activity?.GetValueOrDefault(execution.Id);
+                                var activity = sample?.Activity;
+                                var hostNow = sample?.Now(Clock);
+                                var verification = Verifying.TryGetValue(execution.Id, out var verificationElapsed);
+                                <td class="execution-activity" data-execution="@execution.Id">
+                                    <span class="activity-phase">@(verification ? "Factory verification" : ExecutionActivityView.Phase(activity))</span>
+                                    · <span class="activity-elapsed">@(verification ? verificationElapsed ?? "Unknown" : ExecutionActivityView.Elapsed(activity?.PhaseStartedAt, hostNow))</span>
+                                    · progress <span class="activity-progress">@(activity?.LastProgressAt?.ToLocalTime().ToString("HH:mm:ss") ?? "Unknown")</span>
+                                    · retry <span class="activity-retry">@(activity?.RetryAttempt?.ToString() ?? "Unknown")</span>
+                                    · tools <span class="activity-tools">@(activity?.ActiveTools?.Count.ToString() ?? "Unknown")</span>
+                                    · worker <span class="worker-liveness">@ExecutionActivityView.Liveness(activity, hostNow)</span>
+                                    @if (!verification && ExecutionActivityView.Warn(activity, hostNow))
+                                    {
+                                        <strong class="provider-silence">No confirmed provider progress</strong>
+                                    }
+                                </td>
+                            }
+                            else { <td></td> }
+                        }
                         @if (withTiming) { <td class="num">@Phase(execution.Id, "agent-work-ms")</td><td class="num">@Phase(execution.Id, "task-check-ms")</td><td class="num">@Phase(execution.Id, "test-runner-ms")</td> }
                         <td class="num">@RunFormat.Number(execution.InputTokens)</td>
                         <td class="num">@RunFormat.Number(execution.OutputTokens)</td>
@@ -74,6 +98,11 @@
         try { await _selection.FocusAsync(); }
         catch (Exception ex) when (ex is JSDisconnectedException or ObjectDisposedException or InvalidOperationException) { }
     }
+
+    [Parameter] public IReadOnlyDictionary<long, ExecutionActivitySample>? Activity { get; set; }
+    [Parameter] public TimeProvider Clock { get; set; } = TimeProvider.System;
+    [Parameter] public IReadOnlyDictionary<long, string?> Verifying { get; set; } = new Dictionary<long, string?>();
+    private bool withActivity => RunState == "Running" && Executions.Any(ExecutionActivityView.IsLive);
 
     [Parameter] public VerificationProgress? Timing { get; set; }
     private string Phase(long id, string kind) => Timing?.Milliseconds(id, kind) is long ms ? $"{ms / 60000}:{ms / 1000 % 60:00}.{ms / 100 % 10}" : RunFormat.None;

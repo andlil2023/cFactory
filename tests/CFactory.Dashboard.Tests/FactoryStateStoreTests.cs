@@ -338,12 +338,13 @@ public class FactoryStateStoreTests
         Assert.Null(await store.GetExecutionActivityAsync(7, 9));
     }
 
-    private sealed class RecordingProxy : Microsoft.AspNetCore.SignalR.ISingleClientProxy
+    internal sealed class RecordingProxy : Microsoft.AspNetCore.SignalR.ISingleClientProxy
     {
         public string? Method { get; private set; }
         public object?[]? Args { get; private set; }
         public object? Result { get; set; } = new RunActionResultDto(true, "ok");
         public Task<object?>? PendingResult { get; set; }
+        public Func<object?[], CancellationToken, Task<object?>>? Read { get; set; }
 
         public Task SendCoreAsync(string method, object?[] args, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
@@ -351,12 +352,13 @@ public class FactoryStateStoreTests
         {
             Method = method;
             Args = args;
-            var value = PendingResult is { } pending ? await pending.WaitAsync(cancellationToken) : Result;
+            var value = Read is { } read ? await read(args, cancellationToken) :
+                PendingResult is { } pending ? await pending.WaitAsync(cancellationToken) : Result;
             return (T)value!;
         }
     }
 
-    private sealed class FakeHub(RecordingProxy proxy) : Microsoft.AspNetCore.SignalR.IHubContext<FactoryHub>
+    internal sealed class FakeHub(RecordingProxy proxy) : Microsoft.AspNetCore.SignalR.IHubContext<FactoryHub>
     {
         public Microsoft.AspNetCore.SignalR.IHubClients Clients { get; } = new FakeClients(proxy);
         public Microsoft.AspNetCore.SignalR.IGroupManager Groups => throw new NotSupportedException();

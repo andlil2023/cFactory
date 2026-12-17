@@ -164,7 +164,8 @@
             @if (_detail.Executions is { Count: > 0 } executions)
             {
                 <RunDetailSection SectionId="executions" Title="Executions" Count="executions.Count" @bind-Expanded='Sections["executions"]'>
-                    <ExecutionsBlock Timing="_verification" Executions="executions" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" SelectedExecution="_selectedExecution" />
+                    <ExecutionsBlock Timing="_verification" Executions="executions" Activity="_activity" Clock="_clock"
+                                     Verifying="@ActiveVerification()" Now="_now" RunState="@_run.State" ShowTask="ShowTasks" SelectedExecution="_selectedExecution" />
                 </RunDetailSection>
             }
 
@@ -566,15 +567,25 @@
     private long _currentId = -1;
     private bool _loading;
     private bool _disposed;
-    private Timer? _ticker;
-    private DateTimeOffset _now = DateTimeOffset.UtcNow;
+    private ITimer? _ticker;
+    private int _tickGeneration;
+    private bool _interactive;
+    private TimeProvider _clock = TimeProvider.System;
+    private DateTimeOffset _now;
     private VerificationProgress _verification = new();
+    private long _verificationEpoch = -1;
+    private readonly Dictionary<long, ExecutionActivitySample> _activity = [];
+    private (long Generation, long Epoch) _activityVersion = (-1, -1);
+    private long[] _activityTargets = [];
+    private CancellationTokenSource? _activityRead;
 
     private IReliabilitySource? _reliability;
     private bool _hasTimelineSource;
 
     protected override void OnInitialized()
     {
+        _clock = Services.GetService(typeof(TimeProvider)) as TimeProvider ?? TimeProvider.System;
+        _now = _clock.GetUtcNow();
         _reliability = Services.GetService(typeof(IReliabilitySource)) as IReliabilitySource;
         Store.Changed += OnStoreChanged;
         _hasTimelineSource = Services.GetService(typeof(ITaskTimelineSource)) is not null;
@@ -624,6 +635,7 @@
         _detail = null;
         _scorecard = null;
         _verification = new();
+        StopLiveRefresh();
         _output.Clear();
         _seen.Clear();
         _hiddenUpTo.Clear();
@@ -632,12 +644,16 @@
         _version++;
         RefreshRunSnapshot();
         await TryLoadAsync();
+        SyncLiveRefresh();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
-            _ticker = new Timer(_ => Refresh(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        {
+            _interactive = true;
+            SyncLiveRefresh();
+        }
 
         if (_focusFeedback && _feedbackFocus.Id is not null)
         {
@@ -721,7 +737,7 @@
                 var version = Store.ConnectionVersion; // recorded before awaiting
                 var detail = await Source.GetRunDetailAsync(id);
                 if (_disposed) return;
-                if (id != Id)
+                if (id != Id || Store.FactoryConnected && version != Store.ConnectionVersion)
                 {
                     _reload = true;
                     continue;
@@ -740,7 +756,11 @@
                             return (articles, targets, feedback: PrepareFeedback(detail, targets));
                         });
                         if (_disposed) return;
-                        if (id != Id) { _reload = true; continue; }
+                        if (id != Id || Store.FactoryConnected && version != Store.ConnectionVersion)
+                        {
+                            _reload = true;
+                            continue;
+                        }
                         (_reviewArticles, _reviewTargets, _feedbackTargets) = prepared;
                         _indexedReviews = detail.Reviews;
                         _indexedFeedback = detail.Feedback;
@@ -750,6 +770,7 @@
                     _tasksMounted |= ShowTasks && detail.Tasks is not null;
                     if (detail.Evidence is { } panelEvidence && HasReviewPanel(panelEvidence))
                         _panelEvidence = panelEvidence;
+                    SyncVerificationEpoch(version.Epoch);
                     foreach (var line in detail.Output) AddOutput(line);
                     _output.Sort((x, y) => x.ExecutionId != y.ExecutionId
                         ? x.ExecutionId.CompareTo(y.ExecutionId)
@@ -821,15 +842,19 @@
     {
         if (_disposed) return;
         RefreshRunSnapshot();
-        _now = DateTimeOffset.UtcNow;
+        SyncVerificationEpoch(Store.ConnectionVersion.Epoch);
+        _now = _clock.GetUtcNow();
+        SyncLiveRefresh();
         // State is authoritative even while a detail refresh is awaiting the factory.
         StateHasChanged();
         // Load when detail is missing, and again under every new connection generation (a reconnect or a
         // replacement connection) to back-fill what was produced during the gap. Also load when the run gained
         // a branch or commit or changed state (the changed files and attempt feedback belong to those), or when one
         // of its executions started or ended (the execution rows, the specification and the reviews belong to those).
-        if (Store.FactoryConnected && (_detail is null || Store.ConnectionGeneration != _loadedVersion.Generation || RunMovedOn()))
+        if (Store.FactoryConnected && (_detail is null || Store.ConnectionVersion != _loadedVersion || RunMovedOn()))
             await TryLoadAsync();
+        if (_disposed) return;
+        SyncLiveRefresh();
         StateHasChanged();
     });
 
@@ -838,18 +863,104 @@
         if (runId != Id) return;
         _ = InvokeAsync(() =>
         {
-            if (_disposed || runId != Id || !AddOutput(line)) return;
+            if (_disposed || runId != Id) return;
+            SyncVerificationEpoch(Store.ConnectionVersion.Epoch);
+            if (!AddOutput(line)) return;
             Trim();
             ScheduleRender();
         });
     }
 
-    private void Refresh() => _ = InvokeAsync(() =>
+    private void SyncVerificationEpoch(long epoch)
     {
-        if (_disposed || _run?.State != "Running") return;
-        _now = DateTimeOffset.UtcNow;
+        if (_verificationEpoch == epoch) return;
+        _verificationEpoch = epoch;
+        _verification = new();
+    }
+
+    private IReadOnlyDictionary<long, string?> ActiveVerification() => _run is { } run && _detail is { } detail &&
+        Store.FactoryConnected && Store.ConnectionVersion == _loadedVersion && _verificationEpoch == _loadedVersion.Epoch
+        ? _verification.ActiveByExecution(run, detail, _now)
+        : new Dictionary<long, string?>();
+
+    private void SyncLiveRefresh()
+    {
+        if (!_interactive || _disposed || _run?.State != "Running" || !Store.FactoryConnected)
+        {
+            StopLiveRefresh();
+            return;
+        }
+
+        var version = Store.ConnectionVersion;
+        if (_activityVersion != version)
+        {
+            StopLiveRefresh();
+            _activityVersion = version;
+        }
+        var targets = _loadedVersion == version && _detail?.Run.Id == Id
+            ? _detail.Executions.Where(e => e.RunId == Id && ExecutionActivityView.IsLive(e)).Select(e => e.Id).Order().ToArray()
+            : [];
+        var changed = !_activityTargets.SequenceEqual(targets);
+        if (changed)
+        {
+            CancelActivityRead();
+            _activityTargets = targets;
+            foreach (var old in _activity.Keys.Except(targets).ToArray()) _activity.Remove(old);
+        }
+        if (_ticker is null)
+        {
+            var generation = ++_tickGeneration;
+            var interval = TimeSpan.FromSeconds(1);
+            _ticker = _clock.CreateTimer(_ => { _ = InvokeAsync(() => RefreshAsync(generation)); }, null, interval, interval);
+        }
+        if (changed && targets.Length > 0) _ = RefreshAsync(_tickGeneration);
+    }
+
+    private async Task RefreshAsync(int generation)
+    {
+        if (_disposed || generation != _tickGeneration || _run?.State != "Running" || !Store.FactoryConnected ||
+            _activityVersion != Store.ConnectionVersion) return;
+        _now = _clock.GetUtcNow();
         StateHasChanged();
-    });
+        if (_activityRead is not null || _activityTargets.Length == 0) return;
+
+        var id = Id;
+        var version = _activityVersion;
+        var targets = _activityTargets;
+        using var read = new CancellationTokenSource();
+        _activityRead = read;
+        try
+        {
+            foreach (var target in targets)
+            {
+                if (read.IsCancellationRequested) return;
+                var result = await Store.GetExecutionActivityAsync(id, target, read.Token);
+                if (_disposed || read.IsCancellationRequested || !Store.FactoryConnected ||
+                    id != Id || version != Store.ConnectionVersion || _run?.State != "Running") return;
+                if (result is null) _activity.Remove(target);
+                else _activity[target] = new(result, _clock.GetTimestamp());
+                StateHasChanged();
+            }
+        }
+        finally
+        {
+            // Do not start a replacement until the old scope's read has drained.
+            // If its immediate refresh was skipped, the next tick will pick it up.
+            _activityRead = null;
+        }
+    }
+
+    private void CancelActivityRead() => _activityRead?.Cancel();
+
+    private void StopLiveRefresh()
+    {
+        ++_tickGeneration;
+        _ticker?.Dispose();
+        _ticker = null;
+        CancelActivityRead();
+        _activityTargets = [];
+        _activity.Clear();
+    }
 
     private bool RunMovedOn() =>
         _run is { } run && _detail?.Run is { } loaded &&
@@ -887,6 +998,6 @@
         Store.Changed -= OnStoreChanged;
         Store.OutputAppended -= OnOutputAppended;
         Navigation.LocationChanged -= OnLocationChanged;
-        _ticker?.Dispose();
+        StopLiveRefresh();
     }
 }

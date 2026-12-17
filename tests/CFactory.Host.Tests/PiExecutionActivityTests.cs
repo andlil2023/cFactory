@@ -35,6 +35,23 @@ public sealed class PiExecutionActivityTests : IAsyncDisposable
         return ConfigLoader.Load(root);
     }
 
+    [Theory]
+    [InlineData("", 60)]
+    [InlineData(",\"providerSilenceWarningSeconds\":12", 12)]
+    [InlineData(",\"providerSilenceWarningSeconds\":0", null)]
+    [InlineData(",\"providerSilenceWarningSeconds\":-1", null)]
+    [InlineData(",\"providerSilenceWarningSeconds\":1.5", null)]
+    [InlineData(",\"providerSilenceWarningSeconds\":\"12\"", null)]
+    public void Provider_silence_threshold_is_validated_when_loading_config(string setting, int? expected)
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(root),
+            "{\"agentBackend\":\"pi\",\"pi\":{\"defaultModel\":\"fixture\"" + setting + "}}");
+        if (expected is int seconds)
+            Assert.Equal(seconds, ConfigLoader.Load(root).Pi!.ProviderSilenceWarningSeconds);
+        else
+            Assert.Contains("providerSilenceWarningSeconds", Assert.Throws<ConfigInvalidException>(() => ConfigLoader.Load(root)).Message);
+    }
+
     private async Task Setup(int? seconds = null)
     {
         config = Load(seconds);
@@ -127,6 +144,19 @@ public sealed class PiExecutionActivityTests : IAsyncDisposable
         return observed.ToArray();
     }
 
+    [Fact]
+    public void New_wait_does_not_inherit_start_time_when_the_previous_end_was_not_observed()
+    {
+        var slot = new PiExecutionActivity(clock);
+        slot.Publish("waiting", "phase", [], null);
+        clock.Seconds = 20;
+        slot.Publish(null, "heartbeat", null, null);
+        Assert.Equal(Clock.Start, slot.Snapshot.PhaseStartedAt);
+        clock.Seconds = 30;
+        slot.Publish("waiting", "phase", [], null);
+        Assert.Equal(Clock.Start.AddSeconds(30), slot.Snapshot.PhaseStartedAt);
+    }
+
     [Theory]
     [InlineData(null, "15")]
     [InlineData(7, "7")]
@@ -209,13 +239,17 @@ public sealed class PiExecutionActivityTests : IAsyncDisposable
     [Fact]
     public async Task Production_dashboard_query_returns_only_safe_current_execution_activity()
     {
-        await Setup();
+        await Setup(7);
         var runs = store!;
         var otherRunId = (await runs.AddRunAsync("text", "fixture", PbiSnapshot.Create("other"), agentBackend: AgentBackends.Pi)).Id;
         await runs.SetRunStateAsync(runId, RunState.Running);
         await runs.SetRunStateAsync(otherRunId, RunState.Running);
         await using var hub = await HubHost.StartAsync();
-        using var link = new DashboardLink(hub.Url, runs, TimeSpan.FromMilliseconds(50)) { PiActivities = slots };
+        using var link = new DashboardLink(hub.Url, runs, TimeSpan.FromMilliseconds(50))
+        {
+            PiActivities = slots,
+            Config = config with { Pi = config.Pi! with { ProviderSilenceWarningSeconds = 12 } }
+        };
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnChanged()
@@ -262,13 +296,16 @@ public sealed class PiExecutionActivityTests : IAsyncDisposable
                     new ExecutionActivityQuery(runId, executionId), deadline.Token);
                 Assert.Equal(JsonValueKind.Object, raw.ValueKind);
                 Assert.DoesNotContain("sentinel", raw.GetRawText(), StringComparison.Ordinal);
-                Assert.Equal(new[] { "activeTools", "executionId", "lastHeartbeatAt", "lastProgressAt", "phase",
-                        "phaseStartedAt", "retryAttempt", "runId" },
+                Assert.Equal(new[] { "activeTools", "executionId", "heartbeatIntervalSeconds", "lastHeartbeatAt", "lastProgressAt",
+                        "observedAt", "phase", "phaseStartedAt", "providerSilenceWarningSeconds", "retryAttempt", "runId" },
                     raw.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
                 Assert.Equal(runId, raw.GetProperty("runId").GetInt64());
                 Assert.Equal(executionId, raw.GetProperty("executionId").GetInt64());
                 Assert.Equal("tools", raw.GetProperty("phase").GetString());
                 Assert.Equal(Clock.Start, raw.GetProperty("phaseStartedAt").GetDateTimeOffset());
+                Assert.Equal(Clock.Start, raw.GetProperty("observedAt").GetDateTimeOffset());
+                Assert.Equal(7, raw.GetProperty("heartbeatIntervalSeconds").GetInt32());
+                Assert.Equal(12, raw.GetProperty("providerSilenceWarningSeconds").GetInt32());
                 Assert.Equal("workspace_read", Assert.Single(raw.GetProperty("activeTools").EnumerateArray()).GetString());
                 foreach (var unknown in new[] { "lastHeartbeatAt", "lastProgressAt", "retryAttempt" })
                     Assert.Equal(JsonValueKind.Null, raw.GetProperty(unknown).ValueKind);
@@ -298,6 +335,15 @@ public sealed class PiExecutionActivityTests : IAsyncDisposable
                 {
                     Assert.Equal("true", page.Find($"#execution-{executionId}").GetAttribute("aria-current"));
                     Assert.Equal("false", page.Find(outputToggle).GetAttribute("aria-expanded"));
+                    Assert.DoesNotContain("sentinel", page.Markup, StringComparison.Ordinal);
+                }, TimeSpan.FromSeconds(8));
+                page.Find("[data-detail-section='executions'] .detail-section-toggle").Click();
+                page.WaitForAssertion(() =>
+                {
+                    var row = page.Find($"#execution-{executionId}");
+                    Assert.Equal("Tools", row.QuerySelector(".activity-phase")!.TextContent);
+                    Assert.Equal("1", row.QuerySelector(".activity-tools")!.TextContent);
+                    Assert.Equal("Unknown", row.QuerySelector(".worker-liveness")!.TextContent);
                     Assert.DoesNotContain("sentinel", page.Markup, StringComparison.Ordinal);
                 }, TimeSpan.FromSeconds(8));
                 page.Find(outputToggle).Click();

@@ -7,6 +7,7 @@ public sealed class PiExecutionActivities(TimeProvider? timeProvider = null)
 {
     private readonly ConcurrentDictionary<long, PiExecutionActivity> active = new();
     public PiActivitySnapshot? GetSnapshot(long executionId) => active.TryGetValue(executionId, out var slot) ? slot.Snapshot : null;
+    public DateTimeOffset GetUtcNow() => (timeProvider ?? TimeProvider.System).GetUtcNow();
     internal PiExecutionActivity Register(long executionId)
     {
         var slot = new PiExecutionActivity(timeProvider);
@@ -38,7 +39,8 @@ public sealed class PiExecutionActivity(TimeProvider? timeProvider = null)
             if (closed) return;
             var now = clock.GetUtcNow();
             snapshot = signal == "heartbeat" ? snapshot with { LastHeartbeatAt = now } : new(phase,
-                phase is null ? null : phase == snapshot.Phase ? snapshot.PhaseStartedAt : now,
+                // Every waiting transition is a new invocation, even if a buffered end was not observed.
+                phase is null ? null : phase == snapshot.Phase && phase != "waiting" ? snapshot.PhaseStartedAt : now,
                 signal == "progress" ? now : snapshot.LastProgressAt, snapshot.LastHeartbeatAt, tools, retry);
         }
     }
