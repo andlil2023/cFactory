@@ -376,11 +376,17 @@ public sealed class PiWorkerGateContractTests
             // and remains alive with that pipe open before the deadline.
             await WaitForSignal("wrote-after-exit", setupDeadline.Token);
             Assert.False(child.HasExited, "Fixture must have a living descendant after its parent exits.");
+            // Linux Process.HasExited for a non-child can lag the kernel's exit
+            // notification. Check the same procfs entry on both sides of the deadline.
+            var procEntry = $"/proc/{pids[1]}";
+            if (OperatingSystem.IsLinux()) Assert.True(Directory.Exists(procEntry));
 
             var error = await Assert.ThrowsAsync<TimeoutException>(() => run);
             Assert.Contains("descendant fixture", error.Message);
-            Assert.True(child.HasExited, "Detached descendant must be terminated before the staged runner returns.");
-            if (OperatingSystem.IsLinux()) Assert.False(Directory.Exists($"/proc/{pids[1]}"), "Child was not reaped.");
+            if (OperatingSystem.IsLinux())
+                Assert.False(Directory.Exists(procEntry), "Detached descendant must already be terminated and reaped at return.");
+            else
+                Assert.True(child.HasExited, "Detached descendant must be terminated before the staged runner returns.");
             Assert.NotNull(stage);
             Assert.False(Directory.Exists(stage));
         }
@@ -388,7 +394,8 @@ public sealed class PiWorkerGateContractTests
         {
             // Do not leak the fixture child if containment or an assertion regresses.
             using (child)
-                if (child is { HasExited: false }) child.Kill();
+                if (child is { HasExited: false } && (!OperatingSystem.IsLinux() || Directory.Exists($"/proc/{child.Id}")))
+                    child.Kill();
             await Record.ExceptionAsync(() => run);
         }
 
