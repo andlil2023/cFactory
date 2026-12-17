@@ -57,7 +57,13 @@ A repeated blocked ID set stops implementation retries. If both handoffs referen
 
 The correction reads the existing worktree; it does not restore a checkpoint, bypass no-change checks, or attest to a verified tree across restart. Workspace safety is validated before and after the correction. A legitimate verification or review failure after correction is still an implementation rejection. Old `incomplete-handoff` feedback is not rewritten or counted as a new correction reservation.
 
-First reviews, unrelated verification-only retries, non-task work and panel/final-review fix-round tasks do not acquire this gate or JSON obligation. Existing provider command permissions, verification repair limits and panel allocation/routing remain unchanged.
+First ordinary reviews, unrelated verification-only retries and non-task work do not acquire this JSON obligation. Existing provider command permissions, verification repair limits and panel allocation/routing remain unchanged.
+
+## Panel-fix handoffs
+
+A panel-fix task has an active handoff even on its first edit pass. The persisted assignment supplies the original `reviewId:index` references and criterion context. Only the assigned findings and latest effective task-review Must IDs are obligations. A criterion-only selection with no task-review blockers requires `{"dispositions":[]}` and still goes through verification and independent review. Missing mandatory sources stop dispatch; neither rendered prose nor another task's selection can supply them. Operator replacement of a panel fix copies its original assignment to the new task, without moving historical task reviews or creating a new send-back.
+
+The outer implementation and its verification repairs share the same source set and durable correction allowance. The corrected answer replaces the entire previous answer. A clarification request is blocked with the question and its effect on the work. Neither blocked nor incomplete responses go to approval review. Consecutive equal blocked sets stop retries without inferring intent or semantic progress; panel fixes do not acquire ordinary replanning. An addressed claim or justified dispute is untrusted: the configured checks, independent task review and final panel still decide.
 
 ## What the reviewer receives
 

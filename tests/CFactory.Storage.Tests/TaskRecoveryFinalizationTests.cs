@@ -13,7 +13,8 @@ public sealed class TaskRecoveryFinalizationTests : IAsyncDisposable
         await store.InitializeAsync();
         var run = await store.AddRunAsync("text", "work", PbiSnapshot.Create("body"), "r", "repo");
         var tasks = await store.AddTasksAsync(run.Id, 1, [new("done", "accepted", [], []),
-            new("failed", "source", ["AC1"], ["src"], FixRound: 2, Evidence: new("AC1", "input", "output")),
+            new("failed", "source", ["AC1"], ["src"], FixRound: 2, Evidence: new("AC1", "input", "output"))
+                { PanelAssignment = new(["8:1"], ["9:criterion:AC1"]) },
             new("pending", "next", [], []), new("blocked", "later", [], [], BlockedOn: "package", BlockedReason: "publish")]);
         var done = await store.SetTaskDoneAsync(run.Id, tasks[0].Number, "accepted-sha", ["done.cs"]);
         await store.SetTaskStateAsync(run.Id, tasks[1].Number, TaskState.Failed);
@@ -54,6 +55,13 @@ public sealed class TaskRecoveryFinalizationTests : IAsyncDisposable
         Assert.Equal(tasks[1].Areas, resumed.Areas);
         Assert.Equal(tasks[1].Evidence, resumed.Evidence);
         Assert.Equal(tasks[1].FixRound, resumed.FixRound);
+        foreach (var number in new[] { tasks[1].Number, resumed.Number })
+        {
+            var assignment = Assert.IsType<PanelRepairAssignment>(await reopened.GetPanelRepairAssignmentAsync(claim.RunId, number));
+            Assert.Equal(["8:1"], assignment.Findings);
+            Assert.Equal(["9:criterion:AC1"], assignment.CriterionContext);
+        }
+        Assert.Null(await reopened.GetPanelRepairAssignmentAsync(claim.RunId, tasks[5].Number));
         Assert.Contains("Developer's note: note", resumed.Description);
         Assert.Equal("package", tasks[6].BlockedOn);
         Assert.Equal("publish", tasks[6].BlockedReason);

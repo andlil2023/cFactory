@@ -115,7 +115,7 @@ public partial class RunSchedulerTests
             if (call.Request.Role == "implement") prompt = call.Request.Prompt;
             if (call.Request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal))
                 panelPrompts.Add(call.Request.Prompt);
-            return Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve);
+            return Task.FromResult(call.Request.Role != "review" ? Ok with { FinalText = PanelReply.Success(call.Request) } : IsFinalReview(call.Request) ? FinalApprove : Approve);
         });
         h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -173,7 +173,7 @@ public partial class RunSchedulerTests
         Answer(h, Investigation("Only task"), (call, _, _) =>
         {
             if (call.Request.Role == "implement") prompt = call.Request.Prompt;
-            return Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve);
+            return Task.FromResult(call.Request.Role != "review" ? Ok with { FinalText = PanelReply.Success(call.Request) } : IsFinalReview(call.Request) ? FinalApprove : Approve);
         });
         h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
@@ -205,7 +205,7 @@ public partial class RunSchedulerTests
         {
             if (call.Request.Role == "implement" && call.Request.Prompt.Contains("review round 1", StringComparison.Ordinal))
                 fixPrompt = call.Request.Prompt;
-            if (call.Request.Role != "review") return Task.FromResult(Ok);
+            if (call.Request.Role != "review") return Task.FromResult(Ok with { FinalText = PanelReply.Success(call.Request) });
             if (IsFinalReview(call.Request)) return Task.FromResult(FinalApprove);
             if (IsPanelReviewer(call.Request, "code-quality"))
                 return Task.FromResult(Interlocked.Increment(ref cqCalls) == 1 ? PanelMust : PanelPass);
@@ -256,7 +256,7 @@ public partial class RunSchedulerTests
         var cqCalls = 0;
         Answer(h, Investigation("Only task"), (call, _, _) =>
         {
-            if (call.Request.Role != "review") return Task.FromResult(Ok);
+            if (call.Request.Role != "review") return Task.FromResult(Ok with { FinalText = PanelReply.Success(call.Request) });
             if (IsPanelReviewer(call.Request, "ui")) return Task.FromResult(PanelMust);
             if (IsPanelReviewer(call.Request, "code-quality"))
                 return Task.FromResult(Interlocked.Increment(ref cqCalls) == 1 ? PanelMust : PanelPass);
@@ -316,7 +316,7 @@ public partial class RunSchedulerTests
             if (call.Request.Role == "implement" && call.Request.Prompt.Contains("review round 1", StringComparison.Ordinal))
             {
                 await call.OnOutput(new AgentOutput("text", "The finding is wrong."));
-                return Ok;
+                return Ok with { FinalText = PanelReply.Success(call.Request, dispute: true) };
             }
             if (call.Request.Role != "review") return Ok;
             if (IsPanelReviewer(call.Request, "code-quality"))
@@ -345,7 +345,7 @@ public partial class RunSchedulerTests
         var fixing = 0;
         Answer(h, Investigation("Only task"), (call, _, _) =>
         {
-            if (call.Request.Role != "review") return Task.FromResult(Ok);
+            if (call.Request.Role != "review") return Task.FromResult(Ok with { FinalText = PanelReply.Success(call.Request) });
             if (IsPanelReviewer(call.Request, "code-quality")) return Task.FromResult(PanelMust);
             // The per-task review of the fix task rejects its attempt.
             return Task.FromResult(Volatile.Read(ref fixing) == 1 ? Reject : Approve);
@@ -524,7 +524,7 @@ public partial class RunSchedulerTests
         var (run, id) = await SeedReviewFailedAsync(h);
         Answer(h, Investigation("Only task"), (call, _, _) =>
             Task.FromResult(call.Request.Role == "review" && IsPanelReviewer(call.Request, "code-quality") ? PanelPass
-                : call.Request.Role == "review" ? Approve : Ok));
+                : call.Request.Role == "review" ? Approve : Ok with { FinalText = PanelReply.Success(call.Request) }));
 
         // The loop starts as after a factory restart: it fails the interrupted runs first. A second run only
         // finishes once that pass is over.

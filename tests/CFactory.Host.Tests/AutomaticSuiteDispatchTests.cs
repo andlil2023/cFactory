@@ -201,6 +201,8 @@ public sealed class AutomaticSuiteDispatchTests
         }
         Assert.Equal(2, implementations.Length);
         var prompt = implementations[1].Prompt;
+        Assert.DoesNotContain(PanelReply.Marker, prompt);
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "handoff-correction");
         var start = prompt.IndexOf("<task>", StringComparison.Ordinal) + "<task>".Length;
         using var task = JsonDocument.Parse(prompt[start..prompt.IndexOf("</task>", start, StringComparison.Ordinal)]);
         var description = task.RootElement.GetProperty("description").GetString();

@@ -45,7 +45,7 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             "Missing implementation or a missing required test is work to do, not a blocker. " +
             "The factory runs configured checks after handoff; report what you changed, not a pass you did not observe. " +
             "Fix known failures without disabling checks or weakening tests. If outside help is necessary, name the unavailable dependency, permission or decision and what would unblock the work. " +
-            (taskReviewHandoff ? "Finish with the dispositions object specified below. " : "When you are done, finish with a short summary of what you changed. ") +
+            (taskReviewHandoff || panelRetry ? "Finish with the dispositions object specified below. " : "When you are done, finish with a short summary of what you changed. ") +
             "Before handoff, check the change you made against the review rubric: " + ReviewPrompt.MustCases +
             nl + nl +
             VerifySection(nl) + TestImpactSection(nl) + RunVerifySection(nl) +
@@ -98,8 +98,9 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         if (context.FixRound is { } round)
             prompt += nl + nl +
                 $"This task fixes the findings of review round {round}. The task block lists them, with the developer's note. " +
-                "Fix each finding. If a finding is wrong, change nothing for it and explain why in your summary. " +
-                "If every finding is wrong, change nothing and say so.";
+                (panelRetry ? "Fix each assigned finding. If a finding is wrong, leave it unchanged and justify the dispute in its disposition." :
+                    "Fix each finding. If a finding is wrong, change nothing for it and explain why in your summary. " +
+                    "If every finding is wrong, change nothing and say so.");
 
         if (previousAttempts.Count == 0) return prompt;
 

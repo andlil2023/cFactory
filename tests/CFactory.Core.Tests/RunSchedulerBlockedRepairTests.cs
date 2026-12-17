@@ -198,7 +198,7 @@ public partial class RunSchedulerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task First_reviews_and_fix_rounds_do_not_acquire_blocked_preflight(bool fixRound)
+    public async Task Only_panel_fix_requires_panel_dispositions_on_first_dispatch(bool fixRound)
     {
         await using var h = new Harness(startLoop: false, review: true, investigate: false, verify: BuildAndTest);
         var run = await h.SubmitRepoRunAsync();
@@ -212,15 +212,20 @@ public partial class RunSchedulerTests
             await h.Store.AddReviewAsync(run.Id, new Review(1, 9001, false, "old rejection", [], [finding], Task: 1));
             await h.Store.AddFeedbackAsync(run.Id, "implement", ReviewFeedback.Create(1, new ReviewVerdict("reject", [finding]), [], 9001), 1);
         }
-        h.Runner.Script(Ok with { FinalText = Claim("R9001-B1", "blocked") }, Approve);
+        h.Runner.Handler = (call, index, _) => Task.FromResult(index == 0
+            ? Ok with { FinalText = fixRound ? PanelReply.Success(call.Request) : Claim("R9001-B1", "blocked") }
+            : Approve);
         h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
         Assert.Equal(2, h.Commands.Requests.Count);
         Assert.Equal(["implement", "review"], h.Runner.Requests.Select(r => r.Role));
         var prompt = h.Runner.Requests[0].Prompt;
-        if (fixRound) Assert.Contains("R9001-B1", prompt);
-        else Assert.DoesNotContain("<task_review_checklist>", prompt);
-        Assert.DoesNotContain("\"dispositions\"", prompt);
+        if (fixRound) Assert.Equal(["1:0", "R9001-B1"], PanelReply.Ids(h.Runner.Requests[0]));
+        else
+        {
+            Assert.DoesNotContain("<task_review_checklist>", prompt);
+            Assert.DoesNotContain("\"dispositions\"", prompt);
+        }
         Assert.DoesNotContain(await h.Store.ListFeedbackAsync(run.Id), f => f.Feedback.Reason == ReviewCheck.BlockedHandoffReason);
     }
 

@@ -103,7 +103,10 @@ public sealed partial class AutomaticFinalReviewRepairTests
                 var success = true;
                 if (request.Role == "investigate") response = Investigation;
                 else if (request.Role == "implement")
+                {
                     success = !(Interlocked.Increment(ref implementationCalls) == 2 && repairFailure == "implement");
+                    if (success && request.Tools != ToolProfile.WorktreeRead) response = PanelReply.Success(request);
+                }
                 else if (request.Role == "review")
                 {
                     if (!request.Prompt.StartsWith("## Your focus", StringComparison.Ordinal))
@@ -991,7 +994,7 @@ public sealed partial class AutomaticFinalReviewRepairTests
             Assert.Empty(assignment.Findings);
             Assert.Equal(new[] { $"{source.Id}:criterion:AC2" }, assignment.CriterionContext);
 
-            const string claim = "The repair is complete and the criterion is satisfied.";
+            const string claim = """{"dispositions":[]}""";
             var answer = h.Runner.Handler!;
             h.Runner.Handler = async (call, index, ct) =>
             {

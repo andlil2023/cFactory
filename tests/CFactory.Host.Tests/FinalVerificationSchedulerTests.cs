@@ -368,7 +368,11 @@ public sealed class FinalVerificationSchedulerTests
         {
             var request = call.Request;
             string? answer = null;
-            if (request.Role == "implement") h.Workspaces.Inner.CommitSha = ++implementations == 1 ? "candidate-A" : "candidate-B";
+            if (request.Role == "implement")
+            {
+                h.Workspaces.Inner.CommitSha = ++implementations == 1 ? "candidate-A" : "candidate-B";
+                answer = PanelReply.Success(request);
+            }
             if (request.Role == "review")
             {
                 var panel = request.Prompt.Contains("<final_verification>");
@@ -418,7 +422,11 @@ public sealed class FinalVerificationSchedulerTests
         {
             var request = call.Request;
             string? answer = null;
-            if (request.Role == "implement" && ++implementations > 1) h.Workspaces.Inner.ChangedFiles = [[]];
+            if (request.Role == "implement" && ++implementations > 1)
+            {
+                h.Workspaces.Inner.ChangedFiles = [[]];
+                answer = PanelReply.Success(request, dispute: true);
+            }
             if (request.Role == "review")
             {
                 var panel = request.Prompt.Contains("<final_verification>");

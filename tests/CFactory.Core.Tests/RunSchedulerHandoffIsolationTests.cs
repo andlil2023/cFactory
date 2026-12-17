@@ -53,6 +53,7 @@ public partial class RunSchedulerTests
         if (linkedExecution == 9001)
         {
             var prompt = h.Runner.Requests[1].Prompt;
+            Assert.All(h.Runner.Requests, request => Assert.DoesNotContain(PanelReply.Marker, request.Prompt));
             Assert.Contains("retry build", prompt);
             Assert.Contains("old display", prompt);
             var json = prompt.Split("<task_review_checklist>")[1].Split("</task_review_checklist>")[0];

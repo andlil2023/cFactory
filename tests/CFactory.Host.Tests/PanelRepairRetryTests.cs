@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CFactory.Core;
+using CFactory.Core.Tests;
 using CFactory.Workspaces;
 using CFactory.Workspaces.Tests;
 using Microsoft.Data.Sqlite;
@@ -78,7 +79,7 @@ public sealed partial class AutomaticFinalReviewRepairTests
             if (call.Request.Role == "implement")
             {
                 if (writeCandidate) File.WriteAllText(Path.Combine(call.Request.WorkingDirectory, "a.cs"), $"change {++edits}\n");
-                return Task.FromResult(new AgentResult(true, null, 2, 1, "I fixed everything"));
+                return Task.FromResult(new AgentResult(true, null, 2, 1, PanelReply.Success(call.Request) ?? "I fixed everything"));
             }
             if (call.Request.Role == "review" && !IsPanel(call.Request))
             {
@@ -148,6 +149,9 @@ public sealed partial class AutomaticFinalReviewRepairTests
         var quality = reviews.Single(r => r.Round == 1 && r.Reviewer == "code-quality");
         var calls = h.Runner.Requests.Where(r => r.Role == "implement").ToArray();
         Assert.Equal(3 + repairs.Length, calls.Length);
+        Assert.DoesNotContain(PanelReply.Marker, calls[0].Prompt);
+        if (criterionOnly) Assert.Empty(PanelReply.Ids(calls[1]));
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage == "handoff-correction");
         foreach (var attempt in new[] { 1, 2 })
         {
             var prompt = calls[attempt + 1].Prompt;
@@ -160,7 +164,8 @@ public sealed partial class AutomaticFinalReviewRepairTests
             var checklist = sections[1].Split("</task_review_checklist>")[0].Trim();
             Assert.Equal(JsonSerializer.Serialize(expected, new JsonSerializerOptions(JsonSerializerDefaults.Web)), checklist);
             Assert.Contains($"proof-{attempt}", checklist);
-            Assert.DoesNotContain("\"dispositions\"", prompt);
+            var expectedIds = (criterionOnly ? Array.Empty<string>() : [$"{quality.Id}:{(automatic ? 0 : 1)}"]).Concat(expected.Select(e => e.id));
+            Assert.Equal(expectedIds, PanelReply.Ids(calls[attempt + 1]));
             Assert.DoesNotContain("Address it in this attempt.", prompt);
         }
         Assert.Contains(reviews, r => r.Task == repair.Number && r.Approved);
