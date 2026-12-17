@@ -1042,6 +1042,11 @@ public class RunDetailPageTests : BunitContext
         _source.Details[8] = Detail(legacy);
         var cut = RenderDetail(7);
         Assert.Contains("Inspect boundary 1", cut.Find(".task-completion").TextContent);
+        var toggle = Disclosure(cut, "task-completion");
+        Assert.Contains("Task completion", toggle.TextContent);
+        Assert.Contains("(1)", toggle.TextContent);
+        Assert.Equal("false", toggle.GetAttribute("aria-expanded"));
+        toggle.Click();
         _source.Details[7] = Detail(run) with { TaskCompletion = [Goal(2, "External decision needed")] };
         _store.Append(7, Out(1, "", "task-gate"));
         cut.WaitForAssertion(() => Assert.Contains("External decision needed", cut.Find(".task-completion").TextContent));
@@ -1051,10 +1056,14 @@ public class RunDetailPageTests : BunitContext
         _store.SetConnected("c2", new FactoryStateDto("BOX", [run, legacy]));
         cut.WaitForAssertion(() => Assert.Contains("Factory budget exhausted", cut.Find(".task-completion").TextContent));
         Assert.DoesNotContain("Inspect boundary 2", cut.Markup);
+        Assert.Equal("true", Disclosure(cut, "task-completion").GetAttribute("aria-expanded"));
         cut.Render(p => p.Add(c => c.Id, 8));
         _store.Append(7, Out(2, "", "task-gate"));
         cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".task-completion")));
         Assert.DoesNotContain("Inspect boundary", cut.Markup);
+        Assert.Empty(cut.FindAll("[data-detail-section='task-completion']"));
+        cut.Render(p => p.Add(c => c.Id, 7));
+        cut.WaitForAssertion(() => Assert.Equal("false", Disclosure(cut, "task-completion").GetAttribute("aria-expanded")));
     }
 
     [Fact]
@@ -2974,6 +2983,7 @@ public class RunDetailPageTests : BunitContext
         _source.Detail = Detail(run) with
         {
             Tasks = [TaskOf(1), TaskOf(2)], Executions = [SomeExecution()], Specification = Spec(),
+            TaskCompletion = [new(7, 1, "Task complete", "Observed", "Approved", [], [], [], [], null)],
             Feedback = [new AttemptFeedbackDto("build", 1, "verify", "exit-code", "feedback", "details", [])],
             Reviews = [Review(1, "approved", "review summary")], ChangedFiles = ["a.cs"],
             Unblocks = [new UnblockDto("ready", T0)],
@@ -2984,7 +2994,7 @@ public class RunDetailPageTests : BunitContext
         // periodic refresh cannot interleave with a disclosure interaction.
         await cut.InvokeAsync(() =>
         {
-        var sections = new[] { "snapshot", "attempts", "unblocks", "executions", "request-policy", "scorecard", "specification", "evidence", "review-panel", "reviews", "changed-files" };
+        var sections = new[] { "snapshot", "attempts", "task-completion", "unblocks", "executions", "request-policy", "scorecard", "specification", "evidence", "review-panel", "reviews", "changed-files" };
         Assert.Equal(sections.Length, cut.FindAll(".detail-section-toggle").Count);
         foreach (var id in sections)
         {

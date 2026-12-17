@@ -115,7 +115,10 @@
 
             @if (_detail.Run.Id == Id && _detail.TaskCompletion.Count > 0 && _loadedVersion == Store.ConnectionVersion)
             {
-                <TaskCompletionBlock RunId="Id" Items="_detail.TaskCompletion" />
+                <RunDetailSection SectionId="task-completion" Title="Task completion" Count="_detail.TaskCompletion.Count"
+                                  @bind-Expanded='Sections["task-completion"]'>
+                    <TaskCompletionBlock RunId="Id" Items="_detail.TaskCompletion" />
+                </RunDetailSection>
             }
 
             @if (_tasksMounted)
@@ -556,7 +559,7 @@
     private bool _outputOpen;
     private static Dictionary<string, bool> NewSections() => new()
     {
-        ["snapshot"] = false, ["attempts"] = false, ["unblocks"] = false,
+        ["snapshot"] = false, ["attempts"] = false, ["task-completion"] = false, ["unblocks"] = false,
         ["executions"] = false, ["scorecard"] = false, ["specification"] = false,
         ["evidence"] = false, ["review-panel"] = false, ["reviews"] = false,
         ["changed-files"] = false
