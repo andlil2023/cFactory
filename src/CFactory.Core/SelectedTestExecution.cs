@@ -15,6 +15,12 @@ public enum SelectedTestOutcome
 /// <summary>One actual result, joined to its TRX test definition.</summary>
 public sealed record SelectedTestActual(string Method, string TestName, SelectedTestOutcome Outcome)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Project { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? CodeBase { get; init; }
+
     // Worktree-relative path of the DLL passed to the runner, never a path claimed by a result row.
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? SelectedDllPath { get; init; }

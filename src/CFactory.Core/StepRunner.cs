@@ -268,7 +268,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var model = config.ModelFor(step.Role);
         // Without checks nothing can reject an attempt, so there is exactly one.
         var retried = step.Checks.Count > 0;
-        var maxAttempts = retried ? Math.Max(1, config.MaxAttempts) : 1;
+        var maxAttempts = retried && step is not SatisfactionProbeStep ? Math.Max(1, config.MaxAttempts) : 1;
+        context.ReadyTaskCandidate = null;
 
         IReadOnlyList<string>? rejectedPaths = null;
         string? precedingPass = step is ImplementStep && context.RejectedPassHistory is { } saved && saved.Task == context.TaskNumber
@@ -310,6 +311,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             bool final;
             AttemptFeedback? unavailable = null;
             var reviewHandoff = "";
+            TaskCompletionGoals? goals = null;
             PanelRepairRequestEvidence.ResolvedHandoff? panel = null;
             try
             {
@@ -323,8 +325,18 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
 
                         var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
-                        var source = step is ImplementStep && context.TaskNumber is not null && context.FixRound is null
-                            ? TaskReviewHandoff.Resolve(context.TaskNumber, previous, await store.ListReviewsAsync(runId)) : null;
+                        if (step is ImplementStep && TaskCompletionGoals.MissingAuthority(context) is { } problem)
+                        {
+                            var missing = AttemptFeedback.Create(current, "task-goals", "source-specification-unavailable",
+                                "Restore the assigned criterion source before retrying.", problem, []);
+                            await store.AddFeedbackAsync(runId, step.Name, missing, context.TaskNumber);
+                            unavailable = missing;
+                            throw new StepFailedException(step.Name, missing.Summary);
+                        }
+                        var ordinaryReviews = step is ImplementStep && context.TaskNumber is not null && context.FixRound is null
+                            ? await store.ListReviewsAsync(runId) : [];
+                        var source = step is ImplementStep && context.FixRound is null
+                            ? TaskReviewHandoff.ForDispatch(context.TaskNumber, previous, ordinaryReviews) : null;
                         if (source is { Review: null })
                         {
                             var missing = TaskReviewHandoff.Unavailable(current, source);
@@ -346,9 +358,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             }
                             panel = resolved.Handoff ?? throw new StepFailedException(step.Name, "Panel repair handoff unavailable.");
                         }
+                        if (step is ImplementStep)
+                            goals = TaskCompletionGoals.From(context, panel?.TaskReview ?? source?.Review, panel?.Assignment,
+                                context.TaskNumber is not null ? await OperatorDecisions.RecordsAsync(store, runId) : []);
                         var checks = (step as ImplementStep)?.QuickChecks;
                         var prepared = step is ImplementStep implement
-                            ? implement.PreparePrompt(context, previous, reviewHandoff.Length > 0, panel is not null)
+                            ? implement.PreparePrompt(context, previous, reviewHandoff.Length > 0, panel is not null, goals)
                             : step is IPreparesAgentPrompt builder ? builder.PreparePrompt(context, previous)
                             : new PreparedPrompt(step.BuildPrompt(context, previous));
                         var prompt = reviewHandoff.Length > 0 ? prepared.Text + reviewHandoff : prepared.Text;
@@ -401,12 +416,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
                             var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
                             // Repairs use file tools only on both backends. The factory owns the verification loop.
-                            var repairStep = new ImplementStep([], ((ImplementStep)step).Verify);
-                            var prepared = repairStep.PreparePrompt(context, previous, reviewHandoff.Length > 0, panel is not null);
+                            var repairStep = new ImplementStep(step.Checks, ((ImplementStep)step).Verify);
+                            var prepared = repairStep.PreparePrompt(context, previous, reviewHandoff.Length > 0, panel is not null, goals);
                             var prompt = prepared.Text + Environment.NewLine + Environment.NewLine +
                                 "This is a verification repair pass, not a new task. Fix the reported compiler, build or test failures " +
                                 "in the existing changes. Do not weaken tests or verification to make them pass. " +
-                                "The factory will rerun every verification command after your edits. " +
+                                "The factory will rerun the applicable task checks after your edits. " +
                                 "If an external blocker prevents a fix, explain the exact blocker; do not claim verification passed.";
                             prompt += reviewHandoff + VerificationGuidance.For(previous);
                             if (context.Workspace is not null)
@@ -431,6 +446,15 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         ct.ThrowIfCancellationRequested();
 
                         rejectedPaths = context.PassChangedFiles?.ToArray();
+                        if (rejection is { Source: "implement", Reason: "no-changes" } && goals?.HasExecutionRequests == true &&
+                            !checkedPass.Output.Any(o => o.Kind == "error"))
+                        {
+                            // No edit and no accepted no-change evidence is not completion. Preserve the existing
+                            // blocked/denied/lookup and strict handoff routes; don't interpret the agent's prose.
+                            rejection = rejection with { Summary = rejection.Summary +
+                                " Assigned goals remain unproved. Complete the missing work or supply concrete evidence through the applicable gate." };
+                            isFinal = current >= maxAttempts;
+                        }
                         if (rejection is null)
                         {
                             if (step is ImplementStep)
@@ -741,8 +765,23 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             }
             attempt = handoff.Attempt;
         }
+        context.ReadyTaskCandidate = null;
+        var readiness = context.TaskNumber is not null && (step is ImplementStep or SatisfactionProbeStep) &&
+            context.Scope?.Task.Evidence?.IsFinalCommandRepair != true
+            ? new TaskReadiness(context, workspaces, step.Checks, attempt, services) : null;
         foreach (var check in step.Checks)
         {
+            ct.ThrowIfCancellationRequested();
+            if (readiness is not null)
+            {
+                if (await readiness.BeforeCheckAsync(check, ct) is { } unsafeCandidate)
+                    return (attempt, unsafeCandidate, true, false);
+                if (check is ReviewCheck or SatisfactionCheck)
+                {
+                    var gate = await readiness.RequireReadyAsync(ct);
+                    if (gate.Failure is { } failure) return (attempt, failure, gate.Final, !gate.Final);
+                }
+            }
             // A review can pause after this pass completed; retain its pre-verification snapshot.
             if (step is ImplementStep && check is ReviewCheck)
             {
@@ -757,15 +796,29 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 if (check is VerifyCommandCheck or TestImpactCheck)
                     await services.WriteAsync("task-check-ms", clock.ElapsedMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
+            if (readiness is not null && await readiness.AfterCheckAsync(check, ct) is { } mutated)
+            {
+                // Preserve both observations: the unsafe candidate, and the diagnostic from the check itself.
+                if (result is { } rejected)
+                    mutated = AttemptFeedback.Create(attempt.Number, mutated.Source, mutated.Reason, mutated.Summary,
+                        rejected.Summary + "\n" + rejected.Details, mutated.ChangedFiles);
+                return (attempt, mutated with { FactoryVerification = context.VerifyResults.ToArray() }, true, false);
+            }
             if (result is { } feedback)
             {
-                var verifyFailed = check is VerifyCommandCheck or TestImpactCheck;
-                if (verifyFailed && context.TaskNumber is not null && context.FixRound is null)
+                var verifyFailed = TaskReadiness.IsMechanical(check);
+                if (verifyFailed && context.TaskNumber is not null && (context.FixRound is null || readiness is not null))
                     feedback = feedback with { FactoryVerification = context.VerifyResults.ToArray() };
                 var protocolFailure = check is ReviewCheck && feedback.Source == ReviewCheck.HandoffSource &&
                     feedback.Reason != ReviewCheck.BlockedHandoffReason;
-                return (attempt, feedback, check.Final || protocolFailure, verifyFailed);
+                return (attempt, feedback, step is SatisfactionProbeStep || check.Final || protocolFailure, verifyFailed);
             }
+        }
+        if (readiness is not null)
+        {
+            var gate = await readiness.RequireReadyAsync(ct);
+            if (gate.Failure is { } failure) return (attempt, failure, gate.Final, !gate.Final);
+            readiness.AuthorizeCommit();
         }
         return (attempt, null, false, false);
     }

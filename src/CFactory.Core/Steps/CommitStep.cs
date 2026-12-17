@@ -46,6 +46,10 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
                     return StepResult.Fail($"No passing task verification row for '{missing.Method}' in '{missing.AssemblyPath}'.");
             }
             files = await workspaces.ChangedFilesAsync(workspace, ct);
+            if (context.ReadyTaskCandidate is { } ready && (ready.Run != run.Id || ready.Task != context.TaskNumber ||
+                await workspaces.VerificationCandidateAsync(workspace, ct) != ready.Candidate))
+                return StepResult.Fail("The candidate changed after its task checks and review; no commit is authorized.");
+            ct.ThrowIfCancellationRequested();
             if (repair is not null && (run.CommitSha != repair.SourceCandidate || files.Count == 0))
                 return StepResult.Fail("Final-suite repair requires a change on the failed candidate.");
             if (context.VerifiedSatisfaction is { } satisfaction && context.FixRound is null && context.TaskNumber is { } satisfiedTask)

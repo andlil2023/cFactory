@@ -79,6 +79,7 @@ internal static class VerificationGuidance
             line.Contains("Exception", StringComparison.Ordinal) || line.StartsWith("at ", StringComparison.Ordinal) ||
             line.Contains(": error", StringComparison.OrdinalIgnoreCase)).Take(5).ToArray();
         var excerpt = relevant.Length == 0 ? lines.Take(5) : relevant;
+        if (failure.Reason == "missing-required-result") excerpt = excerpt.Prepend(failure.Summary);
         return string.Join("\n", excerpt.Prepend(failure.Source).Prepend(failure.Reason)
             .Select(line => line.Length > 320 ? line[..320] : line));
     }

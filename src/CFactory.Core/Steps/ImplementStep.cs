@@ -27,14 +27,15 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         PreparePrompt(context, previousAttempts, taskReviewHandoff: false).Text;
 
     internal PreparedPrompt PreparePrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts, bool taskReviewHandoff,
-        bool panelRetry = false)
+        bool panelRetry = false, TaskCompletionGoals? goals = null)
     {
         var rules = Rules(context);
-        return new PreparedPrompt(BuildPrompt(context, previousAttempts, taskReviewHandoff, rules, panelRetry), new PromptPolicy(rules));
+        return new PreparedPrompt(BuildPrompt(context, previousAttempts, taskReviewHandoff, rules, panelRetry,
+            goals ?? TaskCompletionGoals.From(context)), new PromptPolicy(rules));
     }
 
     private string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts, bool taskReviewHandoff,
-        IReadOnlyList<Rule> rules, bool panelRetry)
+        IReadOnlyList<Rule> rules, bool panelRetry, TaskCompletionGoals? goals)
     {
         var run = context.Run;
         var nl = Environment.NewLine;
@@ -102,6 +103,7 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
                     "Fix each finding. If a finding is wrong, change nothing for it and explain why in your summary. " +
                     "If every finding is wrong, change nothing and say so.");
 
+        prompt += goals?.Prompt();
         if (previousAttempts.Count == 0) return prompt;
 
         if (panelRetry)

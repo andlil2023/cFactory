@@ -6,7 +6,7 @@ internal sealed class SatisfactionProbeStep(IReadOnlyList<IAttemptCheck> checks)
     public string Name => "already-satisfied-probe";
     public string Role => "review";
     public ToolProfile Tools => ToolProfile.WorktreeRead;
-    public IReadOnlyList<IAttemptCheck> Checks { get; } = [.. checks.Select(c => new Once(c))];
+    public IReadOnlyList<IAttemptCheck> Checks { get; } = checks;
     public IReadOnlyList<string> Notes(RunContext context) => [];
 
     PreparedPrompt IPreparesAgentPrompt.PreparePrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts) =>
@@ -23,10 +23,4 @@ internal sealed class SatisfactionProbeStep(IReadOnlyList<IAttemptCheck> checks)
         context.Run.Snapshot.Text.Replace("</pbi>", @"<\/pbi>", StringComparison.Ordinal) + "\n</pbi>\n\n" +
         SpecificationPrompt.Block(context.Specification!) + "\n\n" + TaskPrompt.PlanBlock(context.Scope!) + "\n\n" + TaskPrompt.TaskBlock(context.Scope!);
 
-    private sealed class Once(IAttemptCheck inner) : IAttemptCheck
-    {
-        public bool Final => true;
-        public Task<AttemptFeedback?> CheckAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, CancellationToken ct) =>
-            inner.CheckAsync(context, attempt, services, ct);
-    }
 }

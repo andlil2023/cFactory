@@ -11,12 +11,22 @@ namespace CFactory.Core;
 /// only on the worktree, its diff and the configuration. It never runs the full configured suite.
 /// </summary>
 public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig config, IWorkspaceProvider workspaces,
-    ICommandRunner commands, TimeProvider? time = null, IReadOnlyList<string>? alsoReplaces = null) : IAttemptCheck
+    ICommandRunner commands, TimeProvider? time = null, IReadOnlyList<string>? alsoReplaces = null,
+    IReadOnlyList<VerifyCommand>? configuredCommands = null) : IAttemptCheck
 {
+    internal const string SelectionScope = "selected tests";
     internal string CommandName => replaced.Name;
 
     /// <summary>Further replaced commands this check stands for: one selection covers every test assembly.</summary>
     internal IReadOnlyList<string> AlsoReplaces { get; } = alsoReplaces ?? [];
+
+    private IReadOnlyList<VerifyCommand> ConfiguredCommands { get; } = configuredCommands ?? [replaced];
+
+    private bool UseConfiguredScope => ConfiguredCommands.Any(c => c.Args.Any(a => a is "--" or "--filter" or "--settings" or "-s" ||
+        a.StartsWith("--filter=", StringComparison.Ordinal) || a.StartsWith("--settings=", StringComparison.Ordinal)));
+
+    internal bool UsesImpactSelection => !UseConfiguredScope;
+    internal bool CanObserveCases => UsesImpactSelection || ConfiguredCommands.Any(c => VerifyCommandCheck.ObservesCases(c));
 
     private sealed record Tier(string Name, IReadOnlyList<TestCase> Tests, bool Budgeted);
 
@@ -62,6 +72,21 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
         if (!context.Run.FinalVerificationEnrolled)
             throw new StepFailedException("test-impact", "Task selection requires full final verification enrollment.");
         var ws = context.Workspace ?? throw new InvalidOperationException("Missing task workspace.");
+        // Impact constructs its own filters. It must not bypass an explicit configured filter or runsettings.
+        // Leave the separately guarded final-suite repair protocol on its existing selected path.
+        if (UseConfiguredScope && context.Scope?.Task.Evidence?.IsFinalCommandRepair != true)
+        {
+            await services.WriteAsync("system", "test-impact: using configured test scope (filters or runsettings are present)");
+            var before = await workspaces.VerificationCandidateAsync(ws, ct);
+            foreach (var command in ConfiguredCommands)
+            {
+                var failure = await new VerifyCommandCheck(command, commands).CheckAsync(context, attempt, services, ct);
+                if (before is not null && await workspaces.VerificationCandidateAsync(ws, ct) != before)
+                    throw new StepFailedException("test-impact", "Candidate changed during the configured test invocation.");
+                if (failure is not null) return failure;
+            }
+            return null;
+        }
         var clock = time ?? TimeProvider.System;
         var started = clock.GetTimestamp();
         var ran = new Counts();
@@ -100,9 +125,20 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
 
             var readCurrent = TestImpactInputs.ReadCurrent(context.WorkingDirectory);
             var changes = ChangedMembers.From(originalDiff ?? await workspaces.DiffAsync(ws, ct), readCurrent);
-            var evidence = context.Scope?.Task.Evidence;
+            var originalEvidence = context.Scope?.Task.Evidence;
+            var goals = TaskCompletionGoals.From(context);
+            var evidence = originalEvidence?.IsFinalCommandRepair == true ? originalEvidence : goals?.PlannedEvidence;
+            var projects = testDlls.ToDictionary(p => p.Key,
+                p => TaskExecutionProof.ProjectForBinary(resolved.ProjectAssemblyNames, context.WorkingDirectory, p.Value), StringComparer.Ordinal);
+            var fixtures = (evidence?.FixtureFiles ?? []).Select(f => TaskExecutionProof.Fixture(f, resolved.ProjectFiles, readCurrent)).ToArray();
+            var requested = (evidence?.RequiredCases ?? []).ToLookup(r => (r.Project, r.Method));
+            bool FixtureTest(TestCase t) => projects[t.Assembly] is { } project &&
+                fixtures.Any(f => f.Project == project && f.Types.Contains(t.FixtureType, StringComparer.Ordinal));
             var selection = TestSelector.Select(map, new SelectionRequest(changes, resolved.ProjectFiles,
-                evidence?.FixtureFiles ?? [], readCurrent, evidence?.RequiredTests ?? []));
+                originalEvidence?.IsFinalCommandRepair == true ? evidence?.FixtureFiles ?? [] : [], readCurrent, evidence?.RequiredTests ?? [])
+            {
+                AdditionalDirect = t => FixtureTest(t) || (projects[t.Assembly] is { } project && requested.Contains((project, t.FullyQualifiedName)))
+            });
             // Members of types no read assembly defines or references: their tests cannot be found by the map.
             string[] unmapped = [.. changes.Members.Where(m => map.MembersOf(m.Type).Count == 0)
                 .Select(m => $"{m.Type}::{m.Member}").Distinct(StringComparer.Ordinal)];
@@ -137,7 +173,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             if (tiers.All(t => t.Tests.Count == 0))
             {
                 await services.WriteAsync("system", "test-impact: no related tests for this change; left to the final run");
-                context.TaskTestEvidence.Add(new(replaced.Name, "selected tests", [], rows));
+                context.TaskTestEvidence.Add(new(replaced.Name, SelectionScope, [], rows));
                 return null;
             }
 
@@ -159,7 +195,8 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                     ct.ThrowIfCancellationRequested();
                     var dir = directory.CreateSubdirectory((++invocation).ToString(System.Globalization.CultureInfo.InvariantCulture));
                     var feedback = await RunAsync(context, attempt, services, tier.Name, group.Key, testDlls[group.Key], [.. group],
-                        map.Tests.Where(t => t.Assembly == group.Key).ToArray(), dir, rows, skipped, ct);
+                        map.Tests.Where(t => t.Assembly == group.Key).ToArray(), dir, rows, skipped, ct,
+                        goals?.HasExecutionRequests == true ? projects[group.Key] : null);
                     ran.Add(tier.Name, group.Count());
                     await VerifyUnchangedAsync();
                     if (feedback is not null)
@@ -169,7 +206,12 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                     }
                 }
             }
-            context.TaskTestEvidence.Add(new(replaced.Name, "selected tests", [], rows));
+            context.TaskTestEvidence.Add(new(replaced.Name, SelectionScope, [], rows));
+            if (goals?.HasExecutionRequests == true && selection.Direct.FirstOrDefault(t => FixtureTest(t) &&
+                    !rows.Any(r => r.Project == projects[t.Assembly] && r.Method == t.FullyQualifiedName &&
+                        r.Outcome == SelectedTestOutcome.Passed)) is { } unprovedFixture)
+                return AttemptFeedback.Create(attempt.Number, "test-impact", "missing-required-result",
+                    $"Required fixture method '{unprovedFixture.FullyQualifiedName}' did not pass.", null, []);
             return null;
         }
         catch (Exception ex)
@@ -203,7 +245,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
     /// <summary>One runner invocation for the selected tests of one assembly. Null when they all ran and passed.</summary>
     private async Task<AttemptFeedback?> RunAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, string tier,
         string assembly, string dll, IReadOnlyList<TestCase> selected, IReadOnlyList<TestCase> allInAssembly, DirectoryInfo dir,
-        List<SelectedTestActual> rows, List<string> skipped, CancellationToken ct)
+        List<SelectedTestActual> rows, List<string> skipped, CancellationToken ct, string? project)
     {
         var args = await TestImpactInputs.WriteInvocationAsync(dir, dll, selected, allInAssembly, "task", ct);
         var results = new DirectoryInfo(Path.Combine(dir.FullName, "results"));
@@ -214,19 +256,24 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             var files = results.GetFiles("*.trx", SearchOption.AllDirectories);
             var read = files.Select(f => SelectedTestTrx.Read(replaced.Name, [], f.FullName)).ToArray();
             runnerMs = RunnerMilliseconds(read, process.Duration);
-            var actual = read.SelectMany(p => p.Actual).ToList();
+            var actual = read.SelectMany(p => project is null ? p.Actual : TaskExecutionProof.MarkAmbiguousRows(p.Actual)).ToList();
             if (context.Scope?.Task.Evidence?.FinalSuiteRepair is not null)
             {
                 var requested = selected.Select(t => t.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
                 var invokedDll = RepairTestMethod.RelativeDll(context.WorkingDirectory, dll);
                 rows.AddRange(actual.Select(r => requested.Contains(r.Method) ? r with { SelectedDllPath = invokedDll } : r));
             }
-            else rows.AddRange(actual);
+            else
+            {
+                var methods = selected.Select(t => t.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
+                rows.AddRange(actual.Select(r => methods.Contains(r.Method) ? r with { Project = project } : r));
+            }
             if (process.ExitCode != 0 && !process.TimedOut &&
                 (actual.Any(a => a.Outcome == SelectedTestOutcome.Failed) || lines.Any(IsSourceDiagnostic)))
                 return; // actionable code or assertion failure
             if (process.TimedOut || process.ExitCode != 0 || files.Length == 0 || read.Any(p => p.Error is not null))
                 throw new StepFailedException("test-impact", $"{command.Name}: test runner did not produce trustworthy results. " +
+                    (process.TimedOut ? "Timed out. " : "") +
                     (read.FirstOrDefault(p => p.Error is not null)?.Error ?? string.Join("\n", lines.TakeLast(6))), failureKind: "tool failure")
                     { UntrustedTestResults = true };
             if (actual.Any(a => a.Outcome == SelectedTestOutcome.Failed))

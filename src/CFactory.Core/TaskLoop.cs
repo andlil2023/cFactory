@@ -121,6 +121,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             context.TaskNumber = null;
             context.Scope = null;
             context.FixRound = null;
+            context.ReadyTaskCandidate = null;
         }
 
         if (implemented is null && committed is null)
