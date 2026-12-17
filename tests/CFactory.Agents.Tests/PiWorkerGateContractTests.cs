@@ -383,6 +383,13 @@ public sealed class PiWorkerGateContractTests
 
             var error = await Assert.ThrowsAsync<TimeoutException>(() => run);
             Assert.Contains("descendant fixture", error.Message);
+            Assert.Contains("stdout-drained=False", error.Message);
+            Assert.Contains("descendant still holds stdout", error.Message);
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.Contains("process-exited=True", error.Message);
+                Assert.Contains("job-empty=False", error.Message);
+            }
             if (OperatingSystem.IsLinux())
                 Assert.False(Directory.Exists(procEntry), "Detached descendant must already be terminated and reaped at return.");
             else
@@ -422,11 +429,20 @@ public sealed class PiWorkerGateContractTests
         var error = await Assert.ThrowsAsync<TimeoutException>(() => PiWorkerGate.InStagedWorker(source.Path, async stage =>
         {
             timedOutStage = stage;
+            var logs = Directory.CreateDirectory(Path.Combine(stage, ".gate-temp", "npm-logs"));
+            File.WriteAllText(Path.Combine(logs.FullName, "fixture-debug.log"), "fixture npm diagnostic");
             return await PiWorkerGate.RunProcess(PiWorkerGate.NodeExecutable,
-                ["-e", "setInterval(() => {}, 1000)"], stage, "fixture Node process", TimeSpan.FromSeconds(2));
+                ["-e", "console.log('fixture stdout'); console.error('fixture stderr'); setInterval(() => {}, 1000)"],
+                stage, "fixture Node process", TimeSpan.FromSeconds(2));
         }));
         Assert.Contains("fixture Node process", error.Message);
         Assert.Contains("timed out", error.Message);
+        Assert.Contains("process-exited=False", error.Message);
+        Assert.Contains("stdout-drained=False", error.Message);
+        Assert.Contains("stderr-drained=False", error.Message);
+        Assert.Contains("stdout tail: fixture stdout", error.Message);
+        Assert.Contains("stderr tail: fixture stderr", error.Message);
+        Assert.Contains("npm log tail: fixture npm diagnostic", error.Message);
         Assert.NotNull(timedOutStage);
         Assert.False(Directory.Exists(timedOutStage));
     }
