@@ -154,6 +154,63 @@ public class PanelRepairRequestEvidenceTests
     }
 
     [Fact]
+    public void Correction_prompt_preserves_valid_entries_and_missing_diagnostic_when_raw_response_is_capped()
+    {
+        var handoff = new PanelRepairRequestEvidence.ResolvedHandoff("evidence", ["42:1", "R7-B1"],
+            new(["42:1"], []), [], null);
+        var response = "{\"dispositions\":[{\"id\":\"42:1\",\"status\":\"addressed\",\"change\":\"specific fix\",\"reference\":\"file.cs:4\"}]}" + new string(' ', 8_100);
+        var claims = handoff.Classify(response);
+        var prompt = handoff.CorrectionPrompt(response, claims);
+        using var prior = JsonDocument.Parse(prompt.Split("<prior_response>\n")[1].Split("\n</prior_response>")[0]);
+        var entry = Assert.Single(prior.RootElement.GetProperty("validEntries").EnumerateArray());
+        Assert.Equal("specific fix", entry.GetProperty("change").GetString());
+        Assert.Equal("file.cs:4", entry.GetProperty("reference").GetString());
+        Assert.False(entry.TryGetProperty("justification", out _));
+        Assert.False(entry.TryGetProperty("impediment", out _));
+        var corrected = "{\"dispositions\":[" + entry.GetRawText() + ",{\"id\":\"R7-B1\",\"status\":\"disputed\",\"justification\":\"independent reason\"}]}";
+        Assert.True(handoff.Classify(corrected).Complete);
+        Assert.Contains("R7-B1: provide exactly one disposition.", prior.RootElement.GetProperty("diagnostics").ToString());
+        Assert.True(prior.RootElement.GetProperty("omittedForLength").GetBoolean());
+        Assert.False(prior.RootElement.GetProperty("text").ValueKind == JsonValueKind.String);
+    }
+
+    [Fact]
+    public void Correction_prompt_serializes_short_response_as_data()
+    {
+        var handoff = new PanelRepairRequestEvidence.ResolvedHandoff("evidence", ["42:1"], new(["42:1"], []), [], null);
+        var response = JsonSerializer.Serialize(new { dispositions = new[] { new { id = "42:1", status = "addressed", change = "quote \" and\nnewline", reference = "x.cs" } } });
+        var prompt = handoff.CorrectionPrompt(response, handoff.Classify(response));
+        var start = prompt.IndexOf("<prior_response>\n", StringComparison.Ordinal) + "<prior_response>\n".Length;
+        using var prior = JsonDocument.Parse(prompt[start..prompt.IndexOf("\n</prior_response>", start, StringComparison.Ordinal)]);
+        Assert.Equal(response, prior.RootElement.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void Shared_contract_renders_status_requirements_and_clarification_rule_without_correction_data()
+    {
+        var handoff = new PanelRepairRequestEvidence.ResolvedHandoff("authoritative evidence", ["42:1"], new(["42:1"], []), [], null);
+        var contract = handoff.ContractPrompt();
+        Assert.Contains("authoritative evidence", contract);
+        Assert.Contains("\nPanel disposition response contract:\n", contract);
+        Assert.Contains("\"status\":\"addressed\"", contract);
+        Assert.Contains("disputed requires nonblank justification", contract);
+        Assert.Contains("blocked requires a nonblank impediment", contract);
+        Assert.Contains("the question and explain why work cannot proceed until it is answered", contract);
+        Assert.DoesNotContain("<prior_response>", contract);
+        Assert.DoesNotContain("Correct only the handoff", contract);
+    }
+
+    [Fact]
+    public void Empty_set_example_is_valid_for_criterion_only_handoff()
+    {
+        var handoff = new PanelRepairRequestEvidence.ResolvedHandoff("criterion context", [], new([], ["42:criterion:AC1"]), [], null);
+        var prompt = handoff.CorrectionPrompt("{}", handoff.Classify("{}"));
+        var example = prompt[prompt.IndexOf("{\"dispositions\":[]}", StringComparison.Ordinal)..];
+        example = example[..(example.IndexOf('}') + 1)];
+        Assert.True(handoff.Classify(example).Complete);
+    }
+
+    [Fact]
     public void Classifier_requires_exact_combined_ids_and_distinguishes_blocked_from_reviewable()
     {
         var handoff = new PanelRepairRequestEvidence.ResolvedHandoff("evidence", ["42:1", "R7-B1"],
