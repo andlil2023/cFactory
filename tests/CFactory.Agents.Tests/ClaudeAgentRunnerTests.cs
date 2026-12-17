@@ -161,7 +161,12 @@ public class ClaudeAgentRunnerTests
             {
                 var parts = o.Text.Split(' ');
                 if (parts.Length == 3 && parts[0] == "pids")
+                {
+                    // Cancel before returning to the pump: killing the process can
+                    // make EOF and process exit complete without throwing themselves.
+                    cts.Cancel();
                     pids.TrySetResult([int.Parse(parts[1]), int.Parse(parts[2])]);
+                }
                 return Task.CompletedTask;
             }, cts.Token);
 
