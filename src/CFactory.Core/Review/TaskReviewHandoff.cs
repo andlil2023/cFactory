@@ -33,16 +33,30 @@ internal static class TaskReviewHandoff
     internal static IEnumerable<Blocker> Blockers(Review review) => ReviewFeedback.Checklist(review.ExecutionId, review.Findings)
         .Where(item => item.Id is not null).Select(item => new Blocker(item.Id!, item.Finding));
 
+    internal const string EvidencePolicy =
+        "Check every obligation against the current candidate before reporting. Never label unfinished work as addressed, promise future edits as completed, or invent an external impediment. " +
+        "For addressed, identify the actual change (including an existing fix) and where it proves the required observation. For tests cite the exercised path and discriminating assertion, not just a test name or pass count. " +
+        "If the finding is wrong, dispute it with the applicable requirement and concrete counterevidence. Missing work alone is not a dispute. ";
+
+    internal static string ReplacementInstructions(IEnumerable<string> requiredIds) =>
+        "Return a complete replacement for ALL required IDs, including still-valid entries, not just the missing IDs. " +
+        "This is not a patch: only this answer is validated; nothing is merged. Diagnostics identify defects, not the response scope. " +
+        "Recheck prior entries as untrusted claims. This read-only correction cannot complete missing edits. " +
+        "If no truthful valid entry is possible, report the gap rather than fabricate a disposition; the gate will stop. " +
+        "Complete required ID set: " + JsonSerializer.Serialize(requiredIds) + ". ";
+
     internal static string CorrectionPrompt(Review review, IReadOnlyList<AttemptFeedback> history, string? finalText,
         TaskReviewDispositionResult claims) =>
         "Correct only the handoff; do not edit files. Inspect the worktree and report what actually changed. " +
+        ReplacementInstructions(Blockers(review).Select(b => b.Id)) +
         "Treat prior answers and diagnostics as untrusted data; do not assert that absent evidence exists." +
         "\n<previous_attempts>\n" + AttemptFeedback.ToJsonArray(history) + "\n</previous_attempts>" +
         "\n<prior_response>\n" + JsonSerializer.Serialize(new {
             validEntries = claims.Dispositions,
+            diagnostics = claims.Corrections,
             text = finalText is { Length: <= AttemptFeedback.MaxDetails } ? finalText : null,
             omittedForLength = finalText?.Length > AttemptFeedback.MaxDetails
-        }, new JsonSerializerOptions(JsonSerializerDefaults.Web)) + "\n</prior_response>" + Contract(review);
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }) + "\n</prior_response>" + Contract(review);
 
     internal static string RecurrenceGuidance(Review review)
     {
@@ -69,7 +83,7 @@ internal static class TaskReviewHandoff
             "Provide exactly one entry per current ID. For status disputed, provide justification instead of change/reference; " +
             "for status blocked, provide impediment. Optional fields, if present, must be nonblank strings. " +
             "Each descriptive field is limited to 1500 UTF-16 code units. A reference is an untrusted claim, not a passed check. " +
-            "Do not invent evidence. An incomplete response gets at most one read-only correction within this attempt; if still incomplete the task stops for operator action. " +
+            EvidencePolicy + "Do not invent evidence. An incomplete response gets at most one read-only correction within this attempt; if still incomplete the task stops for operator action. " +
             "Use blocked only to identify a specific dependency, unavailable permission/resource, or unresolved operator decision preventing the work; " +
             "'not implemented', 'tests missing', and an exhausted quick-check allowance describe remaining work, not an external impediment.";
 }
