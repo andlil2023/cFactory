@@ -274,6 +274,38 @@ public sealed class PiWorkerGateContractTests
     }
 
     [Fact]
+    public void Runner_local_stages_are_unique_and_do_not_change_global_temp()
+    {
+        using var root = new FixtureDirectory();
+        var originalTemp = Path.GetTempPath();
+        var first = PiWorkerGate.CreateStage(root.Path);
+        var second = PiWorkerGate.CreateStage(root.Path);
+        Assert.Equal(Path.GetFullPath(root.Path), Path.GetDirectoryName(first));
+        Assert.Equal(Path.GetFullPath(root.Path), Path.GetDirectoryName(second));
+        Assert.NotEqual(first, second);
+        Assert.True(Directory.Exists(first));
+        Assert.True(Directory.Exists(second));
+        Assert.Equal(originalTemp, Path.GetTempPath());
+        Assert.Throws<ArgumentException>(() => PiWorkerGate.CreateStage("relative-runner-temp"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void Local_stages_keep_using_system_temp_without_a_runner(string? runnerTemp)
+    {
+        var stage = PiWorkerGate.CreateStage(runnerTemp);
+        try
+        {
+            Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())),
+                Path.GetDirectoryName(stage));
+            Assert.True(Directory.Exists(stage));
+        }
+        finally { Directory.Delete(stage); }
+    }
+
+    [Fact]
     public async Task Private_stages_start_clean_and_are_removed_after_success_and_named_case_failure()
     {
         using var source = WorkerFixture();
@@ -383,6 +415,13 @@ public sealed class PiWorkerGateContractTests
 
             var error = await Assert.ThrowsAsync<TimeoutException>(() => run);
             Assert.Contains("descendant fixture", error.Message);
+            Assert.Contains("stdout-drained=False", error.Message);
+            Assert.Contains("descendant still holds stdout", error.Message);
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.Contains("process-exited=True", error.Message);
+                Assert.Contains("job-empty=False", error.Message);
+            }
             if (OperatingSystem.IsLinux())
                 Assert.False(Directory.Exists(procEntry), "Detached descendant must already be terminated and reaped at return.");
             else
@@ -422,11 +461,20 @@ public sealed class PiWorkerGateContractTests
         var error = await Assert.ThrowsAsync<TimeoutException>(() => PiWorkerGate.InStagedWorker(source.Path, async stage =>
         {
             timedOutStage = stage;
+            var logs = Directory.CreateDirectory(Path.Combine(stage, ".gate-temp", "npm-logs"));
+            File.WriteAllText(Path.Combine(logs.FullName, "fixture-debug.log"), "fixture npm diagnostic");
             return await PiWorkerGate.RunProcess(PiWorkerGate.NodeExecutable,
-                ["-e", "setInterval(() => {}, 1000)"], stage, "fixture Node process", TimeSpan.FromSeconds(2));
+                ["-e", "console.log('fixture stdout'); console.error('fixture stderr'); setInterval(() => {}, 1000)"],
+                stage, "fixture Node process", TimeSpan.FromSeconds(2));
         }));
         Assert.Contains("fixture Node process", error.Message);
         Assert.Contains("timed out", error.Message);
+        Assert.Contains("process-exited=False", error.Message);
+        Assert.Contains("stdout-drained=False", error.Message);
+        Assert.Contains("stderr-drained=False", error.Message);
+        Assert.Contains("stdout tail: fixture stdout", error.Message);
+        Assert.Contains("stderr tail: fixture stderr", error.Message);
+        Assert.Contains("npm log tail: fixture npm diagnostic", error.Message);
         Assert.NotNull(timedOutStage);
         Assert.False(Directory.Exists(timedOutStage));
     }
@@ -438,7 +486,7 @@ public sealed class PiWorkerGateContractTests
         {
             source.Write("package.json", "{}");
             source.Write("package-lock.json", "{}");
-            foreach (var file in new[] { "worker.mjs", "events.mjs", "session.mjs", "workspace.mjs" })
+            foreach (var file in new[] { "worker.mjs", "events.mjs", "session.mjs", "workspace.mjs", "activity.mjs" })
                 source.Write(file, $"// fixture input: {file}");
             source.Write("worker.test.mjs", $$"""
                 import { test } from 'node:test';

@@ -136,6 +136,8 @@ public static class ConfigLoader
     {
         if (pi is null) return "pi is required when agentBackend is pi.";
         if (string.IsNullOrWhiteSpace(pi.NodePath)) return "pi.nodePath must not be empty.";
+        if (pi.HeartbeatIntervalSeconds is < 1 or > int.MaxValue / 1000)
+            return "pi.heartbeatIntervalSeconds must be between 1 and 2147483 seconds.";
         if (!PiModelId.IsMatch(pi.DefaultModel ?? "")) return "pi.defaultModel must be an OpenAI model ID (without a provider prefix).";
         if (pi.Models is null) return "pi.models must not be null.";
         foreach (var (role, model) in pi.Models)

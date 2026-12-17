@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { EventEmitter } from "node:events";
+import { startActivity } from "./activity.mjs";
 import { classifyFailure, observeSession, providerFailure } from "./events.mjs";
 import { createFactorySession, oauthCredentials, openModels } from "./session.mjs";
 import { createWorkspace, workspaceTools } from "./workspace.mjs";
@@ -637,6 +639,121 @@ test("a failed tool logs the reason the tool gave, on one bounded line", () => {
     assert.match(output[1].text, /^Tool could not complete the request: workspace_edit: first line second line x+…$/);
     assert.equal(output[1].text.length, "Tool could not complete the request: workspace_edit: ".length + 301);
     assert.equal(output[2].text, "Tool could not complete the request: workspace_read");
+});
+
+function activityFixture(t, seconds = 15) {
+    const output = new EventEmitter();
+    const records = [];
+    let event, progress, time = 0;
+    const session = { subscribe(fn) { event = fn; return () => {}; } };
+    const runtime = { streamSimple(_model, _context, options) { progress = options.onProviderStreamEvent; } };
+    const stop = startActivity(session, runtime, seconds, record => records.push(JSON.parse(JSON.stringify(record))), () => time, output);
+    t.after(stop);
+    return { records, output, stop, event, runtime, progress: data => progress(data), advance: ms => time += ms };
+}
+
+test('run heartbeat follows the configured interval and stops at termination', t => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { records, stop } = activityFixture(t, 3);
+    const legacy = activityFixture(t, null);
+    t.mock.timers.tick(2999);
+    assert.equal(records.length, 0);
+    t.mock.timers.tick(1);
+    t.mock.timers.tick(3000);
+    assert.deepEqual(records, Array(2).fill({ type: 'activity', signal: 'heartbeat' }));
+    stop();
+    t.mock.timers.tick(60000);
+    assert.equal(records.length, 2);
+    assert.deepEqual(legacy.records, []);
+});
+
+test('overlapping tool calls close independently on success failure and cancellation', t => {
+    const { records, event } = activityFixture(t);
+    for (const end of [{}, { isError: true }, { isError: true, cancelled: true }]) {
+        const search = { toolName: 'workspace_search', toolCallId: 's' };
+        const read = { toolName: 'workspace_read', toolCallId: 'r' };
+        event({ type: 'tool_execution_start', ...search });
+        event({ type: 'tool_execution_start', ...read });
+        assert.deepEqual(records.at(-1).tools, ['workspace_search', 'workspace_read']);
+        event({ type: 'tool_execution_end', ...search, ...end });
+        assert.deepEqual(records.at(-1).tools, ['workspace_read']);
+        event({ type: 'tool_execution_end', ...read });
+        assert.deepEqual(records.at(-1).tools, []);
+        assert.equal(records.at(-1).phase, null);
+    }
+});
+
+test('tool activity is bounded and excludes argument and result sentinels', t => {
+    const { records, event } = activityFixture(t);
+    const call = { toolName: 'workspace_read', toolCallId: 'sentinel-id', args: 'sentinel-args' };
+    event({ type: 'tool_execution_start', ...call });
+    event({ type: 'tool_execution_end', ...call, result: 'sentinel-result' });
+    for (let i = 0; i < 65; i++) event({ type: 'tool_execution_start', ...call, toolCallId: String(i) });
+    assert.equal(records.at(-2).tools.length, 64);
+    assert.equal(records.at(-1).tools, undefined);
+    event({ type: 'tool_execution_start', toolName: 'sentinel-name' });
+    assert.equal(records.at(-1).phase, null);
+    assert.doesNotMatch(JSON.stringify(records), /sentinel/);
+});
+
+test('provider activity flood retains bounded metadata and no private payloads', t => {
+    const f = activityFixture(t);
+    f.runtime.streamSimple();
+    const data = { type: 'response.reasoning_summary_text.delta', delta: 'sentinel-private', payload: 'sentinel-payload' };
+    for (let i = 0; i < 10000; i++) f.progress(data);
+    assert.deepEqual(f.records.map(r => r.phase), ['waiting', 'streaming']);
+    f.output.writableNeedDrain = true;
+    for (let i = 0; i < 10000; i++) { f.advance(300); f.progress(data); }
+    assert.equal(f.output.listenerCount('drain'), 1);
+    assert.equal(f.records.length, 2);
+    f.output.writableNeedDrain = false;
+    f.output.emit('drain');
+    assert.equal(f.records.length, 3);
+    f.stop();
+    f.advance(300);
+    f.progress(data);
+    assert.equal(f.records.length, 3);
+    assert.doesNotMatch(JSON.stringify(f.records), /sentinel/);
+});
+
+test('provider wait stream and backoff reflect observed signals', async t => {
+    const { cwd, agentDirectory } = fixture(t);
+    fs.writeFileSync(path.join(agentDirectory, 'auth.json'), JSON.stringify({
+        openai: { type: 'oauth', access: 'inert', refresh: 'inert', expires: Date.now() + 3600_000 }
+    }));
+    const modelRuntime = await openModels(agentDirectory);
+    const model = modelRuntime.getModels('openai')[0];
+    const state = flakyProvider(modelRuntime, model, 1, 'OpenAI API error (502): Bad Gateway');
+    const original = modelRuntime.streamSimple;
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    modelRuntime.streamSimple = (m, context, options) => {
+        const stream = original(m, context, options);
+        const iterate = stream[Symbol.asyncIterator].bind(stream);
+        stream[Symbol.asyncIterator] = async function* () {
+            started.resolve();
+            await release.promise;
+            await options.onProviderStreamEvent({ type: 'response.output_text.delta', delta: 'sentinel-provider' }, m);
+            yield* { [Symbol.asyncIterator]: iterate };
+        };
+        return stream;
+    };
+    const session = await createFactorySession({ modelRuntime, model, cwd, agentDirectory, profile: 'none', retryBaseDelayMs: 1 });
+    const records = [];
+    const stop = startActivity(session, modelRuntime, 15, record => records.push(record));
+    try {
+        const run = session.prompt('Answer');
+        await started.promise;
+        assert.deepEqual(records.map(r => r.signal), ['phase']);
+        assert.equal(records[0].phase, 'waiting');
+        release.resolve();
+        await run;
+        await session.waitForIdle();
+        assert.equal(state.calls, 2);
+        assert.deepEqual(records.filter(r => r.phase).map(r => [r.phase, r.retry]), [
+            ['waiting', undefined], ['streaming', undefined], ['backoff', 1], ['waiting', 1], ['streaming', 1]
+        ]);
+        assert.doesNotMatch(JSON.stringify(records), /sentinel/);
+    } finally { release.resolve(); stop(); session.dispose(); }
 });
 
 // A provider stream stub at the SDK boundary: fails `failures` times with `errorMessage`, then answers "done".

@@ -74,6 +74,10 @@ public sealed class ClaudeAgentRunner(string claudePath) : IAgentRunner
 
             await process.WaitForExitAsync(ct);
             var stderr = (await stderrTask).Trim();
+            // Cancellation can kill the child and complete every pipe/exit task
+            // normally before those tasks observe the token. Never turn that race
+            // into a regular process failure (or a successful result).
+            ct.ThrowIfCancellationRequested();
 
             if (result is not null)
                 return ToAgentResult(result.Result, result.LastLimit);

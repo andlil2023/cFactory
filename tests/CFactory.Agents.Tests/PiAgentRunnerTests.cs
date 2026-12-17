@@ -56,6 +56,25 @@ public sealed partial class PiAgentRunnerTests : IDisposable
         Assert.Null(result.Usage?.CostUsd);
     }
 
+    [NodeFact]
+    public async Task Activity_records_update_only_allowlisted_execution_slot_and_ignore_late_activity()
+    {
+        var runner = await FakeAsync("""
+            send({type:'activity',phase:'streaming',signal:'progress',toolArgs:'secret-tool',providerPayload:'secret-provider'});
+            send({type:'activity',signal:'heartbeat',phase:'waiting',privateReasoning:'secret-reasoning'});
+            send({type:'result',success:true,finalText:'done'});
+            send({type:'activity',signal:'heartbeat'});
+            """);
+        var activity = new PiExecutionActivity();
+        var request = Request() with { PiActivity = activity };
+        var result = await runner.RunAsync(request, _ => Task.CompletedTask, CancellationToken.None);
+        Assert.True(result.Success, result.Error);
+        Assert.Equal("streaming", activity.Snapshot.Phase);
+        Assert.Equal(activity.Snapshot.PhaseStartedAt, activity.Snapshot.LastProgressAt);
+        Assert.NotNull(activity.Snapshot.LastHeartbeatAt);
+        Assert.DoesNotContain("secret", System.Text.Json.JsonSerializer.Serialize(activity.Snapshot));
+    }
+
     [Fact]
     public async Task Worker_tool_outcomes_are_optional_allowlisted_error_metadata()
     {
@@ -167,6 +186,20 @@ public sealed partial class PiAgentRunnerTests : IDisposable
         Assert.Empty(log);
     }
 
+    [Fact]
+    public async Task Late_activity_does_not_make_other_trailing_messages_valid()
+    {
+        using var messages = new StringReader("""
+            {"type":"result","success":true,"finalText":"done"}
+            {"type":"activity","signal":"heartbeat"}
+            {"type":"output","kind":"system","text":"too late"}
+            """);
+        var slot = new PiExecutionActivity();
+        await Assert.ThrowsAsync<System.Text.Json.JsonException>(() => PiAgentRunner.PumpMessagesAsync(
+            messages, TextWriter.Null, _ => throw new InvalidOperationException(), null, CancellationToken.None, activity: slot));
+        Assert.Null(slot.Snapshot.LastHeartbeatAt);
+    }
+
     [NodeFact]
     public async Task Cancel_kills_the_worker()
     {
@@ -176,12 +209,15 @@ public sealed partial class PiAgentRunnerTests : IDisposable
             """);
         using var cancel = new CancellationTokenSource();
         var started = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var run = runner.RunAsync(Request(), item => { started.TrySetResult(int.Parse(item.Text)); return Task.CompletedTask; }, cancel.Token);
+        var activity = new PiExecutionActivity();
+        var run = runner.RunAsync(Request() with { PiActivity = activity }, item => { started.TrySetResult(int.Parse(item.Text)); return Task.CompletedTask; }, cancel.Token);
         var pid = await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
         using var worker = System.Diagnostics.Process.GetProcessById(pid);
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)));
         await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        activity.Publish(null, "heartbeat", null, null);
+        Assert.Null(activity.Snapshot.LastHeartbeatAt);
     }
 
     [Fact]

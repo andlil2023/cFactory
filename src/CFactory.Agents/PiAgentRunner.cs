@@ -7,7 +7,7 @@ using CFactory.Core;
 namespace CFactory.Agents;
 
 /// <summary>Runs the pinned Pi SDK worker as a subprocess. Prompts and paths go over stdin, never the command line.</summary>
-public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAgentRunner
+public sealed class PiAgentRunner(string nodePath, string stateDirectory, int heartbeatIntervalSeconds = 15) : IAgentRunner
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly UTF8Encoding Utf8 = new(false);
@@ -56,7 +56,8 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
             command = "run", agentDirectory = AgentDirectory, request.Model, request.Prompt,
             workingDirectory = Path.GetFullPath(request.WorkingDirectory), tools, checks = check is null ? Array.Empty<string>() : request.QuickCheckNames,
             testResults = lookup is not null,
-        }, onOutput, ct, check, request.RunTrackedQuickCheck, lookup);
+            heartbeatIntervalSeconds = request.PiActivity is null ? (int?)null : heartbeatIntervalSeconds,
+        }, onOutput, ct, check, request.RunTrackedQuickCheck, lookup, request.PiActivity);
         return result.Success && string.IsNullOrWhiteSpace(result.FinalText)
             ? result with { Success = false, Error = "Pi stopped without a complete final answer.", FailureOrigin = AgentFailureOrigin.Worker }
             : result;
@@ -100,7 +101,7 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
 
     private async Task<AgentResult> InvokeAsync(object request, Func<AgentOutput, Task> onOutput, CancellationToken ct,
         Func<string, string?, CancellationToken, Task<string>>? check = null, TrackedQuickCheck? trackedCheck = null,
-        Func<string, int, CancellationToken, Task<string>>? lookup = null)
+        Func<string, int, CancellationToken, Task<string>>? lookup = null, PiExecutionActivity? activity = null)
     {
         ct.ThrowIfCancellationRequested();
         var info = StartInfo(out var error);
@@ -114,7 +115,7 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
 
         // Never display SDK stderr: diagnostics can contain provider data. The worker emits safe error codes on stdout.
         var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
-        var stdout = PumpAsync(process, onOutput, check, ct, trackedCheck, lookup);
+        var stdout = PumpAsync(process, onOutput, check, ct, trackedCheck, lookup, activity);
         try
         {
             try
@@ -135,6 +136,7 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
         catch (JsonException) { return Failure("Pi worker sent an invalid protocol message."); }
         finally
         {
+            activity?.Close();
             KillTree(process);
             // In particular, never call onOutput after the scheduler has closed the execution.
             try { await Task.WhenAll(stdout, stderr); }
@@ -144,11 +146,11 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
 
     private static async Task<AgentResult?> PumpAsync(Process process, Func<AgentOutput, Task> onOutput,
         Func<string, string?, CancellationToken, Task<string>>? check, CancellationToken ct, TrackedQuickCheck? trackedCheck = null,
-        Func<string, int, CancellationToken, Task<string>>? lookup = null)
+        Func<string, int, CancellationToken, Task<string>>? lookup = null, PiExecutionActivity? activity = null)
     {
         try
         {
-            return await PumpMessagesAsync(process.StandardOutput, process.StandardInput, onOutput, check, ct, trackedCheck, lookup);
+            return await PumpMessagesAsync(process.StandardOutput, process.StandardInput, onOutput, check, ct, trackedCheck, lookup, activity);
         }
         catch
         {
@@ -159,14 +161,24 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
 
     internal static async Task<AgentResult?> PumpMessagesAsync(TextReader stdout, TextWriter stdin, Func<AgentOutput, Task> onOutput,
         Func<string, string?, CancellationToken, Task<string>>? check, CancellationToken ct, TrackedQuickCheck? trackedCheck = null,
-        Func<string, int, CancellationToken, Task<string>>? lookup = null)
+        Func<string, int, CancellationToken, Task<string>>? lookup = null, PiExecutionActivity? activity = null)
     {
         AgentResult? result = null;
         while (await stdout.ReadLineAsync(ct) is { } line)
         {
-            if (result is not null) throw new JsonException();
             using var document = JsonDocument.Parse(line);
             var root = document.RootElement;
+            if (result is not null)
+            {
+                if (activity is not null && IsMessage(root, "activity")) continue;
+                throw new JsonException();
+            }
+            if (activity is not null && IsMessage(root, "activity"))
+            {
+                try { PublishActivity(root, activity); }
+                catch (InvalidOperationException) { /* Ignore undecodable optional metadata, never log it. */ }
+                continue;
+            }
             if (check is not null && IsMessage(root, "check"))
             {
                 var reply = await DispatchQuickCheckAsync(root, check, onOutput, ct, trackedCheck);
@@ -191,10 +203,41 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory) : IAge
                     _ => null
                 } });
             else if (message is { Type: "result", Success: not null })
+            {
                 result = ToResult(message);
+                activity?.Close();
+            }
             else throw new JsonException();
         }
         return result;
+    }
+
+    private static void PublishActivity(JsonElement root, PiExecutionActivity activity)
+    {
+        var phase = root.TryGetProperty("phase", out var phaseValue) && phaseValue.ValueKind == JsonValueKind.String
+            ? phaseValue.GetString() : null;
+        if (!root.TryGetProperty("signal", out var value) || value.ValueKind != JsonValueKind.String) return;
+        var signal = value.GetString();
+        if (signal == "heartbeat") { activity.Publish(null, signal, null, null); return; }
+        if (signal is not ("phase" or "progress")) return;
+        if (phase is not ("waiting" or "streaming" or "backoff" or "tools")) phase = null;
+        if (signal == "progress" && phase != "streaming") return;
+        int? retry = root.TryGetProperty("retry", out var count) && count.ValueKind == JsonValueKind.Number &&
+            count.TryGetInt32(out var number) && number >= 0 ? number : null;
+        List<string>? tools = null;
+        if (root.TryGetProperty("tools", out var names) && names.ValueKind == JsonValueKind.Array && names.GetArrayLength() <= 64)
+        {
+            tools = [];
+            foreach (var item in names.EnumerateArray())
+            {
+                var name = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+                if (name is not ("workspace_read" or "workspace_search" or "workspace_list" or "workspace_edit" or
+                    "workspace_write" or "factory_check" or "factory_test_results")) { tools = null; break; }
+                tools.Add(name);
+            }
+        }
+        if (phase == "tools" && tools is not { Count: > 0 }) phase = null;
+        activity.Publish(phase, signal, tools?.AsReadOnly(), retry);
     }
 
     private static bool IsMessage(JsonElement message, string kind)

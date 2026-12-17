@@ -43,6 +43,11 @@ internal static class PiWorkerGate
         "only the final completed message is returned, and usage includes cache exactly once",
         "workspace failures carry an allowlisted outcome, never the requested path or contents",
         "a failed tool logs the reason the tool gave, on one bounded line",
+        "run heartbeat follows the configured interval and stops at termination",
+        "overlapping tool calls close independently on success failure and cancellation",
+        "tool activity is bounded and excludes argument and result sentinels",
+        "provider wait stream and backoff reflect observed signals",
+        "provider activity flood retains bounded metadata and no private payloads",
         "a provider request that fails for a passing reason is run again, and each failure is logged",
         "a provider request that keeps failing ends the step after three retries with the reason logged once",
         "a failure that a retry cannot cure is not run again",
@@ -139,7 +144,8 @@ internal static class PiWorkerGate
 
     internal static Task<ProcessResult> RunOfflineInstall(string directory, string cacheDirectory) =>
         RunNpm(["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier",
-            "--cache", Path.GetFullPath(cacheDirectory), "--loglevel=error"], directory, "npm ci --offline", TimeSpan.FromMinutes(2));
+            "--cache", Path.GetFullPath(cacheDirectory), "--logs-dir", Path.Combine(directory, ".gate-temp", "npm-logs"),
+            "--loglevel=error"], directory, "npm ci --offline", TimeSpan.FromMinutes(2));
 
     private static Task<ProcessResult> RunNpm(string[] arguments, string directory, string stage, TimeSpan timeout)
     {
@@ -205,17 +211,24 @@ internal static class PiWorkerGate
         using var deadline = new CancellationTokenSource(timeout);
         ProcessContainment? containment = null;
         var drained = false;
+        var outputTail = new System.Text.StringBuilder();
+        var errorTail = new System.Text.StringBuilder();
+        Task<string>? stdout = null;
+        Task<string>? stderr = null;
+        Task? exited = null;
+        Task? jobEmpty = null;
         try
         {
-            var stderr = process.StandardError.ReadToEndAsync(deadline.Token);
+            stderr = CaptureOutput(process.StandardError, errorTail, deadline.Token);
             if (windows) containment = ProcessContainment.AttachWindowsJob(process);
 
             // Use the raw stream so no encoding preamble precedes the release byte.
             await process.StandardInput.BaseStream.WriteAsync("1"u8.ToArray(), deadline.Token).ConfigureAwait(false);
             if (windows) process.StandardInput.Close();
-            var stdout = process.StandardOutput.ReadToEndAsync(deadline.Token);
-            await Task.WhenAll(process.WaitForExitAsync(deadline.Token), stdout, stderr,
-                containment?.WaitForWindowsJobToEmpty(deadline.Token) ?? Task.CompletedTask).WaitAsync(deadline.Token).ConfigureAwait(false);
+            stdout = CaptureOutput(process.StandardOutput, outputTail, deadline.Token);
+            exited = process.WaitForExitAsync(deadline.Token);
+            jobEmpty = containment?.WaitForWindowsJobToEmpty(deadline.Token) ?? Task.CompletedTask;
+            await Task.WhenAll(exited, stdout, stderr, jobEmpty).WaitAsync(deadline.Token).ConfigureAwait(false);
             drained = true;
             if (!windows && File.Exists(startupError))
                 return new(null, StandardError: $"Could not start '{executable}': {File.ReadAllText(startupError)}");
@@ -223,7 +236,17 @@ internal static class PiWorkerGate
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
-            throw new TimeoutException(PrerequisiteFailure(stage, $"timed out after {timeout.TotalSeconds} seconds"));
+            // Capture before stage cleanup removes npm's logs. Task status separates a
+            // running root from descendants holding pipes or the Windows job open.
+            string Tail(System.Text.StringBuilder buffer)
+            {
+                lock (buffer) return buffer.ToString();
+            }
+            var details = $"timed out after {timeout.TotalSeconds} seconds; " +
+                $"process-exited={process.HasExited}; stdout-drained={stdout?.IsCompletedSuccessfully == true}; " +
+                $"stderr-drained={stderr?.IsCompletedSuccessfully == true}; job-empty={jobEmpty?.IsCompletedSuccessfully == true}";
+            throw new TimeoutException(PrerequisiteFailure(stage, details) +
+                $"\nstdout tail: {Tail(outputTail)}\nstderr tail: {Tail(errorTail)}\nnpm log tail: {NpmLogTail(temp)}");
         }
         catch (Win32Exception ex) when (windows)
         {
@@ -260,9 +283,46 @@ internal static class PiWorkerGate
         }
     }
 
+    private static async Task<string> CaptureOutput(StreamReader reader, System.Text.StringBuilder tail, CancellationToken token)
+    {
+        var output = new System.Text.StringBuilder();
+        var buffer = new char[1024];
+        int count;
+        while ((count = await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) != 0)
+        {
+            output.Append(buffer, 0, count);
+            lock (tail)
+            {
+                tail.Append(buffer, 0, count);
+                if (tail.Length > 4096) tail.Remove(0, tail.Length - 4096);
+            }
+        }
+        return output.ToString();
+    }
+
+    private static string NpmLogTail(string temp)
+    {
+        try
+        {
+            var logs = Path.Combine(temp, "npm-logs");
+            if (!Directory.Exists(logs)) return "(none)";
+            var latest = new DirectoryInfo(logs).EnumerateFiles("*.log")
+                .OrderByDescending(file => file.LastWriteTimeUtc).FirstOrDefault();
+            if (latest is null) return "(none)";
+            using var stream = new FileStream(latest.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (stream.Length > 4096) stream.Seek(-4096, SeekOrigin.End);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return "(unavailable)";
+        }
+    }
+
     internal const string Reporter = "PiWorkerGateReporter.mjs";
     private static readonly string[] WorkerInputs = ["package.json", "package-lock.json", "worker.mjs", "events.mjs",
-        "session.mjs", "workspace.mjs", "worker.test.mjs", "test-results.test.mjs"];
+        "session.mjs", "workspace.mjs", "activity.mjs", "worker.test.mjs", "test-results.test.mjs"];
     private static readonly EnumerationOptions WorkerSourceEntries = new() { AttributesToSkip = 0, IgnoreInaccessible = false };
 
     private static IEnumerable<string> WorkerCodeFiles(string directory)
@@ -281,9 +341,20 @@ internal static class PiWorkerGate
         }
     }
 
+    internal static string CreateStage(string? runnerTemp)
+    {
+        if (string.IsNullOrWhiteSpace(runnerTemp))
+            return Directory.CreateTempSubdirectory("pi-worker-gate-").FullName;
+        if (!Path.IsPathFullyQualified(runnerTemp))
+            throw new ArgumentException("RUNNER_TEMP must be an absolute directory path.", nameof(runnerTemp));
+        return Directory.CreateDirectory(Path.Combine(runnerTemp, $"pi-worker-gate-{Guid.NewGuid():N}")).FullName;
+    }
+
     internal static async Task<T> InStagedWorker<T>(string source, Func<string, Task<T>> run)
     {
-        var stage = Directory.CreateTempSubdirectory("pi-worker-gate-").FullName;
+        // Only this fixture needs runner-local extraction storage. Do not change
+        // TEMP/TMP globally: other tests depend on their original volume semantics.
+        var stage = CreateStage(Environment.GetEnvironmentVariable("RUNNER_TEMP"));
         try
         {
             // Copy only registered checkout inputs; never silently omit executable files

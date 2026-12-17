@@ -34,11 +34,14 @@ public sealed record CliContext(
     {
         var stateDirectory = FactoryConfig.DefaultDirectory;
         return new(stateDirectory, Console.Out, Console.Error, new PodmanDashboardLauncher(),
-            config => config.AgentBackend == AgentBackends.Pi
-                ? new PiAgentRunner(config.Pi!.NodePath, stateDirectory)
-                : new ClaudeAgentRunner(config.ClaudePath),
+            config => CreateAgentRunner(config, stateDirectory),
             _ => new GitWorkspaceProvider(), TimeProvider.System);
     }
+
+    internal static IAgentRunner CreateAgentRunner(FactoryConfig config, string stateDirectory) =>
+        config.AgentBackend == AgentBackends.Pi
+            ? new PiAgentRunner(config.Pi!.NodePath, stateDirectory, config.Pi.HeartbeatIntervalSeconds)
+            : new ClaudeAgentRunner(config.ClaudePath);
 
     /// <summary>Runs the repositories' verify commands.</summary>
     public Func<FactoryConfig, ICommandRunner> CreateCommandRunner { get; init; } = _ => new ProcessCommandRunner();

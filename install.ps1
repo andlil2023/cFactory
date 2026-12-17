@@ -358,7 +358,7 @@ function Install-PiWorker {
     if (-not $npm) { throw 'npm is required to install the Pi worker.' }
     $source = Join-Path $RepoRoot 'src\CFactory.Agents\pi-worker'
     New-Item -ItemType Directory -Path $PiWorkerDir -Force | Out-Null
-    foreach ($file in 'worker.mjs', 'session.mjs', 'workspace.mjs', 'events.mjs', 'package.json', 'package-lock.json') {
+    foreach ($file in 'worker.mjs', 'session.mjs', 'workspace.mjs', 'events.mjs', 'activity.mjs', 'package.json', 'package-lock.json') {
         Copy-Item -LiteralPath (Join-Path $source $file) -Destination $PiWorkerDir -Force
     }
     Push-Location -LiteralPath $PiWorkerDir

@@ -90,6 +90,7 @@ public static class AgentBackends
 public sealed record PiConfig
 {
     public string NodePath { get; init; } = "node";
+    public int HeartbeatIntervalSeconds { get; init; } = 15;
     public string DefaultModel { get; init; } = "";
     public Dictionary<string, string> Models { get; init; } = [];
 }

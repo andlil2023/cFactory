@@ -18,6 +18,9 @@ public sealed record AgentRequest(string Role, string Model, string Prompt, stri
     /// <summary>Read-only lookup bound to this review's evidence scope; never a test runner.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public Func<string, int, CancellationToken, Task<string>>? ReadTestResults { get; init; }
+    /// <summary>Host-owned transient activity destination; never serialized to the worker.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PiExecutionActivity? PiActivity { get; init; }
     public IReadOnlyList<string> AllowedCommands { get; init; } = AllowedCommands ?? [];
 }
 public enum WorkspaceToolOutcome { LookupMiss, EditDenied }

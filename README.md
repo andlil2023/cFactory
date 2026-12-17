@@ -92,6 +92,8 @@ For an existing install, run the same command without `-PiModel`; the installer 
 
 Use a model ID without the `openai/` prefix. `pi.models` can override `summarise`, `investigate`, `implement`, and `review` individually; an optional `implement-escalation` entry (in `pi.models`, or in `models` for Claude Code) names a stronger model that takes over a verification repair of an ordinary task once the same failure has repeated; an optional `piModel` on a panel reviewer overrides the Pi review model for that reviewer. Existing `models` and reviewer `model` values still apply to Claude only. Set `pi.nodePath` to a full Node executable path if needed.
 
+`pi.heartbeatIntervalSeconds` controls the [live worker activity signal](docs/pi-activity.md). It defaults to 15 seconds and does not change model or command timeouts.
+
 Run the installer’s printed login command in PowerShell (the following uses the installed Pi CLI):
 
 ```powershell
