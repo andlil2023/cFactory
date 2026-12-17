@@ -5,6 +5,51 @@ namespace CFactory.Host.Tests;
 
 public sealed class TaskReviewHandoffRestartTests
 {
+    [Fact]
+    public async Task Reopening_a_limited_stall_decision_never_redispatches_the_stalled_edit()
+    {
+        await using var h = new AutomaticFinalReviewRepairTests.Harness(enabled: false, investigate: false, maxAttempts: 5, maxReplans: 1);
+        h.Workspaces.Snapshots = ["A", "B", "C", "D", "E"];
+        var plannerCalls = 0;
+        static AgentResult Answer(string json) => new(true, null, 0, 0, json);
+        h.Runner.Handler = async (call, _, _) =>
+        {
+            var request = call.Request;
+            if (request.Role == "investigate")
+            {
+                Assert.Contains("Do not retry the same strategy", request.Prompt);
+                return ++plannerCalls == 1 ? new(false, "usage limited", 0, 0, null, true)
+                    : Answer("""{"solvable":false,"reason":"Need operator decision"}""");
+            }
+            var prior = (await h.Store.ListReviewsAsync(1)).LastOrDefault();
+            var id = $"R{prior?.ExecutionId}-B1";
+            if (request.Role == "implement") return prior is null ? Answer("initial") : Answer(JsonSerializer.Serialize(new
+            {
+                dispositions = new[] { new { id, status = "addressed", change = "Changed delay", reference = "retry.json" } }
+            }));
+            var scenario = new { trigger = "request times out", failure = "no retry" };
+            object finding = prior is null ? new { severity = "must", problem = "policy", origin = "regression", regression = scenario }
+                : new { severity = "must", problem = "policy", origin = "unresolved", priorBlockerId = id, unresolved = scenario };
+            return Answer(JsonSerializer.Serialize(new { findings = new[] { finding } }));
+        };
+        var run = await h.ExecuteAsync(RunState.Paused);
+        await h.ReopenAsync();
+        var saved = (await h.Store.ListFeedbackAsync(run.Id)).Last().Feedback.Stall;
+        Assert.NotNull(saved);
+        Assert.Contains("Changed delay", saved.LastStrategy);
+        Assert.Equal("no retry", (await h.Store.ListReviewsAsync(run.Id)).Last().Findings.Single().Recheck?.Failure);
+        await h.StartLoopAsync();
+        await h.Scheduler.ResumeAsync(run.Id);
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        var executions = await h.Store.ListExecutionsAsync(run.Id);
+        Assert.Equal(3, executions.Count(e => e.Stage == "implement"));
+        Assert.Equal(3, executions.Count(e => e.Stage == "review"));
+        Assert.Equal(2, plannerCalls);
+        var budget = ReplanBudget.Read(executions, await h.Store.ListReplansAsync(run.Id), 1, 1);
+        Assert.Equal(1, budget.Consumed);
+        Assert.False(budget.Available);
+    }
+
     // Real SQLite and a file-backed retry policy; model, workspace provider and verify command are fixtures.
     [Theory]
     [InlineData(true)]

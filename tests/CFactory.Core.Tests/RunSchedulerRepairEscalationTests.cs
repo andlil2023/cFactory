@@ -58,6 +58,7 @@ public partial class RunSchedulerTests
         var a = AttemptFeedback.Create(1, "a", "exit-code", "bad", "first", []) with { FailedCases = ["N.T.Test"], FactoryVerification = [] };
         var b = a with { Source = "b", Details = "other" };
         Assert.False(VerificationGuidance.Repeated([a, b]));
+        Assert.False(VerificationGuidance.Repeated([a, a with { FailedCases = ["N.T.Test(row: 2)"] }]));
         Assert.False(VerificationGuidance.Repeated([a, a with { Reason = "review-rejected" }, a]));
         Assert.True(VerificationGuidance.Repeated([AttemptFeedback.FromJson(a.ToJson()), b with { Source = "a" }]));
     }

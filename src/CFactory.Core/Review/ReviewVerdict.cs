@@ -65,6 +65,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
             return finding with
             {
                 Origin = origin,
+                Recheck = ReadRecheck(item),
                 Severity = origin == "late" && !NamesGivenRule(finding, given) ? RuleSeverity.Should : finding.Severity,
             };
         });
@@ -216,7 +217,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         // Keep verified-case evidence in the persisted finding and authoritative repair checklist.
         if (unresolved && recurrence is { } current)
         {
-            finding = WithScenario(finding, $"Recheck of {priorId}", current);
+            finding = WithScenario(finding, $"Recheck of {priorId}", current) with { Recheck = ReadRecheck(item) };
             if (grounding == "regression" && freshLegacyRegression is { } fresh)
                 finding = WithScenario(finding, "Fresh independent regression", fresh);
         }
@@ -241,6 +242,12 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         finding.Criterion is { } criterion && criteria?.Contains(criterion, StringComparer.OrdinalIgnoreCase) == true;
 
     // Presence is checkable here; the reviewer remains responsible for verifying the scenario against the code.
+    // A link is a claim until checked against the exact preceding effective Must set.
+    private static ReviewRecheck? ReadRecheck(JsonElement item) =>
+        UniqueFields(item) && OptionalText(item, "priorBlockerId") is { Length: > 0 and <= 64 } id &&
+        ReadScenario(item, "unresolved") is { } scenario && UniqueFields(item.GetProperty("unresolved"))
+            ? new(id, scenario.Trigger, scenario.Failure) : null;
+
     private static (string Trigger, string Failure)? ReadScenario(JsonElement item, string origin) =>
         OptionalText(item, "origin") == origin ? ReadScenarioFields(item, origin) : null;
 

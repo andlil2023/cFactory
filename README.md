@@ -555,6 +555,8 @@ It also notes a `repos` name that matches no configured repository, and a glob w
 
 ## Review
 
+**Repeated failures.** The optional `implement-escalation` model also applies when two consecutive failed checks with the same name report the same complete failing test display name, even if its exception changes or other failures appear. The comparison uses up to 16 distinct unabridged .NET failure names (at most 512 characters each), preserving case and parameters. It does not infer a shared root cause. When exact case lists are unavailable, the existing normalized diagnostic comparison still applies. No extra repair slots are created. See [review repair and convergence](docs/task-review-repair-handoffs.md) for the separate independent-review policy.
+
 Reviewer rules for task reviews and panel rounds:
 
 1. On the first review, report every blocker; each rejection costs a full attempt from a limited budget.
@@ -671,6 +673,8 @@ The next panel receives that round's completed repair checklist, task-review sum
 The run page has a Review panel block after Evidence: a badge per reviewer for the latest round, earlier rounds collapsed, and for a run in review failed a checkbox per blocking item, a note field and the buttons Send back selected, Send back all blocking and Accept anyway. `cfactory status` shows `review failed` and a line per reviewer. The pull request description has a Reviewers table.
 
 ## Investigation
+
+Before proposing a split for the criteria cap, the investigator maps each obligation to an outcome and owner. Related safety constraints, evidence and supporting documentation stay with their behavior. They must be explicit, not deferred. Independent deliverables still count, and unavailable required evidence, conflicts and actual overflow still require clarification. This guides planning; it does not automatically accept an investigator's blocking gap.
 
 Before any code is written, a repository run is investigated. A read-only agent, the investigator, reads the PBI and the repository and restates every acceptance criterion so that it can be checked.
 The result is the run's **specification**. The implement agent and the review agent both work from it. The investigator uses the model in `models.investigate` (`sonnet` by default).

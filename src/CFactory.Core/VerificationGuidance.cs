@@ -35,8 +35,12 @@ internal static class VerificationGuidance
     {
         var index = history.Count - 1;
         while (index >= 0 && history[index] is { Source: "implement", Reason: "no-changes" }) index--;
-        return index > 0 && history[index].FactoryVerification is not null && history[index - 1].FactoryVerification is not null
-            && (Fingerprint(Diagnostic(history[index])) == Fingerprint(Diagnostic(history[index - 1])) || RecurringCase(history) is not null);
+        if (index < 1 || history[index].FactoryVerification is null || history[index - 1].FactoryVerification is null ||
+            history[index].Source != history[index - 1].Source || history[index].Reason != history[index - 1].Reason) return false;
+        // A clipped diagnostic can hide the differing end of a parameterized row.
+        if (history[index].FailedCases is not null && history[index - 1].FailedCases is not null)
+            return RecurringCase(history) is not null;
+        return Fingerprint(Diagnostic(history[index])) == Fingerprint(Diagnostic(history[index - 1]));
     }
 
     // Only compare adjacent factory failures on this task. A later review supersedes
@@ -50,7 +54,7 @@ internal static class VerificationGuidance
         var previous = index > 0 && history[index - 1].FactoryVerification is not null
             ? Diagnostic(history[index - 1]) : null;
         var fingerprint = Fingerprint(latest);
-        var repeated = previous is not null && Fingerprint(previous) == fingerprint;
+        var repeated = previous is not null && Fingerprint(previous) == fingerprint && Repeated(history);
         var stalled = repeated && index >= 2 && history[index - 2].FactoryVerification is not null &&
             Fingerprint(Diagnostic(history[index - 2])) == fingerprint;
         var advice = previous is null ? "Diagnose the latest failed check before editing."

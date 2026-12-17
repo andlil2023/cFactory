@@ -33,6 +33,9 @@ public sealed record AttemptFeedback(int Attempt, string Source, string Reason, 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? FailedCases { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReviewStall? Stall { get; init; }
+
     public const int MaxDetails = 8000;
 
     private static readonly JsonSerializerOptions Compact = new(JsonSerializerDefaults.Web);

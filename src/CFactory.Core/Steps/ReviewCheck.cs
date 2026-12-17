@@ -124,7 +124,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var changed = await workspaces.ChangedFilesAsync(workspace, ct);
         var rules = context.Rules.ForReview(repo, changed);
         var history = await store.ListReviewsAsync(run.Id);
-        var feedback = context.TaskNumber is not null && context.FixRound is null
+        var feedback = context.TaskNumber is not null
             ? (await store.ListFeedbackAsync(run.Id, "implement", context.TaskNumber)).Select(f => f.Feedback).ToArray() : [];
         var handoff = context.FixRound is null ? TaskReviewHandoff.Resolve(context.TaskNumber, feedback, history) : null;
         TaskReviewDispositionResult? claims = null;
@@ -239,16 +239,23 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 rules, criteria, prior, services, ParseAsync, ct);
 
         var storedFindings = previous.Count > 0 ? ReviewFindingHistory.Annotate(verdict.Findings, history) : verdict.Findings;
-        await store.AddReviewAsync(run.Id, new Review(attempt.Number, review.ExecutionId, verdict.Approved, verdict.Summary,
-            [.. rules.Select(r => r.Id)], storedFindings, Task: context.TaskNumber));
+        var current = new Review(attempt.Number, review.ExecutionId, verdict.Approved, verdict.Summary,
+            [.. rules.Select(r => r.Id)], storedFindings, Task: context.TaskNumber);
+        await store.AddReviewAsync(run.Id, current);
 
         context.LastReviewedTree = diff.Tree is { } tree ? (review.ExecutionId, tree) : null;
         var blocking = verdict.Findings.Count(f => f.Severity == RuleSeverity.Must);
         var advisory = verdict.Findings.Count - blocking;
         var outcome = verdict.Approved ? "approved" : "rejected";
         await services.WriteAsync("system", $"review: {outcome} ({blocking} blocking, {advisory} advisory)");
-        return verdict.Approved ? null : ReviewFeedback.Create(attempt.Number, verdict, changed, review.ExecutionId) with
-        { FactoryVerification = !finalFix && context.TaskNumber is not null ? context.VerifyResults.ToArray() : null };
+        if (verdict.Approved) return null;
+        var stall = context.Scope?.Task.Evidence?.FinalSuiteRepair is null
+            ? ReviewStall.Detect(current, previous, feedback, attempt.FinalText, repairDelta) : null;
+        return ReviewFeedback.Create(attempt.Number, verdict, changed, review.ExecutionId) with
+        {
+            FactoryVerification = !finalFix && context.TaskNumber is not null ? context.VerifyResults.ToArray() : null,
+            Stall = stall
+        };
     }
 
     private static IReadOnlyDictionary<string, CriterionCheck> ApplicableCriterionChecks(Specification? specification, TaskScope? scope)
