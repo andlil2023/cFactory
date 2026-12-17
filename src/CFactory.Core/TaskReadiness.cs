@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace CFactory.Core;
@@ -11,6 +9,8 @@ internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider works
     private readonly TaskCompletionGoals? goals = TaskCompletionGoals.From(context);
     private readonly IAttemptCheck[] mechanical = checks.Where(IsMechanical).ToArray();
     private string? candidate;
+    internal string? Candidate => candidate;
+    internal bool MoreChecks => completed < mechanical.Length;
     private int completed;
     private bool ready;
 
@@ -60,7 +60,7 @@ internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider works
         await services.WriteAsync("task-readiness", JsonSerializer.Serialize(new
         {
             run = context.Run.Id, task = context.TaskNumber, attempt = attempt.Number,
-            candidate = candidate is null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(candidate))),
+            candidate = TaskGateObservation.Identity(candidate),
             checks = mechanical.Select(c => c is VerifyCommandCheck v ? v.Command.Name : ((TestImpactCheck)c).CommandName),
             results = context.VerifyResults,
             observedCases = context.TaskTestEvidence.Sum(e => e.Results.Count)

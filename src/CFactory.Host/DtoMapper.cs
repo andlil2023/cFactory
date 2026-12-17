@@ -43,7 +43,16 @@ public sealed class DtoMapper
     public ReplanDto ToDto(Replan r) => new(r.Plan, r.FailedTask, r.Solvable, r.Reason, r.Met, r.At,
         r.Limits is { } limits ? new(limits.MaxNewTasksPerReplan, limits.MaxReplacedTasksPerRun) : null);
 
-    public OutputEventDto ToDto(OutputEvent o) => new(o.ExecutionId, o.Seq, o.At, o.Kind, o.Text);
+    public OutputEventDto ToDto(OutputEvent o) => new(o.ExecutionId, o.Seq, o.At, o.Kind,
+        o.Kind == TaskGateObservation.Kind ? "" : o.Text);
+
+    private static TaskCompletionDto ToDto(long run, TaskCompletionView view) =>
+        new(run, view.Number, view.State, view.Evidence, view.Review,
+            [.. view.Criteria.Select(c => new TaskProofDto(c.Id, c.Text, c.Check, c.How))],
+            [.. view.Findings.Select(f => new TaskFindingDto(f.Id, f.Problem, f.Fix))], view.Required, view.Actions,
+            view.Observation is { } o ? new(o.Edit, o.Attempt, o.Limit, o.Candidate, o.Reason, o.Diagnostic,
+                [.. o.Commands.Select(c => new TaskCheckDto(c.Name, c.Passed, c.ExitCode))],
+                [.. o.Cases.Select(c => new TaskCaseDto(c.Scope, c.Method, c.Name, c.Outcome, c.Project))], o.Omitted) : null, view.PlannedObservation);
 
     public static async Task<ExternalCompletionHistoryDto?> GetExternalCompletionAsync(IExternalCompletionStore store, long id)
     {
@@ -110,6 +119,7 @@ public sealed class DtoMapper
         var executions = await store.ListExecutionsAsync(runId);
         var routingRounds = new List<ReviewRoutingRoundDto>();
         var output = new List<OutputEventDto>();
+        var observations = new Dictionary<int, TaskGateObservation?>();
         foreach (var execution in executions.OrderBy(e => e.Id))
         {
             // Keep the failed execution and its error visible, but never publish its uncommitted routing plan.
@@ -119,13 +129,19 @@ public sealed class DtoMapper
             if (ReviewerRoutingRound.ReadCommitted(execution, events) is { } snapshot)
                 routingRounds.Add(new ReviewRoutingRoundDto(snapshot.Round,
                     [.. snapshot.Decisions.Select(d => new ReviewerSelectionDto(d.Name, d.Selected, d.Reason))]));
-            output.AddRange(events.OrderBy(o => o.Seq).Select(ToDto));
+            foreach (var row in events.OrderBy(o => o.Seq))
+            {
+                if (row.Kind == TaskGateObservation.Kind && execution.Task is int task)
+                    observations[task] = TaskGateObservation.Read(execution, row);
+                else output.Add(ToDto(row));
+            }
         }
 
         var tasks = await store.ListTasksAsync(runId);
         var replans = await store.ListReplansAsync(runId);
 
-        var feedback = (await store.ListStoredFeedbackAsync(runId))
+        var storedFeedback = await store.ListStoredFeedbackAsync(runId);
+        var feedback = storedFeedback
             .Select(f => new AttemptFeedbackDto(f.Step, f.Feedback.Attempt, f.Feedback.Source, f.Feedback.Reason,
                 f.Feedback.Summary, f.Feedback.Details, f.Feedback.ChangedFiles, f.Task) { Id = f.Id })
             .ToList();
@@ -143,6 +159,17 @@ public sealed class DtoMapper
             .ToList();
 
         var specification = await store.GetSpecificationAsync(runId);
+        var completion = new List<TaskCompletionDto>();
+        var authoritative = allReviews.Where(r => !r.StatusUnavailable && !r.FindingsUnavailable).Select(r => r.Review).ToArray();
+        foreach (var task in tasks)
+        {
+            var panel = task.FixRound is not null && store is IPanelRepairAssignmentReader assignments
+                ? await assignments.GetPanelRepairAssignmentAsync(runId, task.Number) : null;
+            if (TaskCompletionView.Project(run, task, specification, executions, authoritative, panel,
+                observations.GetValueOrDefault(task.Number),
+                [.. storedFeedback.Where(f => f.Step == "implement" && f.Task == task.Number).Select(f => f.Feedback)]) is { } view)
+                completion.Add(ToDto(runId, view));
+        }
         RecoveryCandidateDto? recovery = null;
         if (store is ITaskRecoveryStore checkpoints && store is ITaskRecoveryFinalizationStore
             && await TaskRecoveryPlan.SourceAsync(store, run) is { } source)
@@ -162,6 +189,7 @@ public sealed class DtoMapper
         {
             Unblocks = [.. (await store.ListUnblocksAsync(runId)).OrderBy(u => u.At).Select(u => new UnblockDto(u.Note, u.At))],
             Recovery = recovery,
+            TaskCompletion = completion,
             FinalVerificationRetries = await VerificationRetriesAsync(store, runId, executions),
             FinalRunMisses = output.Where(o => o.Kind == "test-impact-misses").Select(o => FinalRunMisses.Read(o.Text))
                 .OfType<FinalRunMissReport>().Select(r => new FinalRunMissesDto(r.Selected.Count, r.Trimmed.Count, r.Unselected.Count)).LastOrDefault(),

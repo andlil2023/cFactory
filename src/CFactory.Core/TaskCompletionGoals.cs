@@ -47,16 +47,48 @@ internal sealed record TaskCompletionGoals(int Task, long? SpecificationExecutio
             example, task.AssignedBlockers ?? [], AssignedBlocker.FromReview(review), panel, decisions ?? []);
     }
 
-    internal string Prompt()
+    internal string[] ExecutionRequests() => [.. PlannedEvidence?.FixtureFiles ?? [], .. PlannedEvidence?.RequiredTests ?? [],
+        .. (PlannedEvidence?.RequiredCases ?? []).Select(c => $"{c.Project}: {c.Method}" + (c.CaseName is null ? "" : $" — {c.CaseName}"))];
+
+    internal IEnumerable<string> Remaining(string? reason, bool stale = false, bool ready = false)
+    {
+        if (ready)
+        {
+            yield return "Await independent review of behavior and assertions.";
+            yield break;
+        }
+        var action = stale ? "Reverify the current candidate; previous results are stale." : reason switch
+        {
+            "exit-code" or "timeout" or "failed-test-result" => "Repair the failed check and rerun verification.",
+            "check-unavailable" => "Restore the configured verification capability.",
+            "missing-required-result" => "Supply the missing passing execution evidence.",
+            ReviewCheck.BlockedHandoffReason => "Validate the reported impediment; it is not an authorized decision.",
+            _ => null
+        };
+        if (action is not null) yield return action;
+        if (AssignedReview.Count > 0 || CurrentReview.Length > 0 || Panel?.Findings.Count > 0)
+            yield return "Resolve the open findings or dispute them with concrete counterevidence.";
+        else if (action is null) yield return "Demonstrate the assigned behavior and submit it for verification.";
+    }
+
+    internal string Prompt(bool separateChecklist = false)
     {
         if (Criteria.Length == 0 && Constraints.Length == 0 && PlannedEvidence is null && !Actionable &&
             Panel is null && OperatorDecisions.Count == 0) return "";
+        // The handoff contract carries the full findings once. Keep references here so
+        // repair requests and the read model use the same authoritative identities.
+        var body = separateChecklist ? JsonSerializer.Serialize(new
+        {
+            Task, SpecificationExecution, Criteria, Constraints, PlannedEvidence,
+            assignedReview = AssignedReview.Select(b => new { b.Id }),
+            currentReview = CurrentReview.Select(b => new { b.Id }), Panel, OperatorDecisions
+        }, Json) : JsonSerializer.Serialize(this, Json);
         return "\n\nThe task_completion_goals block is the factory's task-local view of what remains to be demonstrated, not a second plan. " +
             "Keep all assigned goals in view after each repair. Use existing adequate implementation and tests where they prove the required behavior. " +
             "Test goals require suitable assertions and factory execution where configured; review goals require inspection; manual goals require the stated observation, not an invented test. " +
             "Planned examples and investigation evidence are not results. Panel criterion references are context only. " +
             "Operator decisions apply only as stated, latest applicable decision wins. Prior agent claims and historical check results do not prove this candidate. " +
             "The handoff requests evaluation; no additional status object is requested.\n<task_completion_goals>\n" +
-            JsonSerializer.Serialize(this, Json) + "\n</task_completion_goals>\n";
+            body + "\n</task_completion_goals>\n";
     }
 }

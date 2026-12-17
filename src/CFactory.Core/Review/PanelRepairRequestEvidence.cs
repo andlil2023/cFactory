@@ -88,6 +88,16 @@ public static class PanelRepairRequestEvidence
         catch (InvalidOperationException ex) { return (null, Missing(ex.Message)); }
     }
 
+    internal static (Review Review, ReviewFinding Finding)? FindingSource(string text, IReadOnlyList<Review> reviews, int round)
+    {
+        var reference = ReviewItemRef.Parse(text);
+        if (reference is not { Kind: ReviewItemKind.Finding, Index: >= 0 } || reference.ToString() != text) return null;
+        var sources = reviews.Where(r => r.Id == reference.ReviewId && r.Round == round && r.Task is null).Take(2).ToArray();
+        if (sources.Length != 1 || reference.Index.Value >= sources[0].Findings.Count ||
+            sources[0].Findings[reference.Index.Value] is not { Severity: RuleSeverity.Must } finding) return null;
+        return (sources[0], finding);
+    }
+
     public static string Render(PanelRepairAssignment assignment, IReadOnlyList<Review> reviews, int round)
     {
         Review? Source(ReviewItemRef reference) => reviews.SingleOrDefault(r => r.Id == reference.ReviewId && r.Round == round && r.Task is null);
@@ -96,11 +106,9 @@ public static class PanelRepairRequestEvidence
             var reference = ReviewItemRef.Parse(text);
             if (reference is not { Kind: ReviewItemKind.Finding, Index: >= 0 } || reference.ToString() != text)
                 throw new InvalidOperationException($"Invalid panel finding reference: {text}");
-            var review = Source(reference);
-            if (review is null || reference.Index!.Value >= review.Findings.Count ||
-                review.Findings[reference.Index.Value] is not { Severity: RuleSeverity.Must })
+            if (FindingSource(text, reviews, round) is not { } source)
                 throw new InvalidOperationException($"Missing panel finding source {text} in round {round}.");
-            return new { Reference = text, review.Reviewer, Finding = review.Findings[reference.Index.Value] };
+            return new { Reference = text, source.Review.Reviewer, source.Finding };
         }).ToArray();
         var criteria = assignment.CriterionContext.Select(text =>
         {

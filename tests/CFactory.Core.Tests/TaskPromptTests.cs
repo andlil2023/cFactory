@@ -38,7 +38,7 @@ public class TaskPromptTests
         element.GetProperty(property).EnumerateArray().Select(e => e.GetString()!).ToArray();
 
     [Fact]
-    public void Required_tests_are_limited_to_current_task_and_initial_pi_prompt()
+    public void Task_goals_replace_duplicate_required_tests_list_for_pi()
     {
         var task = new PlanTask(1, 1, "first", "work", ["ac2", "AC3", "AC4"], []);
         var context = new RunContext(Run(), @"C:\wt")
@@ -52,15 +52,24 @@ public class TaskPromptTests
         };
         var pi = new ImplementStep([], piImplement: true);
         var prompt = pi.BuildPrompt(context, []);
-        var section = prompt.Split("<required_tests>")[1].Split("</required_tests>")[0];
-        Assert.Contains("AC2: owned behavior", section);
-        Assert.Contains("AC3: another behavior", section);
-        Assert.DoesNotContain("AC1", section);
-        Assert.DoesNotContain("AC4", section);
+        Assert.DoesNotContain("<required_tests>", prompt);
+        var criteria = Json(prompt, "task_completion_goals").GetProperty("criteria").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "AC2", "AC3", "AC4" }, criteria.Select(c => c.GetProperty("id").GetString()));
+        Assert.Equal("owned behavior", criteria[0].GetProperty("text").GetString());
+        Assert.Equal("test", criteria[0].GetProperty("check").GetString());
+        Assert.Equal("another behavior", criteria[1].GetProperty("text").GetString());
+        Assert.Equal("review", criteria[2].GetProperty("check").GetString());
         Assert.Contains("later test", prompt);
         Assert.DoesNotContain("<required_tests>", new ImplementStep([]).BuildPrompt(context, []));
         context.Scope = new TaskScope(task with { Criteria = ["AC4"] }, 1, 1, [task], null);
         Assert.DoesNotContain("<required_tests>", pi.BuildPrompt(context, []));
+
+        // Evidence-only scopes do not restrict the PBI, so retain the legacy full list.
+        context.Scope = context.Scope with { EvidenceOnly = true };
+        var legacy = pi.BuildPrompt(context, []);
+        var section = legacy.Split("<required_tests>")[1].Split("</required_tests>")[0];
+        Assert.Contains("AC1: later test", section);
+        Assert.Contains("AC2: owned behavior", section);
     }
 
     [Theory]

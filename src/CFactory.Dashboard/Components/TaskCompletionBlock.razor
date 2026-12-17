@@ -1,0 +1,75 @@
+<section class="task-completion" aria-label="Task completion">
+    <h2>Task completion</h2>
+    <p>Factory observations for each task. Passing tests do not establish criterion coverage or final acceptance.</p>
+    @foreach (var item in Items.Where(i => i.RunId == RunId))
+    {
+        <article @key="(RunId, item.Number)" data-task="@item.Number">
+            <h3>Task @item.Number · @item.State</h3>
+            <p><strong>Evidence: @item.Evidence</strong> · Independent review: @item.Review</p>
+            @foreach (var action in item.Actions)
+            {
+                <div>@action</div>
+            }
+            @if (item.Criteria.Count > 0)
+            {
+                <h4>Assigned criteria</h4>
+                <ul>
+                    @foreach (var criterion in item.Criteria)
+                    {
+                        <li><strong>@criterion.Id</strong> (@criterion.Check) @(criterion.Text ?? "Definition unavailable")
+                            @if (criterion.How is { } how) { <span> — @how</span> }
+                        </li>
+                    }
+                </ul>
+            }
+            @if (item.PlannedObservation is { } example)
+            {
+                <p>Planned observation (not a result): @example</p>
+            }
+            @if (item.Findings.Count > 0)
+            {
+                <h4>Open review findings</h4>
+                @foreach (var finding in item.Findings)
+                {
+                    <div><code>@finding.Id</code> @finding.Problem
+                        @if (finding.Fix is { } fix && fix != finding.Problem) { <span> — @fix</span> }
+                    </div>
+                }
+            }
+            @if (item.Required.Count > 0)
+            {
+                <h4>Required execution proof</h4>
+                @foreach (var required in item.Required) { <div><code>@required</code></div> }
+            }
+            @if (item.Observation is { } pass)
+            {
+                <h4>Candidate · execution #@pass.Edit · attempt @pass.Attempt/@pass.Limit</h4>
+                <code>@(pass.Candidate ?? "Identity unknown")</code>
+                @if (pass.Reason is not null) { <div>@pass.Reason @pass.Diagnostic</div> }
+                @foreach (var check in pass.Commands)
+                {
+                    <div>@check.Name: @(check.Passed ? "Passed" : "Failed")
+                        @if (check.ExitCode is { } exit) { <span>(exit @exit)</span> }
+                    </div>
+                }
+                @if (pass.Cases.Count > 0)
+                {
+                    <ul>
+                        @foreach (var row in pass.Cases)
+                        {
+                            <li>@row.Scope · @row.Project <code>@row.Method</code> @row.Name — @row.Outcome</li>
+                        }
+                    </ul>
+                }
+                else { <div>No individual test outcomes observed.</div> }
+                @if (pass.Omitted > 0) { <div>@pass.Omitted additional outcomes in execution output.</div> }
+            }
+            else { <div>Candidate, build and test outcomes unknown.</div> }
+        </article>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public long RunId { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<TaskCompletionDto> Items { get; set; } = [];
+}

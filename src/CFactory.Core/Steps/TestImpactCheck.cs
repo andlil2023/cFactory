@@ -202,7 +202,12 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                     if (feedback is not null)
                     {
                         error = feedback.Summary;
-                        return feedback;
+                        var failed = rows.Where(r => r.Outcome == SelectedTestOutcome.Failed).Select(r => r.TestName).ToArray();
+                        return feedback with
+                        {
+                            FailedCases = failed.Length == 0 ? feedback.FailedCases : failed,
+                            FailedSelection = new(replaced.Name, SelectionScope, [], rows)
+                        };
                     }
                 }
             }

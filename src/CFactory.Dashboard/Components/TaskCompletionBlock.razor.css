@@ -1,0 +1,18 @@
+.task-completion {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    margin: .6rem 0;
+}
+
+article {
+    padding: .8rem 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+
+article + article { margin-top: .5rem; }
+h3, h4, p { margin: 0 0 .4rem; }
+h4 { margin-top: .8rem; color: var(--muted); }
+ul { margin: .4rem 0; padding-left: 1.25rem; }
+code { white-space: normal; }

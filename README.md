@@ -404,13 +404,15 @@ Trust note: the build and the tests run code from the worktree (MSBuild targets,
 
 The factory uses one backend and one account at a time, so a temporary usage limit pauses queue processing for every run. When an agent step is stopped by the limit:
 
-- The execution ends `limited`, and the attempt is not counted against `maxAttempts`.
+- The execution ends `limited`, and the interrupted outer attempt is not counted against `maxAttempts`. A dispatched verification repair still consumes its slot; a handoff-correction reservation is not refunded.
 - The run becomes `Paused` with a resume time: the reset time reported by the backend plus 1 minute, or, when it gives none, now plus `usageLimitWaitMinutes`. The log says `usage limit: paused until <local time>`.
 - While a run is `Paused` the factory starts no agent for any run. Queued runs stay queued.
-- At the resume time the run goes back to `Running` and repeats the step that was stopped, from the same task and the same worktree, with the commits made so far. Finished steps and tasks are not redone. If the step is stopped by the limit again, the run is paused again; there is no limit on how often.
+- At the resume time the run goes back to `Running` on the same task and worktree, with the commits made so far. If a repair or task review paused after an edit, the factory rechecks the workspace instead of repeating that completed edit. A new usage limit can pause the run again. See [task completion and recovery](docs/task-completion-gate.md).
 - `cfactory resume <run-id>` resumes a paused run at once. `cfactory stop <run-id>` ends a paused run `Stopped`.
 - A factory restart keeps a paused run `Paused` with its resume time. After `cfactory start` it resumes at that time, or at once if the time has passed.
 - `cfactory status` and the dashboard show `Paused until <time>` for the run.
+
+The run page's **Task completion** section shows assigned criteria, remaining proof, open findings and candidate-bound command and test observations. Check the execution ID and evidence state: a green test is not a reviewed criterion. See [how to inspect evidence](docs/task-completion-gate.md#inspecting-a-run).
 
 ### Verify commands
 

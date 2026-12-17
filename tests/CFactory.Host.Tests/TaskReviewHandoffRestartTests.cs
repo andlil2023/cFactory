@@ -71,6 +71,8 @@ public sealed class TaskReviewHandoffRestartTests
             {
                 // Judge what the policy actually says, not whether the implementer filled in the checklist.
                 var policy = JsonSerializer.Deserialize<JsonElement>(await File.ReadAllTextAsync(path, ct));
+                if (!resumed && policy.GetProperty("delayMs").GetInt32() == 100)
+                    return new AgentResult(false, "usage limited during review", 0, 0, null, true);
                 var findings = new List<object>();
                 var scenario = new { trigger = "First request times out", failure = "No retry is scheduled" };
                 if (policy.GetProperty("retries").GetInt32() == 0)
@@ -106,12 +108,13 @@ public sealed class TaskReviewHandoffRestartTests
             {
                 Assert.False(resumed);
                 Assert.Equal(b, Block(r.Prompt, "prior_response").GetProperty("validEntries")[0].GetProperty("id").GetString());
-                return new AgentResult(false, "usage limited", 0, 0, null, true);
+                return malformedOnResume ? new AgentResult(false, "usage limited", 0, 0, null, true)
+                    : Answer(JsonSerializer.Serialize(new { dispositions = new object[]
+                        { new { id = a, status = "disputed", justification = "Retries enabled by default" }, repairedDelay } }));
             }
+            Assert.False(resumed, "A completed write must not be replayed after reopening.");
             await File.WriteAllTextAsync(path, """{"retries":0,"delayMs":100}""", ct);
-            return Answer(JsonSerializer.Serialize(new { dispositions = resumed && !malformedOnResume
-                ? new object[] { new { id = a, status = "disputed", justification = "Retries enabled by default" }, repairedDelay }
-                : [repairedDelay] }));
+            return Answer(JsonSerializer.Serialize(new { dispositions = new[] { repairedDelay } }));
         };
 
         var run = await h.ExecuteAsync(RunState.Paused);
@@ -126,7 +129,9 @@ public sealed class TaskReviewHandoffRestartTests
         Assert.Equal(before, feedback.Take(before.Length).Select(f => f.ToJson()));
         Assert.Equal(malformedOnResume ? "handoff-correction-exhausted" : "review-rejected", feedback[^1].Reason);
         var executions = await h.Store.ListExecutionsAsync(run.Id);
-        Assert.Equal(ExecutionState.Limited, Assert.Single(executions, e => e.Stage == "handoff-correction").State);
+        Assert.Equal(malformedOnResume ? ExecutionState.Limited : ExecutionState.Succeeded,
+            Assert.Single(executions, e => e.Stage == "handoff-correction").State);
+        Assert.Equal(2, h.Runner.Requests.Count(r => r.Role == "implement" && r.Tools is ToolProfile.WorktreeEdit or ToolProfile.WorktreeEditVerify));
         Assert.Equal([1, 2, 2], executions.Where(e => e.Stage == "implement").Select(e => e.Attempt));
         var reviews = await h.Store.ListReviewsAsync(run.Id);
         Assert.Equal(malformedOnResume ? 1 : 2, reviews.Count);

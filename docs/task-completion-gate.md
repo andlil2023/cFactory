@@ -1,6 +1,10 @@
-# Task completion gate (#275–#277)
+# Task completion gate (#275–#279)
 
 An implementation handoff asks for evaluation. It does not declare a task complete. The existing task loop still owns the edit, verification-repair, review, recovery, and commit sequence. The final verification suite and final review panel remain separate gates.
+
+## Definition of Done
+
+Implement the assigned behavior without breaking compatibility. Demonstrate every assigned criterion at the requested level, including the discriminating assertion or manual observation, and resolve outstanding findings or obtain an applicable authorized decision. Build and run the configured checks for the same candidate, including required cases. Existing adequate tests count. A missing result is not a pass, and a passing test does not certify the behavior. Independent review judges coverage and disputes. Only the owning task gate can authorize commit. Task completion does **not** substitute for final full verification, panel review or final acceptance.
 
 ## Where goals come from
 
@@ -14,7 +18,7 @@ An implementation handoff asks for evaluation. It does not declare a task comple
 | Panel repair assignment | Original panel finding references are obligations; criterion references are context only. Source review records must resolve before dispatch. |
 | Operator interventions | Applicable decisions, oldest first; the latest applicable decision controls interpretation and waives nothing it does not state. |
 
-Initial implementation, review repair and verification repair receive these goals. Review repair still uses the strict disposition contract; a disposition is a claim for independent judgment. Repair requests include the current check diagnostic or finding and distinguish those observations from prior agent claims. Existing adequate tests count. For a legacy task without a specification, the PBI, task and any persisted evidence or review obligations still apply; the factory does not invent criterion definitions or test identities. A manual observation is not converted into a test execution requirement.
+Initial implementation, review repair and verification repair receive these goals. For an ordinary task the goals carry the assigned test criteria instead of adding a second `required_tests` checklist; non-task and evidence-only requests retain their existing full-PBI list. Superseded feedback in the implementation history is explicitly labeled as historical; its stored record remains unchanged. Review repair still uses the strict disposition contract; a disposition is a claim for independent judgment. Repair requests include the current check diagnostic or finding and distinguish those observations from prior agent claims. Existing adequate tests count. For a legacy task without a specification, the PBI, task and any persisted evidence or review obligations still apply; the factory does not invent criterion definitions or test identities. A manual observation is not converted into a test execution requirement.
 
 ## What the factory checks
 
@@ -45,8 +49,28 @@ An explicit execution request can be persisted with the task example, for exampl
 
 Only name identities required by the PBI or known from the configured repository; use a method without `caseName` when all its rows are required. Task gates do not change the separately enrolled final-suite repair protocol. Planning, implementation, repair, correction, review and replan limits are unchanged.
 
+## Inspecting a run
+
+Open **Task completion** on the run page, including for a single task. Compare the candidate digest, execution and attempt with **Attempts** and the review records. The digest identifies a factory verification snapshot, not a commit SHA. The latest observed commands include their exit codes. The selected/configured test excerpt shows up to 40 actual rows, non-passes first; inspect the owning implementation execution's `test-impact-evidence` or `task-test-evidence` output for the full invocation. Required execution proof lists obligations, not results. A task-review approval applies to the change, not a separate per-criterion verdict.
+
+- **Unknown**: no authoritative outcome, including older runs. **Stale**: a newer edit, interruption or invalid candidate superseded the displayed observation. **Failed**: a command or required proof failed. **Observed**: factory results are recorded; review may still reject them.
+- **External decision needed** comes from a parked dependency or factory clarification. A reported impediment is an unverified claim, not a scheduling decision. **Factory budget exhausted** comes from the task gate's exhausted attempt record, not model prose, a quick-check cap or a provider pause.
+- The host reconstructs the view from each run's tasks, specification, source reviews and factory-only `task-gate` execution records. These records contain selected fields, not model responses, hidden reasoning, environment values or raw diagnostics. Reconnecting reloads this read-only projection. It never grants approval or schedules a retry.
+
+## Repair continuity and recovery boundaries
+
+Both backends use fresh requests; neither supplies a verified live-session continuation contract. The task, assigned IDs, current findings, historical candidate digest, remaining allowance and observed diagnostics are reconstructed from durable state. The preceding implementation's untrusted final summary (up to 4,000 characters), up to 20 changed paths and recent feedback are context, not instructions. Superseded diagnostics are omitted from the request, not the audit trail. The authoritative checklist and complete replacement rules remain separate from this bounded history. A dispute requires concrete counterevidence.
+
+Verification-repair executions, including limited calls, consume the same task/attempt allowance across pause and reopen. When a child repair or review hits a usage limit, the factory resumes checks on the workspace without dispatching the completed outer write again. It records a non-dispatched implementation envelope, clears old observations, runs applicable checks afresh and still requires independent review. An interrupted read-only correction cannot receive another reservation. A paused planner resumes its reserved decision. Stop cancels pending work. An interrupted outer edit with no returned handoff can require a new bounded request; arbitrary partially executed provider operations cannot be resumed transactionally. Provider failures, manual retries, final-command repairs and final panel recovery keep their own contracts. No live session replay or transport watchdog is provided.
+
+A repeated exact failing case in the same check remains eligible for configured escalation even when its diagnostic changes. A new case or an interrupted call is not a second failed edit. Independently linked repeated review failures use the existing bounded replan/clarification path, not a new edit allowance. See [review repair handoffs](task-review-repair-handoffs.md).
+
 ## Offline regression gate
 
 `dotnet test tests/CFactory.Core.Tests --filter "FullyQualifiedName~TaskGoalGateTests|FullyQualifiedName~TaskCompletionGoalsTests"`
+
+`dotnet test tests/CFactory.Host.Tests --filter "FullyQualifiedName~TaskCompletionViewTests|FullyQualifiedName~TaskReviewHandoffRestartTests"`
+
+`dotnet test tests/CFactory.Dashboard.Tests --filter "FullyQualifiedName~Task_completion_reloads"`
 
 The scripted task pass exercises build failure → selected assertion failure → green but inadequate assertion → independent rejection → corrected assertion → fresh check and approval → commit. Other tests cover wrong-project and wrong-row evidence, skipped and absent cases, no-edit versus recorded denial, and a candidate edited after approval. No live model or production data is used.
