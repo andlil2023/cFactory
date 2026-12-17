@@ -74,6 +74,9 @@ public static class ConfigLoader
                 return $"repos.{name}.hostingProvider must be \"azure-devops\" or \"github\".";
             if (config.HostingFor(repo) == GitHosting.GitHub && GitHubRepository.Parse(repo.GitHubRepository) is null)
                 return $"repos.{name}.githubRepository must be a GitHub owner/repository.";
+            if (repo.GitHubDeliveries is { } deliveries && (config.HostingFor(repo) != GitHosting.GitHub ||
+                !GitHubDelivery.Valid(deliveries, GitHubRepository.Parse(repo.GitHubRepository))))
+                return $"repos.{name}.githubDeliveries must map unique same-repository issue URLs to either delivery pullRequests or tracker requiredIssues (1-12 distinct positive numbers, no self-links or nested trackers).";
             if (repo.PiQuickChecks is null || repo.PiQuickChecks.Count > 32 || repo.PiQuickChecks.Any(p => p.Value is null || !PiQuickChecks.Valid(p.Key, p.Value)))
                 return $"repos.{name}.piQuickChecks must contain at most 32 named build, filtered test or changed-tests checks with relative .csproj paths.";
             if (repo.PiQuickCheckMaxCalls < 1) return $"repos.{name}.piQuickCheckMaxCalls must be at least 1.";

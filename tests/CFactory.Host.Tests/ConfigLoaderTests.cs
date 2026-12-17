@@ -463,6 +463,21 @@ public sealed class ConfigLoaderTests : IDisposable
     [InlineData("""{"hostingProvider":"github","repos":{"r":{"path":"C:\\repos\\r","githubRepository":"https://github.com/a/b"}}}""", "repos.r.githubRepository")]
     public void Invalid_hosting_config_is_refused(string json, string key) => Assert.StartsWith(key, Reason(json));
 
+    [Theory]
+    [InlineData("""[{"issue":"https://github.com/wrong/web/issues/4","pullRequests":[7]}]""")]
+    [InlineData("""[{"issue":"https://github.com/acme/web/issues/4","requiredIssues":[]}]""")]
+    [InlineData("""[{"issue":"https://github.com/acme/web/issues/4","requiredIssues":[4]}]""")]
+    [InlineData("""[{"issue":"https://github.com/acme/web/issues/4","pullRequests":[7,7]}]""")]
+    [InlineData("""[{"issue":"https://github.com/acme/web/issues/4","pullRequests":[7],"requiredIssues":[8]}]""")]
+    [InlineData("""[{"issue":"https://github.com/acme/web/issues/4","pullRequests":[7]},{"issue":"https://github.com/Acme/Web/issues/4","pullRequests":[9]}]""")]
+    [InlineData("""[{"issue":"https://github.com/acme/web/issues/4","requiredIssues":[5]},{"issue":"https://github.com/acme/web/issues/5","requiredIssues":[6]}]""")]
+    public void GitHub_delivery_links_reject_mis_scoped_or_ambiguous_mappings(string mappings) =>
+        Assert.StartsWith("repos.web.githubDeliveries", Reason($$"""
+            { "hostingProvider":"github", "repos": { "web": {
+              "path":"C:\\repos\\web", "githubRepository":"acme/web", "githubDeliveries":{{mappings}}
+            } } }
+            """));
+
     [Fact]
     public void Repos_null_is_refused() =>
         Assert.Equal("repos must not be null.", Reason("""{ "repos": null }"""));

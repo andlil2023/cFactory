@@ -108,12 +108,12 @@ public sealed class TestFactory : IAsyncDisposable
 
     public string Directory { get; }
     public FactoryConfig Config { get; }
-    public FakeWorkspaceProvider Workspaces { get; private init; } = new();
+    public FakeWorkspaceProvider Workspaces => (FakeWorkspaceProvider)App.Services.GetRequiredService<IWorkspaceProvider>();
     public IRunStore Store => _store;
     public WebApplication App { get; }
     public HttpClient Http { get; }
 
-    public static async Task<TestFactory> StartAsync(IAgentRunner runner, FakeWorkspaceProvider? workspaces = null,
+    public static async Task<TestFactory> StartAsync(IAgentRunner runner, IWorkspaceProvider? workspaces = null,
         Dictionary<string, RepoConfig>? repos = null, int maxReplans = 0, ICommandRunner? commands = null,
         Func<IRunStore, IEnumerable<IRunNotifier>>? notifiers = null, bool startScheduler = true)
     {
@@ -138,7 +138,7 @@ public sealed class TestFactory : IAsyncDisposable
             await service.StopAsync(CancellationToken.None);
         }
         var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{config.ApiPort}") };
-        return new TestFactory(directory, config, store, app, http) { Workspaces = workspaces };
+        return new TestFactory(directory, config, store, app, http);
     }
 
     /// <summary>

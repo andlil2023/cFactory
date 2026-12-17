@@ -52,7 +52,7 @@ namespace CFactory.Workspaces;
 /// the repository-level <c>worktree add</c>, sets <c>core.hooksPath</c> to an empty folder in a git dir.</item>
 /// </list>
 /// </remarks>
-public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspaceProvider, IFreshOriginWorkspaceProvider,
+public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspaceProvider, IFreshOriginWorkspaceProvider, IWorkspaceDeliveryHistory,
     IWorkspaceCheckpointProvider, IWorkspaceCandidateValidator, IWorkspaceCommittedSnapshot, IWorkspaceRepairCommitter
 {
     /// <summary>An empty folder used as <c>core.hooksPath</c>, so no hook from anywhere runs.</summary>
@@ -207,6 +207,27 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
         }
         Directory.CreateDirectory(Path.Combine(registration, NoHooksFolder));
         return new Workspace(repoPath, worktreePath, branch, registration, gitFileContent, baseCommit);
+    }
+
+    public async Task<bool> MatchesBaseAsync(Workspace workspace, GitHubRepository repository, CancellationToken ct)
+    {
+        using var guard = await LockRepoAsync(workspace.RepoPath, ct);
+        Verify(workspace, ct);
+        var origin = await git.RunCheckedAsync(null, ["-C", workspace.RepoPath], ["remote", "get-url", "--all", "origin"], ct);
+        if (GitHubRepository.FromOrigin(origin.TrimEnd('\r', '\n')) != repository) return false;
+        var head = await RunInWorktreeAsync(workspace, ["rev-parse", "--verify", "HEAD"], ct);
+        return head.TrimEnd('\r', '\n') == workspace.BaseCommit;
+    }
+
+    public async Task<bool> IncludesMergeAsync(Workspace workspace, string revision, CancellationToken ct)
+    {
+        if (revision.Length != 40 || !revision.All(char.IsAsciiHexDigit) ||
+            workspace.BaseCommit.Length != 40 || !workspace.BaseCommit.All(char.IsAsciiHexDigit)) return false;
+        using var guard = await LockRepoAsync(workspace.RepoPath, ct);
+        var result = await git.RunAsync(null, [.. WorktreeOptions(workspace), "--no-replace-objects", "--no-lazy-fetch"],
+            ["merge-base", "--is-ancestor", revision, workspace.BaseCommit], ct,
+            new Dictionary<string, string> { ["GIT_GRAFT_FILE"] = Path.Combine(workspace.GitDir, NoHooksFolder, "no-grafts") });
+        return result.ExitCode == 0;
     }
 
     public async Task<bool> CommitExistsAsync(string repoPath, string commit, CancellationToken ct)

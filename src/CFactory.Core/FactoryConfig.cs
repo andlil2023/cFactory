@@ -13,6 +13,9 @@ public sealed record RepoConfig
     [JsonIgnore] public int EffectiveMaxAcceptanceCriteria => Math.Max(1, MaxAcceptanceCriteria);
     public string? HostingProvider { get; init; }
     [JsonPropertyName("githubRepository")] public string? GitHubRepository { get; init; }
+    /// <summary>Operator-owned links, never evidence that a merge is present.</summary>
+    [JsonPropertyName("githubDeliveries"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<GitHubDelivery>? GitHubDeliveries { get; init; }
     /// <summary>Commands run in the worktree after every attempt that changed something; all must succeed.</summary>
     public List<VerifyCommand> Verify { get; init; } = [];
     /// <summary>Enroll the original full suite for an independent committed-candidate gate.</summary>

@@ -15,6 +15,11 @@ public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspac
 
     // One step instance per run (PipelineSelector builds the pipeline for each run): counts this run's unreadable results.
     private int _unreadable;
+    private DeliveryEvidence? _delivery;
+    internal DeliveryPrerequisites? Prerequisites { get; init; }
+
+    internal async Task<DeliveryEvidence?> CheckDeliveryAsync(RunContext context, CancellationToken ct) =>
+        _delivery = Prerequisites is null ? null : await Prerequisites.CheckAsync(context, ct);
 
     public string Name => "investigate";
     public string Role => "investigate";
@@ -28,7 +33,7 @@ public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspac
     private PreparedPrompt PreparePrompt(RunContext context)
     {
         var rules = context.Run.Repo is { } repo ? context.Rules.ForInvestigate(repo, []) : [];
-        return new PreparedPrompt(InvestigationPrompt.Build(context.Run, verify, maxTasks, maxAcceptanceCriteria, dependencies, narrowedChecks, rules),
+        return new PreparedPrompt(InvestigationPrompt.Build(context.Run, verify, maxTasks, maxAcceptanceCriteria, dependencies, narrowedChecks, rules, _delivery?.Text),
             new PromptPolicy(rules));
     }
 
@@ -36,7 +41,7 @@ public sealed class InvestigateStep(IRunStore store, IWorkspaceProvider workspac
         Func<string, string, Task> write, CancellationToken ct)
     {
         var result = InvestigationResult.Parse(finalText, hasVerifyCommands: verify.Count > 0, maxTasks, context.Run.Title,
-            [.. dependencies?.Select(d => d.Name) ?? []], maxAcceptanceCriteria, out var planRejection);
+            [.. dependencies?.Select(d => d.Name) ?? []], maxAcceptanceCriteria, out var planRejection, _delivery?.Gaps);
         if (result is null)
         {
             // Only the first unreadable result is followed by another investigation.

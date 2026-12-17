@@ -1,0 +1,45 @@
+namespace CFactory.Core.Tests;
+
+public sealed class DeliveryGateTests
+{
+    [Theory]
+    [InlineData("Related: #3. Recommended before submitting #4. Operator sequence: submit after #5 merges.")]
+    [InlineData("Implement validation using the hook from #12. Preserve #13 behavior. Child of tracker #9.")]
+    [InlineData("Operator only: #12 must be merged before submitting this issue.")]
+    [InlineData("Ordering only: start after #12. No delivery gate.")]
+    [InlineData("Operator-only sequencing: start after #12 merges.")]
+    [InlineData("Recommended: start after #12 has merged.")]
+    [InlineData("The new report for #12 must be complete and cover all users.")]
+    public void References_and_operator_sequence_are_not_delivery_conditions(string text)
+    {
+        var (gates, unsupported) = DeliveryGate.Read(text);
+        Assert.Empty(gates);
+        Assert.False(unsupported);
+    }
+
+    [Theory]
+    [InlineData("#12 must be merged before starting.", false, false)]
+    [InlineData("Only start after #12 merges.", false, false)]
+    [InlineData("Do not start until PR #12 is merged.", false, true)]
+    [InlineData("Start only after tracker #12 is complete.", true, false)]
+    [InlineData("Start only after #12 (tracker) is complete.", true, false)]
+    [InlineData("**Tracker prerequisite:** #12", true, false)]
+    [InlineData("**Merge prerequisite:** #12", false, false)]
+    public void Explicit_delivery_identity_is_preserved(string text, bool tracker, bool pullRequest)
+    {
+        var (gates, unsupported) = DeliveryGate.Read(text);
+        Assert.False(unsupported);
+        Assert.Equal(new DeliveryGate(12, tracker, pullRequest), Assert.Single(gates));
+    }
+
+    [Theory]
+    [InlineData("Operator-only sequencing: start only after #12 has merged.")]
+    [InlineData("Start only after #12 or #13 has merged.")]
+    [InlineData("Start only after #12 and another/repo#13 have merged.")]
+    [InlineData("Start only after #12 and RC-03 have merged.")]
+    [InlineData("Start only after #12 and #999999999999999 have merged.")]
+    [InlineData("Do not start until https://github.com/acme/other/pull/12 is merged.")]
+    [InlineData("Start only after #1, #2, #3, #4, #5, #6, #7, #8, #9, #10, #11, #12 and #13 have merged.")]
+    public void Never_accept_part_of_an_ambiguous_or_unsupported_gate(string text) =>
+        Assert.True(DeliveryGate.Read(text).Unsupported);
+}

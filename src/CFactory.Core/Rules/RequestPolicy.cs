@@ -37,7 +37,7 @@ public interface IRequestPolicyStore
 // In-memory only. A builder supplies the exact instances it rendered, or leaves Policy null for unknown.
 internal sealed record PromptPolicy(IReadOnlyList<Rule> IncludedRules, string? Reviewer = null, int? Round = null);
 internal sealed record PreparedPrompt(string Text, PromptPolicy? Policy = null);
-internal sealed record PreparedAgentRequest(AgentRequest Request, PromptPolicy? Policy = null);
+internal sealed record PreparedAgentRequest(AgentRequest Request, PromptPolicy? Policy = null, DeliveryEvidence? Delivery = null);
 
 internal interface IPreparedAttemptServices
 {

@@ -709,6 +709,38 @@ The run page has an Executions block, above the Specification block, with one ro
   An agent error or an unknown model fails the run. It is not retried. A usage limit does not fail the run: it pauses it, see "Usage limit".
 - A run that is stopped during the investigation ends `Stopped`.
 
+### GitHub delivery prerequisites
+
+For `cfactory submit --issue 90 --repo widgets`, the factory checks the frozen title and body **after preparing the worktree**. Parent/related references, preservation requirements and operator ordering such as “submit after #12 merges” are not by themselves delivery gates. They need no extra GitHub call. The investigator still checks required capabilities: a historical merge does not prove a feature still exists, tests passed or this run's work is already done.
+
+The automatic check recognizes simple, single-sentence English conditions such as `Start only after W-02C (#15) has merged (and #13, #14 and #12).`, `#12 must be merged before starting.`, `Do not start until PR #22 has merged.` and `Start only after tracker #12 is complete.` Use `#n` for a same-repository issue and `PR #n` for a pull request. The factory uses its own read-only `gh api graphql` query, not agent tools. It requires **one** GitHub closing PR reference (including closed PRs, excluding manually linked PRs), an operator mapping below, or the explicitly required PR itself. It checks canonical github.com identities, merged status, and that the full merge SHA is an ancestor of or equal to the exact recorded preparation SHA in local Git. The configured repository, submission, origin and worktree HEAD must agree. Issue closure, title matches, `Refs` links, comments, commit messages and claims of verification in the issue are not proof.
+
+**Missing links and trackers.** In the existing `repos.widgets` entry of the operator's `config.json`, keep all other settings and add `githubDeliveries` as needed. For example, if issue 12 tracks required deliveries 16 and 17, and issue 16 was delivered by PRs 101 and 102 without closing links:
+
+```json
+{
+  "hostingProvider": "github",
+  "githubRepository": "acme/widgets",
+  "githubDeliveries": [
+    { "issue": "https://github.com/acme/widgets/issues/12", "requiredIssues": [16, 17] },
+    { "issue": "https://github.com/acme/widgets/issues/16", "pullRequests": [101, 102] }
+  ]
+}
+```
+
+These are trusted declarations of **which** deliveries are required, not waivers or claims that they happened. Check the complete list independently before adding it. All numbers are in the same repository. Both PRs must be merged and included, and issue 17 still needs its own closing PR or mapping. An explicit tracker requires a complete `requiredIssues` list; a configured tracker also applies to a plain `#12` reference in a start gate. Use one unique issue URL per entry and one nonempty list of 1–12 distinct positive numbers, with no self-links or nested trackers. A PR mapping replaces automatic link discovery for that issue. Restart the host after configuration changes and **submit the original issue again** to check the current base; no issue edits are needed.
+
+**Inspect the result.** The `investigate` execution records a bounded `delivery-evidence` output event before dispatch. Look at its `VERIFIED` and `UNRESOLVED` lines for the repository, base, prerequisite identities, link sources, merge revisions and reasons. Use the run detail API, for example in PowerShell with your API port and run ID:
+
+```powershell
+$detail = Invoke-RestMethod http://127.0.0.1:5080/api/runs/123
+$detail.output | Where-Object kind -eq 'delivery-evidence' | Select-Object executionId, text | Format-List
+```
+
+The same facts go in a separate `factory_delivery` block outside the untrusted PBI. No event on an older run or a run without a detected gate means **no proof**, not success. Each new investigation request rechecks rather than reusing earlier evidence. Recognized but unresolved gates add blocking gaps even with a clear agent reply. Check GitHub access, wait for the merge, fix missing history or links, then resubmit. Only use [proceed](#cfactory-proceed) if deliberately accepting **all** blocking gaps: it still skips investigation and does not establish evidence on its new base. Verified sequencing never removes a reported blocker, changes the criteria cap, or changes the normal task, verification, review or retry flow.
+
+**Limits.** This is not a general language parser. Cross-repository or URL-qualified gates, alternatives, ambiguous links, nested trackers, unprovable cherry-picks and missing history are not automatically verified. The check is limited to 12 references and 12 lookups per request, 10 seconds per query and 30 seconds overall. Complex wording, multiline lists, non-GitHub sources and unrecognized requirements remain for the investigator to identify and flag when mandatory. Failure to match never waives a gate. Capability checks and semantic classification depend on the investigator. Offline recording-agent tests demonstrate request delivery and factory decisions, not a guarantee of live model behavior.
+
 ### The specification on the run page
 
 The run page shows a Specification block above Reviews. It is collapsed; click its header to open it. On a run that needs clarification it starts open. It holds:

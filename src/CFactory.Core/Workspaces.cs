@@ -22,6 +22,13 @@ public interface IFreshOriginWorkspaceProvider
     Task<Workspace> CreateFromOriginAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct);
 }
 
+/// <summary>Read-only checks on the prepared repository, not a local branch or remote-tracking ref.</summary>
+public interface IWorkspaceDeliveryHistory
+{
+    Task<bool> MatchesBaseAsync(Workspace workspace, GitHubRepository repository, CancellationToken ct);
+    Task<bool> IncludesMergeAsync(Workspace workspace, string revision, CancellationToken ct);
+}
+
 public interface IWorkspaceProvider
 {
     Task<Workspace> CreateAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct);
