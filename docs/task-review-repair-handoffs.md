@@ -59,6 +59,14 @@ The correction reads the existing worktree; it does not restore a checkpoint, by
 
 First ordinary reviews, unrelated verification-only retries and non-task work do not acquire this JSON obligation. Existing provider command permissions, verification repair limits and panel allocation/routing remain unchanged.
 
+## Replacements and stalled review repairs
+
+A read-only correction must return a self-contained replacement for the **entire** current ID set. The prior entries and diagnostics are untrusted hints, not an instruction to submit only missing IDs. The factory never merges claims. Missing work is neither an addressed change nor an external impediment. The reviewer checks the actual candidate, including existing fixes and justified disputes; no keyword classifier decides truth. If no truthful valid answer is possible, an incomplete correction stops rather than gaining edit permissions.
+
+For both ordinary and panel-fix tasks, a rejection followed by two consecutive rejected repairs can stop normal editing early. Each repair must explicitly link every effective Must one-to-one to the preceding review, with the same independently observed trigger and failure on both repairs. Reordering is harmless. Missing links, changed cases, a resolved item, a new regression or an intervening non-review rejection do not establish this signal. This is intentionally conservative: paraphrases can go undetected. The older criterion/file clarification path remains for legacy records and confirmed repeated criteria with a safe checkpoint.
+
+The `review-stall` output and rejection record identify the review chain, outstanding IDs and action. Ordinary tasks use the existing bounded recovery decision or stop for operator input. The planner gets the current cases, operator decisions, previous strategy and repair delta when available (excerpts capped at 4,000 characters each); a different approach must still satisfy existing scope and ownership rules. A paused planner resumes its reservation without repeating the stalled edit. Panel fixes cannot be replanned. No branch approves a claim, resets lifetime allowances or extends the implementation budget. Verification failures and complete blocked handoffs have separate policies.
+
 ## Panel-fix handoffs
 
 A panel-fix task has an active handoff even on its first edit pass. The persisted assignment supplies the original `reviewId:index` references and criterion context. Only the assigned findings and latest effective task-review Must IDs are obligations. A criterion-only selection with no task-review blockers requires `{"dispositions":[]}` and still goes through verification and independent review. Missing mandatory sources stop dispatch; neither rendered prose nor another task's selection can supply them. Operator replacement of a panel fix copies its original assignment to the new task, without moving historical task reviews or creating a new send-back.

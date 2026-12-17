@@ -8,7 +8,11 @@ public sealed record ReviewFinding(RuleSeverity Severity, string? Rule, string? 
     public OrdinaryCriterionEvidence? CriterionEvidence { get; init; }
     public string? CriterionDemotionReason { get; init; }
     public string? Grounding { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReviewRecheck? Recheck { get; init; }
 }
+
+public sealed record ReviewRecheck(string PriorBlockerId, string Trigger, string Failure);
 
 public sealed record OrdinaryCriterionInspection(string Result, IReadOnlyList<string>? InspectedTests, string? Searched, string Missing);
 public sealed record OrdinaryCriterionEvidence(string Kind, string Trigger, string Failure, OrdinaryCriterionInspection? Inspection = null);

@@ -29,6 +29,13 @@ public sealed record AttemptFeedback(int Attempt, string Source, string Reason, 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<VerifyResult>? FactoryVerification { get; init; }
 
+    /// <summary>Exact, unabridged failing test display names observed by this check, when available.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? FailedCases { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReviewStall? Stall { get; init; }
+
     public const int MaxDetails = 8000;
 
     private static readonly JsonSerializerOptions Compact = new(JsonSerializerDefaults.Web);

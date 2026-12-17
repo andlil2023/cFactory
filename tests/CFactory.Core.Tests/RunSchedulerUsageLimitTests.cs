@@ -206,14 +206,15 @@ public partial class RunSchedulerTests
         Assert.Single(await h.Store.ListReplansAsync(run.Id));
         Assert.Equal(1, h.Workspaces.Calls.Count(c => c == "create"));
         var requests = RequestsOf(h, "implement");
-        using var history = History(requests[4].Prompt);
-        Assert.Contains("last pass", history.RootElement.GetProperty("finalText").GetString());
-        Assert.Equal(new[] { "pass.cs" }, history.RootElement.GetProperty("paths").EnumerateArray().Select(p => p.GetProperty("path").GetString()));
-        Assert.DoesNotContain(HistoryStart, requests[5].Prompt);
+        // Both repairs confirmed the same case. Resume the planner directly, never replay the last edit.
+        Assert.Equal(3, (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Task == 2 && e.Stage == "implement"));
+        Assert.DoesNotContain(HistoryStart, requests[4].Prompt);
         foreach (var request in h.Runner.Requests.Where(IsReplan))
         {
+            Assert.Contains("Do not retry the same strategy", request.Prompt);
             using var replanHistory = History(request.Prompt);
             Assert.Contains("last pass", replanHistory.RootElement.GetProperty("finalText").GetString());
+            Assert.Equal(new[] { "pass.cs" }, replanHistory.RootElement.GetProperty("paths").EnumerateArray().Select(p => p.GetProperty("path").GetString()));
         }
     }
 

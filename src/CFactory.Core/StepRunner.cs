@@ -287,7 +287,14 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 catch (Exception) { /* Optional history cleanup must not prevent redispatch. */ }
             }
         }
-        for (var attempt = await FirstAttemptAsync(runId, step.Name, context.TaskNumber, maxAttempts); ; attempt++)
+        var firstAttempt = await FirstAttemptAsync(runId, step.Name, context.TaskNumber, maxAttempts);
+        // A paused planner resumes its reservation with the saved pass history, not another edit.
+        if (firstAttempt > 1 && step is ImplementStep && context.TaskNumber is { } resumedTask &&
+            (await store.ListFeedbackAsync(runId, step.Name, resumedTask)).LastOrDefault().Feedback is
+                { Source: ReviewFeedback.Source, Reason: ReviewFeedback.Reason, Stall: { } savedStall } savedRejection)
+            return new AgentStepEnd(savedStall.Diagnostic, savedRejection, savedRejection.Attempt, savedRejection.Attempt < maxAttempts,
+                ChangedFiles: savedRejection.ChangedFiles);
+        for (var attempt = firstAttempt; ; attempt++)
         {
             ct.ThrowIfCancellationRequested();
 
@@ -409,7 +416,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             // The same model has now failed this check twice with the same diagnostic.
                             var escalation = VerificationGuidance.Repeated(previous) ? config.ImplementEscalationModel() : null;
                             if (escalation is not null)
-                                await services.WriteAsync("system", $"verification repair: the same failure repeated; this repair uses {escalation}");
+                                await services.WriteAsync("system", VerificationGuidance.RecurringCase(previous) is not null
+                                    ? $"verification repair: same failing test in consecutive checks; this repair uses {escalation}"
+                                    : $"verification repair: the same failure repeated; this repair uses {escalation}");
                             var repaired = await services.RunPreparedAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
                                 prepared with { Text = prompt }, repairStep.Notes(context), ct, escalation);
                             if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);
@@ -438,6 +447,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         }
                         context.PassChangedFiles = null;
                         await store.AddFeedbackAsync(runId, step.Name, rejection, context.TaskNumber);
+                        if (rejection.Stall is { } stalled)
+                            await services.WriteAsync("system", $"review-stall: {stalled.Diagnostic} Implementation budget remaining: {maxAttempts - current}/{maxAttempts}. " +
+                                (context.FixRound is null ? "Evaluate bounded recovery." : "Panel fix: operator action required; no replan."));
                         return ((rejection, isFinal), ExecutionState.Failed, rejection.Summary);
                     },
                     ct);
@@ -486,9 +498,11 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             if (step is ImplementStep && context.FixRound is null && context.Scope?.Task.Evidence?.FinalSuiteRepair is null &&
                 context.TaskNumber is { } taskNumber && store is ITaskRecoveryStore && workspaces is IWorkspaceCheckpointProvider &&
                 feedback is { Source: ReviewFeedback.Source, Reason: ReviewFeedback.Reason, ReviewExecutionId: { } reviewId } &&
-                TaskRecoveryDecision.RecurringCriterion(taskNumber, reviewId, await store.ListReviewsAsync(runId)) is { } criterion)
+                TaskRecoveryDecision.RecurringCriterion(taskNumber, reviewId, await store.ListReviewsAsync(runId), feedback.Stall is not null) is { } criterion)
                 return new AgentStepEnd($"Repeated review findings for {criterion}: {feedback.Summary}", feedback, attempt,
                     ChangedFiles: rejectedPaths, RecurringCriterion: criterion);
+            if (feedback.Stall is { } stalled)
+                return new AgentStepEnd(stalled.Diagnostic, feedback, attempt, attempt < maxAttempts, ChangedFiles: rejectedPaths);
             // A final rejection is not retried, however many attempts are left.
             if (final) return new AgentStepEnd($"Step '{step.Name}' stopped after attempt {attempt}: {feedback.Summary}", feedback, attempt, true, ChangedFiles: rejectedPaths);
             if (attempt >= maxAttempts)

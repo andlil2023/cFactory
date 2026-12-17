@@ -20,13 +20,27 @@ internal static class VerificationGuidance
         return line.StartsWith("at ", StringComparison.Ordinal) ? FrameLine.Replace(stable, "") : stable;
     }));
 
-    /// <summary>The latest verification failure has the same diagnostic as the one directly before it.</summary>
+    internal static string? RecurringCase(IReadOnlyList<AttemptFeedback> history)
+    {
+        var i = history.Count - 1;
+        while (i >= 0 && history[i] is { Source: "implement", Reason: "no-changes" }) i--;
+        if (i < 1 || history[i] is not { Reason: "exit-code", FactoryVerification: not null, FailedCases: { } latest } ||
+            history[i - 1] is not { Reason: "exit-code", FactoryVerification: not null, FailedCases: { } prior } ||
+            history[i].Source != history[i - 1].Source) return null;
+        return latest.Intersect(prior, StringComparer.Ordinal).FirstOrDefault();
+    }
+
+    /// <summary>Adjacent failures repeat a diagnostic or an observed test case in the same check.</summary>
     internal static bool Repeated(IReadOnlyList<AttemptFeedback> history)
     {
         var index = history.Count - 1;
         while (index >= 0 && history[index] is { Source: "implement", Reason: "no-changes" }) index--;
-        return index > 0 && history[index].FactoryVerification is not null && history[index - 1].FactoryVerification is not null
-            && Fingerprint(Diagnostic(history[index])) == Fingerprint(Diagnostic(history[index - 1]));
+        if (index < 1 || history[index].FactoryVerification is null || history[index - 1].FactoryVerification is null ||
+            history[index].Source != history[index - 1].Source || history[index].Reason != history[index - 1].Reason) return false;
+        // A clipped diagnostic can hide the differing end of a parameterized row.
+        if (history[index].FailedCases is not null && history[index - 1].FailedCases is not null)
+            return RecurringCase(history) is not null;
+        return Fingerprint(Diagnostic(history[index])) == Fingerprint(Diagnostic(history[index - 1]));
     }
 
     // Only compare adjacent factory failures on this task. A later review supersedes
@@ -40,10 +54,12 @@ internal static class VerificationGuidance
         var previous = index > 0 && history[index - 1].FactoryVerification is not null
             ? Diagnostic(history[index - 1]) : null;
         var fingerprint = Fingerprint(latest);
-        var repeated = previous is not null && Fingerprint(previous) == fingerprint;
+        var repeated = previous is not null && Fingerprint(previous) == fingerprint && Repeated(history);
         var stalled = repeated && index >= 2 && history[index - 2].FactoryVerification is not null &&
             Fingerprint(Diagnostic(history[index - 2])) == fingerprint;
         var advice = previous is null ? "Diagnose the latest failed check before editing."
+            : !repeated && RecurringCase(history) is { } test ?
+                "The same failing test recurred with changed diagnostics. Change strategy: trace the failing boundary, distinguish a new cause from the previous assumption, and prove it with a focused check. Untrusted case: " + JsonSerializer.Serialize(test)
             : !repeated ? "The diagnostic changed. Investigate the latest failure before continuing the previous fix."
             : stalled ? "The same diagnostic repeated at least three times. Change strategy now. Trace the first failing call from the test, " +
                 "identify an assumption the previous edits did not test, and check it against the actual API contract. " +

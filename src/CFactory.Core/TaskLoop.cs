@@ -148,11 +148,19 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             feedback, implemented?.FailureKind ?? "commit or workspace failure");
         // Record the exact failed candidate before a planner can change the task or workspace.
         var saved = implemented is not null && await CaptureCheckpointAsync(context, running, implemented, ct);
-        if (saved && implemented?.RecurringCriterion is { } criterion && decision.Trigger == RecoveryTrigger.ReviewExhaustion)
-            return new StepEnd(RunState.NeedsClarification,
-                $"{TaskPlan.Label(tasks, running)}: {criterion} remains blocked across three reviews. Clarify the required behavior and evidence in a resume note. No finding is waived." + decision.Outstanding);
         var executions = await store.ListExecutionsAsync(runId);
         var budget = ReplanBudget.Read(executions, await store.ListReplansAsync(runId), running.Number, config.EffectiveMaxReplans);
+        if (saved && implemented?.RecurringCriterion is { } criterion && decision.Trigger == RecoveryTrigger.ReviewExhaustion)
+        {
+            if (implemented.Rejection?.Stall is not null && executions.LastOrDefault(e => e.Task == running.Number && e.Stage == "implement") is { } edit)
+            {
+                var output = await store.AppendOutputAsync(edit.Id, "system",
+                    $"review-stall: checkpoint saved; clarify {criterion}. No replan dispatched; lifetime budget used {budget.Consumed}/{config.EffectiveMaxReplans}.");
+                await notify(n => n.OutputAppendedAsync(runId, output));
+            }
+            return new StepEnd(RunState.NeedsClarification,
+                $"{TaskPlan.Label(tasks, running)}: {criterion} remains blocked across three reviews. Clarify the required behavior and evidence in a resume note. No finding is waived." + decision.Outstanding);
+        }
         // The persisted execution reserves the run-wide allowance even when its answer fails.
         // A limited execution may resume its own decision, never a later task's decision.
         var previousPair = executions.Where(e => e.Stage == TaskRecoveryDecision.BlockedPairStage).MaxBy(e => e.Id);
@@ -162,13 +170,16 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         var eligible = decision.Trigger != RecoveryTrigger.None && budget.Available && !pairUsed;
         var replacementRefusal = eligible ? ReplacedTaskBudget.ForReplan(tasks, config.MaxReplacedTasksPerRun) : null;
         var dispatch = eligible && replacementRefusal is null;
+        if (implemented?.Rejection?.Stall is not null)
+            decision = decision with { OperatorNotes = await OperatorDecisions.ListAsync(store, runId) };
         var gate = replacementRefusal is not null ? $" No replan dispatched. {replacementRefusal}" : pairUsed ? " Changed-pair recovery already used." : decision.Trigger == RecoveryTrigger.ChangedBlockedPair
             ? dispatch ? " Dispatching changed-pair recovery." : " Skipped changed-pair recovery: lifetime budget exhausted."
             : implemented?.Rejection?.BlockedComparison is { } comparison ? $" Skipped changed-pair recovery: comparison {comparison}." : "";
         if (executions.LastOrDefault(e => e.Task == running.Number && e.State == ExecutionState.Failed) is { } terminal)
         {
             var output = await store.AppendOutputAsync(terminal.Id, "system",
-                $"recovery: {decision.Outcome}; decision trigger: {decision.Trigger}; lifetime budget used {budget.Consumed}/{config.EffectiveMaxReplans}." + gate + decision.Outstanding);
+                $"recovery: {decision.Outcome}; decision trigger: {decision.Trigger}; lifetime budget used {budget.Consumed}/{config.EffectiveMaxReplans}." + gate +
+                (implemented?.Rejection?.Stall is null ? "" : dispatch ? " Review stall: dispatch bounded replan." : " Review stall: stop for operator action.") + decision.Outstanding);
             await notify(n => n.OutputAppendedAsync(runId, output));
         }
         if (implemented is { Rejection: { } rejection })
@@ -284,7 +295,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
     {
         if (scope is null) return new StepEnd(RunState.Failed, rejected.Reason);
         var label = TaskPlan.Label(tasks, task);
-        var summary = rejected.Rejection!.Summary;
+        var summary = rejected.Rejection!.Summary + (rejected.Rejection.Stall is { } stall ? " " + stall.Diagnostic : "");
         return new StepEnd(RunState.Failed, rejected.Final
             ? $"{label} stopped after attempt {rejected.Attempt}: {summary}"
             : $"{label} did not succeed after {rejected.Attempt} attempts: {summary}");
