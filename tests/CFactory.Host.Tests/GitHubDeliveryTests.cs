@@ -303,6 +303,7 @@ public sealed class GitHubDeliveryTests
     [Theory]
     [InlineData("Ordering only: #12 must merge first.")]
     [InlineData("Before starting, verify that the hook delivered by #12 is still available.")]
+    [InlineData("Prerequisite: the hook delivered by #12 must still be available.")]
     public async Task Ordering_and_available_capabilities_do_not_create_delivery_blockers(string note)
     {
         using var repo = new TempRepo("widget-hook.txt");
@@ -324,6 +325,9 @@ public sealed class GitHubDeliveryTests
     [Theory]
     [InlineData("Do not start before #12 is merged.")]
     [InlineData("#12 must be merged before we start.")]
+    [InlineData("#12 must already be merged before starting.")]
+    [InlineData("Prerequisite: #12 must be merged.")]
+    [InlineData("Merge prerequisite: #12.")]
     [InlineData("#12 must be merged!")]
     [InlineData("Ordering only: #15 must merge first. #12 must merge first.")]
     public async Task Mandatory_merge_wording_blocks_despite_a_clear_plan(string gate)
@@ -339,14 +343,19 @@ public sealed class GitHubDeliveryTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Tracker_identified_elsewhere_cannot_be_proved_by_one_closing_or_mapped_PR(bool mapped)
+    [InlineData("Tracker #12 requires deliveries #16 and #17. Start only after #12 is complete.", false)]
+    [InlineData("Tracker #12 requires deliveries #16 and #17. Start only after #12 is complete.", true)]
+    [InlineData("Child of #16 (tracker #12). Start only after #12 is complete.", false)]
+    [InlineData("Child of #16 (tracker #12). Start only after #12 is complete.", true)]
+    [InlineData("Tracker: #12. Start only after #12 is complete.", false)]
+    [InlineData("Tracker: #12. Start only after #12 is complete.", true)]
+    [InlineData("Tracker prerequisite: #12.", false)]
+    [InlineData("Prerequisite: tracker #12.", false)]
+    public async Task Tracker_identified_elsewhere_cannot_be_proved_by_one_closing_or_mapped_PR(string body, bool mapped)
     {
         using var repo = new TempRepo();
         var target = Target(repo) with { GitHubDeliveries = mapped ? [new(Url + 12, PullRequests: [101])] : null };
-        var commands = new Commands("Tracker #12 requires deliveries #16 and #17. Start only after #12 is complete.",
-            repo.Git("rev-parse", "HEAD"));
+        var commands = new Commands(body, repo.Git("rev-parse", "HEAD"));
         var agent = new RecordingAgent(_ => Plan);
         await using var factory = await Start(target, commands, agent);
         var run = await Submit(factory);
@@ -440,13 +449,16 @@ public sealed class GitHubDeliveryTests
         Assert.DoesNotContain("VERIFIED:", facts);
     }
 
-    [Fact]
-    public async Task Explicit_tracker_and_seven_repeated_children_need_only_seven_distinct_lookups()
+    [Theory]
+    [InlineData("Tracker #12 covers publishing.")]
+    [InlineData("Child of #16 (tracker #12).")]
+    [InlineData("Tracker: #12.")]
+    public async Task Explicit_tracker_and_seven_repeated_children_need_only_seven_distinct_lookups(string label)
     {
         using var repo = new TempRepo();
         var children = Enumerable.Range(13, 7).ToArray();
         var target = Target(repo) with { GitHubDeliveries = [new(Url + 12, RequiredIssues: children)] };
-        var commands = new Commands("Tracker #12 covers publishing. Start only after #12, #13, #14, #15, #16, #17, #18 and #19 have merged.",
+        var commands = new Commands(label + " Start only after #12, #13, #14, #15, #16, #17, #18 and #19 have merged.",
             repo.Git("rev-parse", "HEAD"));
         var agent = new RecordingAgent(_ => Plan);
         await using var factory = await Start(target, commands, agent);
@@ -494,15 +506,17 @@ public sealed class GitHubDeliveryTests
         Assert.Contains("too many delivery checks", await Evidence(factory, run, Assert.Single(agent.Requests)));
     }
 
-    [Fact]
-    public async Task Rechecks_exact_base_and_origin_and_keeps_a_missing_capability_blocking_after_a_merge()
+    [Theory]
+    [InlineData("#12 must be merged before starting. The widget hook must already exist.")]
+    [InlineData("#12 must already be merged before starting. Prerequisite: the hook delivered by #12 must still be available.")]
+    public async Task Rechecks_exact_base_and_origin_and_keeps_a_missing_capability_blocking_after_a_merge(string body)
     {
         using var repo = new TempRepo();
         var target = Target(repo);
         var older = repo.Git("rev-parse", "HEAD");
         repo.Git("commit", "--allow-empty", "-m", "delivery");
         var delivery = repo.Git("rev-parse", "HEAD");
-        var commands = new Commands("#12 must be merged before starting. The widget hook must already exist.", delivery);
+        var commands = new Commands(body, delivery);
         var agent = new RecordingAgent(request => request.Prompt.Contains("VERIFIED: issue #12", StringComparison.Ordinal) &&
             !File.Exists(Path.Combine(request.WorkingDirectory, "widget-hook.txt"))
                 ? Plan.Replace("\"gaps\":[]", """ "gaps":[{"severity":"blocking","problem":"Missing widget hook. Can we add it?"}]""") : Plan);
