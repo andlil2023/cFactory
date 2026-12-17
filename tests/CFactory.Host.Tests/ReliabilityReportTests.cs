@@ -983,7 +983,9 @@ public sealed class ReliabilityReportTests
                 };
                 var router = context.Render<Router>(p => p.Add(c => c.AppAssembly, typeof(TaskTimeline).Assembly).Add(c => c.Found, found));
                 var page = router.FindComponent<TaskTimeline>();
-                page.WaitForAssertion(() =>
+                // The component loads over real SignalR (15-second request budget).
+                // Allow that request and the subsequent render on a loaded runner.
+                await page.WaitForAssertionAsync(() =>
                 {
                     var section = page.Find("section[aria-labelledby=task-timeline-satisfaction]");
                     Assert.Contains("Already satisfied — recorded evidence", section.TextContent);
@@ -995,7 +997,7 @@ public sealed class ReliabilityReportTests
                     var executionLink = Assert.Single(section.QuerySelectorAll("a"));
                     Assert.Equal($"{href}#execution-{review.Id}", executionLink.GetAttribute("href"));
                     Assert.Contains("already-satisfied-review · Succeeded", page.Find($"#execution-{review.Id}").TextContent);
-                });
+                }, TimeSpan.FromSeconds(20));
             }
             finally
             {
