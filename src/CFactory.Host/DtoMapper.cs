@@ -37,6 +37,13 @@ public sealed class DtoMapper
         t.AlreadySatisfied is { } satisfied ? new SatisfactionDto(satisfied.ReviewExecutionId, satisfied.Candidate,
             [.. satisfied.Proposal.Select(SatisfactionEvidence)], [.. satisfied.IndependentEvidence.Select(SatisfactionEvidence)]) : null);
 
+    private static TaskGoalDisplayDto? GoalDisplay(PlanTask task, Specification? specification)
+    {
+        var goals = TaskGoalDisplay.From(task, specification);
+        return goals is null ? null : new(goals.SpecificationExecution,
+            [.. goals.Criteria.Select(c => new TaskGoalCriterionDto(c.Id, c.Text, c.Check, c.How))]);
+    }
+
     private static SatisfactionEvidenceDto SatisfactionEvidence(SatisfactionEvidence e) =>
         new(e.Criterion, e.File, e.Line, e.Observation, e.Verification, e.VerificationFile, e.VerificationLine, e.Command);
 
@@ -157,7 +164,7 @@ public sealed class DtoMapper
             [.. executions.Select(e => ToDto(e) with { RequestPolicy = policy?.Executions.GetValueOrDefault(e.Id) })], output,
             run.WorktreePath, run.ChangedFiles ?? [], feedback, reviews,
             specification is null ? null : ToDto(specification, Proposal.For(run, specification).Proposal is not null),
-            [.. tasks.Select(t => ToDto(t, executions))], [.. replans.Select(r => ToDto(r))],
+            [.. tasks.Select(t => ToDto(t, executions) with { Goals = GoalDisplay(t, specification) })], [.. replans.Select(r => ToDto(r))],
             await BuildEvidenceAsync(store, runId, specification, allReviews, executions, routingRounds, decisions))
         {
             Unblocks = [.. (await store.ListUnblocksAsync(runId)).OrderBy(u => u.At).Select(u => new UnblockDto(u.Note, u.At))],

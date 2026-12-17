@@ -29,7 +29,24 @@
                                 }
                             </td>
                             <td>@task.Title@if (!string.IsNullOrWhiteSpace(task.Explanation)) { <div class="task-explanation">Implementer: @task.Explanation</div> }@if (task.AlreadySatisfied is { } satisfied) { <details><summary>Already-satisfied evidence</summary><p>Candidate @satisfied.Candidate; independent review #@satisfied.ReviewExecutionId</p><ul>@foreach (var evidence in satisfied.IndependentEvidence) { <li>@evidence.Criterion: @evidence.File:@evidence.Line — @evidence.Observation; @evidence.Verification</li> }</ul></details> }@if (task.State == "Blocked") { <div class="task-blocked-on">Waits for <span class="task-dependency">@task.BlockedOn</span>@if (!string.IsNullOrWhiteSpace(task.BlockedReason)) { <span class="task-blocked-reason">: @task.BlockedReason</span> }</div> }</td>
-                            <td>@(task.Criteria.Count > 0 ? string.Join(' ', task.Criteria) : RunFormat.None)</td>
+                            <td>
+                                @(task.Criteria.Count > 0 ? string.Join(' ', task.Criteria) : RunFormat.None)
+                                @if (task.Goals is { Criteria.Count: > 0 } goals)
+                                {
+                                    <details class="task-goals">
+                                        <summary>Assigned criteria</summary>
+                                        <p>These are obligations, not evidence that the current candidate has passed verification or review.</p>
+                                        <ul>
+                                            @foreach (var criterion in goals.Criteria)
+                                            {
+                                                <li><strong>@criterion.Id</strong>: @(criterion.Text ?? "Unknown — specification authority unavailable or ambiguous")
+                                                    @if (criterion.Check is not null) { <span> (@criterion.Check@if (!string.IsNullOrWhiteSpace(criterion.How)) { <text>: @criterion.How</text> })</span> }
+                                                </li>
+                                            }
+                                        </ul>
+                                    </details>
+                                }
+                            </td>
                             <td>@if (task.State == "Blocked") { <span class="task-blocked">Blocked</span> } else if (task.AlreadySatisfied is not null) { <span>Already satisfied (verified)</span> } else { @task.State }</td>
                             <td class="num">@task.Attempts</td>
                             <td>@(task.AlreadySatisfied is not null ? "No commit" : string.IsNullOrEmpty(task.CommitSha) ? RunFormat.None : Short(task.CommitSha))</td>

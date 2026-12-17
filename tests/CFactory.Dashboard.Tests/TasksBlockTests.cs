@@ -38,6 +38,23 @@ public class TasksBlockTests : BunitContext
     }
 
     [Fact]
+    public void Assigned_goals_are_obligations_and_unknown_authority_is_not_a_pass()
+    {
+        var task = Task(1, "Running", criteria: ["AC1", "AC2"]) with
+        {
+            Goals = new(12, [new("AC1", "Handle input", "Test", "unit test"), new("AC2", null, null, null)])
+        };
+        var cut = RenderBlock([task]);
+        var goals = cut.Find(".task-goals").TextContent;
+        Assert.Contains("Handle input", goals);
+        Assert.Contains("Unknown", goals);
+        Assert.Contains("not evidence", goals);
+        cut.Render(p => p.Add(c => c.Tasks, new[] { Task(2, "Pending") }));
+        Assert.Empty(cut.FindAll(".task-goals"));
+        Assert.DoesNotContain("Handle input", cut.Markup);
+    }
+
+    [Fact]
     public void An_already_satisfied_task_is_distinct_from_a_committed_task()
     {
         var evidence = new SatisfactionEvidenceDto("AC1", "src/a.cs", 1, "behavior", "suite", "tests/a.cs", 2, "test");

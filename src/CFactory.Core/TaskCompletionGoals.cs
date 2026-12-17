@@ -36,7 +36,7 @@ internal sealed record TaskCompletionGoals(int Task, long? SpecificationExecutio
         if (context.Scope?.Task is not { } task || task.Evidence?.IsFinalCommandRepair == true) return null;
         var spec = context.Specification;
         var owned = task.Criteria.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var criteria = spec?.Criteria.Where(c => owned.Contains(c.Id)).ToArray() ?? [];
+        var criteria = AssignedCriteria(task, spec);
         var example = task.Evidence;
         // Manual observations are not execution requests, even if a legacy example contains fixture hints.
         if (example is not null && criteria.Any(c =>
@@ -45,6 +45,12 @@ internal sealed record TaskCompletionGoals(int Task, long? SpecificationExecutio
         return new(task.Number, spec?.ExecutionId, criteria,
             spec?.Gaps.Where(g => g.Criterion is null || owned.Contains(g.Criterion)).ToArray() ?? [],
             example, task.AssignedBlockers ?? [], AssignedBlocker.FromReview(review), panel, decisions ?? []);
+    }
+
+    internal static Criterion[] AssignedCriteria(PlanTask task, Specification? specification)
+    {
+        var owned = task.Criteria.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return specification?.Criteria.Where(c => owned.Contains(c.Id)).ToArray() ?? [];
     }
 
     internal string Prompt()

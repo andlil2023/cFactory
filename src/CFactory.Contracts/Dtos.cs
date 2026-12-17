@@ -86,7 +86,14 @@ public sealed record RunPolicyChunkDto(string Revision, byte[] Bytes, bool IsLas
 public sealed record TaskDto(int Number, int Plan, string Title, string Description, IReadOnlyList<string> Criteria,
     IReadOnlyList<string> Areas, string State, int Attempts, string? CommitSha, IReadOnlyList<string> ChangedFiles,
     int? FixRound = null, string? Explanation = null, string? BlockedOn = null, string? BlockedReason = null,
-    SatisfactionDto? AlreadySatisfied = null);
+    SatisfactionDto? AlreadySatisfied = null)
+{
+    public TaskGoalDisplayDto? Goals { get; init; }
+}
+
+/// <summary>Assigned obligations, not a completion verdict. Null criterion text means authority is unavailable.</summary>
+public sealed record TaskGoalDisplayDto(long? SpecificationExecution, IReadOnlyList<TaskGoalCriterionDto> Criteria);
+public sealed record TaskGoalCriterionDto(string Id, string? Text, string? Check, string? How);
 
 public sealed record SatisfactionEvidenceDto(string Criterion, string File, int Line, string Observation, string Verification,
     string? VerificationFile = null, int? VerificationLine = null, string? Command = null);
