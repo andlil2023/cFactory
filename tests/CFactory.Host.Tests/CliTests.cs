@@ -625,11 +625,15 @@ public class CliTests
         Assert.StartsWith("The factory did not answer within 1 seconds.", result.Err);
     }
 
+    // A loaded runner may take more than a second to accept and close the socket.
+    // These cases test the disconnect path, not the one-second timeout above.
+    private static readonly TimeSpan LostConnectionTestTimeout = TimeSpan.FromSeconds(30);
+
     [Fact]
     public async Task Status_lost_connection_prints_message_and_exits_1()
     {
         using var server = new SilentServer(close: true);
-        var result = await RunWithTimeoutAsync(DirectoryForPort(server.Port), ["status"], TimeSpan.FromSeconds(1));
+        var result = await RunWithTimeoutAsync(DirectoryForPort(server.Port), ["status"], LostConnectionTestTimeout);
         Assert.Equal(1, result.Exit);
         Assert.StartsWith("Error: Lost the connection to the factory:", result.Err);
     }
@@ -638,7 +642,7 @@ public class CliTests
     public async Task Clean_lost_connection_prints_message_and_exits_1()
     {
         using var server = new SilentServer(close: true);
-        var result = await RunWithTimeoutAsync(DirectoryForPort(server.Port), ["clean", "1"], TimeSpan.FromSeconds(1));
+        var result = await RunWithTimeoutAsync(DirectoryForPort(server.Port), ["clean", "1"], LostConnectionTestTimeout);
         Assert.Equal(1, result.Exit);
         Assert.StartsWith("Lost the connection to the factory:", result.Err);
     }

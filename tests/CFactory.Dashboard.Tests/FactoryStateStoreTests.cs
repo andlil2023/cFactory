@@ -289,22 +289,76 @@ public class FactoryStateStoreTests
         Assert.Same(request, proxy.Args[1]);
     }
 
-    private sealed class RecordingProxy : Microsoft.AspNetCore.SignalR.ISingleClientProxy
+    [Fact]
+    public async Task Execution_activity_read_is_scoped_to_current_connection_and_requested_identity()
+    {
+        var expected = new ExecutionActivityDto(7, 9, "waiting", T0, null, null, null, null);
+        var proxy = new RecordingProxy { Result = expected };
+        var store = new FactoryStateStore(new FakeHub(proxy));
+        var state = new FactoryStateDto("BOX", [Run(7, "Running")]);
+        Assert.True(store.SetConnected("c1", state));
+
+        var activity = await store.GetExecutionActivityAsync(7, 9);
+
+        Assert.Equal(HubContract.GetExecutionActivity, proxy.Method);
+        Assert.Equal(new ExecutionActivityQuery(7, 9), proxy.Args![0]);
+        Assert.Equal(expected, activity);
+        proxy.Result = expected with { RunId = 8 };
+        Assert.Null(await store.GetExecutionActivityAsync(7, 9));
+        proxy.Result = expected with { ExecutionId = 10 };
+        Assert.Null(await store.GetExecutionActivityAsync(7, 9));
+        proxy.Result = expected;
+
+        async Task AssertObsoleteAsync(Action changeConnection)
+        {
+            var held = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            proxy.PendingResult = held.Task;
+            var read = store.GetExecutionActivityAsync(7, 9);
+            try
+            {
+                Assert.False(read.IsCompleted);
+                changeConnection();
+            }
+            finally { held.SetResult(expected); proxy.PendingResult = null; }
+            Assert.Null(await read);
+        }
+
+        await AssertObsoleteAsync(() => Assert.True(store.SetConnected("c1", state))); // full-state resend
+        await AssertObsoleteAsync(() =>
+        {
+            store.SetDisconnected("c1");
+            Assert.True(store.SetConnected("c2", state)); // replacement reuses the same run and execution IDs
+        });
+        Assert.Equal(expected, await store.GetExecutionActivityAsync(7, 9));
+
+        proxy.PendingResult = Task.FromException<object?>(new Microsoft.AspNetCore.SignalR.HubException("Client didn't provide a result."));
+        Assert.Null(await store.GetExecutionActivityAsync(7, 9));
+        proxy.PendingResult = null;
+        store.SetDisconnected("c2");
+        Assert.Null(await store.GetExecutionActivityAsync(7, 9));
+    }
+
+    internal sealed class RecordingProxy : Microsoft.AspNetCore.SignalR.ISingleClientProxy
     {
         public string? Method { get; private set; }
         public object?[]? Args { get; private set; }
+        public object? Result { get; set; } = new RunActionResultDto(true, "ok");
+        public Task<object?>? PendingResult { get; set; }
+        public Func<object?[], CancellationToken, Task<object?>>? Read { get; set; }
 
         public Task SendCoreAsync(string method, object?[] args, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-        public Task<T> InvokeCoreAsync<T>(string method, object?[] args, CancellationToken cancellationToken = default)
+        public async Task<T> InvokeCoreAsync<T>(string method, object?[] args, CancellationToken cancellationToken = default)
         {
             Method = method;
             Args = args;
-            return Task.FromResult((T)(object)new RunActionResultDto(true, "ok"));
+            var value = Read is { } read ? await read(args, cancellationToken) :
+                PendingResult is { } pending ? await pending.WaitAsync(cancellationToken) : Result;
+            return (T)value!;
         }
     }
 
-    private sealed class FakeHub(RecordingProxy proxy) : Microsoft.AspNetCore.SignalR.IHubContext<FactoryHub>
+    internal sealed class FakeHub(RecordingProxy proxy) : Microsoft.AspNetCore.SignalR.IHubContext<FactoryHub>
     {
         public Microsoft.AspNetCore.SignalR.IHubClients Clients { get; } = new FakeClients(proxy);
         public Microsoft.AspNetCore.SignalR.IGroupManager Groups => throw new NotSupportedException();

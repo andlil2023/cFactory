@@ -90,7 +90,11 @@ public static class AgentBackends
 public sealed record PiConfig
 {
     public string NodePath { get; init; } = "node";
-    public int HeartbeatIntervalSeconds { get; init; } = 15;
+    public const int DefaultHeartbeatIntervalSeconds = 15;
+    public const int DefaultProviderSilenceWarningSeconds = 60;
+    public int HeartbeatIntervalSeconds { get; init; } = DefaultHeartbeatIntervalSeconds;
+    [System.Text.Json.Serialization.JsonNumberHandling(System.Text.Json.Serialization.JsonNumberHandling.Strict)]
+    public int ProviderSilenceWarningSeconds { get; init; } = DefaultProviderSilenceWarningSeconds;
     public string DefaultModel { get; init; } = "";
     public Dictionary<string, string> Models { get; init; } = [];
 }

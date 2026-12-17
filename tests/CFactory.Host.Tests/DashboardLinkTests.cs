@@ -44,9 +44,9 @@ public sealed class HubHost : IAsyncDisposable
             .InvokeAsync<RunActionResultDto>(method, runId, argument, CancellationToken.None);
 
     /// <summary>Invokes a dashboard -> factory query on the connected factory, as the dashboard's state store does.</summary>
-    public Task<T> InvokeQueryAsync<T>(string method, object argument) =>
+    public Task<T> InvokeQueryAsync<T>(string method, object argument, CancellationToken cancellationToken = default) =>
         _app.Services.GetRequiredService<IHubContext<FactoryHub>>().Clients.Client(Store.ConnectionId!)
-            .InvokeAsync<T>(method, argument, CancellationToken.None);
+            .InvokeAsync<T>(method, argument, cancellationToken);
 
     public static async Task<HubHost> StartAsync(int? port = null, long? maxReceiveMessageSize = null)
     {

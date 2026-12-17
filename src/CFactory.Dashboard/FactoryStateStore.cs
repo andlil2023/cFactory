@@ -149,6 +149,40 @@ public sealed class FactoryStateStore(IHubContext<FactoryHub>? hub = null, ILogg
         }
     }
 
+    /// <summary>Reads transient activity from the current factory connection; stale or mismatched replies are discarded.</summary>
+    public async Task<ExecutionActivityDto?> GetExecutionActivityAsync(long runId, long executionId, CancellationToken cancellationToken = default)
+    {
+        string? connectionId;
+        long generation, epoch;
+        lock (_lock)
+        {
+            connectionId = _connectionId;
+            generation = _generation;
+            epoch = _connectionEpoch;
+        }
+        if (connectionId is null || hub is null || runId <= 0 || executionId <= 0 || !IsCurrentVersion()) return null;
+
+        bool IsCurrentVersion()
+        {
+            lock (_lock) return _connectionId == connectionId && _generation == generation && _connectionEpoch == epoch;
+        }
+
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(DetailTimeout);
+            var response = await hub.Clients.Client(connectionId).InvokeAsync<ExecutionActivityDto?>(
+                HubContract.GetExecutionActivity, new ExecutionActivityQuery(runId, executionId), timeout.Token);
+            timeout.Token.ThrowIfCancellationRequested();
+            return IsCurrentVersion() && response is { RunId: var rid, ExecutionId: var eid } && rid == runId && eid == executionId
+                ? response : null;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or HubException or IOException)
+        {
+            return null;
+        }
+    }
+
     // Decode the optional policy projection off the UI dispatcher. A failed or unsupported policy read
     // cannot affect the separate detail response, and chunks never span factory connections.
     public Task<RunPolicyDetailDto?> GetRunPolicyAsync(long runId, CancellationToken cancellationToken) => Task.Run(async () =>

@@ -49,8 +49,17 @@ public sealed class VerificationProgress
     {
         var latest = detail.Executions.Where(e => e.RunId == run.Id && e.Stage == "implement")
             .GroupBy(e => e.Task).Select(g => g.OrderBy(e => e.Attempt).ThenBy(e => e.StartedAt).ThenBy(e => e.Id).Last());
+        return ProjectExecutions(run, latest, now);
+    }
+
+    public IReadOnlyDictionary<long, string?> ActiveByExecution(RunDto run, RunDetailDto detail, DateTimeOffset now) =>
+        ProjectExecutions(run, detail.Executions.Where(e => e.RunId == run.Id && e.Stage == "implement" &&
+            ExecutionActivityView.IsLive(e)), now).Where(v => v.Status == "running").ToDictionary(v => v.ExecutionId, v => v.Elapsed);
+
+    private IReadOnlyList<RunVerification> ProjectExecutions(RunDto run, IEnumerable<ExecutionDto> executions, DateTimeOffset now)
+    {
         var results = new List<RunVerification>();
-        foreach (var execution in latest)
+        foreach (var execution in executions)
         foreach (var entry in _commands.Where(c => c.Key.Execution == execution.Id))
         {
             var start = entry.Value.Start;

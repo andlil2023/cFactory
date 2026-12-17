@@ -20,6 +20,9 @@ namespace CFactory.Host.Tests;
 public sealed class ReliabilityReportTests
 {
     private const string PathToReport = "/api/metrics/reliability";
+    // These renders wait on real HTTP or SignalR. Allow the request and a subsequent
+    // render on a loaded runner rather than using bUnit's component-test default.
+    private static readonly TimeSpan NetworkRenderTimeout = TimeSpan.FromSeconds(20);
 
     [Fact]
     public async Task Empty_cohort_only_has_a_week_spine_when_both_bounds_are_explicit()
@@ -752,32 +755,32 @@ public sealed class ReliabilityReportTests
         {
             if (i > 0) navigation.NavigateTo(executionLinks[i]!);
             var id = executionIds[i];
-            router.WaitForAssertion(() =>
+            await router.WaitForAssertionAsync(() =>
             {
                 Assert.False(router.Find("#run-detail-executions").HasAttribute("hidden"));
                 var selected = Assert.Single(router.FindAll(".exec-table tr[aria-current=true]"));
                 Assert.Equal($"execution-{id}", selected.Id);
                 Assert.Contains($"Selected execution #{id}", selected.TextContent);
-            });
+            }, NetworkRenderTimeout);
         }
-        CheckSelectionAfterNavigation(links[0]!, ids[0], "First event");
-        CheckSelectionAfterNavigation(links[1]!, ids[1], "Second event");
+        await CheckSelectionAfterNavigationAsync(links[0]!, ids[0], "First event");
+        await CheckSelectionAfterNavigationAsync(links[1]!, ids[1], "Second event");
         navigation.NavigateTo($"/runs/{run.Id}");
-        router.WaitForAssertion(() =>
+        await router.WaitForAssertionAsync(() =>
         {
             Assert.Empty(router.FindAll("article.attempt[aria-current=true]"));
             Assert.Equal(ids.Select(id => $"feedback-{id}"), router.FindAll("article.attempt").Select(a => a.Id));
-        });
+        }, NetworkRenderTimeout);
 
         navigation.NavigateTo(findingLink!);
-        router.WaitForAssertion(() =>
+        await router.WaitForAssertionAsync(() =>
         {
             Assert.False(router.Find("#run-detail-reviews").HasAttribute("hidden"));
             var selected = Assert.Single(router.FindAll(".reviews tr[aria-current=true]"));
             Assert.Equal($"review-{reviewId}-finding-0", selected.Id);
             Assert.Contains(blocker.Problem, selected.TextContent);
             Assert.Empty(router.FindAll(".exec-table tr[aria-current=true]"));
-        });
+        }, NetworkRenderTimeout);
 
         await UpdateAsync(factory, "UPDATE reviews SET findings = $value WHERE id = $id", reviewId, MixedSeverityFindings);
         Assert.Equal(1, (await ReadAsync(factory)).Total.Stopped);
@@ -788,23 +791,23 @@ public sealed class ReliabilityReportTests
         navigation.NavigateTo(executionLinks[0]!);
         // Reopen against the amended persisted panel, not the previously rendered detail.
         var damaged = context.Render<RunDetail>(p => p.Add(c => c.Id, run.Id));
-        damaged.WaitForAssertion(() =>
+        await damaged.WaitForAssertionAsync(() =>
         {
             Assert.Contains("Findings unavailable", damaged.Find(".reviewer-counts").TextContent);
             Assert.NotEmpty(damaged.FindAll($"#execution-{executionIds[0]}"));
-        });
+        }, NetworkRenderTimeout);
 
-        void CheckSelectionAfterNavigation(string href, long id, string summary)
+        Task CheckSelectionAfterNavigationAsync(string href, long id, string summary)
         {
             navigation.NavigateTo(href);
-            router.WaitForAssertion(() =>
+            return router.WaitForAssertionAsync(() =>
             {
                 Assert.False(router.Find("#run-detail-attempts").HasAttribute("hidden"));
                 var selected = Assert.Single(router.FindAll("article.attempt[aria-current=true]"));
                 Assert.Equal($"feedback-{id}", selected.Id);
                 Assert.Equal($"Selected feedback #{id}", selected.QuerySelector(".feedback-selection")!.TextContent);
                 Assert.Equal(summary, selected.QuerySelector(".attempt-summary")!.TextContent);
-            });
+            }, NetworkRenderTimeout);
         }
     }
 
@@ -983,7 +986,7 @@ public sealed class ReliabilityReportTests
                 };
                 var router = context.Render<Router>(p => p.Add(c => c.AppAssembly, typeof(TaskTimeline).Assembly).Add(c => c.Found, found));
                 var page = router.FindComponent<TaskTimeline>();
-                page.WaitForAssertion(() =>
+                await page.WaitForAssertionAsync(() =>
                 {
                     var section = page.Find("section[aria-labelledby=task-timeline-satisfaction]");
                     Assert.Contains("Already satisfied — recorded evidence", section.TextContent);
@@ -995,7 +998,7 @@ public sealed class ReliabilityReportTests
                     var executionLink = Assert.Single(section.QuerySelectorAll("a"));
                     Assert.Equal($"{href}#execution-{review.Id}", executionLink.GetAttribute("href"));
                     Assert.Contains("already-satisfied-review · Succeeded", page.Find($"#execution-{review.Id}").TextContent);
-                });
+                }, NetworkRenderTimeout);
             }
             finally
             {
@@ -1055,12 +1058,12 @@ public sealed class ReliabilityReportTests
         Assert.Equal("unavailable", Assert.Single(detail.Reviews!).Outcome);
         if (panel) Assert.Equal("unavailable", Assert.Single(detail.Evidence!.Reviewers).Status);
         var page = ui.Render<RunDetail>(p => p.Add(c => c.Id, run.Id));
-        page.WaitForAssertion(() =>
+        await page.WaitForAssertionAsync(() =>
         {
             Assert.Equal("Verdict unavailable", page.Find(".review-outcome").TextContent);
             if (panel) Assert.Equal("Verdict unavailable", page.Find(".reviewer-badge").TextContent);
             Assert.Single(page.FindAll($"#execution-{execution.Id}"));
-        });
+        }, NetworkRenderTimeout);
         await Assert.ThrowsAsync<ArgumentException>(() => factory.Store.ListReviewsAsync(run.Id));
     }
 
@@ -1145,11 +1148,11 @@ public sealed class ReliabilityReportTests
         using var detailResponse = await factory.Http.GetAsync($"/api/runs/{run.Id}");
         Assert.Equal(System.Net.HttpStatusCode.OK, detailResponse.StatusCode);
         var destination = context.Render<RunDetail>(p => p.Add(c => c.Id, run.Id));
-        destination.WaitForAssertion(() =>
+        await destination.WaitForAssertionAsync(() =>
         {
             Assert.Contains("Findings unavailable", destination.Find(".reviews").TextContent);
             Assert.Single(destination.FindAll($"#execution-{review.Id}"));
-        });
+        }, NetworkRenderTimeout);
         await Assert.ThrowsAsync<ArgumentException>(() => factory.Store.ListReviewsAsync(run.Id));
 
         await UpdateAsync(factory, "UPDATE reviews SET created_at = $value WHERE id = $id", reviewId, "2021-01-03T00:00:00Z");
