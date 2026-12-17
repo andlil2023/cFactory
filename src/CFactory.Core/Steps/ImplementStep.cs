@@ -26,14 +26,15 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
     public string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts) =>
         PreparePrompt(context, previousAttempts, taskReviewHandoff: false).Text;
 
-    internal PreparedPrompt PreparePrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts, bool taskReviewHandoff)
+    internal PreparedPrompt PreparePrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts, bool taskReviewHandoff,
+        bool panelRetry = false)
     {
         var rules = Rules(context);
-        return new PreparedPrompt(BuildPrompt(context, previousAttempts, taskReviewHandoff, rules), new PromptPolicy(rules));
+        return new PreparedPrompt(BuildPrompt(context, previousAttempts, taskReviewHandoff, rules, panelRetry), new PromptPolicy(rules));
     }
 
     private string BuildPrompt(RunContext context, IReadOnlyList<AttemptFeedback> previousAttempts, bool taskReviewHandoff,
-        IReadOnlyList<Rule> rules)
+        IReadOnlyList<Rule> rules, bool panelRetry)
     {
         var run = context.Run;
         var nl = Environment.NewLine;
@@ -102,17 +103,19 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
 
         if (previousAttempts.Count == 0) return prompt;
 
-        if (!taskReviewHandoff && previousAttempts.Any(a => a.Reason == ReviewFeedback.Reason))
+        if (panelRetry)
+            prompt += nl + nl + "Address the original assigned panel findings and the current task-review blockers below. Earlier review feedback is history, not additional obligations. Do not infer links or resolution from similar wording.";
+        else if (!taskReviewHandoff && previousAttempts.Any(a => a.Reason == ReviewFeedback.Reason))
             prompt += nl + nl + "Use the review blockers below as a repair checklist. Fix each evidenced blocker in this attempt even if related work is assigned to a later task: this task cannot pass while a blocker remains. Do not implement unrelated later work. Before handoff, check each open item. " +
                 "Start your final answer with one short line per blocker: blocker ID → requested behavior → test name and assertion, or other concrete evidence. " +
                 "If an item remains unresolved or you dispute it, say why. For older feedback without IDs, identify it by file and problem.";
 
         return prompt + nl + nl +
-            (taskReviewHandoff ? "Earlier attempts are history; address current verification failures and the current task review checklist, not superseded review findings. Historical factoryVerification entries describe only the pass that produced them; absent results supply no proof." :
+            (taskReviewHandoff || panelRetry ? "Earlier attempts are history; address current verification failures and the current task review checklist, not superseded review findings. Historical factoryVerification entries describe only the pass that produced them; absent results supply no proof." :
                 "Earlier attempts at this PBI were rejected; the feedback below says why. Address it in this attempt.") +
             nl + nl +
             "<previous_attempts>" + nl +
-            AttemptFeedback.ToJsonArray(RepairHistory(previousAttempts, taskReviewHandoff)) + nl +
+            AttemptFeedback.ToJsonArray(RepairHistory(previousAttempts, taskReviewHandoff || panelRetry)) + nl +
             "</previous_attempts>";
     }
 

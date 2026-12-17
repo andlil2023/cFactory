@@ -324,14 +324,28 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             throw new StepFailedException(step.Name, missing.Summary);
                         }
                         if (source?.Review is { } review) reviewHandoff = TaskReviewHandoff.Prompt(review);
+                        string? panelRetryEvidence = null;
+                        if (step is ImplementStep && context.FixRound is { } retryRound && context.TaskNumber is { } retryTask &&
+                            previous.Any(f => f.Source == ReviewFeedback.Source && f.Reason == ReviewFeedback.Reason))
+                        {
+                            var retry = await PanelRepairRequestEvidence.ResolveRetryAsync(store, runId, retryTask, retryRound, current, previous);
+                            if (retry.Failure is { } failure)
+                            {
+                                await store.AddFeedbackAsync(runId, step.Name, failure, retryTask);
+                                unavailable = failure;
+                                throw new StepFailedException(step.Name, failure.Summary);
+                            }
+                            panelRetryEvidence = retry.Evidence;
+                        }
                         var checks = (step as ImplementStep)?.QuickChecks;
                         var prepared = step is ImplementStep implement
-                            ? implement.PreparePrompt(context, previous, reviewHandoff.Length > 0)
+                            ? implement.PreparePrompt(context, previous, reviewHandoff.Length > 0, panelRetryEvidence is not null)
                             : step is IPreparesAgentPrompt builder ? builder.PreparePrompt(context, previous)
                             : new PreparedPrompt(step.BuildPrompt(context, previous));
                         var prompt = reviewHandoff.Length > 0 ? prepared.Text + reviewHandoff : prepared.Text;
                         if (step is ImplementStep) prompt += VerificationGuidance.For(previous);
-                        if (step is ImplementStep && context.FixRound is { } panelRound && context.TaskNumber is { } panelTask
+                        if (panelRetryEvidence is not null) prompt += panelRetryEvidence;
+                        else if (step is ImplementStep && context.FixRound is { } panelRound && context.TaskNumber is { } panelTask
                             && store is IPanelRepairAssignmentReader assignments
                             && (await store.ListExecutionsAsync(runId)).Count(e => e.Task == panelTask && e.Stage == step.Name) == 1
                             && await assignments.GetPanelRepairAssignmentAsync(runId, panelTask) is { } assignment)
