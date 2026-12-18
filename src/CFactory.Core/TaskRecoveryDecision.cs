@@ -54,6 +54,7 @@ internal sealed record TaskRecoveryDecision(string Outcome, RecoveryTrigger Trig
         var outcome = final switch
         {
             null => operationalFailure,
+            { Routing: { } route } => route.Kind,
             { Source: ReviewFeedback.Source, Reason: ReviewFeedback.Reason } => "ordinary review rejection",
             { Reason: "exit-code" or "timeout" } => "verification failure",
             { Source: ReviewCheck.HandoffSource } => "implementation handoff failure",

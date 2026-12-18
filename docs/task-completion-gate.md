@@ -66,9 +66,19 @@ Verification-repair executions, including limited calls, consume the same task/a
 
 A repeated exact failing case in the same check remains eligible for configured escalation even when its diagnostic changes. A new case or an interrupted call is not a second failed edit. Independently linked repeated review failures use the existing bounded replan/clarification path, not a new edit allowance. See [review repair handoffs](task-review-repair-handoffs.md).
 
+## When verification blocks an implementation (#288)
+
+For explicit task execution requests, inspect **Task completion**, the run failure reason and the last implementation feedback. A missing result alone does not establish a test failure. The factory records the obligation and routing decision before another edit can start:
+
+- **Candidate defect:** compiler or assertion diagnostics and an absent required method in a recognized fixture inventory can use the normal repair budget. A missing display row alone does not establish an absent method.
+- **Factory evidence failure:** an unavailable reporting capability, missing or unreadable required report, contradiction between attributable passing rows and a missing-result verdict, or provable exclusion by every authorized scope stops immediately. The factory does not edit the application, widen filters, replan, review or commit to get around the failure. Filter analysis recognizes simple `FullyQualifiedName=` and `FullyQualifiedName~` expressions; it does not guess the meaning of compound filters or runsettings.
+- **Unresolved gap:** reserve at most one exploratory edit within existing limits for each candidate, obligation and set of relevant observations. The fingerprint includes the candidate identity, request, producer and sorted result rows (including outcomes and duplicates), not report order, clocks, execution IDs or model. The same fingerprint anywhere in that task's persisted feedback stops both the repair and outer attempt loops. A changed candidate or materially different results are assessed afresh. A limited exploratory call consumes its reservation even across a restart.
+
+**Recovery:** inspect the named obligation, command scope and reports, and correct the observation path before retrying. When a checkpoint is available, choose **Resume** rather than a clean retry to preserve the partial edits. An evidence checkpoint authorizes only fresh verification and independent review of the validated worktree, not a new edit or repair allowance. A changed checkpoint is refused. Repeating Resume without restoring proof cannot authorize a commit. Historical rows and operator notes never count as a pass.
+
 ## Offline regression gate
 
-`dotnet test tests/CFactory.Core.Tests --filter "FullyQualifiedName~TaskGoalGateTests|FullyQualifiedName~TaskCompletionGoalsTests"`
+`dotnet test tests/CFactory.Core.Tests --filter "FullyQualifiedName~TaskGoalGateTests|FullyQualifiedName~TaskCompletionGoalsTests|FullyQualifiedName~VerificationRoutingTests"`
 
 `dotnet test tests/CFactory.Host.Tests --filter "FullyQualifiedName~TaskCompletionViewTests|FullyQualifiedName~TaskReviewHandoffRestartTests"`
 

@@ -36,6 +36,10 @@ public sealed record AttemptFeedback(int Attempt, string Source, string Reason, 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ReviewStall? Stall { get; init; }
 
+    // A routing decision, never proof. Persisted with the rejection before any subsequent dispatch.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public VerificationRoute? Routing { get; init; }
+
     // Observations from a failed selection are for display only, never review evidence.
     [System.Text.Json.Serialization.JsonIgnore]
     internal TaskTestVerificationEvidence? FailedSelection { get; init; }

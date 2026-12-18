@@ -246,6 +246,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             _ when task.FixRound is not null || task.Evidence?.FinalSuiteRepair is not null => null,
             { Rejection: { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason,
                 BlockedCandidateTree: { Length: > 0 }, BlockedIds.Count: > 0, ReviewExecutionId: not null } } => "blocked-handoff",
+            { Rejection.Routing.Stop: true } => VerificationRoute.Checkpoint,
             { UntrustedTestResults: true } => "test-runner-failure",
             { Rejection.FactoryVerification: not null } => "verification-exhaustion",
             { Rejection: { Source: "implement", Reason: "no-changes" } } => "no-change",
