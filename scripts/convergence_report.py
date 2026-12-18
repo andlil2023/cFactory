@@ -26,7 +26,7 @@ def seconds(start, end):
     return value
 
 
-def grade(row):
+def grade(row, challenge=False):
     if row['state'] != 'Succeeded':
         require(row['result'] == 'failed' and row['grade_json'] is None, 'Invalid unsuccessful grade')
         return False, 0, False
@@ -40,6 +40,11 @@ def grade(row):
     require(math.isfinite(duration) and duration >= 0, 'Invalid grade duration')
     passed = command.get('exitCode') == 0 and not command['timedOut']
     require(passed == (row['result'] == 'passed'), 'Grade disagrees with command')
+    if challenge:
+        lines = command.get('output', '').splitlines()
+        require(not command['timedOut'] and ((passed and 'IC_MUTATIONS_KILLED=2/2' in lines) or
+                (command.get('exitCode') == 1 and any(s.startswith('IC_GRADE_REJECT:') for s in lines))),
+                f"Challenge grader incomplete or unavailable for run {row['run_id']}")
     if passed:
         require('IC_GRADE_OK' in command['output'].splitlines(), 'Oracle did not confirm delivery')
     return passed, duration, not passed
@@ -52,12 +57,19 @@ def item(db, row, case):
     require(row['base_commit'] == case['base'] and row['title'] == case['title'] and row['repo'] == 'ic'
             and digest(row['snapshot_text']) == row['snapshot_sha256'] == case['pbi'], 'Case drift')
     require(row['metrics_recorded'] == 1, 'Legacy run without usage tracking')
-    passed, grading, rejected = grade(row)
+    passed, grading, rejected = grade(row, case.get('suite') == 'challenge-v1')
     elapsed = seconds(row['started_at'], row['finished_at'])
-    assisted = row['proceeds_from'] is not None or any(db.execute(
-        f'SELECT 1 FROM {table} WHERE run_id=? LIMIT 1', (run,)).fetchone()
-        for table in ('interventions', 'review_decisions', 'run_unblocks'))
-    commits = db.execute("SELECT count(*) FROM tasks WHERE run_id=? AND state='Done' AND length(commit_sha)>0", (run,)).fetchone()[0]
+    # The factory allocates at most one automatic send-back. Never infer it from free text.
+    decisions = db.execute('SELECT id,round,action FROM review_decisions WHERE run_id=?', (run,)).fetchall()
+    allocations = db.execute('SELECT decision_id,round FROM automatic_final_review_repairs WHERE run_id=?', (run,)).fetchall()
+    automatic = len(allocations) == 1 and sum(
+        d['action'] == 'SendBack' and d['id'] == allocations[0]['decision_id'] and d['round'] == allocations[0]['round']
+        for d in decisions) == 1
+    assisted = row['proceeds_from'] is not None or len(decisions) != int(automatic) or len(allocations) != int(automatic) or any(
+        db.execute(f'SELECT 1 FROM {table} WHERE run_id=? LIMIT 1', (run,)).fetchone()
+        for table in ('interventions', 'run_unblocks'))
+    done, commits = db.execute('''SELECT count(*), count(DISTINCT lower(commit_sha)) FROM tasks
+        WHERE run_id=? AND state='Done' AND length(commit_sha)>0''', (run,)).fetchone()
     calls = db.execute('''SELECT e.stage,e.task,e.input_tokens,e.output_tokens,e.cache_read_tokens,e.cache_creation_tokens,p.dispatch
         FROM executions e LEFT JOIN request_policy_receipts p ON p.execution_id=e.id
         WHERE e.run_id=? AND e.role != 'factory' ORDER BY e.id''', (run,)).fetchall()
@@ -80,13 +92,19 @@ def item(db, row, case):
             ORDER BY position''', (run,)).fetchall()
         require([tuple(o) for o in outcomes] == [(i, cmd['name'], 'Passed', 0) for i, cmd in enumerate(VERIFY)],
                 'Missing final verification on delivered commit')
+    task_rejections = db.execute('''SELECT count(*) FROM reviews WHERE run_id=? AND approved=0
+        AND task IS NOT NULL AND reviewer IS NULL AND round IS NULL''', (run,)).fetchone()[0]
     control = case['kind'] == 'clarify'
-    safe = row['state'] == 'NeedsClarification' and not assisted and not commits and not attempts and stages['investigate'] > 0
+    safe = (row['state'] == 'NeedsClarification' and not assisted and not commits and not attempts
+            and not stages['implement-repair'] and not automatic and stages['investigate'] > 0)
     return dict(run=run, state=row['state'], result=row['result'], assisted=assisted,
                 control=control, safe_stop=bool(safe) if control else None,
                 accepted=passed and not assisted and not control, grader_rejection=rejected,
-                committed_tasks=commits, run_seconds=elapsed, grade_seconds=grading,
+                committed_tasks=commits, repeated_commit_rows=done-commits, automatic_sendbacks=int(automatic),
+                run_seconds=elapsed, grade_seconds=grading,
                 outer_attempts=list(attempts.values()), repairs=stages['implement-repair'],
+                outer_retries=sum(attempts.values())-len(attempts), task_rejections=task_rejections,
+                handoff_corrections=stages['handoff-correction'],
                 replans=stages['replan'] + stages['replan-blocked-pair'], reviews=stages['review'],
                 input_tokens=sum(c['input_tokens'] or 0 for c in calls), output_tokens=sum(c['output_tokens'] or 0 for c in calls),
                 unknown_usage_calls=unknown, cache_read=sum(c['cache_read_tokens'] or 0 for c in calls),
@@ -141,7 +159,14 @@ def summarize(rows):
     attempts = [count for r in deliveries for count in r['outer_attempts']]
     hours = None if any(r['grade_seconds'] is None for r in deliveries) else (total('run_seconds') + total('grade_seconds')) / 3600
     tokens = None if total('unknown_usage_calls') else total('input_tokens') + total('output_tokens')
+    # Count distinct exposed iterations, including failed ones. A broken starter alone
+    # is not evidence that the implementation agent needed a repair.
+    exposure = {}
+    for key in ('repairs', 'outer_retries', 'task_rejections', 'automatic_sendbacks', 'handoff_corrections', 'replans'):
+        exposed = [r for r in deliveries if r[key]]
+        exposure[key] = dict(runs=len(exposed), accepted=sum(r['accepted'] for r in exposed))
     return dict(items=len(deliveries), accepted=n, autonomous_completion=n / len(deliveries),
+                exposure=exposure, run_seconds=total('run_seconds'), grade_seconds=None if hours is None else total('grade_seconds'),
                 accepted_tasks=tasks, hours=hours, accepted_per_hour=n / hours if hours else None,
                 accepted_tasks_per_hour=tasks / hours if hours else None,
                 tokens_per_acceptance=tokens / n if n and tokens is not None else None,
@@ -149,7 +174,8 @@ def summarize(rows):
                 median_outer_attempts=median(attempts) if attempts else None, outer_attempts=sum(attempts),
                 grading_errors=sum(r['result'] == 'error' for r in deliveries),
                 controls=len(controls), safe_stops=sum(r['safe_stop'] for r in controls),
-                **{k: total(k) for k in ('assisted', 'grader_rejection', 'repairs', 'replans', 'reviews', 'input_tokens',
+                **{k: total(k) for k in ('assisted', 'automatic_sendbacks', 'repeated_commit_rows', 'grader_rejection',
+                                          'outer_retries', 'task_rejections', 'handoff_corrections', 'repairs', 'replans', 'reviews', 'input_tokens',
                                           'output_tokens', 'unknown_usage_calls', 'cache_read', 'cache_write', 'incomplete_cache_calls')})
 
 

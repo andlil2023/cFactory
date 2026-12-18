@@ -35,7 +35,8 @@ class ComparisonTests(unittest.TestCase):
             CREATE TABLE executions(id,run_id,stage,role,task,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens);
             CREATE TABLE request_policy_receipts(execution_id,dispatch);
             CREATE TABLE interventions(run_id);
-            CREATE TABLE review_decisions(run_id);
+            CREATE TABLE review_decisions(run_id,id,round,action);
+            CREATE TABLE automatic_final_review_repairs(run_id,decision_id,round);
             CREATE TABLE run_unblocks(run_id);
         ''')
         self.config = dict(agentBackend='pi', models={'implement': 'model'}, reviewers=[{'name': 'acceptance'}],
@@ -93,6 +94,54 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(1, a['assisted'])
         self.assertIsNone(a['tokens_per_accepted_task'])
         self.assertEqual(800, a['input_tokens'])
+
+    def test_automatic_repair_is_autonomous_but_reused_commit_is_not_more_output(self):
+        self.db.execute("INSERT INTO review_decisions VALUES (10,7,1,'SendBack')")
+        self.db.execute('INSERT INTO automatic_final_review_repairs VALUES (10,7,1)')
+        self.db.execute("INSERT INTO tasks VALUES (10,'Done','ABC',2)")
+        self.db.execute('INSERT INTO reviews VALUES (10,2,104,1,NULL,NULL)')
+        totals = self.compare()['baseline']['totals']
+        self.assertEqual((1, 1, 1, 1), tuple(totals[k] for k in ('accepted','accepted_tasks','repeated_commit_rows','automatic_sendbacks')))
+        self.db.execute("INSERT INTO review_decisions VALUES (10,8,2,'SendBack')")
+        self.assertEqual(0, self.compare()['baseline']['totals']['accepted'])
+
+    def test_unmatched_or_ambiguous_decisions_are_not_autonomous(self):
+        self.db.execute("INSERT INTO review_decisions VALUES (10,7,1,'SendBack')")
+        for links in [[], [(11,7,1)], [(10,6,1)], [(10,7,2)], [(10,7,1)]*2]:
+            with self.subTest(links=links):
+                self.db.execute('DELETE FROM automatic_final_review_repairs')
+                self.db.executemany('INSERT INTO automatic_final_review_repairs VALUES (?,?,?)', links)
+                self.assertEqual(0, self.compare()['baseline']['totals']['accepted'])
+        self.db.execute('DELETE FROM automatic_final_review_repairs')
+        self.db.execute('INSERT INTO automatic_final_review_repairs VALUES (10,7,1)')
+        self.db.execute("UPDATE review_decisions SET action='Dismiss'")
+        self.assertEqual(0, self.compare()['baseline']['totals']['accepted'])
+
+    def test_exposure_separates_retries_from_new_tasks_and_counts_failed_spend(self):
+        self.db.execute("INSERT INTO executions VALUES (114,11,'implement','implement',1,20,2,0,0)")
+        self.db.execute("INSERT INTO executions VALUES (115,11,'implement','implement',2,20,2,0,0)")
+        self.db.execute("INSERT INTO executions VALUES (116,11,'implement-repair','implement',2,20,2,0,0)")
+        self.db.execute('INSERT INTO reviews VALUES (11,1,113,0,NULL,NULL)')
+        self.db.execute("INSERT INTO reviews VALUES (10,NULL,103,0,'acceptance',1)")
+        totals = self.compare()['baseline']['totals']
+        self.assertEqual(3, totals['repairs'])
+        self.assertEqual({'runs': 2, 'accepted': 1}, totals['exposure']['repairs'])
+        self.assertEqual({'runs': 1, 'accepted': 0}, totals['exposure']['task_rejections'])
+        self.assertEqual(1, totals['outer_retries'])
+        self.assertEqual((1800, 60), (totals['run_seconds'], totals['grade_seconds']))
+
+    def test_challenge_needs_mutation_evidence_and_distinguishes_grader_errors(self):
+        def grade(code, output):
+            self.grade['commands'][0].update(exitCode=code, output=output)
+            row = dict(state='Succeeded', result='passed' if not code else 'failed', run_id=7,
+                       grade_json=json.dumps(self.grade))
+            return report.grade(row, challenge=True)
+        with self.assertRaises(ValueError):
+            grade(0, 'IC_GRADE_OK')
+        with self.assertRaises(ValueError):
+            grade(2, 'IC_GRADE_ERROR: missing TRX')
+        self.assertEqual((False, 60, True), grade(1, 'IC_GRADE_REJECT: behavior'))
+        self.assertEqual((True, 60, False), grade(0, 'IC_MUTATIONS_KILLED=2/2\nIC_GRADE_OK'))
 
     def test_no_partial_token_or_grade_denominator(self):
         self.db.execute('UPDATE executions SET input_tokens=0,output_tokens=0 WHERE id=200')

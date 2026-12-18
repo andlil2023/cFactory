@@ -24,7 +24,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
     private sealed record StoredEvidence(string File, int? Line, string Note);
 
     private sealed record StoredCriterionResult(string Id, bool Met, string Reason,
-        StoredEvidence[]? Evidence = null);
+        StoredEvidence[]? Evidence = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool MissingExecutionEvidence = false);
 
     private sealed record StoredFinding(string Severity, string? Rule, string? File, int? Line, string Problem, string? Fix,
         string? Criterion = null, string? Origin = null,
@@ -33,7 +34,9 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CriterionDemotionReason = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Grounding = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ReviewRecheck? Recheck = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ReviewPlanConflict? PlanConflict = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ReviewPlanConflict? PlanConflict = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool MissingExecutionEvidence = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RepairTest = null);
 
     private sealed record StoredCriterion(string Id, string Text, string? Source, string Check, string? How,
         VerificationPlan? Verification = null);
@@ -531,7 +534,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             cmd.Parameters.AddWithValue("$status", (object?)review.Status?.ToString() ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(
                 review.Criteria.Select(c => new StoredCriterionResult(c.Id, c.Met, c.Reason,
-                    c.Evidence.Select(e => new StoredEvidence(e.File, e.Line, e.Note)).ToArray())), FindingJson));
+                    c.Evidence.Select(e => new StoredEvidence(e.File, e.Line, e.Note)).ToArray(), c.MissingExecutionEvidence)), FindingJson));
             cmd.Parameters.AddWithValue("$run", runId);
             cmd.Parameters.AddWithValue("$attempt", review.Attempt);
             cmd.Parameters.AddWithValue("$execution", review.ExecutionId);
@@ -541,7 +544,7 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             cmd.Parameters.AddWithValue("$findings", JsonSerializer.Serialize(
                 review.Findings.Select(f => new StoredFinding(f.Severity.ToString().ToLowerInvariant(),
                     f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.Origin, f.History,
-                    f.CriterionEvidence, f.CriterionDemotionReason, f.Grounding, f.Recheck, f.PlanConflict)), FindingJson));
+                    f.CriterionEvidence, f.CriterionDemotionReason, f.Grounding, f.Recheck, f.PlanConflict, f.MissingExecutionEvidence, f.RepairTest)), FindingJson));
             cmd.Parameters.AddWithValue("$now", Now());
             cmd.Parameters.AddWithValue("$task", (object?)review.Task ?? DBNull.Value);
             try { return (long)(await cmd.ExecuteScalarAsync())!; }
@@ -579,7 +582,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
             var findings = forDisplay ? ReadDisplayFindings(Text(r, 5)) : JsonSerializer.Deserialize<StoredFinding[]>(r.GetString(5), FindingJson)!
                 .Select(f => new ReviewFinding(Enum.Parse<RuleSeverity>(f.Severity, ignoreCase: true),
                     f.Rule, f.File, f.Line, f.Problem, f.Fix, f.Criterion, f.Origin) { History = f.History,
-                        CriterionEvidence = f.CriterionEvidence, CriterionDemotionReason = f.CriterionDemotionReason, Grounding = f.Grounding, Recheck = f.Recheck, PlanConflict = f.PlanConflict })
+                        CriterionEvidence = f.CriterionEvidence, CriterionDemotionReason = f.CriterionDemotionReason, Grounding = f.Grounding, Recheck = f.Recheck, PlanConflict = f.PlanConflict,
+                        MissingExecutionEvidence = f.MissingExecutionEvidence, RepairTest = f.RepairTest })
                 .ToList();
             DateTimeOffset? recordedAt = forDisplay
                 ? (DateTimeOffset.TryParse(Text(r, 6), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) ? at : null)
@@ -593,7 +597,8 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 r.IsDBNull(7) ? null : r.GetInt32(7),
                 JsonSerializer.Deserialize<StoredCriterionResult[]>(r.GetString(8), FindingJson)!
                     .Select(c => new CriterionResult(c.Id, c.Met, c.Reason,
-                        (c.Evidence ?? []).Select(e => new CriterionEvidence(e.File, e.Line, e.Note ?? "")).ToList())).ToList())
+                        (c.Evidence ?? []).Select(e => new CriterionEvidence(e.File, e.Line, e.Note ?? "")).ToList())
+                        { MissingExecutionEvidence = c.MissingExecutionEvidence }).ToList())
             {
                 Id = r.GetInt64(9),
                 Reviewer = Text(r, 10),

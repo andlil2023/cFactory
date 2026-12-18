@@ -215,7 +215,8 @@ public sealed class ReviewPanelStep(IRunStore store, IWorkspaceProvider workspac
                 round > 1 ? previous : null, previousRound, isAcceptance);
             var model = config.ModelFor(reviewer);
             var step = new ReviewerStep(store, reviewer, model, round, prompt, rules,
-                isAcceptance ? dismissed : new HashSet<string>(), isAcceptance ? replanMet : null, history);
+                isAcceptance ? dismissed : new HashSet<string>(), isAcceptance ? replanMet : null, history)
+                { FinalPass = isAcceptance ? finalPass : null };
             entries.Add(new PanelEntry(reviewer, model, step));
         }
         return new PanelPlan(round, all, entries, routing);

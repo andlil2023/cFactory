@@ -10,7 +10,13 @@ internal sealed class TaskCommandReport : IDisposable
     internal string Path => directory.FullName;
     internal static TaskCommandReport Create() => new();
 
-    private TaskTestVerificationEvidence Read(RunContext context, string command, bool captureImage)
+    internal IReadOnlyList<string> Arguments(VerifyCommand command) =>
+        [.. command.Args, "--results-directory", Path, "--logger", "trx;LogFilePrefix=cf-task"];
+
+    internal TaskTestVerificationEvidence ReadFinal(RunContext context, string command) =>
+        Read(context, command, captureImage: true, final: true);
+
+    private TaskTestVerificationEvidence Read(RunContext context, string command, bool captureImage, bool final = false)
     {
         var reports = directory.GetFiles("*.trx", SearchOption.TopDirectoryOnly)
             .Select(f => SelectedTestTrx.Read(command, [], f.FullName, captureProducer: true)).ToArray();
@@ -23,7 +29,8 @@ internal sealed class TaskCommandReport : IDisposable
                 p =>
                 {
                     var project = TaskExecutionProof.ProjectForBinary(projects, context.WorkingDirectory, p);
-                    return (Project: project, Image: project is null || !captureImage ? null : TaskExecutionProof.FixtureImage(context, p));
+                    return (Project: project, Image: project is null || !captureImage ? null :
+                        final ? TaskExecutionProof.ImageHash(p) : TaskExecutionProof.FixtureImage(context, p));
                 }, StringComparer.Ordinal);
         var rows = reports.SelectMany(p => TaskExecutionProof.MarkAmbiguousRows(p.Actual)).Select(r => r with
         {

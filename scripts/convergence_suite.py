@@ -171,7 +171,7 @@ def run(cwd, args, expected=None, env=None):
     return p.stdout.strip()
 
 
-def prepare(root):
+def initialize(root):
     root.mkdir(parents=True, exist_ok=False)
     repo = root / 'repo'
     repo.mkdir()
@@ -187,6 +187,11 @@ def prepare(root):
     git('config', 'core.autocrlf', 'false')
     put(repo / '.gitignore', 'bin/\nobj/\nTestResults/\n')
     put(repo / 'NuGet.Config', NUGET)
+    return repo, git
+
+
+def prepare(root):
+    repo, git = initialize(root)
     put(repo / PROJECT_FILE, PROJECT)
     manifest = {}
     for name, (title, body, code, test, oracle, kind) in CASES.items():
@@ -202,6 +207,10 @@ def prepare(root):
         put(case / 'grade/files/oracle/Grade.csproj', GRADE_PROJECT)
         put(case / 'grade/files/oracle/Program.cs', ORACLE + oracle + FOOTER)
         manifest[name] = dict(base=sha, title=title, pbi=digest(pbi), kind=kind)
+    return freeze(root, repo, manifest)
+
+
+def freeze(root, repo, manifest):
     config = dict(maxActiveRuns=1, benchPath=str(root / 'bench'), repos=dict(ic=dict(path=str(repo),
                   baseBranch='main', investigate=True, review=True, selfVerify=False, finalVerification=True, verify=VERIFY)))
     put(root / 'config.fragment.json', json.dumps(config, indent=2))

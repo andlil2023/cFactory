@@ -19,7 +19,7 @@ internal static class TaskExecutionProof
     internal static string? FixtureImage(RunContext context, string dll) =>
         context.Scope?.Task.Evidence?.FixtureFiles is { Count: > 0 } ? ImageHash(dll) : null;
 
-    private static string ImageHash(string dll)
+    internal static string ImageHash(string dll)
     {
         try
         {

@@ -210,13 +210,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         var prepared = step is IPreparesJudgedPrompt builder
                             ? builder.PreparePrompt(context) : new PreparedPrompt(step.BuildPrompt(context));
                         var request = new AgentRequest(step.Role, model, prepared.Text, context.WorkingDirectory, step.Tools);
-                        if (step is ReviewerStep && config.AgentBackend == AgentBackends.Pi &&
+                        if (step is ReviewerStep reviewer && config.AgentBackend == AgentBackends.Pi &&
                             string.Equals(prepared.Policy?.Reviewer, Reviewers.Acceptance, StringComparison.OrdinalIgnoreCase))
                         {
                             request = request with
                             {
                                 Prompt = request.Prompt + RecordedTaskResultLookup.Prompt,
-                                ReadTestResults = await RecordedTaskResultLookup.BindAsync(store, runId, ct),
+                                ReadTestResults = await RecordedTaskResultLookup.BindAsync(store, runId, ct, reviewer.FinalPass),
                             };
                         }
                         return new PreparedAgentRequest(request, prepared.Policy, delivery);

@@ -66,6 +66,37 @@ internal static class AutomaticFinalReviewRepair
         return new TaskGroups(parts, verdicts);
     }
 
+    // A shared edit location is not proof of equivalent findings. Batch independent singleton
+    // checklists for one test, keeping every reference, case, disposition and reviewer recheck.
+    private static TaskGroups BatchTestEdits(TaskGroups groups, IReadOnlyList<Review> reviews, Specification? specification)
+    {
+        if (groups.Parts.Count < 2 || specification is null) return groups;
+        var targets = new Dictionary<(string File, string Test, string Criterion), List<(int Index, string Reviewer)>>();
+        for (var i = 0; i < groups.Parts.Count; i++)
+        {
+            if (groups.Parts[i] is not [var item] || EvidenceKey(item.FixOrReason) is null ||
+                ReviewItemRef.Parse(item.Reference) is not { Index: int index } reference ||
+                reviews.FirstOrDefault(r => r.Id == reference.ReviewId) is not { Reviewer: { } reviewer } review ||
+                index < 0 || index >= review.Findings.Count ||
+                review.Findings[index] is not { Severity: RuleSeverity.Must, File: { } file, RepairTest: { } test,
+                    Criterion: { } criterion, MissingExecutionEvidence: false } ||
+                string.IsNullOrWhiteSpace(file) || file.Contains('\\') || file.Contains(':') ||
+                file.Split('/').Any(s => s is "" or "." or "..") ||
+                !specification.Criteria.Any(c => c.Id == criterion && c.Check == CriterionCheck.Test)) continue;
+            var key = (file, test, criterion);
+            if (!targets.TryGetValue(key, out var matches)) targets[key] = matches = [];
+            matches.Add((i, reviewer));
+        }
+        var parts = groups.Parts.ToArray();
+        foreach (var matches in targets.Values.Where(m => m.Count > 1))
+        {
+            if (matches.Select(p => p.Reviewer).Distinct(StringComparer.OrdinalIgnoreCase).Count() != matches.Count) continue;
+            parts[matches[0].Index] = matches.SelectMany(p => parts[p.Index]).ToArray();
+            foreach (var match in matches.Skip(1)) parts[match.Index] = [];
+        }
+        return groups with { Parts = parts.Where(p => p.Count > 0).ToArray() };
+    }
+
     internal static IReadOnlyList<PanelRepairAssignment> BuildAssignments(TaskGroups groups) =>
         groups.Parts.Select(part =>
         {
@@ -79,7 +110,7 @@ internal static class AutomaticFinalReviewRepair
     internal static IReadOnlyList<TaskDraft> BuildTasks(int round, IReadOnlyList<FinalReviewRepairChecklist.Item> items,
         IReadOnlyList<Review> reviews, Specification? specification, IReadOnlyList<string> operatorDecisions)
     {
-        var groups = GroupTasks(items);
+        var groups = BatchTestEdits(GroupTasks(items), reviews, specification);
         var assignments = BuildAssignments(groups);
         var parts = groups.Parts;
         var verdicts = groups.Verdicts;

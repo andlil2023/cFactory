@@ -9,11 +9,14 @@ public sealed record CriterionResult(string Id, bool Met, string Reason,
     /// <summary>What proves the judgement: tests or code. Empty when the reviewer gave none.</summary>
     public IReadOnlyList<CriterionEvidence> Evidence { get; init; } = Evidence ?? [];
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MissingExecutionEvidence { get; init; }
+
     public bool Equals(CriterionResult? other) =>
         other is not null && Id == other.Id && Met == other.Met && Reason == other.Reason &&
-        Evidence.SequenceEqual(other.Evidence);
+        MissingExecutionEvidence == other.MissingExecutionEvidence && Evidence.SequenceEqual(other.Evidence);
 
-    public override int GetHashCode() => HashCode.Combine(Id, Met, Reason, Evidence.Count);
+    public override int GetHashCode() => HashCode.Combine(Id, Met, Reason, Evidence.Count, MissingExecutionEvidence);
 }
 
 /// <summary>One piece of evidence: a repository-relative file, an optional line and a short note.</summary>
@@ -62,9 +65,10 @@ public sealed record FinalReviewVerdict(string Summary, IReadOnlyList<CriterionR
                 if (!entry.TryGetProperty("met", out var met) ||
                     met.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
                 var evidence = ReadEvidence(entry);
-                if (evidence is null) return null;
+                if (evidence is null || PanelVerdict.MissingExecution(entry) is not { } missing ||
+                    (missing && met.GetBoolean())) return null;
                 if (!byId.TryAdd(known, new CriterionResult(known, met.GetBoolean(),
-                        ReviewVerdict.Text(entry, "reason") ?? "", evidence)))
+                        ReviewVerdict.Text(entry, "reason") ?? "", evidence) { MissingExecutionEvidence = missing }))
                     return null;
             }
         }
@@ -74,7 +78,7 @@ public sealed record FinalReviewVerdict(string Summary, IReadOnlyList<CriterionR
         var findings = new List<ReviewFinding>();
         foreach (var item in items.EnumerateArray())
         {
-            if (ReviewVerdict.ReadFinding(item, given) is not { } finding) return null;
+            if (PanelVerdict.ReadPanelFinding(item, given) is not { } finding) return null;
             findings.Add(finding);
         }
         return new FinalReviewVerdict(ReviewVerdict.Text(root, "summary") ?? "",

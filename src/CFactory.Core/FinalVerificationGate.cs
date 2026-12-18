@@ -49,6 +49,9 @@ internal static class FinalVerificationGate
         catch (WorkspaceException ex) { return StepEnd.FailedWith(ex.Message); }
         // A manually requeued failure enters here with a source already recorded. For a new
         // failure finish the first execution before starting a separate, full-suite invocation.
+        // Impact-selected requests can span producers outside the configured suite. Do not
+        // reinterpret those as configured-only obligations or change the pilot TRX contract.
+        var requests = pilot ? Array.Empty<TaskEvidence>() : FinalTestEvidence.Requests(plan, context.Specification);
         var retryOf = autoRetry ? await FinalVerificationRetry.EligibleAsync(store, run, suite) : null;
         var end = await AttemptAsync(retryOf);
         if (end is null || !autoRetry || retryOf is not null) return end;
@@ -57,12 +60,12 @@ internal static class FinalVerificationGate
         return await AttemptAsync(retryOf);
 
         Task<StepEnd?> AttemptAsync(long? source) => RunSuiteAsync(store, history, workspaces, commands, context,
-            run, suite, tasks.Max(t => t.Plan), source, pilot, autoRepair, notify, ct);
+            run, suite, tasks.Max(t => t.Plan), source, pilot, autoRepair, requests, notify, ct);
     }
 
     private static async Task<StepEnd?> RunSuiteAsync(IRunStore store, IFinalVerificationStore history,
         IWorkspaceProvider workspaces, ICommandRunner commands, RunContext context, Run run,
-        IReadOnlyList<VerifyCommand> suite, int plan, long? retryOf, bool pilot, bool autoRepair,
+        IReadOnlyList<VerifyCommand> suite, int plan, long? retryOf, bool pilot, bool autoRepair, IReadOnlyList<TaskEvidence> requests,
         Func<Func<IRunNotifier, Task>, Task> notify, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -83,12 +86,14 @@ internal static class FinalVerificationGate
                     $"Retrying the complete final suite on unchanged candidate {run.CommitSha} after failed invocation {retryOf}.");
                 await notify(n => n.OutputAppendedAsync(run.Id, message));
             }
+            var tests = requests.Count > 0 ? new FinalTestEvidence() : null;
             for (var i = 0; i < suite.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
                 var command = suite[i];
                 using var trx = pilot && command.CaptureFinalTrx ? FinalCommandTrx.TryCreate(context.WorkingDirectory) : null;
-                var request = new CommandRequest(command.Command, command.Args, context.WorkingDirectory,
+                using var report = tests is not null && VerifyCommandCheck.ObservesCases(command) ? TaskCommandReport.Create() : null;
+                var request = new CommandRequest(command.Command, report?.Arguments(command) ?? command.Args, context.WorkingDirectory,
                     TimeSpan.FromMinutes(command.TimeoutMinutes), command.Env.ToDictionary(p => p.Key,
                         p => Environment.ExpandEnvironmentVariables(p.Value))) { FinalTrxPath = trx?.Path };
                 var started = System.Diagnostics.Stopwatch.StartNew();
@@ -139,8 +144,15 @@ internal static class FinalVerificationGate
                     }
                     throw new WorkspaceException($"Final verification '{command.Name}' {outcome}.");
                 }
+                if (report is not null) tests!.Add(i, report.ReadFinal(context, command.Name));
             }
             ct.ThrowIfCancellationRequested();
+            if (tests is not null)
+            {
+                var snapshot = tests.ValidateAndSerialize(invocation, run.CommitSha!, requests, context.WorkingDirectory);
+                await store.AppendOutputAsync(execution.Id, FinalTestEvidence.Kind, snapshot);
+                ct.ThrowIfCancellationRequested();
+            }
             await ValidateAsync(workspaces, run, context.Workspace, ct);
             await history.CompleteFinalVerificationAsync(invocation);
             execution = await store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);

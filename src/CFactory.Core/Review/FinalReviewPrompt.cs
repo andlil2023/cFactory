@@ -25,6 +25,7 @@ public static class FinalReviewPrompt
 
     private static readonly string[] CommonInstructions =
     [
+        "- For a concrete assertion defect in an existing test, include criterion (its specification ID), file (repository-relative) and repairTest (exact fully qualified test method, without arguments) on the finding. Keep each distinct case and proof obligation; the factory can assign related edits to one writer.",
         "Review the whole change on the branch in the current directory against the whole PBI and the rules below.",
         "",
         "- The diff block is the whole change of the run: it compares the worktree with the commit the run was cut from. " +
@@ -51,6 +52,7 @@ public static class FinalReviewPrompt
         "- Judge, for every criterion in the specification block, whether the whole change meets it. Give a short reason " +
             "for each. A criterion marked \"manual\" is checked by a person: judge it as met.",
         "- Assess proposed tests by behavior protected, reachability, realistic defect and incremental value. Existing suitable tests at the appropriate level can suffice without a new unit test; preserve explicit PBI test levels and safety or regulatory obligations. Do not demand tests solely for coverage or implementation details, or remove or weaken existing tests unless their purpose remains satisfied. Unknown evidence is not proof.",
+        "- If a required execution outcome cannot be established from factory evidence, set missingExecutionEvidence:true on each affected unmet criterion and matching must finding. Identify the missing command and cases in the reason. Do not assign proof collection to a writer. Missing test code or incorrect assertions are code defects, not missing execution evidence.",
         "- For every criterion give an evidence list. For a \"test\" criterion, give the test(s) that prove it: the file, " +
             "the line and the test method name as note. For a \"review\" criterion, give the code that meets it: the file, " +
             "the line and a short note. Paths are relative to the repository. The list may be empty for a \"manual\" criterion.",
