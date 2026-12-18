@@ -5,6 +5,23 @@ namespace CFactory.Core;
 /// <summary>Matches explicit execution requests to this pass's observed rows, never to command success.</summary>
 internal static class TaskExecutionProof
 {
+    internal static string? FixtureImage(RunContext context, string dll) =>
+        context.Scope?.Task.Evidence?.FixtureFiles is { Count: > 0 } ? ImageHash(dll) : null;
+
+    private static string ImageHash(string dll)
+    {
+        try
+        {
+            using var stream = File.OpenRead(dll);
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new StepFailedException("test-impact", $"Cannot identify fixture assembly: {ex.Message}",
+                failureKind: "tool failure") { UntrustedTestResults = true };
+        }
+    }
+
     internal static string? ProjectForBinary(IReadOnlyDictionary<string, string> projects, string worktree, string? binary)
     {
         if (string.IsNullOrEmpty(binary) || !Path.IsPathFullyQualified(binary) ||
@@ -44,17 +61,22 @@ internal static class TaskExecutionProof
         if (evidence.FixtureFiles is not { Count: > 0 }) return null;
         var projects = RepositoryAssemblies.Resolve(worktree, []).ProjectFiles;
         var read = TestImpactInputs.ReadCurrent(worktree);
+        var inventories = new Dictionary<string, (string Image, ReferenceMap Map)>(StringComparer.Ordinal);
         foreach (var file in evidence.FixtureFiles)
         {
             var (owner, types) = Fixture(file, projects, read);
             if (owner is null) return file;
             var projectRows = rows.Where(r => r.Project == owner).ToArray();
             if (!Passed(projectRows.Where(r => types.Any(t => r.Method.StartsWith(t + ".", StringComparison.Ordinal))))) return file;
-            // Impact selection already checks every selected fixture method. For a configured
-            // invocation, read the producing assembly inventory to detect a filter omitting a method.
-            foreach (var binaryRows in projectRows.Where(r => r.CodeBase is not null).GroupBy(r => r.CodeBase!))
+            // Pool configured and selected rows only for the same output and image. Each framework
+            // must still prove its own inventory, even if another output has identical method names.
+            foreach (var binaryRows in projectRows.GroupBy(r => r.CodeBase))
             {
-                var methods = TestImpactInputs.ReadMap([binaryRows.Key], []).Tests.Where(t => types.Contains(t.FixtureType))
+                if (binaryRows.Key is not { } dll) return file;
+                if (!inventories.TryGetValue(dll, out var inventory))
+                    inventories[dll] = inventory = (ImageHash(dll), TestImpactInputs.ReadMap([dll], []));
+                if (binaryRows.Any(r => r.FixtureImage != inventory.Image)) return file;
+                var methods = inventory.Map.Tests.Where(t => types.Contains(t.FixtureType))
                     .Select(t => t.FullyQualifiedName).Distinct(StringComparer.Ordinal).ToArray();
                 if (methods.Length == 0) return file;
                 if (methods.FirstOrDefault(m => !Passed(binaryRows.Where(r => r.Method == m))) is { } missing)

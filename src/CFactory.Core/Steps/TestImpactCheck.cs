@@ -252,6 +252,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
         string assembly, string dll, IReadOnlyList<TestCase> selected, IReadOnlyList<TestCase> allInAssembly, DirectoryInfo dir,
         List<SelectedTestActual> rows, List<string> skipped, CancellationToken ct, string? project)
     {
+        var image = project is null ? null : TaskExecutionProof.FixtureImage(context, dll);
         var args = await TestImpactInputs.WriteInvocationAsync(dir, dll, selected, allInAssembly, "task", ct);
         var results = new DirectoryInfo(Path.Combine(dir.FullName, "results"));
         var command = replaced with { Name = $"{replaced.Name}.{tier}.{assembly}", Args = [.. args] };
@@ -259,9 +260,15 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
         void Inspect(CommandResult process, IReadOnlyCollection<string> lines)
         {
             var files = results.GetFiles("*.trx", SearchOption.AllDirectories);
-            var read = files.Select(f => SelectedTestTrx.Read(replaced.Name, [], f.FullName)).ToArray();
+            var read = files.Select(f => SelectedTestTrx.Read(replaced.Name, [], f.FullName, captureProducer: project is not null)).ToArray();
+            // This invocation targets exactly one DLL. A report cannot redirect its results to another producer.
+            if (read.SelectMany(p => p.Actual).Any(r => r.CodeBase is { } path &&
+                    (!Path.IsPathFullyQualified(path) || Path.GetFullPath(path) != dll)))
+                throw new StepFailedException("test-impact", $"{command.Name}: reported test producer differs from the selected DLL.",
+                    failureKind: "tool failure") { UntrustedTestResults = true };
             runnerMs = RunnerMilliseconds(read, process.Duration);
-            var actual = read.SelectMany(p => project is null ? p.Actual : TaskExecutionProof.MarkAmbiguousRows(p.Actual)).ToList();
+            var actual = read.SelectMany(p => project is null ? p.Actual :
+                TaskExecutionProof.MarkAmbiguousRows(p.Actual.Select(r => r with { CodeBase = dll }))).ToList();
             if (context.Scope?.Task.Evidence?.FinalSuiteRepair is not null)
             {
                 var requested = selected.Select(t => t.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
@@ -271,7 +278,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             else
             {
                 var methods = selected.Select(t => t.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
-                rows.AddRange(actual.Select(r => methods.Contains(r.Method) ? r with { Project = project } : r));
+                rows.AddRange(actual.Select(r => methods.Contains(r.Method) ? r with { Project = project, FixtureImage = image } : r));
             }
             if (process.ExitCode != 0 && !process.TimedOut &&
                 (actual.Any(a => a.Outcome == SelectedTestOutcome.Failed) || lines.Any(IsSourceDiagnostic)))

@@ -20,10 +20,15 @@ internal sealed class TaskCommandReport : IDisposable
         var projects = RepositoryAssemblies.Resolve(context.WorkingDirectory, []).ProjectAssemblyNames;
         var producers = reports.SelectMany(p => p.Actual).Select(r => r.CodeBase).OfType<string>()
             .Distinct(StringComparer.Ordinal).ToDictionary(p => p,
-                p => TaskExecutionProof.ProjectForBinary(projects, context.WorkingDirectory, p), StringComparer.Ordinal);
+                p =>
+                {
+                    var project = TaskExecutionProof.ProjectForBinary(projects, context.WorkingDirectory, p);
+                    return (Project: project, Image: project is null ? null : TaskExecutionProof.FixtureImage(context, p));
+                }, StringComparer.Ordinal);
         var rows = reports.SelectMany(p => TaskExecutionProof.MarkAmbiguousRows(p.Actual)).Select(r => r with
         {
-            Project = r.CodeBase is { } binary ? producers[binary] : null
+            Project = r.CodeBase is { } binary ? producers[binary].Project : null,
+            FixtureImage = r.CodeBase is { } dll ? producers[dll].Image : null
         }).ToArray();
         var evidence = new TaskTestVerificationEvidence(command, "configured test command", [], rows);
         context.TaskTestEvidence.Add(evidence);
