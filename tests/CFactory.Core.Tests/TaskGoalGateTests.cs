@@ -135,6 +135,112 @@ public sealed class TaskGoalGateTests
     }
 
     [Theory]
+    [InlineData("filtered", "impact", null)]
+    [InlineData("impact", "filtered", null)]
+    [InlineData("impact", null, null)]
+    [InlineData("full", null, null)]
+    [InlineData("full", "impact", null)]
+    [InlineData("filtered", null, "missing-required-result")]
+    [InlineData("partial", null, "missing-required-result")]
+    [InlineData("partial", "other-framework", "missing-required-result")]
+    [InlineData("partial", "other-project", "missing-required-result")]
+    [InlineData("partial", "rebuilt", "missing-required-result")]
+    [InlineData("skip", "impact", "missing-required-result")]
+    [InlineData("duplicate", "impact", "missing-required-result")]
+    [InlineData("impact", "failed-row", "failed-test-result")]
+    [InlineData("impact", "failed-command", "exit-code")]
+    [InlineData("full", "wrong-impact-dll", "untrusted")]
+    [InlineData("impact", "no-report", "untrusted")]
+    public async Task Fixture_inventory_combines_only_compatible_current_results(string first, string? second, string? reason)
+    {
+        using var root = new DisposableDirectory();
+        const string fixture = """
+            namespace Proof { public class Fixture {
+                [Xunit.Fact] public void Save() {}
+                [Xunit.Fact] public void Retry() {}
+            } }
+            """;
+        const string workflow = "Proof.Workflow.Verify";
+        const string retry = "Proof.Fixture.Retry";
+        const string code = fixture + """
+            namespace Xunit { public class FactAttribute : System.Attribute {} }
+            namespace Proof { public class Workflow { [Xunit.Fact] public void Verify() {} } }
+            """;
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "save", PbiSnapshot.Create("save"), "r");
+        await store.AddTasksAsync(run.Id, 1, [Draft() with { Evidence = new("AC1", "save", "persist") { FixtureFiles = [Source] } }]);
+        var context = Context(run with { FinalVerificationEnrolled = true }, Assert.Single(await store.ListTasksAsync(run.Id)), root.Path);
+        var workspace = new FakeWorkspaceProvider { VerificationIdentity = () => "current" };
+        var dll = Path.GetFullPath(Assembly, root.Path);
+        var other = Path.GetFullPath(second == "other-project" ? "other/bin/Proof.dll" : "tests/Proof/bin/net9.0/Proof.dll", root.Path);
+        string[] scopes = second is null ? [first] : [first, second];
+        var pending = new Queue<string>(scopes);
+        var commands = new FakeCommandRunner();
+        commands.Choose = request =>
+        {
+            if (request.Args[0] == "build")
+            {
+                CompileFixture(root.Path, Assembly, "Proof", code);
+                File.WriteAllText(Path.Combine(root.Path, Project), "<Project/>");
+                File.WriteAllText(Path.Combine(root.Path, Source), fixture);
+                return FakeCommand.Pass();
+            }
+            var scope = pending.Dequeue();
+            if (scope is "impact" or "wrong-impact-dll")
+            {
+                Assert.Equal(dll, request.Args[1]);
+                Assert.Contains("--settings", request.Args);
+                var settings = File.ReadAllText(Arg(request, "--settings"));
+                Assert.Contains("Proof.Fixture", settings);
+                Assert.DoesNotContain("Workflow", settings);
+                WriteReport(request, scope == "impact" ? dll : other, (Method, Method, "Passed"), (retry, retry, "Passed"));
+            }
+            else if (scope is "filtered" or "failed-command")
+            {
+                Assert.Equal("FullyQualifiedName=" + workflow, Arg(request, "--filter"));
+                WriteReport(request, dll, (workflow, workflow, "Passed"));
+                if (scope == "failed-command") return FakeCommand.Fail(1, "command failed");
+            }
+            else if (scope is "other-framework" or "other-project" or "rebuilt")
+            {
+                var output = scope == "rebuilt" ? dll : other;
+                CompileFixture(root.Path, output, "Proof", code + " class Rebuilt {}");
+                if (scope == "other-project") File.WriteAllText(Path.Combine(root.Path, "other/Proof.csproj"), "<Project/>");
+                WriteReport(request, output, (retry, retry, "Passed"));
+            }
+            else if (scope == "full") WriteReport(request, dll, (Method, Method, "Passed"), (retry, retry, "Passed"));
+            else if (scope == "duplicate") WriteReport(request, dll, (Method, Method, "Passed"), (Method, Method, "Passed"));
+            else if (scope != "no-report") WriteReport(request, dll, (Method, Method, scope switch
+                { "skip" => "NotExecuted", "failed-row" => "Failed", "partial" => "Passed", _ => throw new InvalidOperationException(scope) }));
+            return FakeCommand.Pass();
+        };
+        var build = new VerifyCommand { Name = "build", Command = "dotnet", Args = ["build"] };
+        var test = new VerifyCommand { Name = "test", Command = "dotnet", Args = ["test", Project] };
+        var filtered = test with { Name = "workflow", Args = ["test", Project, "--filter", "FullyQualifiedName=" + workflow] };
+        var impact = new TestImpactCheck(test, new TestImpactConfig { TestAssemblies = [Assembly] }, workspace, commands);
+        var checks = new List<IAttemptCheck> { new NoChangesCheck(workspace, store), new VerifyCommandCheck(build, commands) };
+        foreach (var scope in scopes)
+            checks.Add(scope switch
+            {
+                "impact" or "wrong-impact-dll" => impact,
+                "filtered" or "failed-command" => new VerifyCommandCheck(filtered, commands),
+                _ => new VerifyCommandCheck(test with { Name = scope }, commands)
+            });
+        checks.Add(new ReviewCheck(store, workspace, [build, test]));
+        var agents = new FakeAgentRunner();
+        agents.Script(Answer("done"), Answer("""{"summary":"inspected fixture","findings":[]}"""));
+        var runner = new StepRunner(store, agents, workspace, new() { MaxAttempts = 1, MaxVerifyRepairs = 0 }, _ => Task.CompletedTask);
+        context.TaskTestEvidence.Add(new("old", "previous pass", [], [new(retry, retry, SelectedTestOutcome.Passed) { Project = Project, CodeBase = dll }]));
+        var failure = await runner.RunAgentStepAsync(new ImplementStep(checks), context, default);
+        Assert.Empty(pending);
+        if (reason == "untrusted") Assert.True(failure?.UntrustedTestResults);
+        else if (reason is null) Assert.Null(failure);
+        else Assert.Equal(reason, failure?.Rejection?.Reason);
+        Assert.Equal(reason is null ? ["implement", "review"] : new[] { "implement" }, agents.Requests.Select(r => r.Role));
+        Assert.Empty(workspace.CommitMessages);
+    }
+
+    [Theory]
     [InlineData("matching-existing-row", null)]
     [InlineData("wrong-project", "missing-required-result")]
     [InlineData("other-row", "missing-required-result")]

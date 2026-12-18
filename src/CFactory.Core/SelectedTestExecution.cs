@@ -21,6 +21,10 @@ public sealed record SelectedTestActual(string Method, string TestName, Selected
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? CodeBase { get; init; }
 
+    // Pass-local identity: a later command can rebuild a different image at the same path.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? FixtureImage { get; init; }
+
     // Worktree-relative path of the DLL passed to the runner, never a path claimed by a result row.
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? SelectedDllPath { get; init; }
