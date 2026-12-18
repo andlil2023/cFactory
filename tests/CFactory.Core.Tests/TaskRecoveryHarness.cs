@@ -28,6 +28,7 @@ internal sealed class TaskRecoveryHarness : IAsyncDisposable
     private string _title = "";
     private int _partialCalls;
     private int _partialReviews;
+    private int _taskNumber;
 
     public FactoryConfig Config => _config;
 
@@ -56,6 +57,7 @@ internal sealed class TaskRecoveryHarness : IAsyncDisposable
                 var end = request.Prompt.IndexOf("</task>", StringComparison.Ordinal);
                 using var task = JsonDocument.Parse(request.Prompt[start..end]);
                 _title = task.RootElement.GetProperty("title").GetString()!;
+                _taskNumber = task.RootElement.GetProperty("number").GetInt32();
                 if (_title == "Accepted") File.WriteAllText(Path.Combine(request.WorkingDirectory, "accepted.txt"), "accepted\n");
                 else if (_title == "Partial")
                 {
@@ -80,7 +82,8 @@ internal sealed class TaskRecoveryHarness : IAsyncDisposable
                 {
                     _partialReviews++;
                     response = JsonSerializer.Serialize(new { summary = "rejected case", findings = new object[] {
-                        new { severity = "must", criterion = "AC1", criterionEvidence = new { kind = "defect", trigger = "Partial implementation is used", failure = "The required behavior fails" }, file = "seed.txt", line = 1, problem = _partialReviews == 1 ? "old blocker" : "remaining blocker", fix = "Prove the missing case" },
+                        new { severity = "must", criterion = "AC1", criterionEvidence = new { kind = "defect", trigger = "Partial implementation is used", failure = "The required behavior fails" }, file = "seed.txt", line = 1, problem = _partialReviews == 1 ? "old blocker" : "remaining blocker", fix = "Prove the missing case",
+                            planConflict = new { task = _taskNumber, owner = (int?)null, prerequisite = "Versioned storage schema", whyBefore = "Partial cannot read prior records until a separate migration exists." } },
                         new { severity = "should", file = "seed.txt", line = 2, problem = "advice only", fix = "optional" },
                         new { severity = "must", criterion = "AC1", criterionEvidence = new { kind = "defect", trigger = "The edge case is used", failure = "The required behavior fails" }, file = "seed.txt", line = 1, problem = $"Missing edge case {_partialReviews}", fix = "Cover edge case" } } });
                 }

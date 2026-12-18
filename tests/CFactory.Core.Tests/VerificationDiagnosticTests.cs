@@ -29,6 +29,9 @@ public sealed class VerificationDiagnosticTests
     [InlineData("wrong-case", 0, "exact-case mismatch")]
     [InlineData("duplicate", 3, "ambiguous duplicate")]
     [InlineData("skip", 3, "skipped")]
+    [InlineData("compiler", 3, "CS0103")]
+    [InlineData("compiler", 0, "CS0103")]
+    [InlineData("assertion", 0, "test failed")]
     [InlineData("assertion", 3, "test failed")]
     [InlineData("large", 3, "exact-case mismatch")]
     public async Task Rejection_explains_current_evidence_in_store_and_actual_dispatches(string scenario, int repairs, string expected)
@@ -69,6 +72,8 @@ public sealed class VerificationDiagnosticTests
                     File.WriteAllText(Path.Combine(request.WorkingDirectory, "other/Proof.csproj"), "<Project/>");
                 }
             }
+            if (edits == 2 && scenario is "compiler" or "assertion")
+                File.WriteAllText(Path.Combine(request.WorkingDirectory, "seed.txt"), "repair");
             return Task.FromResult(new AgentResult(true, null, 1, 1, "agent claims everything passed"));
         };
         var invocations = 0;
@@ -87,12 +92,16 @@ public sealed class VerificationDiagnosticTests
                     .. Enumerable.Range(100, 100).Select(i => (Retry, $"Retry(n: {i})", "Passed"))];
                 TaskGoalGateTests.WriteReport(request, dll, invocations == 1 ? rows : rows.Reverse().ToArray());
             }
+            else if (scenario == "compiler" && invocations == 1)
+                return FakeCommand.Fail(1, "Cart.cs(17,9): error CS0103: The name 'discountTotal' does not exist in the current context", "Token=DO_NOT_COPY");
             else if (scenario == "assertion" && invocations == 1)
             {
                 TaskGoalGateTests.WriteReport(request, dll, (Retry, Exact, "Failed"));
-                return FakeCommand.Fail(1, "  Failed Proof.Dispatch.Retry [1 ms]", "Token=DO_NOT_COPY");
+                return FakeCommand.Fail(1, "  Failed Proof.Dispatch.Retry [1 ms]", "  Error Message:",
+                    "   Assert.Equal() Failure: Expected: 17 Actual: 19", "Token=DO_NOT_COPY", "  Stack Trace:",
+                    $"   at Proof.Dispatch.Retry() in {Path.Combine(request.WorkingDirectory, Fixture)}:line 23");
             }
-            else TaskGoalGateTests.WriteReport(request, dll, (Retry, Exact, scenario is "skip" or "assertion" ? "NotExecuted" : "Passed"));
+            else TaskGoalGateTests.WriteReport(request, dll, (Retry, Exact, scenario is "skip" or "assertion" or "compiler" ? "NotExecuted" : "Passed"));
             return FakeCommand.Pass();
         };
         var run = await h.FailAsync();
@@ -136,6 +145,19 @@ public sealed class VerificationDiagnosticTests
             Assert.DoesNotContain("test failed", history[1].ExecutionDiagnostic);
         }
         var prompts = h.Runner.Requests.Where(r => r.Role == "implement").Skip(1).ToArray();
+        if (scenario is "compiler" or "assertion")
+        {
+            // Exercise both the inner repair and the next outer attempt through production builders.
+            string[] markers = scenario == "compiler" ? ["Cart.cs(17,9)", "CS0103", "discountTotal", "does not exist"]
+                : ["Assert.Equal()", "Expected: 17", "Actual: 19", "Dispatch.cs:line 23"];
+            Assert.All(markers, marker =>
+            {
+                Assert.Contains(marker, first.Details);
+                Assert.Contains(marker, first.DisplayDetails);
+                Assert.Contains(marker, prompts.First().Prompt);
+                Assert.All(prompts.Skip(1), next => Assert.DoesNotContain(marker, next.Prompt));
+            });
+        }
         if (impact || scenario == "missing-report")
         {
             Assert.Empty(prompts);

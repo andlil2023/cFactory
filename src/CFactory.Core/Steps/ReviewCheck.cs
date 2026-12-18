@@ -15,6 +15,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
     public const string HandoffSource = "task-review-handoff";
     public const string HandoffReason = "incomplete-handoff";
     public const string BlockedHandoffReason = "blocked-handoff";
+    public const string UnfinishedHandoffReason = "unfinished-handoff";
 
     internal const string SourceUnavailable = "source-review-unavailable";
     internal const string CorrectionRequested = "handoff-correction-requested";
@@ -38,7 +39,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         }
         var workspace = context.Workspace ?? throw new InvalidOperationException("The run has no workspace to check.");
         var ids = panel?.ExpectedIds ?? TaskReviewHandoff.Blockers(review!).Select(b => b.Id).ToArray();
-        var claims = TaskReviewDispositions.Parse(attempt.FinalText, ids);
+        var claims = TaskReviewDispositions.Parse(attempt.FinalText, ids, allowUnfinished: panel is null);
         if (claims.Reviewable) return (attempt, null, false);
         await workspaces.VerifyAsync(workspace, ct);
         var changed = await workspaces.ChangedFilesAsync(workspace, ct);
@@ -60,7 +61,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                     new PreparedPrompt(prompt, new PromptPolicy([])), [], ct);
                 await workspaces.VerifyAsync(workspace, ct);
                 attempt = attempt with { FinalText = corrected.FinalText };
-                claims = TaskReviewDispositions.Parse(corrected.FinalText, ids);
+                claims = TaskReviewDispositions.Parse(corrected.FinalText, ids, allowUnfinished: panel is null);
             }
             if (!claims.Complete)
                 return (attempt, AttemptFeedback.Create(attempt.Number, HandoffSource, CorrectionExhausted,
@@ -100,6 +101,14 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         IReadOnlyList<string> changed, AttemptFeedback? previous)
     {
         var blocked = claims.Dispositions.Where(d => d.Status == "blocked").ToArray();
+        var unfinished = claims.Dispositions.Where(d => d.Status == "unfinished").ToArray();
+        var remaining = string.Join("\n", unfinished.Select(d => $"{d.Id}: remaining work: {d.Justification}"));
+        if (blocked.Length == 0)
+        {
+            var open = string.Join(", ", unfinished.Select(d => d.Id));
+            return (AttemptFeedback.Create(attempt, HandoffSource, UnfinishedHandoffReason,
+                $"Continue the unfinished work ({open}). Preserve completed changes and recheck all current IDs.", remaining, changed), false);
+        }
         var ids = blocked.Select(d => d.Id).ToArray();
         // Compare validated IDs, not possibly clipped (and agent-supplied) impediment text.
         var repeated = previous is { Source: HandoffSource, Reason: BlockedHandoffReason, BlockedIds: { } prior }
@@ -109,6 +118,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
             ? $"Consecutive task repairs reported the same blocked IDs ({listed}); stopping retries for this task."
             : $"Implement the blocked items ({listed}); unfinished work is not an external impediment.";
         var details = string.Join("\n", blocked.Select(d => $"{d.Id}: reported impediment: {d.Impediment}"));
+        if (unfinished.Length > 0) details += "\n" + remaining;
         return (AttemptFeedback.Create(attempt, HandoffSource, BlockedHandoffReason, summary, details, changed)
             with { BlockedIds = ids }, repeated);
     }
@@ -131,7 +141,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         if (handoff is not null)
         {
             if (handoff.Review is null) return TaskReviewHandoff.Unavailable(attempt.Number, handoff);
-            claims = TaskReviewDispositions.Parse(attempt.FinalText, handoff.Ids);
+            claims = TaskReviewDispositions.Parse(attempt.FinalText, handoff.Ids, allowUnfinished: true);
             if (!claims.Complete)
                 return AttemptFeedback.Create(attempt.Number, HandoffSource, HandoffReason,
                     "Task repair handoff is incomplete; review was not dispatched.", string.Join("\n", claims.Corrections), changed);
@@ -151,6 +161,12 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var prompt = ReviewPrompt.Build(run, rules, verify, changed, diff.Full, previous, context.Specification, context.Scope, repairDelta,
             claims is null ? attempt.FinalText : null, firstOrdinaryReview: !finalFix && !repair, ordinaryRepair: !finalFix && repair);
         if (!finalFix && prior is not null) prompt += ReviewPrompt.LegacyRecheckInstructions(prior);
+        if (!finalFix && context.TaskNumber is { } number && context.Scope?.Task.Evidence?.IsFinalCommandRepair != true)
+            prompt += $"\n\nOnly if an independently grounded must finding demonstrates a plan defect, add to that finding " +
+                $"\"planConflict\":{{\"task\":{number},\"owner\":null,\"prerequisite\":\"specific missing capability or contract\",\"whyBefore\":\"observable failure and why this task cannot safely supply it within its boundary\"}}. " +
+                "Use the later owning task number from the current plan for owner, or explicit null only for an unassigned prerequisite. " +
+                "Name the prerequisite consistently (400 characters max; whyBefore 600). Never infer a conflict from overlap, failed attempts, missing tests or incomplete edits. " +
+                "This annotation is optional, never grounds a blocker and does not change the review standard.";
         prompt += OperatorDecisions.ReviewSection(await OperatorDecisions.ListAsync(store, run.Id));
         if (context.TaskNumber is not null && context.Scope?.Task.Evidence?.IsFinalCommandRepair != true)
             prompt += "\n\nFactory command outcomes for this candidate (empty means no command outcome was observed): " +

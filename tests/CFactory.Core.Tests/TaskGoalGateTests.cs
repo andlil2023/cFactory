@@ -43,7 +43,8 @@ public sealed class TaskGoalGateTests
             var build = request.Args[0] == "build";
             stages.Add(build ? "build" : "selected");
             var candidate = File.ReadAllText(file);
-            if (build && candidate == "compile error") return FakeCommand.Fail(1, "error CS1002: ; expected");
+            if (build && candidate == "compile error") return FakeCommand.Fail(1,
+                $"{file}(8,12): error CS0136: A local or parameter named 'saved' cannot be declared in this scope because that name is used in an enclosing local scope");
             if (build)
             {
                 CompileFixture(root.Path, Assembly, "Proof", candidate);
@@ -52,7 +53,9 @@ public sealed class TaskGoalGateTests
             Assert.Matches("FullyQualifiedName[=~]Proof\\.Fixture", File.ReadAllText(Arg(request, "--settings")));
             var failed = candidate.Contains("assertion fails");
             WriteReport(request, Path.Combine(root.Path, Assembly), (Method, RequiredRow, failed ? "Failed" : "Passed"));
-            return failed ? FakeCommand.Fail(1, "Selected test failed: Save(actual: 4)") : FakeCommand.Pass();
+            return failed ? FakeCommand.Fail(1, $"  Failed {Method} [1 ms]", "  Error Message:",
+                "   Assert.Equal() Failure: Values differ", "Expected: 4", "Actual: 0", "  Stack Trace:",
+                $"   at {Method}() in {file}:line 10") : FakeCommand.Pass();
         };
         var agents = new FakeAgentRunner();
         string? blocker = null;
@@ -86,11 +89,22 @@ public sealed class TaskGoalGateTests
             Assert.DoesNotContain("unowned goal", GoalBlock(prompt));
             if (index == 1)
             {
-                Assert.Contains("CS1002", prompt);
+                Assert.Contains("CS0136", prompt);
+                Assert.Contains("Fixture.cs(8,12)", prompt);
+                Assert.Contains("saved", prompt);
+                Assert.Contains("enclosing scope", prompt);
                 Assert.Contains("1 further verification repairs", prompt);
                 Assert.DoesNotContain("historical only): unknown", prompt);
             }
-            if (index == 2) Assert.Contains("Selected test failed", prompt);
+            if (index == 2)
+            {
+                Assert.Contains("Selected test failed", prompt);
+                Assert.Contains("Assert.Equal()", prompt);
+                Assert.Contains("Expected: 4", prompt);
+                Assert.Contains("Actual: 0", prompt);
+                Assert.Contains("Fixture.cs:line 10", prompt);
+                Assert.DoesNotContain("CS0136", prompt);
+            }
             if (index == 4)
             {
                 Assert.Contains(MissingAssertion, prompt);

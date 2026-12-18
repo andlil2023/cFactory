@@ -151,7 +151,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         var saved = implemented is not null && await CaptureCheckpointAsync(context, running, implemented, ct);
         var executions = await store.ListExecutionsAsync(runId);
         var budget = ReplanBudget.Read(executions, await store.ListReplansAsync(runId), running.Number, config.EffectiveMaxReplans);
-        if (saved && implemented?.RecurringCriterion is { } criterion && decision.Trigger == RecoveryTrigger.ReviewExhaustion)
+        if (saved && implemented?.RecurringCriterion is { } criterion &&
+            (decision.Trigger == RecoveryTrigger.ReviewExhaustion || decision.MissingPlanEvidence))
         {
             if (implemented.Rejection?.Stall is not null && executions.LastOrDefault(e => e.Task == running.Number && e.Stage == "implement") is { } edit)
             {
@@ -165,7 +166,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         // The persisted execution reserves the run-wide allowance even when its answer fails.
         // A limited execution may resume its own decision, never a later task's decision.
         var previousPair = executions.Where(e => e.Stage == TaskRecoveryDecision.BlockedPairStage).MaxBy(e => e.Id);
-        var pairUsed = decision.Trigger == RecoveryTrigger.ChangedBlockedPair && previousPair is not null &&
+        var pairUsed = decision.ReportedBlockedIds is not null && previousPair is not null &&
             !(previousPair.Task == running.Number && previousPair.State == ExecutionState.Limited);
         // Check the existing decision gates first; the replacement cap does not consume a planner slot.
         var eligible = decision.Trigger != RecoveryTrigger.None && budget.Available && !pairUsed;
@@ -212,6 +213,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                 }
             }
             var diagnostic = pairUsed || replacementRefusal is not null ? gate : decision.Trigger != RecoveryTrigger.None ? $" Lifetime replan budget exhausted ({budget.Consumed}/{config.EffectiveMaxReplans})." : "";
+            if (decision.MissingPlanEvidence)
+                diagnostic += " No replan dispatched: no corroborated plan conflict on a current blocker. Preserve the candidate and address the open findings.";
             if (rejection is { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason })
                 diagnostic += " Operator review needed: inspect the reported impediments in Attempts. Clarify any disputed requirement in the retry note; no blocker has been waived.";
             return StepEnd.FailedWith(failure.Reason + diagnostic + decision.Outstanding);
@@ -246,6 +249,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             _ when task.FixRound is not null || task.Evidence?.FinalSuiteRepair is not null => null,
             { Rejection: { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason,
                 BlockedCandidateTree: { Length: > 0 }, BlockedIds.Count: > 0, ReviewExecutionId: not null } } => "blocked-handoff",
+            { Rejection: { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.UnfinishedHandoffReason,
+                BlockedCandidateTree: { Length: > 0 }, ReviewExecutionId: not null } } => ReviewCheck.UnfinishedHandoffReason,
             { Rejection.Routing.Stop: true } => VerificationRoute.Checkpoint,
             { UntrustedTestResults: true } => "test-runner-failure",
             { Rejection.FactoryVerification: not null } => "verification-exhaustion",
@@ -269,7 +274,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             var checkpoint = await provider.ProbeCheckpointAsync(workspace, ct);
             // Blocked edits never reached review. Bind them to the observed handoff tree,
             // not the older tree whose review supplied the blocker IDs.
-            if (kind == "blocked-handoff")
+            if (kind is "blocked-handoff" or ReviewCheck.UnfinishedHandoffReason)
             {
                 if (failed.Rejection!.BlockedCandidateTree != checkpoint.Tree) return false;
             }

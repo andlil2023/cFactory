@@ -26,7 +26,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         var scoped = criteria?.Where(pair => pair.Value != CriterionCheck.Manual)
             .GroupBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First().Value, StringComparer.OrdinalIgnoreCase);
-        return Parse(finalText, given, (item, finding) => GroundFirstReview(item, finding, given, scoped));
+        return Parse(finalText, given, (item, finding) => WithPlanConflict(item, GroundFirstReview(item, finding, given, scoped)));
     }
 
     // A new repair regression uses file/line for the causal edit and the same scenario fields as a first review.
@@ -46,9 +46,28 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
             ct.ThrowIfCancellationRequested();
             var location = delta is null ? RepairLocation.Unknown
                 : await delta.LocateAsync(finding.File, finding.Line, countPostImageLines, ct);
-            findings.Add(GroundRepair(item, finding, given, criteria, priorIds, previous.Rules, location));
+            findings.Add(WithPlanConflict(item, GroundRepair(item, finding, given, criteria, priorIds, previous.Rules, location)));
         }
         return new ReviewVerdict(Text(document.RootElement, "summary") ?? "", findings);
+    }
+
+    // A malformed optional annotation cannot invalidate a verdict or grant a planner call.
+    private static ReviewFinding WithPlanConflict(JsonElement item, ReviewFinding finding)
+    {
+        if (finding.Severity != RuleSeverity.Must || item.EnumerateObject().Count(p => p.NameEquals("planConflict")) != 1 ||
+            !item.TryGetProperty("planConflict", out var conflict) || conflict.ValueKind != JsonValueKind.Object ||
+            conflict.EnumerateObject().Count() != 4 || !conflict.TryGetProperty("task", out var task) ||
+            task.ValueKind != JsonValueKind.Number || !task.TryGetInt32(out var number) || number <= 0 ||
+            !conflict.TryGetProperty("owner", out var owner) ||
+            OptionalText(conflict, "prerequisite")?.Trim() is not { Length: > 0 and <= 400 } prerequisite ||
+            OptionalText(conflict, "whyBefore")?.Trim() is not { Length: > 0 and <= 600 } why || prerequisite == why) return finding;
+        int? target = null;
+        if (owner.ValueKind != JsonValueKind.Null)
+        {
+            if (owner.ValueKind != JsonValueKind.Number || !owner.TryGetInt32(out var id) || id <= 0 || id == number) return finding;
+            target = id;
+        }
+        return finding with { PlanConflict = new(number, target, prerequisite, why) };
     }
 
     internal static ReviewVerdict? ParseFinalFix(string? finalText, IReadOnlyList<Rule> given, bool repair, bool hasBaseline) =>

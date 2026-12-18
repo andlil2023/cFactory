@@ -128,9 +128,39 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             "</previous_attempts>";
     }
 
+    // The full audit history still drives routing, escalation and budget decisions. A fresh
+    // writer needs only the current review link, most recent check and outstanding handoff.
+    // Keep a trailing no-edit result without letting it displace the actionable failure.
+    internal static IReadOnlyList<AttemptFeedback> ContinuationHistory(IReadOnlyList<AttemptFeedback> history)
+    {
+        var review = -1;
+        var check = -1;
+        var handoff = -1;
+        var correction = -1;
+        for (var i = 0; i < history.Count; i++)
+        {
+            var row = history[i];
+            if (row is { Source: ReviewFeedback.Source, Reason: ReviewFeedback.Reason })
+            {
+                review = i;
+                check = handoff = correction = -1;
+            }
+            else if (row.Source == ReviewCheck.HandoffSource)
+            {
+                if (row.Reason == ReviewCheck.CorrectionRequested) correction = i;
+                else handoff = i;
+            }
+            else if (row.FactoryVerification is not null) check = i;
+        }
+        if (correction >= 0 && history[correction].Attempt != history[^1].Attempt) correction = -1;
+        return history.Where((_, i) => i == review || i == check || i == handoff || i == correction || i == history.Count - 1).ToArray();
+    }
+
     // Compact the implementation prompt only. The store, replan and audit history keep full evidence.
     internal static IEnumerable<AttemptFeedback> RepairHistory(IReadOnlyList<AttemptFeedback> history, bool checklist, TaskCompletionGoals? goals = null)
     {
+        if (goals is { Panel: null } && (checklist || !history.Any(f => f.Source == ReviewFeedback.Source)))
+            history = ContinuationHistory(history);
         var lastReview = -1;
         var lastCheck = -1;
         for (var i = 0; i < history.Count; i++)
@@ -145,12 +175,7 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             {
                 // The projection already contains the relevant rows. Never echo raw runner output,
                 // full display names, command arguments or superseded observations alongside it.
-                row = row with
-                {
-                    Summary = "See executionDiagnostic for this rejected pass.", Source = ExecutionDiagnostics.Label(row.Source),
-                    Details = "", FailedCases = null, Routing = null,
-                    ExecutionDiagnostic = i == lastCheck && i >= lastReview ? row.ExecutionDiagnostic : null
-                };
+                row = row.ForPrompt() with { ExecutionDiagnostic = i == lastCheck && i >= lastReview ? row.ExecutionDiagnostic : null };
             }
             if (i == lastReview && row.FactoryVerification is not null && goals?.CurrentReview.Length > 0)
                 row = row with { Details = "See current checklist. Prior references: " +

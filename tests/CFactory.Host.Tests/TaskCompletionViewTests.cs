@@ -53,7 +53,7 @@ public sealed class TaskCompletionViewTests : BunitContext
             frames = frames.Except(checking).ToList();
             var rendered = frames.Select(Show).ToArray();
             Assert.Contains("build: Failed", rendered[0]);
-            Assert.Contains("CS1002", rendered[0]);
+            Assert.Contains("CS0136", rendered[0]);
             Assert.Contains("Save(actual: 4) — Failed", rendered[1]);
             Assert.Contains("Save(actual: 4) — Passed", rendered[2]);
             Assert.Contains("Await independent review", rendered[2]);

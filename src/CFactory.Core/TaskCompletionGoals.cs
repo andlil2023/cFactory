@@ -62,6 +62,7 @@ internal sealed record TaskCompletionGoals(int Task, long? SpecificationExecutio
             "exit-code" or "timeout" or "failed-test-result" => "Repair the failed check and rerun verification.",
             "check-unavailable" => "Restore the configured verification capability.",
             "missing-required-result" => "Supply the missing passing execution evidence.",
+            ReviewCheck.UnfinishedHandoffReason => "Finish the missing change or proof on the retained candidate before handoff.",
             ReviewCheck.BlockedHandoffReason => "Validate the reported impediment; it is not an authorized decision.",
             _ => null
         };

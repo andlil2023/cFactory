@@ -10,7 +10,7 @@ public sealed class PlanningRuleDispatchTests
     private const string Initial = "initial-only-marker";
     private const string Replacement = "replacement-only-marker";
     private const string CommitBoundaryRuleMarker = "What can the implementer demonstrate before activation?";
-    private const string Reject = """{"summary":"blocked","findings":[{"severity":"must","criterion":"AC2","criterionEvidence":{"kind":"defect","trigger":"The behavior is used","failure":"The required result is missing"},"file":"a.cs","line":1,"problem":"missing behavior","fix":"repair"}]}""";
+    private const string Reject = """{"summary":"blocked","findings":[{"severity":"must","criterion":"AC2","criterionEvidence":{"kind":"defect","trigger":"The behavior is used","failure":"The required result is missing"},"file":"a.cs","line":1,"problem":"missing behavior","fix":"repair","planConflict":{"task":1,"owner":null,"prerequisite":"Initial storage migration","whyBefore":"Existing records cannot be read until a separate migration is prepared."}}]}""";
     private const string Stop = """{"solvable":false,"reason":"Need an operator decision"}""";
     private static bool IsReplacement(AgentRequest r) => r.Role == "investigate" && r.Prompt.Contains("<previous_attempts>", StringComparison.Ordinal);
     private static string Rule(string roles, string body) => $"---\nkind: coding\nseverity: must\nrepos: [r]\nroles: [{roles}]\n---\n{body}\n";
@@ -28,7 +28,7 @@ public sealed class PlanningRuleDispatchTests
         return Response(JsonSerializer.Serialize(new {
             solvable = true, reason = "Split preparation from the blocker repair", planChange = "ownership",
             tasks = new object[] {
-                new { title = "Preparation", description = "Prepare the repair", criteria = Array.Empty<string>() },
+                new { title = "Preparation", description = "Prepare the storage migration", criteria = new[] { "AC2" } },
                 new { title = "Replacement fixture-free task", description = "Complete the repair", criteria = new[] { "AC2" }, blockerIds = ids }
             }
         }));

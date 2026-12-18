@@ -68,6 +68,14 @@ public sealed record AttemptFeedback(int Attempt, string Source, string Reason, 
         return new AttemptFeedback(attempt, source, reason, summary, text, changedFiles);
     }
 
+    // A diagnostic-bearing row has a bounded display contract on every prompt path,
+    // including read-only corrections, checkpoint recovery and replanning.
+    internal AttemptFeedback ForPrompt() => ExecutionDiagnostic is null ? this : this with
+    {
+        Summary = "See executionDiagnostic for this rejected pass.", Source = ExecutionDiagnostics.Label(Source),
+        Details = "", FailedCases = null, Routing = null
+    };
+
     public string ToJson() => JsonSerializer.Serialize(this, Compact);
 
     public static AttemptFeedback FromJson(string json) =>

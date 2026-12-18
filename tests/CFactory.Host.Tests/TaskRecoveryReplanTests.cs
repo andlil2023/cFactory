@@ -13,7 +13,7 @@ public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
     [InlineData("churn")]
     public async Task Blocked_repairs_persist_same_path_delta_after_correction(string outcome)
     {
-        await using var h = new Harness(maxReplans: outcome == "exhausted" ? 0 : 2, maxAttempts: 4);
+        await using var h = new Harness(maxReplans: outcome == "exhausted" ? 0 : 2, maxAttempts: 4) { ReportPlanConflict = true };
         var original = h.Runner.Handler!;
         var repairs = 0;
         string? id = null;
@@ -192,7 +192,7 @@ public sealed class TaskRecoveryReplanTests : TaskRecoveryTestBase
     [Fact]
     public async Task Review_exhaustion_replan_retains_verified_work_and_rechecks_replacements()
     {
-        await using var h = new Harness(maxReplans: 1, twoBlockers: true);
+        await using var h = new Harness(maxReplans: 1, twoBlockers: true) { ReportPlanConflict = true };
         h.Config.Repos["r"].Verify.Add(new() { Name = "second-check", Command = "check-more" });
         var original = h.Runner.Handler!;
         string? replanPrompt = null;

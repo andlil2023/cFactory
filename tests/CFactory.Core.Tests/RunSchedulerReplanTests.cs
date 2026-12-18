@@ -44,7 +44,18 @@ public partial class RunSchedulerTests
     private static void AnswerReplan(Harness h, AgentResult investigation, params AgentResult[] replans) =>
         AnswerReplan(h, investigation, (index, _) => Task.FromResult(replans[Math.Min(index, replans.Length - 1)]));
 
-    /// <summary>Pass verification, but reject ordinary reviews on the specified tasks (task 2 by default).</summary>
+    private static AgentResult WithConflict(AgentResult review, int task, int? owner = null)
+    {
+        var verdict = System.Text.Json.Nodes.JsonNode.Parse(review.FinalText!)!;
+        verdict["findings"]![0]!["planConflict"] = JsonSerializer.SerializeToNode(new
+        {
+            task, owner, prerequisite = "Versioned saved-total storage contract",
+            whyBefore = "Reload cannot read the new total until the old records have a compatible schema; the writer task cannot migrate storage."
+        });
+        return review with { FinalText = verdict.ToJsonString() };
+    }
+
+    /// <summary>Pass verification, but independently report the missing prerequisite on the specified tasks (task 2 by default).</summary>
     private static void AnswerReviewReplan(Harness h, AgentResult investigation, Func<int, CancellationToken, Task<AgentResult>> replan,
         Func<FakeCall, CancellationToken, Task<AgentResult>>? implement = null, int[]? failingTasks = null, IRunStore? store = null)
     {
@@ -72,7 +83,7 @@ public partial class RunSchedulerTests
             var task = (await store.ListExecutionsAsync(1)).Last(e => e.Stage == "review").Task!.Value;
             if (!failingTasks.Contains(task)) return Approve;
             var prior = (await store.ListReviewsAsync(1)).LastOrDefault(r => r.Task == task && !r.Approved);
-            return prior is null ? Reject : StillFails(prior.ExecutionId);
+            return WithConflict(prior is null ? Reject : StillFails(prior.ExecutionId), task);
         });
     }
 
@@ -168,6 +179,9 @@ public partial class RunSchedulerTests
         Assert.Equal(new[] { "both", "docs", "earlier", "foreign", "initial", "legacy", "src" },
             snapshot.Inventory.Select(r => r.Id));
         Assert.Contains("\"trigger\":\"ReviewExhaustion\"", request.Prompt);
+        var source = (await h.Store.ListReviewsAsync(run.Id)).Last(r => r.Task == 2);
+        Assert.Contains($"\"conflictBlockerId\":\"R{source.ExecutionId}-B1\"", request.Prompt);
+        Assert.Contains("Versioned saved-total storage contract", request.Prompt);
         Assert.Contains("src-marker", request.Prompt);
         Assert.DoesNotContain("docs-marker", request.Prompt);
         Assert.DoesNotContain("earlier-marker", request.Prompt);
@@ -215,7 +229,7 @@ public partial class RunSchedulerTests
             if (call.Request.Role == "implement") h.Workspaces.ChangedFiles = [["before/a.cs"]];
             if (call.Request.Role != "review") return CompleteRepairClaims(call.Request, Ok);
             var number = Interlocked.Increment(ref reviews);
-            return number == 1 ? Approve : number == 2 ? Reject : StillFails((await h.Store.ListReviewsAsync(1)).Last().ExecutionId);
+            return number == 1 ? Approve : WithConflict(number == 2 ? Reject : StillFails((await h.Store.ListReviewsAsync(1)).Last().ExecutionId), 2, 3);
         });
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
@@ -232,22 +246,25 @@ public partial class RunSchedulerTests
         await AssertPlannerReceiptAsync(h, run.Id, initial, initialRequest);
     }
 
-    [Fact]
-    public async Task Changed_blocked_pair_receipt_uses_the_second_repair_paths_and_its_own_stage()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Changed_blocked_pair_requires_a_current_plan_conflict_and_uses_the_second_repair_paths(bool conflict)
     {
         using var rules = new TempRules(
             ("first.md", "---\nkind: coding\nroles: replan\npaths: first/**\n---\nfirst-repair-marker"),
             ("second.md", "---\nkind: coding\nroles: replan\npaths: second/**\n---\nsecond-repair-marker"));
-        await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest,
+        await using var h = new Harness(review: true, verify: BuildAndTest,
             maxAttempts: 4, maxReplans: 1, rulesFolder: rules.Folder);
         h.Runner.AnswersInvestigation = false;
         h.Runner.Handler = async (call, index, _) =>
         {
             if (IsReplan(call.Request)) return Replanned("""{"solvable":false,"reason":"Needs a decision."}""");
-            if (index == 0) return Ok;
-            if (index == 1) return Reject;
-            Assert.InRange(index, 2, 3);
-            var repair = index == 2 ? "first" : "second";
+            if (index == 0) return PlanOf(("Writer", ["AC1"]), ("Schema", ["AC2", "AC3"]));
+            if (index == 1) return Ok;
+            if (index == 2) return conflict ? WithConflict(Reject, 1, 2) : Reject;
+            Assert.InRange(index, 3, 4);
+            var repair = index == 3 ? "first" : "second";
             h.Workspaces.BlockedTree = repair;
             h.Workspaces.ChangedFiles = [[$"{repair}/a.cs"]];
             var review = Assert.Single(await h.Store.ListReviewsAsync(1));
@@ -256,13 +273,76 @@ public partial class RunSchedulerTests
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
 
-        Assert.Equal(new[] { "implement", "review", "implement", "implement", "investigate" }, h.Runner.Requests.Select(r => r.Role));
+        if (!conflict)
+        {
+            Assert.Contains("no corroborated plan conflict", await ReasonOf(h, run.Id));
+            Assert.DoesNotContain(h.Runner.Requests, IsReplan);
+            Assert.DoesNotContain("reset", h.Workspaces.Calls);
+            Assert.Empty(await h.Store.ListReplansAsync(run.Id));
+            return;
+        }
+        Assert.Equal(new[] { "investigate", "implement", "review", "implement", "implement", "investigate" }, h.Runner.Requests.Select(r => r.Role));
         Assert.Equal(2, h.Commands.Requests.Count); // Only the first implementation was verified.
         var request = Assert.Single(h.Runner.Requests, IsReplan);
-        var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Role == "investigate");
+        var execution = Assert.Single(await h.Store.ListExecutionsAsync(run.Id), e => e.Role == "investigate" && e.Task == 1);
         Assert.Equal(("replan-blocked-pair", 1, 1), (execution.Stage, execution.Task, execution.Attempt));
         Assert.Equal(execution.Id, Assert.Single(await h.Store.ListReplansAsync(run.Id)).ExecutionId);
         await AssertPlannerReceiptAsync(h, run.Id, execution, request, "second");
+    }
+
+    [Theory]
+    [InlineData("ordinary")]
+    [InlineData("old-only")]
+    [InlineData("uncorroborated")]
+    [InlineData("wrong-task")]
+    [InlineData("unknown-owner")]
+    [InlineData("done-owner")]
+    public async Task Review_exhaustion_and_overlapping_criteria_do_not_prove_a_plan_defect(string scenario)
+    {
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxAttempts: 2, maxReplans: 2);
+        AnswerReplan(h, ThreeTasks, (_, _) => Task.FromResult(SplitInTwo), async (call, _) =>
+        {
+            if (call.Request.Role == "implement") return CompleteRepairClaims(call.Request, Ok);
+            var task = (await h.Store.ListExecutionsAsync(1)).Last(e => e.Stage == "review").Task;
+            if (task == 1) return Approve;
+            Assert.Contains("planConflict", call.Request.Prompt);
+            var prior = (await h.Store.ListReviewsAsync(1)).LastOrDefault(r => r.Task == task);
+            if (prior is null) return scenario == "old-only" ? WithConflict(Reject, 2, 3) : Reject;
+            var current = StillFails(prior.ExecutionId);
+            return scenario switch
+            {
+                "uncorroborated" => WithConflict(current, 2),
+                "wrong-task" => WithConflict(current, 1, 3),
+                "unknown-owner" => WithConflict(current, 2, 90),
+                "done-owner" => WithConflict(current, 2, 1),
+                _ => current
+            };
+        });
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
+        var reason = await ReasonOf(h, run.Id);
+        Assert.Contains("no corroborated plan conflict", reason);
+        Assert.Contains("Open blockers:", reason);
+        Assert.DoesNotContain(h.Runner.Requests, IsReplan);
+        Assert.DoesNotContain("reset", h.Workspaces.Calls);
+        Assert.Single(h.Workspaces.CommitMessages);
+        Assert.Equal([TaskState.Done, TaskState.Failed, TaskState.Pending], await States(h, run.Id));
+        Assert.DoesNotContain(await h.Store.ListExecutionsAsync(run.Id), e => e.Stage.StartsWith("replan"));
+    }
+
+    [Fact]
+    public async Task Appending_unrelated_work_does_not_change_the_conflicted_boundary()
+    {
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxAttempts: 2, maxReplans: 1);
+        var unrelated = Replanned("""{"solvable":true,"reason":"Append a task.","planChange":"scope","tasks":[{"title":"Same","criteria":["AC2","AC3"],"blockerIds":["CURRENT-BLOCKER"]},{"title":"Later","criteria":["AC3"]},{"title":"Unrelated","criteria":["AC1"]}]}""");
+        AnswerReviewReplan(h, ThreeTasks, unrelated, SplitInTwo);
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+        var requests = h.Runner.Requests.Where(IsReplan).ToArray();
+        Assert.Equal(2, requests.Length);
+        Assert.Contains("unchanged obligations and owners", requests[1].Prompt);
+        Assert.Single(await h.Store.ListReplansAsync(run.Id));
+        Assert.DoesNotContain(await h.Store.ListTasksAsync(run.Id), t => t.Title == "Unrelated");
     }
 
     [Fact]

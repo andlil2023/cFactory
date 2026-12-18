@@ -8,7 +8,7 @@ internal sealed record TaskReviewDisposition(string Id, string Status, string? C
 internal sealed record TaskReviewDispositionResult(IReadOnlyList<TaskReviewDisposition> Dispositions, IReadOnlyList<string> Corrections)
 {
     internal bool Complete => Corrections.Count == 0;
-    internal bool Reviewable => Complete && Dispositions.All(d => d.Status != "blocked");
+    internal bool Reviewable => Complete && Dispositions.All(d => d.Status is "addressed" or "disputed");
 }
 
 internal static class TaskReviewDispositions
@@ -21,7 +21,7 @@ internal static class TaskReviewDispositions
     internal static long MaxEncodedLength(IReadOnlyList<string> expectedIds) =>
         256L + expectedIds.Sum(id => 256L + 6L * id.Length + 4L * 6 * MaxFieldLength);
 
-    internal static TaskReviewDispositionResult Parse(string? finalText, IReadOnlyList<string> expectedIds)
+    internal static TaskReviewDispositionResult Parse(string? finalText, IReadOnlyList<string> expectedIds, bool allowUnfinished = false)
     {
         var errors = new List<string>();
         var claims = new List<TaskReviewDisposition>();
@@ -122,13 +122,14 @@ internal static class TaskReviewDispositions
                     return text;
                 }
                 var status = Field("status", true);
-                if (status is not ("addressed" or "disputed" or "blocked"))
+                if (status is not ("addressed" or "disputed" or "blocked") && !(allowUnfinished && status == "unfinished"))
                 {
-                    errors.Add($"{id}: status must be addressed, disputed or blocked."); valid = false;
+                    errors.Add(allowUnfinished ? $"{id}: status must be addressed, disputed, unfinished or blocked."
+                        : $"{id}: status must be addressed, disputed or blocked."); valid = false;
                 }
                 var change = Field("change", status == "addressed");
                 var reference = Field("reference", status == "addressed");
-                var justification = Field("justification", status == "disputed");
+                var justification = Field("justification", status is "disputed" or "unfinished");
                 var impediment = Field("impediment", status == "blocked");
                 if (valid) claims.Add(new(id, status!, change, reference, justification, impediment));
             }

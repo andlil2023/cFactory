@@ -110,8 +110,13 @@ internal static class ExecutionDiagnostics
         else if (failure.Reason is "exit-code" or "timeout" or "failed-test-result")
             Add("Check: " + Describe(failure.Source, failure.FailedSelection?.Scope == TestImpactCheck.SelectionScope));
         if (focus.Length == 0 && method is not null && failure.Reason == "missing-required-result") Add(Label(method) + ": matching result not observed.");
-        if (failure.Reason == "exit-code" && Regex.Match(failure.Details, @"\b(?:CS|FS|BC|MSB|CA|RZ)\d{3,6}\b") is { Success: true } code)
-            Add("Compiler/build diagnostic: " + code.Value);
+        if (failure.Reason is "exit-code" or "failed-test-result")
+        {
+            var fragments = FailureExcerpt.Lines(failure.Details).ToArray();
+            foreach (var fragment in fragments) Add(fragment);
+            if (fragments.Length == 0 && Regex.Match(failure.Details, @"\b(?:CS|FS|BC|MSB|CA|RZ)\d{3,6}\b") is { Success: true } code)
+                Add("Compiler/build diagnostic: " + code.Value);
+        }
         if (failedRow is null && failure.FailedCases is { Count: > 0 } names)
             Add("Runner reported failed (producer unconfirmed): " + Label(names[0]));
 
