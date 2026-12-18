@@ -51,6 +51,18 @@ public sealed class GitWorkspaceCreateTests : GitWorkspaceTestBase
     }
 
     [Fact]
+    public async Task Delivery_history_does_not_accept_local_replacements_or_revision_expressions()
+    {
+        var ws = await CreateRun1Async();
+        var other = repo.Git("commit-tree", "HEAD^{tree}", "-m", "unrelated root");
+        repo.Git("replace", "--graft", ws.BaseCommit, other);
+        Assert.Equal(0, TempRepo.TryRun(repo.Path, "merge-base", "--is-ancestor", other, ws.BaseCommit).ExitCode);
+        Assert.False(await provider.IncludesMergeAsync(ws, other, CancellationToken.None));
+        Assert.False(await provider.IncludesMergeAsync(ws, "HEAD", CancellationToken.None));
+        Assert.True(await provider.IncludesMergeAsync(ws, ws.BaseCommit, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Candidate_requires_clean_matching_commit_and_branch()
     {
         var ws = await CreateRun1Async();

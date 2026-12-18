@@ -42,7 +42,8 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
         Parse(finalText, hasVerifyCommands, maxTasks, runTitle, dependencies, null, out planRejection);
 
     public static InvestigationResult? Parse(string? finalText, bool hasVerifyCommands, int maxTasks, string runTitle,
-        IReadOnlyList<string>? dependencies, int? maxAcceptanceCriteria, out string? planRejection)
+        IReadOnlyList<string>? dependencies, int? maxAcceptanceCriteria, out string? planRejection,
+        IReadOnlyList<Gap>? deliveryGaps = null)
     {
         planRejection = null;
         using var document = FinalJson.LastObject(finalText);
@@ -90,6 +91,7 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
                 $"The investigation returned {criteria.Count} acceptance criteria, exceeding the effective limit of {effectiveMaxCriteria}. Count-based starting point: {string.Join("; ", parts)}. The operator must review this partition for cohesion and dependencies; it is not a validated plan.", null));
         }
 
+        if (deliveryGaps is not null) gaps.AddRange(deliveryGaps);
         var clear = !gaps.Any(g => g.Severity == GapSeverity.Blocking);
         List<string> ids = [.. criteria.Select(c => c.Id)];
         IReadOnlyList<TaskDraft>? tasks = [];

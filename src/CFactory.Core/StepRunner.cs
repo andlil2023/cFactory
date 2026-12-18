@@ -205,6 +205,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     context.CapturedPolicy,
                     async () =>
                     {
+                        var delivery = step is InvestigateStep investigation
+                            ? await investigation.CheckDeliveryAsync(context, ct) : null;
                         var prepared = step is IPreparesJudgedPrompt builder
                             ? builder.PreparePrompt(context) : new PreparedPrompt(step.BuildPrompt(context));
                         var request = new AgentRequest(step.Role, model, prepared.Text, context.WorkingDirectory, step.Tools);
@@ -217,7 +219,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                                 ReadTestResults = await RecordedTaskResultLookup.BindAsync(store, runId, ct),
                             };
                         }
-                        return new PreparedAgentRequest(request, prepared.Policy);
+                        return new PreparedAgentRequest(request, prepared.Policy, delivery);
                     },
                     async (execution, agent, _) =>
                     {
@@ -671,6 +673,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 if (stage == VerdictCorrection.Stage && store is IReviewVerdictStore verdictStore)
                     await verdictStore.BindCorrectionAsync(execution);
                 prepared = await prepare();
+                if (prepared.Delivery is { } delivery)
+                    await WriteAsync(runId, execution.Id, DeliveryEvidence.Kind, delivery.Text);
                 if (journal is not null)
                 {
                     receipt = receipt with
@@ -709,7 +713,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 result = await runner.RunAsync(dispatchRequest, async line =>
                 {
                     // A provider cannot publish a factory gate observation.
-                    if (line.Kind == TaskGateObservation.Kind) return;
+                    if (line.Kind is TaskGateObservation.Kind or DeliveryEvidence.Kind) return;
                     await WriteAsync(runId, execution.Id, line.Kind, line.Text);
                     if (line is { Kind: "error", ToolOutcome: { } observed })
                         await WriteAsync(runId, execution.Id, "workspace-tool-outcome", observed.ToString());
