@@ -89,6 +89,7 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
             $"{name} failed with exit code {result.ExitCode}.", diagnostic ?? tail.ToString(), []) with
         {
             FailedCases = VerifyOutputDigest.CaseIdentities(buffer),
+            FailedSelection = report?.FailureExcerpt(context, name),
             Routing = diagnostic is not null && TaskCompletionGoals.From(context)?.HasExecutionRequests == true
                 ? new(VerificationRoute.Candidate, name, false) : null
         };

@@ -10,7 +10,7 @@ internal sealed class TaskCommandReport : IDisposable
     internal string Path => directory.FullName;
     internal static TaskCommandReport Create() => new();
 
-    internal async Task<AttemptFeedback?> ObserveAsync(RunContext context, string command, AttemptInfo attempt, IAttemptServices services)
+    private TaskTestVerificationEvidence Read(RunContext context, string command, bool captureImage)
     {
         var reports = directory.GetFiles("*.trx", SearchOption.TopDirectoryOnly)
             .Select(f => SelectedTestTrx.Read(command, [], f.FullName, captureProducer: true)).ToArray();
@@ -23,14 +23,20 @@ internal sealed class TaskCommandReport : IDisposable
                 p =>
                 {
                     var project = TaskExecutionProof.ProjectForBinary(projects, context.WorkingDirectory, p);
-                    return (Project: project, Image: project is null ? null : TaskExecutionProof.FixtureImage(context, p));
+                    return (Project: project, Image: project is null || !captureImage ? null : TaskExecutionProof.FixtureImage(context, p));
                 }, StringComparer.Ordinal);
         var rows = reports.SelectMany(p => TaskExecutionProof.MarkAmbiguousRows(p.Actual)).Select(r => r with
         {
             Project = r.CodeBase is { } binary ? producers[binary].Project : null,
             FixtureImage = r.CodeBase is { } dll ? producers[dll].Image : null
         }).ToArray();
-        var evidence = new TaskTestVerificationEvidence(command, "configured test command", [], rows);
+        return new(command, "configured test command", [], rows);
+    }
+
+    internal async Task<AttemptFeedback?> ObserveAsync(RunContext context, string command, AttemptInfo attempt, IAttemptServices services)
+    {
+        var evidence = Read(context, command, captureImage: true);
+        var rows = evidence.Results;
         context.TaskTestEvidence.Add(evidence);
         await services.WriteAsync("task-test-evidence", JsonSerializer.Serialize(evidence, TaskTestVerificationEvidence.Json));
         return rows.Any(r => r.Outcome == SelectedTestOutcome.Failed)
@@ -38,6 +44,17 @@ internal sealed class TaskCommandReport : IDisposable
                 string.Join("\n", rows.Where(r => r.Outcome == SelectedTestOutcome.Failed).Select(r => r.TestName).Take(20)), [])
                 with { Routing = new(VerificationRoute.Candidate, command, false) }
             : null;
+    }
+
+    // A nonzero command has already failed. Its private report may explain an assertion,
+    // but must never enter TaskTestEvidence or change the exit-code decision.
+    internal TaskTestVerificationEvidence? FailureExcerpt(RunContext context, string command)
+    {
+        try { return Read(context, command, captureImage: false); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or StepFailedException)
+        {
+            return null;
+        }
     }
 
     public void Dispose()

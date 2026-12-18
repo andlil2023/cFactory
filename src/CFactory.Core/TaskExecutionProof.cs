@@ -3,7 +3,13 @@ using CFactory.Core.TestImpact;
 namespace CFactory.Core;
 
 internal sealed record ProofGap(string Obligation, string? Method = null, string? Project = null, string? CaseName = null,
-    string? Binary = null, string[]? FixtureTypes = null);
+    string? Binary = null, string[]? FixtureTypes = null)
+{
+    // Presentation only. Keep these out of the persisted #288 progress fingerprint.
+    [System.Text.Json.Serialization.JsonIgnore] internal string? Fixture { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] internal string[]? Members { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] internal string? Problem { get; init; }
+}
 
 internal delegate ProofGap? TaskProofReader(TaskEvidence evidence, IReadOnlyList<SelectedTestActual> rows, string worktree);
 
@@ -71,14 +77,14 @@ internal static class TaskExecutionProof
         foreach (var file in evidence.FixtureFiles)
         {
             var (owner, types) = Fixture(file, projects, read);
-            if (owner is null) return new(file);
+            if (owner is null) return new(file) { Fixture = file, Problem = "fixture project unavailable or ambiguous" };
             var projectRows = rows.Where(r => r.Project == owner).ToArray();
-            if (projectRows.Length == 0) return new(file, Project: owner, FixtureTypes: types);
+            if (projectRows.Length == 0) return new(file, Project: owner, FixtureTypes: types) { Fixture = file };
             // Pool configured and selected rows only for the same output and image. Each framework
             // must still prove its own inventory, even if another output has identical method names.
             foreach (var binaryRows in projectRows.GroupBy(r => r.CodeBase))
             {
-                if (binaryRows.Key is not { } dll) return new(file, Project: owner);
+                if (binaryRows.Key is not { } dll) return new(file, Project: owner) { Fixture = file, Problem = "producer unavailable" };
                 if (!inventories.TryGetValue(dll, out var inventory))
                 {
                     var image = ImageHash(dll);
@@ -89,15 +95,16 @@ internal static class TaskExecutionProof
                             failureKind: "tool failure") { UntrustedTestResults = true };
                     }
                 }
-                if (binaryRows.Any(r => r.FixtureImage != inventory.Image)) return new(file, Project: owner);
+                if (binaryRows.Any(r => r.FixtureImage != inventory.Image)) return new(file, Project: owner)
+                    { Fixture = file, Problem = "wrong producer: assembly image changed" };
                 var methods = inventory.Map.Tests.Where(t => types.Contains(t.FixtureType))
                     .Select(t => t.FullyQualifiedName).Distinct(StringComparer.Ordinal).ToArray();
-                if (methods.Length == 0) return new(file, Project: owner);
+                if (methods.Length == 0) return new(file, Project: owner) { Fixture = file, Problem = "no fixture methods in producer inventory" };
                 if (methods.FirstOrDefault(m => !Passed(binaryRows.Where(r => r.Method == m))) is { } missing)
-                    return new($"{file}: {missing}", missing, owner, Binary: dll);
+                    return new($"{file}: {missing}", missing, owner, Binary: dll) { Fixture = file, Members = methods };
             }
             if (!Passed(projectRows.Where(r => types.Any(t => r.Method.StartsWith(t + ".", StringComparison.Ordinal)))))
-                return new(file, Project: owner);
+                return new(file, Project: owner) { Fixture = file, Problem = "non-passing fixture rows" };
         }
         return null;
     }

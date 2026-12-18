@@ -76,9 +76,29 @@ For explicit task execution requests, inspect **Task completion**, the run failu
 
 **Recovery:** inspect the named obligation, command scope and reports, and correct the observation path before retrying. When a checkpoint is available, choose **Resume** rather than a clean retry to preserve the partial edits. An evidence checkpoint authorizes only fresh verification and independent review of the validated worktree, not a new edit or repair allowance. A changed checkpoint is refused. Repeating Resume without restoring proof cannot authorize a commit. Historical rows and operator notes never count as a pass.
 
+## Reading an execution diagnostic (#289)
+
+For a rejected task with explicit execution requests, **Attempts** and the task timeline show the persisted `executionDiagnostic`. The same text appears as untrusted history in `previous_attempts` for an authorized verification repair or later implementation attempt. A later check supersedes the earlier excerpt. Older feedback without this field keeps its original details. A factory-owned stop leaves the explanation for the operator; it does not dispatch an agent.
+
+Example (candidate digest abbreviated):
+
+```text
+Rejected verification; candidate A37B…, attempt 1. Historical excerpt only.
+Requested: fixture tests/Dispatch.cs project tests/Proof.csproj method Proof.Dispatch.Repair
+Reason: incomplete report; selected method not observed.
+Operator: inspect the required scope and reporting before resuming for fresh checks.
+Check: verify (impact selection)
+verify (impact selection): Proof.Dispatch.Retry / Retry(n: 4) — Passed
+workflow (configured filter FullyQualifiedName=Proof.Workflow.Verify): no matching result observed.
+```
+
+The Retry row was observed. Repair was not observed, **not** an assertion failure. A passing row marked `not counted` belongs to another producer or does not match the requested exact case. Skips, ambiguous duplicates and untrusted reports do not establish a pass. A configured filter describes scope, not necessarily the cause of the gap. A failed command's report can explain a failure but never supplies review evidence.
+
+The excerpt is limited to 3,200 characters. It prioritizes the unmet request and closest outcomes, then fixture siblings and other requested results, and reports omitted entries. Names over 180 characters, unsafe or sensitive values and complex filter expressions are omitted. Only simple fully qualified name filters are shown, never raw command lines, TRX or DLL paths. The excerpt is for explanation only; the gate still evaluates the full current-pass evidence.
+
 ## Offline regression gate
 
-`dotnet test tests/CFactory.Core.Tests --filter "FullyQualifiedName~TaskGoalGateTests|FullyQualifiedName~TaskCompletionGoalsTests|FullyQualifiedName~VerificationRoutingTests"`
+`dotnet test tests/CFactory.Core.Tests --filter "FullyQualifiedName~TaskGoalGateTests|FullyQualifiedName~TaskCompletionGoalsTests|FullyQualifiedName~VerificationRoutingTests|FullyQualifiedName~VerificationDiagnosticTests"`
 
 `dotnet test tests/CFactory.Host.Tests --filter "FullyQualifiedName~TaskCompletionViewTests|FullyQualifiedName~TaskReviewHandoffRestartTests"`
 

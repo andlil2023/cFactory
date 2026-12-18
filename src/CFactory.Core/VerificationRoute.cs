@@ -14,6 +14,7 @@ public sealed record VerificationRoute(string Kind, string Obligation, bool Stop
     internal static AttemptFeedback Block(AttemptFeedback failure, string obligation, string cause) => failure with
     {
         Routing = new(Factory, obligation, true),
+        RejectedProof = failure.RejectedProof is { } gap ? gap with { Problem = cause } : null,
         Summary = $"Verification blocked for '{obligation}': {cause} Correct the verification configuration or evidence collector, then resume the saved candidate for fresh checks."
     };
 
@@ -44,6 +45,7 @@ public sealed record VerificationRoute(string Kind, string Obligation, bool Stop
             var dlls = rows.Where(r => r.Project == gap.Project).Select(r => r.CodeBase).Distinct().ToArray();
             if (dlls is [string dll] && AbsentFromFixture(dll, method))
                 return failure with { Routing = new(Candidate, gap.Obligation, false),
+                    RejectedProof = gap with { Problem = "required method absent from the built fixture" },
                     Summary = $"Required method '{method}' is absent from the built fixture for '{gap.Project}'. Check its declaration and test discovery." };
         }
         return Gap(context, candidate, gap, failure);
