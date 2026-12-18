@@ -134,6 +134,18 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             var requested = (evidence?.RequiredCases ?? []).ToLookup(r => (r.Project, r.Method));
             bool FixtureTest(TestCase t) => projects[t.Assembly] is { } project &&
                 fixtures.Any(f => f.Project == project && f.Types.Contains(t.FixtureType, StringComparer.Ordinal));
+            ProofGap Describe(TestCase test)
+            {
+                var project = projects[test.Assembly];
+                var index = Array.FindIndex(fixtures, f => f.Project == project && f.Types.Contains(test.FixtureType));
+                var name = test.FullyQualifiedName;
+                return new(name, name, project, requested[(project!, name)].FirstOrDefault()?.CaseName, testDlls[test.Assembly])
+                {
+                    Fixture = index < 0 ? null : evidence!.FixtureFiles![index],
+                    Members = index < 0 ? null : map.Tests.Where(t => t.Assembly == test.Assembly && fixtures[index].Types.Contains(t.FixtureType))
+                        .Select(t => t.FullyQualifiedName).ToArray()
+                };
+            }
             var selection = TestSelector.Select(map, new SelectionRequest(changes, resolved.ProjectFiles,
                 originalEvidence?.IsFinalCommandRepair == true ? evidence?.FixtureFiles ?? [] : [], readCurrent, evidence?.RequiredTests ?? [])
             {
@@ -196,7 +208,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                     var dir = directory.CreateSubdirectory((++invocation).ToString(System.Globalization.CultureInfo.InvariantCulture));
                     var feedback = await RunAsync(context, attempt, services, tier.Name, group.Key, testDlls[group.Key], [.. group],
                         map.Tests.Where(t => t.Assembly == group.Key).ToArray(), dir, rows, skipped, ct,
-                        goals?.HasExecutionRequests == true ? projects[group.Key] : null);
+                        goals?.HasExecutionRequests == true ? projects[group.Key] : null, Describe);
                     ran.Add(tier.Name, group.Count());
                     await VerifyUnchangedAsync();
                     if (feedback is not null)
@@ -218,7 +230,8 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                 return VerificationRoute.Gap(context, before ?? originalDiff,
                     new(unprovedFixture.FullyQualifiedName, unprovedFixture.FullyQualifiedName, projects[unprovedFixture.Assembly]),
                     AttemptFeedback.Create(attempt.Number, "test-impact", "missing-required-result",
-                        $"Required fixture method '{unprovedFixture.FullyQualifiedName}' did not pass.", null, []));
+                        $"Required fixture method '{unprovedFixture.FullyQualifiedName}' did not pass.", null, [])
+                        with { RejectedProof = Describe(unprovedFixture) });
             return null;
         }
         catch (Exception ex)
@@ -252,7 +265,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
     /// <summary>One runner invocation for the selected tests of one assembly. Null when they all ran and passed.</summary>
     private async Task<AttemptFeedback?> RunAsync(RunContext context, AttemptInfo attempt, IAttemptServices services, string tier,
         string assembly, string dll, IReadOnlyList<TestCase> selected, IReadOnlyList<TestCase> allInAssembly, DirectoryInfo dir,
-        List<SelectedTestActual> rows, List<string> skipped, CancellationToken ct, string? project)
+        List<SelectedTestActual> rows, List<string> skipped, CancellationToken ct, string? project, Func<TestCase, ProofGap> describe)
     {
         var image = project is null ? null : TaskExecutionProof.FixtureImage(context, dll);
         var args = await TestImpactInputs.WriteInvocationAsync(dir, dll, selected, allInAssembly, "task", ct);
@@ -267,7 +280,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             if (read.SelectMany(p => p.Actual).Any(r => r.CodeBase is { } path &&
                     (!Path.IsPathFullyQualified(path) || Path.GetFullPath(path) != dll)))
                 throw new StepFailedException("test-impact", $"{command.Name}: reported test producer differs from the selected DLL.",
-                    failureKind: "tool failure") { UntrustedTestResults = true };
+                    failureKind: "tool failure") { UntrustedTestResults = true, ReportProblem = "wrong producer: report conflicts with selected assembly" };
             runnerMs = RunnerMilliseconds(read, process.Duration);
             var actual = read.SelectMany(p => project is null ? p.Actual :
                 TaskExecutionProof.MarkAmbiguousRows(p.Actual.Select(r => r with { CodeBase = dll }))).ToList();
@@ -296,7 +309,14 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             var reported = actual.Select(a => a.Method).ToHashSet(StringComparer.Ordinal);
             if (selected.FirstOrDefault(t => !reported.Contains(t.FullyQualifiedName)) is { } missing)
                 throw new StepFailedException("test-impact", $"{command.Name}: selected test {missing.FullyQualifiedName} is absent from the results.",
-                    failureKind: "tool failure") { UntrustedTestResults = project is not null };
+                    failureKind: "tool failure")
+                {
+                    UntrustedTestResults = project is not null,
+                    ReportProblem = "incomplete report; selected method not observed",
+                    RejectedProof = project is null ? null : describe(missing),
+                    // The report parsed but was incomplete. These rows are diagnostics only.
+                    FailedSelection = new(replaced.Name, SelectionScope, [], rows)
+                };
             skipped.AddRange(selected.Select(t => t.FullyQualifiedName)
                 .Where(name => actual.Where(a => a.Method == name).All(a => a.Outcome == SelectedTestOutcome.Skipped)));
         }

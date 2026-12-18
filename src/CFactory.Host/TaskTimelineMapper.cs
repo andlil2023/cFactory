@@ -42,7 +42,7 @@ internal static class TaskTimelineMapper
         {
             var f = row.Feedback;
             var feedback = f is null ? null : new AttemptFeedbackDto(row.Step, f.Attempt, f.Source, f.Reason,
-                f.Summary, f.Details, f.ChangedFiles, query.TaskNumber);
+                f.Summary, f.DisplayDetails, f.ChangedFiles, query.TaskNumber);
             events.Add(new(f?.Source == ReviewCheck.HandoffSource ? TaskTimelineEventKind.HandoffFeedback : TaskTimelineEventKind.Feedback,
                 row.Id, row.At, f is { Attempt: > 0 } ? f.Attempt : null, Feedback: feedback, FeedbackReviewExecutionId: f?.ReviewExecutionId));
         }

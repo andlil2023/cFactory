@@ -67,6 +67,10 @@ public sealed class StepFailedException(string step, string error, long? executi
     public bool ProviderFailure { get; } = providerFailure;
     public string FailureKind { get; } = failureKind;
     internal bool UntrustedTestResults { get; init; }
+    internal string CheckName { get; } = step;
+    internal string? ReportProblem { get; init; }
+    internal ProofGap? RejectedProof { get; init; }
+    internal TaskTestVerificationEvidence? FailedSelection { get; init; }
 }
 
 /// <summary>

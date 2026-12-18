@@ -143,7 +143,7 @@ public sealed class DtoMapper
         var storedFeedback = await store.ListStoredFeedbackAsync(runId);
         var feedback = storedFeedback
             .Select(f => new AttemptFeedbackDto(f.Step, f.Feedback.Attempt, f.Feedback.Source, f.Feedback.Reason,
-                f.Feedback.Summary, f.Feedback.Details, f.Feedback.ChangedFiles, f.Task) { Id = f.Id })
+                f.Feedback.Summary, f.Feedback.DisplayDetails, f.Feedback.ChangedFiles, f.Task) { Id = f.Id })
             .ToList();
 
         var reviews = allReviews

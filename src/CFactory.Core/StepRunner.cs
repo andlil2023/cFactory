@@ -477,8 +477,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             var repairStep = new ImplementStep(step.Checks, ((ImplementStep)step).Verify);
                             var prepared = repairStep.PreparePrompt(context, previous, reviewHandoff.Length > 0, panel is not null, goals);
                             var prompt = prepared.Text + Environment.NewLine + Environment.NewLine +
-                                "This is a verification repair pass, not a new task. Fix the reported compiler, build or test failures " +
-                                "in the existing changes. Do not weaken tests or verification to make them pass. " +
+                                "This is a verification repair pass, not a new task. " +
+                                (rejection.ExecutionDiagnostic is null ? "Fix the reported compiler, build or test failures in the existing changes. " :
+                                    "Inspect the reported evidence and change only demonstrated source or test defects. ") +
+                                "Do not weaken tests or verification to make them pass. " +
                                 "The factory will rerun the applicable task checks after your edits. " +
                                 "If an external blocker prevents a fix, explain the exact blocker; do not claim verification passed.";
                             prompt += reviewHandoff + VerificationGuidance.For(previous);
@@ -601,7 +603,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
 
     private static string RepairContext(TaskCompletionGoals goals, AttemptFeedback? failure, TaskGateObservation? prior,
         int attempt, int limit, int repairs) =>
-        "\n\nRemaining actions: " + string.Join(" ", goals.Remaining(failure?.Reason)) +
+        "\n\nRemaining actions: " + string.Join(" ", goals.Remaining(failure?.ExecutionDiagnostic is null ? failure?.Reason : null)) +
         $" Implementation attempt {attempt}/{limit}; {Math.Max(0, repairs)} further verification repairs available this attempt." +
         $" Previous candidate (historical only): {prior?.Candidate ?? "unknown"}. Inspect the current workspace before changing it; do not replay completed writes.";
 
@@ -858,23 +860,32 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     {
         services.Candidate = null;
         (AttemptInfo Pass, AttemptFeedback? Feedback, bool Final, bool VerificationFailed) result;
+        string? reportCommand = null;
         try { result = await CheckPassAsync(step, context, attempt, services, panel, ct); }
         catch (StepFailedException ex) when (ex.UntrustedTestResults && TaskCompletionGoals.From(context) is { HasExecutionRequests: true } goals)
         {
-            var failure = AttemptFeedback.Create(attempt.Number, "task-readiness", "untrusted-test-results", ex.Message, null, context.PassChangedFiles ?? []);
-            result = (attempt, VerificationRoute.Block(failure, string.Join(", ", goals.ExecutionRequests()), ex.Message), true, false);
+            reportCommand = ex.CheckName;
+            var cause = ex.ReportProblem ?? "untrusted or unavailable report";
+            var failure = AttemptFeedback.Create(attempt.Number, "task-readiness", "untrusted-test-results", cause, cause, context.PassChangedFiles ?? []);
+            result = (attempt, VerificationRoute.Block(failure, string.Join(", ", goals.ExecutionRequests()), cause + ".")
+                with { FailedSelection = ex.FailedSelection, RejectedProof = ex.RejectedProof }, true, false);
         }
-        if (step is ImplementStep && result.Feedback is { Routing: { } route } rejection)
+        if (step is ImplementStep && result.Feedback is { } rejection &&
+            (rejection.Routing is not null || result.VerificationFailed))
         {
             // Reserve the one exploratory edit durably before either loop can dispatch it. A limited
             // call, restart, or change of model must not restore the reservation.
-            if (route.Kind == VerificationRoute.Unresolved)
+            if (rejection.Routing is { Kind: VerificationRoute.Unresolved } route)
             {
                 var previous = await store.ListFeedbackAsync(context.Run.Id, step.Name, context.TaskNumber);
                 rejection = route.ApplyLimit(rejection, previous.Select(f => f.Feedback), services.HasEditBudget);
             }
+            if (TaskCompletionGoals.From(context) is { HasExecutionRequests: true, PlannedEvidence: { } evidence })
+                rejection = rejection with { ExecutionDiagnostic = ExecutionDiagnostics.Explain(context, evidence, services.Candidate,
+                    step.Checks, rejection, reportCommand) };
+            result.Feedback = rejection;
             if (rejection.Routing is { Stop: true }) result = (result.Pass, rejection, true, false);
-            await store.AddFeedbackAsync(context.Run.Id, step.Name, rejection, context.TaskNumber);
+            if (rejection.Routing is not null) await store.AddFeedbackAsync(context.Run.Id, step.Name, rejection, context.TaskNumber);
         }
         if (step is ImplementStep) await services.ObserveAsync(result.Feedback is null ? "accepted" : "rejected", result.Feedback);
         return result;

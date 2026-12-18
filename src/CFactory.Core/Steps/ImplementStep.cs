@@ -49,7 +49,8 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             (taskReviewHandoff || panelRetry ? "Finish with the dispositions object specified below. " : "When you are done, finish with a short summary of what you changed. ") +
             "Before handoff, check the change you made against the review rubric: " + ReviewPrompt.MustCases +
             nl + nl +
-            VerifySection(nl) + TestImpactSection(nl) + RunVerifySection(nl) +
+            (Tools == ToolProfile.WorktreeEdit && previousAttempts.Any(a => a.ExecutionDiagnostic is not null) ? "" : VerifySection(nl)) +
+            TestImpactSection(nl) + RunVerifySection(nl) +
             RulesSection(rules, nl) +
             "<pbi>" + nl +
             // The snapshot cannot close the block early; the stored snapshot (and its hash) is never changed.
@@ -140,6 +141,17 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         for (var i = Math.Max(0, history.Count - 8); i < history.Count; i++)
         {
             var row = history[i];
+            if (row.ExecutionDiagnostic is not null)
+            {
+                // The projection already contains the relevant rows. Never echo raw runner output,
+                // full display names, command arguments or superseded observations alongside it.
+                row = row with
+                {
+                    Summary = "See executionDiagnostic for this rejected pass.", Source = ExecutionDiagnostics.Label(row.Source),
+                    Details = "", FailedCases = null, Routing = null,
+                    ExecutionDiagnostic = i == lastCheck && i >= lastReview ? row.ExecutionDiagnostic : null
+                };
+            }
             if (i == lastReview && row.FactoryVerification is not null && goals?.CurrentReview.Length > 0)
                 row = row with { Details = "See current checklist. Prior references: " +
                     string.Join(", ", goals.CurrentReview.Select(b => b.Finding.Recheck?.PriorBlockerId).OfType<string>()) };
@@ -213,7 +225,8 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
 
     private string TestImpactSection(string nl)
     {
-        var names = Checks.OfType<TestImpactCheck>().SelectMany(check => check.AlsoReplaces.Prepend(check.CommandName)).ToArray();
+        var names = Checks.OfType<TestImpactCheck>().Where(check => check.UsesImpactSelection)
+            .SelectMany(check => check.AlsoReplaces.Prepend(check.CommandName)).ToArray();
         return names.Length == 0 ? "" :
             "Factory-run task checks using test-impact selection: " + string.Join(", ", names) + ". " +
             "The factory runs the tests that reach the lines you changed, directly or through one production method. " +

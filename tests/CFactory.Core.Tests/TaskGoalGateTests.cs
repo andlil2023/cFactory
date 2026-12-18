@@ -309,6 +309,18 @@ public sealed class TaskGoalGateTests
         {
             Assert.Single(agents.Requests);
             Assert.Empty(await store.ListReviewsAsync(run.Id));
+            if (scenario is "other-row" or "filtered-pilot" or "unavailable")
+            {
+                var diagnostic = Assert.IsType<string>(failure!.Rejection!.ExecutionDiagnostic);
+                Assert.DoesNotContain("quick check", diagnostic);
+                Assert.DoesNotContain(RequiredRow + " — Passed", diagnostic);
+                Assert.Contains(scenario == "unavailable" ? "reporting capability unavailable" : "exact-case mismatch", diagnostic);
+                if (scenario == "filtered-pilot")
+                {
+                    Assert.Contains("configured filter FullyQualifiedName=" + Method, diagnostic);
+                    Assert.DoesNotContain("impact selection", diagnostic);
+                }
+            }
         }
     }
 

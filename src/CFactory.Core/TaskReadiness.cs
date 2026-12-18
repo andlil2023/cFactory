@@ -54,7 +54,7 @@ internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider works
                     context.WorkingDirectory) is { } missing)
             {
                 var failure = Feedback("missing-required-result", $"No passing task verification for '{missing.Obligation}'. Check its project, fixture, runner filter and exact runtime case name.")
-                    with { FactoryVerification = context.VerifyResults.ToArray() };
+                    with { FactoryVerification = context.VerifyResults.ToArray(), RejectedProof = missing };
                 var routed = VerificationRoute.Classify(context, candidate, missing, mechanical, failure);
                 return (routed, routed.Routing!.Stop);
             }

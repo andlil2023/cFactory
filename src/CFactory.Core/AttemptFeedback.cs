@@ -40,6 +40,16 @@ public sealed record AttemptFeedback(int Attempt, string Source, string Reason, 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public VerificationRoute? Routing { get; init; }
 
+    /// <summary>Bounded historical explanation, not input to proof, routing or escalation.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExecutionDiagnostic { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string DisplayDetails => ExecutionDiagnostic ?? Details;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal ProofGap? RejectedProof { get; init; }
+
     // Observations from a failed selection are for display only, never review evidence.
     [System.Text.Json.Serialization.JsonIgnore]
     internal TaskTestVerificationEvidence? FailedSelection { get; init; }
