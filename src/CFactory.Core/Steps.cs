@@ -44,6 +44,7 @@ public sealed class RunContext(Run run, string workingDirectory)
     public List<VerifyResult> VerifyResults { get; } = [];
 
     public List<TaskTestVerificationEvidence> TaskTestEvidence { get; } = [];
+    internal TaskProofReader ReadTaskProof { get; init; } = TaskExecutionProof.Missing;
 
     // Only the owning task gate sets this, after the current pass and applicable review. Never restored on reopen.
     internal (long Run, int Task, string Candidate)? ReadyTaskCandidate { get; set; }

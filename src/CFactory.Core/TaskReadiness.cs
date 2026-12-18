@@ -50,10 +50,14 @@ internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider works
         {
             if (!mechanical.Any(c => c is TestImpactCheck { CanObserveCases: true } or VerifyCommandCheck { CanObserveCases: true }))
                 return (Feedback("check-unavailable", "No configured task check can produce the required case or fixture results."), true);
-            if (TaskExecutionProof.Missing(goals.PlannedEvidence!, context.TaskTestEvidence.SelectMany(e => e.Results).ToArray(),
+            if (context.ReadTaskProof(goals.PlannedEvidence!, context.TaskTestEvidence.SelectMany(e => e.Results).ToArray(),
                     context.WorkingDirectory) is { } missing)
-                return (Feedback("missing-required-result", $"No passing task verification for '{missing}'. Check its project, fixture, runner filter and exact runtime case name.")
-                    with { FactoryVerification = context.VerifyResults.ToArray() }, false);
+            {
+                var failure = Feedback("missing-required-result", $"No passing task verification for '{missing.Obligation}'. Check its project, fixture, runner filter and exact runtime case name.")
+                    with { FactoryVerification = context.VerifyResults.ToArray() };
+                var routed = VerificationRoute.Classify(context, candidate, missing, mechanical, failure);
+                return (routed, routed.Routing!.Stop);
+            }
         }
         if (candidate is not null && !await IsCurrentAsync(ct))
             return (UnsafeCandidate("Candidate changed before approval review; the pass cannot authorize it."), true);
@@ -78,8 +82,12 @@ internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider works
     private async Task<bool> IsCurrentAsync(CancellationToken ct) => context.Workspace is { } ws &&
         await workspaces.VerificationCandidateAsync(ws, ct) == candidate;
 
-    private AttemptFeedback Feedback(string reason, string summary) => AttemptFeedback.Create(attempt.Number,
-        "task-readiness", reason, summary, null, context.PassChangedFiles ?? []);
+    private AttemptFeedback Feedback(string reason, string summary)
+    {
+        var failure = AttemptFeedback.Create(attempt.Number, "task-readiness", reason, summary, null, context.PassChangedFiles ?? []);
+        return reason == "check-unavailable" && goals?.HasExecutionRequests == true
+            ? VerificationRoute.Block(failure, string.Join(", ", goals.ExecutionRequests()), summary) : failure;
+    }
 
     private AttemptFeedback UnsafeCandidate(string summary) => Feedback("candidate-unavailable", summary);
 }

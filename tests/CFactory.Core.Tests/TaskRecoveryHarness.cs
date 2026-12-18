@@ -31,12 +31,15 @@ internal sealed class TaskRecoveryHarness : IAsyncDisposable
 
     public FactoryConfig Config => _config;
 
-    public TaskRecoveryHarness(bool replanScenario = false, int maxReplans = 0, bool verify = true, int? maxReplacedTasksPerRun = null)
+    internal TaskProofReader ReadTaskProof { get; set; } = TaskExecutionProof.Missing;
+
+    public TaskRecoveryHarness(bool replanScenario = false, int maxReplans = 0, bool verify = true, int? maxReplacedTasksPerRun = null,
+        int maxVerifyRepairs = 0)
     {
         var repo = Path.Combine(Root, "repo");
         Directory.CreateDirectory(repo);
         Workspaces.SeedFiles["seed.txt"] = Encoding.UTF8.GetBytes("base\n");
-        _config = new FactoryConfig { MaxAttempts = 2, MaxReplans = maxReplans, MaxVerifyRepairs = 0,
+        _config = new FactoryConfig { MaxAttempts = 2, MaxReplans = maxReplans, MaxVerifyRepairs = maxVerifyRepairs,
             Repos = new() { ["r"] = new RepoConfig { Path = repo, BaseBranch = "main", Verify = verify ? [new() { Name = "verify", Command = "check" }] : [] } },
             Reviewers = [new() { Name = "acceptance" }] };
         if (maxReplacedTasksPerRun is { } cap) _config = _config with { MaxReplacedTasksPerRun = cap };
@@ -93,7 +96,8 @@ internal sealed class TaskRecoveryHarness : IAsyncDisposable
         provider ??= Workspaces;
         var pipelines = new PipelineSelector(Store, provider, _config, Path.Combine(Root, "trees"), Commands,
             new RulesLocation(Path.Combine(Root, "rules"), false));
-        Scheduler = new(Store, Runner, pipelines, provider, _config, Notifier, Root, passRetryDelay: TimeSpan.Zero);
+        Scheduler = new(Store, Runner, pipelines, provider, _config, Notifier, Root, passRetryDelay: TimeSpan.Zero)
+            { ReadTaskProof = ReadTaskProof };
     }
     public void UseWorkspaces(IWorkspaceProvider provider) => CreateScheduler(provider);
     public void Start() => _loop = Scheduler.RunLoopAsync(_stop.Token);

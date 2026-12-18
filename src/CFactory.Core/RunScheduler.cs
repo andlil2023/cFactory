@@ -17,6 +17,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     public PiExecutionActivities PiActivities { get; } = new(timeProvider);
+    internal TaskProofReader ReadTaskProof { get; init; } = TaskExecutionProof.Missing;
     internal TimeProvider PolicyWriteTimeProvider { get; set; } = TimeProvider.System;
     private readonly Dictionary<long, CancellationTokenSource> _waits = [];
     private readonly List<Task> _waitTasks = [];
@@ -965,7 +966,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         RunContext? kept;
         lock (_sync) _paused.Remove(run.Id, out kept);
         // A proceed run starts with the specification copied to it; any other run has none until it is investigated.
-        var context = kept ?? new RunContext(run, workDir);
+        var context = kept ?? new RunContext(run, workDir) { ReadTaskProof = ReadTaskProof };
         context.Run = run;
         context.Specification ??= await store.GetSpecificationAsync(run.Id);
         lock (_sync) _contexts[run.Id] = context;

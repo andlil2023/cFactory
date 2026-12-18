@@ -2,6 +2,11 @@ using CFactory.Core.TestImpact;
 
 namespace CFactory.Core;
 
+internal sealed record ProofGap(string Obligation, string? Method = null, string? Project = null, string? CaseName = null,
+    string? Binary = null, string[]? FixtureTypes = null);
+
+internal delegate ProofGap? TaskProofReader(TaskEvidence evidence, IReadOnlyList<SelectedTestActual> rows, string worktree);
+
 /// <summary>Matches explicit execution requests to this pass's observed rows, never to command success.</summary>
 internal static class TaskExecutionProof
 {
@@ -44,19 +49,20 @@ internal static class TaskExecutionProof
 
     private static string DirectoryOf(string path) => path[..(path.LastIndexOf('/') + 1)];
 
-    internal static string? Missing(TaskEvidence evidence, IReadOnlyList<SelectedTestActual> rows, string worktree)
+    internal static ProofGap? Missing(TaskEvidence evidence, IReadOnlyList<SelectedTestActual> rows, string worktree)
     {
         foreach (var method in evidence.RequiredTests ?? [])
         {
             var group = rows.Where(r => r.Method == method).ToArray();
-            if (group.Any(r => r.Project is null) || group.Select(r => r.Project).Distinct().Count() != 1 || !Passed(group)) return method;
+            if (group.Any(r => r.Project is null) || group.Select(r => r.Project).Distinct().Count() != 1 || !Passed(group)) return new(method, method);
         }
         foreach (var request in evidence.RequiredCases ?? [])
         {
             var group = rows.Where(r => r.Project == request.Project && r.Method == request.Method &&
                 (request.CaseName is null || r.TestName == request.CaseName));
             if (!Passed(group))
-                return $"{request.Project}: {request.Method}" + (request.CaseName is { } row ? $" ({row})" : "");
+                return new($"{request.Project}: {request.Method}" + (request.CaseName is { } row ? $" ({row})" : ""),
+                    request.Method, request.Project, request.CaseName);
         }
         if (evidence.FixtureFiles is not { Count: > 0 }) return null;
         var projects = RepositoryAssemblies.Resolve(worktree, []).ProjectFiles;
@@ -65,23 +71,33 @@ internal static class TaskExecutionProof
         foreach (var file in evidence.FixtureFiles)
         {
             var (owner, types) = Fixture(file, projects, read);
-            if (owner is null) return file;
+            if (owner is null) return new(file);
             var projectRows = rows.Where(r => r.Project == owner).ToArray();
-            if (!Passed(projectRows.Where(r => types.Any(t => r.Method.StartsWith(t + ".", StringComparison.Ordinal))))) return file;
+            if (projectRows.Length == 0) return new(file, Project: owner, FixtureTypes: types);
             // Pool configured and selected rows only for the same output and image. Each framework
             // must still prove its own inventory, even if another output has identical method names.
             foreach (var binaryRows in projectRows.GroupBy(r => r.CodeBase))
             {
-                if (binaryRows.Key is not { } dll) return file;
+                if (binaryRows.Key is not { } dll) return new(file, Project: owner);
                 if (!inventories.TryGetValue(dll, out var inventory))
-                    inventories[dll] = inventory = (ImageHash(dll), TestImpactInputs.ReadMap([dll], []));
-                if (binaryRows.Any(r => r.FixtureImage != inventory.Image)) return file;
+                {
+                    var image = ImageHash(dll);
+                    try { inventories[dll] = inventory = (image, TestImpactInputs.ReadMap([dll], [])); }
+                    catch (StepFailedException ex)
+                    {
+                        throw new StepFailedException("task-readiness", $"Cannot read the fixture inventory for '{file}': {ex.Message}",
+                            failureKind: "tool failure") { UntrustedTestResults = true };
+                    }
+                }
+                if (binaryRows.Any(r => r.FixtureImage != inventory.Image)) return new(file, Project: owner);
                 var methods = inventory.Map.Tests.Where(t => types.Contains(t.FixtureType))
                     .Select(t => t.FullyQualifiedName).Distinct(StringComparer.Ordinal).ToArray();
-                if (methods.Length == 0) return file;
+                if (methods.Length == 0) return new(file, Project: owner);
                 if (methods.FirstOrDefault(m => !Passed(binaryRows.Where(r => r.Method == m))) is { } missing)
-                    return $"{file}: {missing}";
+                    return new($"{file}: {missing}", missing, owner, Binary: dll);
             }
+            if (!Passed(projectRows.Where(r => types.Any(t => r.Method.StartsWith(t + ".", StringComparison.Ordinal)))))
+                return new(file, Project: owner);
         }
         return null;
     }

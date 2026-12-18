@@ -20,7 +20,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
     /// <summary>Further replaced commands this check stands for: one selection covers every test assembly.</summary>
     internal IReadOnlyList<string> AlsoReplaces { get; } = alsoReplaces ?? [];
 
-    private IReadOnlyList<VerifyCommand> ConfiguredCommands { get; } = configuredCommands ?? [replaced];
+    internal IReadOnlyList<VerifyCommand> ConfiguredCommands { get; } = configuredCommands ?? [replaced];
 
     private bool UseConfiguredScope => ConfiguredCommands.Any(c => c.Args.Any(a => a is "--" or "--filter" or "--settings" or "-s" ||
         a.StartsWith("--filter=", StringComparison.Ordinal) || a.StartsWith("--settings=", StringComparison.Ordinal)));
@@ -215,8 +215,10 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             if (goals?.HasExecutionRequests == true && selection.Direct.FirstOrDefault(t => FixtureTest(t) &&
                     !rows.Any(r => r.Project == projects[t.Assembly] && r.Method == t.FullyQualifiedName &&
                         r.Outcome == SelectedTestOutcome.Passed)) is { } unprovedFixture)
-                return AttemptFeedback.Create(attempt.Number, "test-impact", "missing-required-result",
-                    $"Required fixture method '{unprovedFixture.FullyQualifiedName}' did not pass.", null, []);
+                return VerificationRoute.Gap(context, before ?? originalDiff,
+                    new(unprovedFixture.FullyQualifiedName, unprovedFixture.FullyQualifiedName, projects[unprovedFixture.Assembly]),
+                    AttemptFeedback.Create(attempt.Number, "test-impact", "missing-required-result",
+                        $"Required fixture method '{unprovedFixture.FullyQualifiedName}' did not pass.", null, []));
             return null;
         }
         catch (Exception ex)
@@ -294,7 +296,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
             var reported = actual.Select(a => a.Method).ToHashSet(StringComparer.Ordinal);
             if (selected.FirstOrDefault(t => !reported.Contains(t.FullyQualifiedName)) is { } missing)
                 throw new StepFailedException("test-impact", $"{command.Name}: selected test {missing.FullyQualifiedName} is absent from the results.",
-                    failureKind: "tool failure");
+                    failureKind: "tool failure") { UntrustedTestResults = project is not null };
             skipped.AddRange(selected.Select(t => t.FullyQualifiedName)
                 .Where(name => actual.Where(a => a.Method == name).All(a => a.Outcome == SelectedTestOutcome.Skipped)));
         }

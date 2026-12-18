@@ -36,6 +36,7 @@ internal sealed class TaskCommandReport : IDisposable
         return rows.Any(r => r.Outcome == SelectedTestOutcome.Failed)
             ? AttemptFeedback.Create(attempt.Number, command, "failed-test-result", "The configured command reported a failed test despite exiting successfully.",
                 string.Join("\n", rows.Where(r => r.Outcome == SelectedTestOutcome.Failed).Select(r => r.TestName).Take(20)), [])
+                with { Routing = new(VerificationRoute.Candidate, command, false) }
             : null;
     }
 

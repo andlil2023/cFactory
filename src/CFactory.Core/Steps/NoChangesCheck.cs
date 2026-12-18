@@ -35,8 +35,11 @@ public sealed class NoChangesCheck(IWorkspaceProvider workspaces, IRunStore stor
                 !attempt.Output.Any(o => o.Kind == "error"))
             {
                 var feedback = (await store.ListFeedbackAsync(context.Run.Id, "implement", currentTask)).Select(f => f.Feedback).ToArray();
-                // Only a handoff correction may reuse the exact previously checked dirty tree. Clean work,
-                // unknown snapshots and ordinary code/review rejections retain normal no-change behavior.
+                // An exploratory edit may find the dirty candidate already correct. Recheck the
+                // evidence; the persisted gap reservation stops another unchanged dispatch.
+                if (feedback.LastOrDefault() is { Routing: { Kind: VerificationRoute.Unresolved, Stop: false } } gap &&
+                    gap.Attempt == last!.Value.Attempt) return null;
+                // A handoff correction may also reuse the tree. Ordinary rejections still require edits.
                 if (feedback.LastOrDefault() is { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.HandoffReason } lastFeedback
                     && lastFeedback.Attempt == last!.Value.Attempt
                     && TaskReviewHandoff.Resolve(currentTask, feedback, await store.ListReviewsAsync(context.Run.Id))?.Review is not null)

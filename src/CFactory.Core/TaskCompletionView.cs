@@ -96,10 +96,12 @@ public sealed record TaskCompletionView(int Number, string State, string Evidenc
                 e.Task == task.Number && e.State == ExecutionState.Succeeded);
         var decision = task.State == TaskState.Blocked || task.State == TaskState.Failed && run.State == RunState.NeedsClarification;
         var exhausted = task.State == TaskState.Failed && current is { Phase: "exhausted" };
+        var evidenceStop = task.State == TaskState.Failed && feedback.LastOrDefault() is { Routing.Stop: true } stopped &&
+            stopped.Attempt == current?.Attempt && stopped.Reason == current.Reason ? stopped.Routing : null;
         var status = done ? "Task complete" : task.State == TaskState.Replaced ? "Replaced" :
-            task.State == TaskState.Stopped ? "Stopped" : decision ? "External decision needed" : exhausted ? "Factory budget exhausted" :
+            task.State == TaskState.Stopped ? "Stopped" : evidenceStop is not null ? "Verification blocked" : decision ? "External decision needed" : exhausted ? "Factory budget exhausted" :
             run.State == RunState.Paused && task.State == TaskState.Running ? "Paused" : "Work remaining";
-        var evidence = stale ? "Stale" : current is null ? "Unknown" :
+        var evidence = stale ? "Stale" : current is null ? "Unknown" : evidenceStop is not null ? "Unproved" :
             current.Commands.Any(c => !c.Passed) || current.Reason is "missing-required-result" or "failed-test-result" ? "Failed" :
             current.Commands.Length > 0 || current.Cases.Length > 0 ? "Observed" : "Unknown";
         var findings = done || approved ? [] : goals.AssignedReview.Concat(goals.CurrentReview)
@@ -111,7 +113,8 @@ public sealed record TaskCompletionView(int Number, string State, string Evidenc
             .DistinctBy(b => b.Id).ToArray();
         var criteria = task.Criteria.Select(id => goals.Criteria.FirstOrDefault(c => c.Id.Equals(id, StringComparison.OrdinalIgnoreCase)) is { } c
             ? new TaskProofGoal(c.Id, c.Text, c.Check.ToString(), c.How) : new TaskProofGoal(id, null, "Unknown", null)).ToArray();
-        string[] actions = done || task.State == TaskState.Replaced ? [] : decision ?
+        string[] actions = done || task.State == TaskState.Replaced ? [] : evidenceStop is not null ?
+            [$"Inspect verification scope and reporting for {evidenceStop.Obligation}. Resume only after addressing the evidence gap."] : decision ?
             [task.BlockedOn is { } name ? $"Resolve dependency: {name}. {task.BlockedReason}" : "Clarify the outstanding requirement before resuming."] :
             handoff is { Review: null } || task.FixRound is not null && panel is null
                 ? ["Restore the missing or ambiguous review source before retrying."] :
