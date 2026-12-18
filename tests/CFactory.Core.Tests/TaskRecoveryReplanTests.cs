@@ -165,7 +165,13 @@ public sealed class TaskRecoveryReplanTests
         }
         if (outcome is "empty" or "unchanged")
         {
-            if (outcome == "unchanged") Assert.Contains("unchanged obligations and owners", prompt);
+            if (outcome == "unchanged")
+            {
+                Assert.Contains("unchanged obligations and owners", prompt);
+                Assert.Contains("unchanged obligations and owners", run.FailureReason);
+                Assert.All((await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Stage == "replan"),
+                    e => Assert.Contains("unchanged obligations and owners", e.Error));
+            }
             Assert.Contains("Open blockers:", run.FailureReason);
             Assert.Equal(2, (await h.Store.ListExecutionsAsync(run.Id)).Count(e => e.Stage == "replan"));
             Assert.Empty(await h.Store.ListReplansAsync(run.Id));

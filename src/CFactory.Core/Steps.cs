@@ -165,6 +165,9 @@ public interface IJudgedAgentStep : IStep
     /// <summary>The run's failure reason after two unreadable results, without the "Step '...' failed: " prefix.</summary>
     string Unreadable { get; }
 
+    /// <summary>Specific execution error when the last answer was readable but invalid.</summary>
+    string? ValidationError => null;
+
     string BuildPrompt(RunContext context);
 
     /// <summary>System lines written after the header of each run's execution; none by default.</summary>
