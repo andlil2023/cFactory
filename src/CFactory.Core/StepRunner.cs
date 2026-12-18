@@ -228,7 +228,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         // Stop wins over whatever the step decided while the stop was landing.
                         ct.ThrowIfCancellationRequested();
 
-                        if (judged is null) return (null, ExecutionState.Failed, UnreadableError);
+                        if (judged is null) return (null, ExecutionState.Failed, step.ValidationError ?? UnreadableError);
                         var (state, error, _) = Outcome(step, judged);
                         return (judged, state, error);
                     },

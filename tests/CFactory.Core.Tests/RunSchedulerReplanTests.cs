@@ -487,6 +487,43 @@ public partial class RunSchedulerTests
         Assert.Equal(2, h.Runner.Requests.Count(IsReplan));
     }
 
+    [Theory]
+    [InlineData("Scope and ownership: separate the callers from the query.")]
+    [InlineData("Scope")]
+    [InlineData("scope, ordering")]
+    public async Task Replan_shows_the_blocker_contract_before_dispatch_and_explains_invalid_categories(string prose)
+    {
+        await using var h = new Harness(review: true, verify: BuildAndTest, maxReplans: 1);
+        var invalid = Replanned(SplitInTwo.FinalText!.Replace("\"scope\"", JsonSerializer.Serialize(prose)));
+        AnswerReviewReplan(h, ThreeTasks, invalid, SplitInTwo);
+
+        var run = await h.SubmitRepoRunAsync();
+        await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Succeeded);
+
+        var executions = await ReplanExecutions(h.Store, run.Id);
+        Assert.Equal([ExecutionState.Failed, ExecutionState.Succeeded], executions.Select(e => e.State));
+        Assert.Contains("planChange must be exactly one lowercase string", executions[0].Error);
+        Assert.DoesNotContain("unreadable", executions[0].Error);
+        Assert.Single(await h.Store.ListReplansAsync(run.Id));
+        var prompts = h.Runner.Requests.Where(IsReplan).Select(r => r.Prompt).ToArray();
+        Assert.Equal(2, prompts.Length);
+        foreach (var prompt in prompts)
+        {
+            var example = prompt.Split("Finish with your result: one JSON object in this form.")[1].Split("When no plan can work")[0];
+            var decision = new TaskRecoveryDecision("ordinary review rejection", RecoveryTrigger.ReviewExhaustion, [],
+                [new AssignedBlocker("EXAMPLE-BLOCKER", new ReviewFinding(RuleSeverity.Must, null, null, null, "Missing filter", null, "AC1"))]);
+            var plan = ReplanResult.Parse(example, ["AC1", "AC2"], ["AC1", "AC2"], new HashSet<string>(), 3, [], [], decision, out var error);
+            Assert.Null(error);
+            Assert.NotNull(plan);
+            Assert.Equal("EXAMPLE-BLOCKER", Assert.Single(Assert.Single(plan.Tasks).AssignedBlockers!).Id);
+            Assert.Contains("task count", prompt);
+            var reminder = prompt.Split("</previous_attempts>")[^1];
+            Assert.Contains("scope, ordering, prerequisite, ownership", reminder);
+            Assert.Contains("blockerIds", reminder);
+        }
+        Assert.Contains("The factory rejected your previous answer: planChange must be exactly one lowercase string", prompts[1]);
+    }
+
     [Fact]
     public async Task A_re_plan_that_leaves_a_criterion_uncovered_is_logged_and_the_reason_is_sent_again()
     {
@@ -500,7 +537,8 @@ public partial class RunSchedulerTests
         var replans = await ReplanExecutions(h.Store, run.Id);
         var lines = await SystemLines(h.Store, replans[0]);
         Assert.Contains("replan: result not valid: criteria not covered: AC3", lines);
-        Assert.Contains("replan: result unreadable, running the re-plan once more", lines);
+        Assert.Equal("replan: result not valid: criteria not covered: AC3", replans[0].Error);
+        Assert.DoesNotContain(lines, l => l.Contains("result unreadable"));
         var prompts = h.Runner.Requests.Where(IsReplan).Select(r => r.Prompt).ToList();
         Assert.Equal(2, prompts.Count);
         Assert.DoesNotContain("criteria not covered", prompts[0]);

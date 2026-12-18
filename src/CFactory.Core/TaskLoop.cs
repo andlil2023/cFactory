@@ -359,7 +359,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         var label = TaskPlan.Label(tasks, failed);
         if (replanner.Unreadables >= 2)
             return new StepEnd(RunState.Failed,
-                $"{label} failed and the re-plan produced no result. The task's own failure: {rejection.Summary}");
+                $"{label} failed and the re-plan produced no result. The task's own failure: {rejection.Summary}" +
+                (replanner.ValidationError is { } error ? " " + error : ""));
         // The new tasks are stored: the dashboard sees the new plan.
         if (replanner.GoesOn)
         {
@@ -448,6 +449,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         public string Role => "investigate";
         public ToolProfile Tools => ToolProfile.WorktreeRead;
         public string Unreadable => "re-plan produced no result";
+        public string? ValidationError => _rejection is { } reason && reason != "no JSON object found"
+            ? $"replan: result not valid: {reason}" : null;
 
         /// <summary>How many of the re-planner's answers could not be read.</summary>
         public int Unreadables => Volatile.Read(ref _unreadable);
@@ -469,7 +472,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
                 decision.Instructions(context.VerifyResults) + (decision.Trigger == RecoveryTrigger.ReviewExhaustion
                     ? context.RejectedPassHistory is { } history && history.Task == failed.Number ? history.History
                         : "\nImplementation pass history unavailable."
-                    : ""), rules);
+                    : ""), rules, hasBlockers: decision.Blockers.Length > 0);
             return new PreparedPrompt(text, new PromptPolicy(rules));
         }
 
@@ -515,11 +518,10 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             if (result is null)
             {
                 _rejection = rejection;
-                if (rejection is not null && rejection != "no JSON object found")
-                    await write("system", $"replan: result not valid: {rejection}");
-                // Only the first unreadable answer is followed by another re-plan.
+                if (ValidationError is { } error) await write("system", error);
                 if (Interlocked.Increment(ref _unreadable) == 1)
-                    await write("system", "replan: result unreadable, running the re-plan once more");
+                    await write("system", ValidationError is null ? "replan: result unreadable, running the re-plan once more"
+                        : "replan: requesting one correction for the validation error");
                 return null;
             }
 
