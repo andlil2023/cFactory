@@ -8,6 +8,9 @@ namespace CFactory.Core;
 /// </summary>
 public sealed record ReplanResult(bool Solvable, string Reason, IReadOnlyList<TaskDraft> Tasks, IReadOnlyList<string> Met)
 {
+    internal const string PlanChangeRequirement = "planChange must be exactly one lowercase string: scope, ordering, prerequisite, ownership. " +
+        "Choose the primary change; put the explanation in reason, not in planChange.";
+
     /// <summary>
     /// Null when unreadable (section 8.8, step 5). coveredByDone are the criteria the Done tasks cover; a criterion
     /// counts as covered when it is there, in a new task or in met.
@@ -96,7 +99,7 @@ public sealed record ReplanResult(bool Solvable, string Reason, IReadOnlyList<Ta
             if (decision.Blockers.Length > 0 && (!root.TryGetProperty("planChange", out var change) ||
                 change.ValueKind != JsonValueKind.String || change.GetString() is not ("ownership" or "ordering" or "scope" or "prerequisite")))
             {
-                rejection = "identify the concrete planChange and explain it in reason";
+                rejection = PlanChangeRequirement;
                 return null;
             }
             var unassigned = decision.Blockers.ToDictionary(b => b.Id);
