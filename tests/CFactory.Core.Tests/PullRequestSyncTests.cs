@@ -239,30 +239,31 @@ public class PullRequestSyncTests
         Assert.Single(log);
     }
 
+    // Keep case labels distinct even when xUnit truncates the common JSON prefixes in result names.
     [Theory]
-    [InlineData("view", "{invalid", false)]
-    [InlineData("view", "[]", true)]
-    [InlineData("view", "{}", false)]
-    [InlineData("view", "{\"state\":\"OPEN\"}", true)]
-    [InlineData("view", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\"}", false)]
-    [InlineData("view", "{\"state\":\"CLOSED\",\"createdAt\":\"2026-11-01T00:00:00Z\"}", true)]
-    [InlineData("view", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\"}", false)]
-    [InlineData("view", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"baseRefName\":\"main\"}", true)]
-    [InlineData("view", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"title\":\"Title\"}", false)]
-    [InlineData("view", "{\"state\":\"OPEN\",\"createdAt\":\"not-a-date\"}", false)]
-    [InlineData("view", "{\"state\":\"OPEN\",\"createdAt\":\"12:00\"}", true)]
-    [InlineData("view", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"12:00\",\"baseRefName\":\"main\",\"title\":\"Title\"}", false)]
-    [InlineData("view", "{\"state\":\"CLOSED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"closedAt\":\"12:00\"}", true)]
-    [InlineData("list", "[{\"number\":8,\"title\":\"Revert #7\",\"mergedAt\":\"12:00\"}]", false)]
-    [InlineData("list", "{invalid", true)]
-    [InlineData("list", "{}", false)]
-    [InlineData("list", "[null]", true)]
-    [InlineData("list", "[{\"title\":\"Revert #7\",\"mergedAt\":\"2026-11-26T00:00:00Z\"}]", false)]
-    [InlineData("list", "[{\"number\":0,\"title\":\"Revert #7\",\"mergedAt\":\"2026-11-26T00:00:00Z\"}]", true)]
-    [InlineData("list", "[{\"number\":8,\"mergedAt\":\"2026-11-26T00:00:00Z\"}]", false)]
-    [InlineData("list", "[{\"number\":8,\"title\":\"Revert #7\"}]", true)]
-    [InlineData("list", "[{\"number\":8,\"title\":\"Revert #7\",\"mergedAt\":null}]", false)]
-    public async Task GitHub_unreadable_output_preserves_row_continues_and_retries(string command, string payload, bool existing)
+    [InlineData("invalid view JSON", "view", "{invalid", false)]
+    [InlineData("view array", "view", "[]", true)]
+    [InlineData("missing state", "view", "{}", false)]
+    [InlineData("missing creation date", "view", "{\"state\":\"OPEN\"}", true)]
+    [InlineData("missing merge date", "view", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\"}", false)]
+    [InlineData("missing close date", "view", "{\"state\":\"CLOSED\",\"createdAt\":\"2026-11-01T00:00:00Z\"}", true)]
+    [InlineData("missing base and title", "view", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\"}", false)]
+    [InlineData("missing view title", "view", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"baseRefName\":\"main\"}", true)]
+    [InlineData("missing base", "view", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"title\":\"Title\"}", false)]
+    [InlineData("invalid creation date", "view", "{\"state\":\"OPEN\",\"createdAt\":\"not-a-date\"}", false)]
+    [InlineData("creation time only", "view", "{\"state\":\"OPEN\",\"createdAt\":\"12:00\"}", true)]
+    [InlineData("merge time only", "view", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"12:00\",\"baseRefName\":\"main\",\"title\":\"Title\"}", false)]
+    [InlineData("close time only", "view", "{\"state\":\"CLOSED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"closedAt\":\"12:00\"}", true)]
+    [InlineData("list merge time only", "list", "[{\"number\":8,\"title\":\"Revert #7\",\"mergedAt\":\"12:00\"}]", false)]
+    [InlineData("invalid list JSON", "list", "{invalid", true)]
+    [InlineData("list object", "list", "{}", false)]
+    [InlineData("null list entry", "list", "[null]", true)]
+    [InlineData("missing list number", "list", "[{\"title\":\"Revert #7\",\"mergedAt\":\"2026-11-26T00:00:00Z\"}]", false)]
+    [InlineData("zero list number", "list", "[{\"number\":0,\"title\":\"Revert #7\",\"mergedAt\":\"2026-11-26T00:00:00Z\"}]", true)]
+    [InlineData("missing list title", "list", "[{\"number\":8,\"mergedAt\":\"2026-11-26T00:00:00Z\"}]", false)]
+    [InlineData("missing list merge date", "list", "[{\"number\":8,\"title\":\"Revert #7\"}]", true)]
+    [InlineData("null list merge date", "list", "[{\"number\":8,\"title\":\"Revert #7\",\"mergedAt\":null}]", false)]
+    public async Task GitHub_unreadable_output_preserves_row_continues_and_retries(string scenario, string command, string payload, bool existing)
     {
         var store = new InMemoryRunStore();
         async Task<Run> Add(string repository, long id)
@@ -275,7 +276,7 @@ public class PullRequestSyncTests
         var later = await Add("owner/later", 8);
         var previous = new PrOutcome(failed.Id, "active", Now.AddDays(-5), null, null, null, null, null, null, false, Now.AddDays(-1));
         if (existing) await store.UpsertPrOutcomeAsync(previous);
-        var runner = new GitHubFailureRunner(command, "malformed") { Payload = payload };
+        var runner = new GitHubFailureRunner(command, "malformed") { Payload = payload, Stderr = $"distinct stderr warning ({scenario})" };
         var log = new List<string>();
         var service = Service(store, runner, new FakeTimeProvider(Now), log);
 
@@ -286,14 +287,14 @@ public class PullRequestSyncTests
         Assert.Contains(failure.Command, failure.Message);
         Assert.Contains("cannot read (", failure.Message);
         Assert.Contains(payload, failure.Message);
-        Assert.Contains("distinct stderr warning", failure.Message);
+        Assert.Contains(runner.Stderr, failure.Message);
         var entry = Assert.Single(log);
         Assert.DoesNotContain('\n', entry);
         Assert.DoesNotContain('\r', entry);
         Assert.Contains(failure.Command, entry);
         Assert.Contains("cannot read (", entry);
         Assert.Contains(payload, entry);
-        Assert.Contains("distinct stderr warning", entry);
+        Assert.Contains(runner.Stderr, entry);
         Assert.Equal(existing ? previous : null, await store.GetPrOutcomeAsync(failed.Id));
         Assert.Equal(later.Id, Assert.Single(result.Synced).RunId);
         Assert.NotNull(await store.GetPrOutcomeAsync(later.Id));
@@ -307,17 +308,17 @@ public class PullRequestSyncTests
     }
 
     [Theory]
-    [InlineData("{\"state\":\"UNKNOWN\",\"createdAt\":\"2026-11-01T00:00:00Z\"}", "state")]
-    [InlineData("{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"baseRefName\":\"main\",\"title\":\"Title\"}", "headRefOid")]
-    [InlineData("{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"baseRefName\":\"main\",\"title\":\"Title\",\"headRefOid\":\"bad\"}", "headRefOid")]
-    public async Task GitHub_invalid_state_or_required_head_is_reported_and_retried(string payload, string field)
+    [InlineData("unknown state", "{\"state\":\"UNKNOWN\",\"createdAt\":\"2026-11-01T00:00:00Z\"}", "state")]
+    [InlineData("missing head", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"baseRefName\":\"main\",\"title\":\"Title\"}", "headRefOid")]
+    [InlineData("invalid head", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"baseRefName\":\"main\",\"title\":\"Title\",\"headRefOid\":\"bad\"}", "headRefOid")]
+    public async Task GitHub_invalid_state_or_required_head_is_reported_and_retried(string scenario, string payload, string field)
     {
         var store = new InMemoryRunStore();
         var run = await store.AddRunAsync("text", "Title", PbiSnapshot.Create("b"), "repo", "C:/r",
             hostingProvider: GitHosting.GitHub, githubRepository: "owner/first");
         run = await store.SetRunCommitAsync(run.Id, Sha, []);
         run = await store.SetRunPullRequestAsync(run.Id, 7, "https://github.com/owner/first/pull/7");
-        var runner = new GitHubFailureRunner("view", "malformed") { Payload = payload };
+        var runner = new GitHubFailureRunner("view", "malformed") { Payload = payload, Stderr = $"distinct stderr warning ({scenario})" };
         var log = new List<string>();
         var service = Service(store, runner, new FakeTimeProvider(Now), log);
 
@@ -325,10 +326,10 @@ public class PullRequestSyncTests
         var failure = Assert.Single(result.Failures);
         Assert.Contains(field, failure.Message);
         Assert.Contains(payload, failure.Message);
-        Assert.Contains("distinct stderr warning", failure.Message);
+        Assert.Contains(runner.Stderr, failure.Message);
         Assert.Contains(field, Assert.Single(log));
         Assert.Contains(payload, log[0]);
-        Assert.Contains("distinct stderr warning", log[0]);
+        Assert.Contains(runner.Stderr, log[0]);
         Assert.Null(await store.GetPrOutcomeAsync(run.Id));
 
         runner.Fail = false;
@@ -341,6 +342,7 @@ public class PullRequestSyncTests
     {
         public bool Fail { get; set; } = true;
         public string Payload { get; set; } = "";
+        public string Stderr { get; init; } = "distinct stderr warning";
         public List<string> Calls { get; } = [];
         public Task<CommandResult> RunAsync(CommandRequest request, Func<string, Task> onLine, CancellationToken ct) =>
             throw new InvalidOperationException("GitHub must use separated streams");
@@ -357,7 +359,7 @@ public class PullRequestSyncTests
                 if (failure == "malformed")
                 {
                     await onLine(Payload);
-                    await onStderr("distinct stderr warning");
+                    await onStderr(Stderr);
                     return new CommandResult(0, false, TimeSpan.Zero);
                 }
                 await onLine("stdout diagnostic");

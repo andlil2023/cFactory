@@ -7,6 +7,11 @@ public sealed class GitHubPullRequestTests
     private const string Pr = "https://github.com/acme/widgets/pull/42";
     private const string Auth = "gh auth status --hostname github.com";
     private const string AzureOrigin = "git@ssh.dev.azure.com:v3/org/proj/widgets";
+    private const string Branch = "cfactory/run-83";
+    private const string Snapshot = "Snapshot: https://github.com/acme/widgets/issues/17";
+    private const string Evidence = "## Evidence\nValidated\nWARNING: verify compatibility\n" + Snapshot;
+
+    private static Task<string> Describe() => Task.FromResult(Evidence + "\nAgent output: Fixes #7");
 
     private static FactoryConfig Config(string? identity = "acme/widgets", string provider = GitHosting.GitHub) => new()
     {
@@ -16,9 +21,9 @@ public sealed class GitHubPullRequestTests
     private static async Task<(InMemoryRunStore Store, long Id)> SeedAsync(string source = Issue, string provider = GitHosting.GitHub)
     {
         var store = new InMemoryRunStore();
-        var run = await store.AddRunAsync(source, "Fix login", PbiSnapshot.Create("b"), "widgets", "C:/r",
+        var run = await store.AddRunAsync(source, "Fix login; Resolves #23", PbiSnapshot.Create(Snapshot), "widgets", "C:/r",
             hostingProvider: provider, githubRepository: provider == GitHosting.GitHub ? "acme/widgets" : null);
-        await store.SetRunWorkspaceAsync(run.Id, $"cfactory/run-{run.Id}", "C:/w");
+        await store.SetRunWorkspaceAsync(run.Id, Branch, "C:/w");
         await store.SetRunStateAsync(run.Id, RunState.Running);
         await store.SetRunStateAsync(run.Id, RunState.Succeeded);
         return (store, run.Id);
@@ -28,20 +33,37 @@ public sealed class GitHubPullRequestTests
     [InlineData("https://github.com/Acme/Widgets.git")]
     [InlineData("git@github.com:Acme/Widgets.git")]
     [InlineData("ssh://git@github.com:22/Acme/Widgets")]
-    public async Task Opens_draft_with_evidence_and_a_non_closing_issue_reference(string remote)
+    public async Task Opens_draft_with_evidence_and_a_closing_issue_reference(string remote)
     {
         var (store, id) = await SeedAsync();
         var commands = new GitHubCommands(new FakeCommandRunner().On(Origin, FakeCommand.Pass(remote)), Pr);
-        var run = await new PullRequestService(store, commands, Config()).OpenAsync(id,
-            () => Task.FromResult("## Evidence\nValidated\nFixes #7"));
+        var run = await new PullRequestService(store, commands, Config()).OpenAsync(id, Describe);
         Assert.Equal((42L, Pr), (run!.PullRequestId, run.PullRequestUrl));
-        Assert.Equal([Origin, Auth, $"git push origin cfactory/run-{id}"], commands.Inner.CommandLines);
-        Assert.Equal(["pr", "create", "--draft", "--repo", "github.com/acme/widgets", "--head", $"cfactory/run-{id}",
-            "--base", "develop", "--title", "Fix login", "--body-file"], commands.Create!.Args.Take(12).ToArray());
+        Assert.Equal([Origin, Auth, $"git push origin {Branch}"], commands.Inner.CommandLines);
+        Assert.Equal(["pr", "create", "--draft", "--repo", "github.com/acme/widgets", "--head", Branch,
+            "--base", "develop", "--title", "Fix login; Refs #23", "--body-file"], commands.Create!.Args.Take(12).ToArray());
         Assert.Contains("## Evidence\nValidated", commands.Body);
-        Assert.Contains("Refs " + Issue, commands.Body);
+        Assert.Contains("WARNING: verify compatibility", commands.Body);
+        Assert.Equal(1, commands.Body!.Split('\n').Count(line => line == "Closes #7"));
         Assert.DoesNotContain("Fixes #7", commands.Body);
         Assert.False(File.Exists(commands.Create.Args.Last()));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("https://github.com/acme/widgets/issues/0")]
+    [InlineData("https://github.com/other/widgets/issues/7")]
+    [InlineData("https://github.com/acme/other/issues/7")]
+    [InlineData("https://github.com/acme/widgets/issues/not-a-number")]
+    [InlineData("pbi:7")]
+    [InlineData("C:/requests/issue-7.md")]
+    public async Task Untrusted_or_unrelated_sources_do_not_add_closing_reference(string source)
+    {
+        var (store, id) = await SeedAsync(source);
+        var commands = new GitHubCommands(new FakeCommandRunner().On(Origin, FakeCommand.Pass("git@github.com:Acme/Widgets.git")), Pr);
+        var run = await new PullRequestService(store, commands, Config()).OpenAsync(id, Describe);
+        Assert.Equal((42L, Pr), (run!.PullRequestId, run.PullRequestUrl));
+        Assert.Equal(Evidence + "\nAgent output: Refs #7", commands.Body);
     }
 
     [Theory]
