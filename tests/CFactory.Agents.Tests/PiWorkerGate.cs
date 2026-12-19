@@ -20,6 +20,7 @@ internal static class PiWorkerGate
         "edit provenance keeps the session original, drops reverts and excludes carry-over",
         "factory_check sends internal edits without exposing a model provenance parameter",
         "provenance overflow fails closed",
+        "existing test sources resist blind replacement and destructive edits before truncation",
         "worktree tools read, search and edit regular UTF-8 files",
         "a multi-line edit written with LF endings matches a CRLF file and keeps its CRLF endings",
         "a line-ending-tolerant edit still requires exactly one occurrence",

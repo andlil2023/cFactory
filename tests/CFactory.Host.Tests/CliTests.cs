@@ -1017,6 +1017,23 @@ public class CliTests
     }
 
     [Fact]
+    public async Task Retry_model_requires_an_explicit_resume_and_is_sent_outside_the_note()
+    {
+        var (app, port, requests) = await StartStubAsync();
+        await using var _ = app;
+        var dir = DirectoryForPort(port);
+        string[] args = ["retry", "7", "--model", "strong", "--plan", "1", "--task", "7", "--execution", "3114"];
+        Assert.Equal(1, (await RunAsync(dir, args)).Exit);
+        Assert.Equal(1, (await RunAsync(dir, [.. args, "--mode", "clean"])).Exit);
+        Assert.Empty(requests);
+        Assert.Equal(0, (await RunAsync(dir, [.. args, "--mode", "resume"])).Exit);
+        var request = System.Text.Json.JsonSerializer.Deserialize<RetryRequest>(Assert.Single(requests).Body, Web)!;
+        Assert.Equal("strong", request.Model);
+        Assert.Null(request.Note);
+        Assert.Equal("resume", request.Mode);
+    }
+
+    [Fact]
     public async Task Explicit_retry_requires_a_complete_source_before_sending_anything()
     {
         var (app, port, requests) = await StartStubAsync();

@@ -293,10 +293,15 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var firstAttempt = await FirstAttemptAsync(runId, step.Name, context.TaskNumber, maxAttempts);
         // Resume of an evidence checkpoint authorizes fresh checks of those bytes, not a new edit budget.
         var evidenceRecheck = false;
+        string? resumeModel = null;
         if (step is ImplementStep && context.TaskNumber is { } evidenceTask)
         {
-            evidenceRecheck = store is ITaskRecoveryFinalizationStore recoveryStore &&
-                await recoveryStore.GetTaskRecoveryHandoffAsync(runId, evidenceTask) is { Checkpoint.FailureKind: VerificationRoute.Checkpoint };
+            var savedRecovery = store is ITaskRecoveryFinalizationStore recoveryStore
+                ? await recoveryStore.GetTaskRecoveryHandoffAsync(runId, evidenceTask) : null;
+            resumeModel = savedRecovery?.Model;
+            if (resumeModel is not null && !config.IsImplementationModel(resumeModel))
+                return new AgentStepEnd("The requested resume model is no longer configured for implementation.");
+            evidenceRecheck = savedRecovery?.Checkpoint.FailureKind == VerificationRoute.Checkpoint;
             if (evidenceRecheck)
             {
                 if (!step.Checks.Any(c => c is ReviewCheck))
@@ -362,7 +367,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             IReadOnlyList<Review>? dispatchReviews = null;
             // Select before starting the execution so the journal and the provider agree. A
             // resumed check without a writer and a panel repair never consume this route.
-            if (step is ImplementStep && attempt >= 3 && context.TaskNumber is { } task && context.FixRound is null &&
+            if (resumeModel is not null)
+            {
+                model = resumeModel;
+                notes = [.. notes, $"implementation model: operator selected {model} for this resumed task."];
+            }
+            else if (step is ImplementStep && attempt >= 3 && context.TaskNumber is { } task && context.FixRound is null &&
                 !resumeChecks && !evidenceRecheck && config.ImplementEscalationModel() is { } stronger)
             {
                 dispatchHistory = (await store.ListFeedbackAsync(runId, step.Name, task)).Select(f => f.Feedback).ToList();
@@ -371,6 +381,11 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 {
                     model = stronger;
                     notes = [.. notes, $"implementation escalation: {id} remained unfinished in attempts {attempt - 2} and {attempt - 1}; this attempt uses {model}."];
+                }
+                else if (TaskReviewHandoff.ConfirmedUnresolved(task, attempt, dispatchHistory, dispatchReviews) is { } confirmed)
+                {
+                    model = stronger;
+                    notes = [.. notes, $"implementation escalation: independent review confirmed {confirmed} unresolved; this attempt uses {model}."];
                 }
             }
             AttemptFeedback? feedback;
@@ -550,13 +565,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             if (panel is not null) prompt += panel.ContractPrompt();
                             await VerifyRepairHeadAsync(context, ct);
                             // The same model has now failed this check twice with the same diagnostic.
-                            var escalation = VerificationGuidance.Repeated(previous) ? config.ImplementEscalationModel() : null;
+                            var escalation = resumeModel is null && VerificationGuidance.Repeated(previous) ? config.ImplementEscalationModel() : null;
                             if (escalation is not null)
                                 await services.WriteAsync("system", VerificationGuidance.RecurringCase(previous) is not null
                                     ? $"verification repair: same failing test in consecutive checks; this repair uses {escalation}"
                                     : $"verification repair: the same failure repeated; this repair uses {escalation}");
                             var repaired = await services.RunPreparedAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
-                                prepared with { Text = prompt }, repairStep.Notes(context), ct, escalation);
+                                prepared with { Text = prompt }, repairStep.Notes(context), ct, resumeModel ?? escalation);
                             if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);
                             services.Edit = repaired.ExecutionId;
                             services.RepairsUsed = repair;

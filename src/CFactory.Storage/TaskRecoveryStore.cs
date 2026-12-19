@@ -6,9 +6,10 @@ namespace CFactory.Storage;
 
 public sealed partial class SqliteRunStore
 {
-    public Task<Run> CompleteTaskRecoveryAsync(TaskRecoveryClaim claim, TaskRecoveryMode mode, string? note) => WriteAsync(async conn =>
+    public Task<Run> CompleteTaskRecoveryAsync(TaskRecoveryClaim claim, TaskRecoveryMode mode, string? note, string? model = null) => WriteAsync(async conn =>
     {
         if (!Enum.IsDefined(mode)) throw new InvalidOperationException("Unknown recovery mode.");
+        if (model is not null && mode != TaskRecoveryMode.Resume) throw new InvalidOperationException("Model override requires resume.");
         await using var tx = conn.BeginTransaction(); // IMMEDIATE: claim/source checks and every write share ownership.
         await using var owner = Cmd(conn, """
             SELECT COUNT(*) FROM task_recovery_claims c
@@ -56,7 +57,7 @@ public sealed partial class SqliteRunStore
             handoff.Transaction = tx;
             handoff.Parameters.AddWithValue("$run", claim.RunId);
             handoff.Parameters.AddWithValue("$task", replacements[0]);
-            handoff.Parameters.AddWithValue("$json", JsonSerializer.Serialize(new TaskRecoveryHandoff(checkpoint, note)));
+            handoff.Parameters.AddWithValue("$json", JsonSerializer.Serialize(new TaskRecoveryHandoff(checkpoint, note, model)));
             await handoff.ExecuteNonQueryAsync();
         }
         await using var retry = Cmd(conn, """
@@ -72,7 +73,8 @@ public sealed partial class SqliteRunStore
         output.Transaction = tx;
         output.Parameters.AddWithValue("$execution", executionId);
         output.Parameters.AddWithValue("$now", Now());
-        output.Parameters.AddWithValue("$text", $"retry: {mode.ToString().ToLowerInvariant()} task {claim.TaskNumber} from execution {claim.ExecutionId}" + (string.IsNullOrWhiteSpace(note) ? "" : $". Note: {note}"));
+        output.Parameters.AddWithValue("$text", $"retry: {mode.ToString().ToLowerInvariant()} task {claim.TaskNumber} from execution {claim.ExecutionId}" +
+            (model is null ? "" : $". Implementation model: {model}") + (string.IsNullOrWhiteSpace(note) ? "" : $". Note: {note}"));
         await output.ExecuteNonQueryAsync();
         await using var finish = Cmd(conn, "UPDATE runs SET state='Queued', failure_reason=NULL, resume_at=NULL, is_held=0 WHERE id=$run; DELETE FROM task_recovery_claims WHERE run_id=$run;");
         finish.Transaction = tx;
