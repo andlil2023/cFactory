@@ -65,6 +65,9 @@ public partial class RunSchedulerTests
         var checkpoint = await ((ITaskRecoveryStore)h.Store).GetTaskCheckpointAsync(run.Id, source.Plan, source.TaskNumber, source.ExecutionId);
         Assert.NotNull(checkpoint);
         Assert.Equal(ReviewCheck.UnfinishedHandoffReason, checkpoint.FailureKind);
+        var unfinished = Assert.Single(await h.Store.ListFeedbackAsync(run.Id, "implement", source.TaskNumber),
+            f => f.Feedback.Reason == ReviewCheck.UnfinishedHandoffReason).Feedback;
+        Assert.Equal(blocker, Assert.Single(unfinished.UnfinishedIds!));
         Assert.Equal("partial 2\n", File.ReadAllText(Path.Combine(checkpoint.Workspace.WorktreePath, "seed.txt")));
         var prompt = await TaskRecoveryPlan.HandoffPromptAsync(h.Store, new(checkpoint, null));
         Assert.Contains("Add the missing edge assertion", prompt);

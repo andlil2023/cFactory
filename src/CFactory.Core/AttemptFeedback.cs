@@ -13,7 +13,15 @@ public sealed record AttemptFeedback(int Attempt, string Source, string Reason, 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? BlockedIds { get; init; }
 
-    /// <summary>Factory snapshot of a blocked candidate, when the workspace supports it.</summary>
+    /// <summary>Validated unfinished obligations, distinct from externally blocked items.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? UnfinishedIds { get; init; }
+
+    /// <summary>Historical exploratory hint only. Never a source of verification or routing evidence.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExploratoryHint { get; init; }
+
+    /// <summary>Factory snapshot of a blocked or unfinished candidate, when the workspace supports it.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? BlockedCandidateTree { get; init; }
 
@@ -45,7 +53,7 @@ public sealed record AttemptFeedback(int Attempt, string Source, string Reason, 
     public string? ExecutionDiagnostic { get; init; }
 
     [System.Text.Json.Serialization.JsonIgnore]
-    public string DisplayDetails => ExecutionDiagnostic ?? Details;
+    public string DisplayDetails => ExecutionDiagnostic ?? (ExploratoryHint is null ? Details : ExploratoryHint + "\n" + Details);
 
     [System.Text.Json.Serialization.JsonIgnore]
     internal ProofGap? RejectedProof { get; init; }
