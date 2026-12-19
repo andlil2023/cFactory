@@ -324,11 +324,20 @@ public class PullRequestSyncTests
 
         var result = await service.SyncAllAsync();
         var failure = Assert.Single(result.Failures);
-        Assert.Contains($"cannot read ({parseReason}):", failure.Message);
+        var parseError = $"cannot read ({parseReason}):";
+        var failureReason = failure.Message.Split('\n', 2)[0];
+        Assert.Contains(parseError, failureReason);
         Assert.Contains(payload, failure.Message);
         Assert.Contains(runner.Stderr, failure.Message);
         var entry = Assert.Single(log);
-        Assert.Contains($"cannot read ({parseReason}):", entry);
+        var logPrefix = $"Pull request sync of run #{run.Id} failed: ";
+        Assert.StartsWith(logPrefix, entry);
+        var command = failure.Message.Split(" gave output", 2)[0];
+        var expectedHeader = $"{logPrefix}{command} gave output the factory cannot read ({parseReason}): ";
+        Assert.StartsWith(expectedHeader, entry);
+        var echoedPayloadIndex = entry.IndexOf(payload, StringComparison.Ordinal);
+        Assert.True(echoedPayloadIndex >= expectedHeader.Length,
+            $"Expected echoed payload after the parser-reason header. Log: {entry}");
         Assert.Contains(payload, entry);
         Assert.Contains(runner.Stderr, entry);
         Assert.Null(await store.GetPrOutcomeAsync(run.Id));
