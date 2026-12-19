@@ -59,7 +59,23 @@ public sealed class DeliveryGateTests
         Assert.Equal(new DeliveryGate(12, tracker, pullRequest), Assert.Single(gates));
     }
 
+    [Fact]
+    public void Issue_227_operator_owned_merge_gate_preserves_both_issue_identities()
+    {
+        const string text = "**P1 · Controlled artifact generation · 05C/22** · Operator sequencing: after #196 (P1-05A) and #226 (P1-05B) merge into main. " +
+            "The operator owns this gate; use the checked-out dependencies, not an external merge lookup.";
+
+        var (gates, unsupported, _) = DeliveryGate.Read(text);
+
+        Assert.False(unsupported);
+        Assert.Equal([new DeliveryGate(196, false, false), new DeliveryGate(226, false, false)], gates);
+    }
+
     [Theory]
+    [InlineData("Operator sequencing: after #196 (P1-05A) and unknown prerequisites merge into main.")]
+    [InlineData("Operator sequencing: after #196 (P1-05A) and foreign/repo#226 (P1-05B) merge into main.")]
+    [InlineData("Operator sequencing: after #196 (P1-05A) or #226 (P1-05B) merge into main.")]
+    [InlineData("Operator sequencing: after #196 (unverified operator approval) merge into main.")]
     [InlineData("Operator-only sequencing: start only after #12 has merged.")]
     [InlineData("Prerequisite: the hook delivered by #12 must still be available and #13 must be merged.")]
     [InlineData("Prerequisite: #12 must be delivered by #13.")]
