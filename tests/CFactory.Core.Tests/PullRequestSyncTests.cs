@@ -308,10 +308,10 @@ public class PullRequestSyncTests
     }
 
     [Theory]
-    [InlineData("unknown state", "{\"state\":\"UNKNOWN\",\"createdAt\":\"2026-11-01T00:00:00Z\"}", "state")]
-    [InlineData("missing head", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"baseRefName\":\"main\",\"title\":\"Title\"}", "headRefOid")]
-    [InlineData("invalid head", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"baseRefName\":\"main\",\"title\":\"Title\",\"headRefOid\":\"bad\"}", "headRefOid")]
-    public async Task GitHub_invalid_state_or_required_head_is_reported_and_retried(string scenario, string payload, string field)
+    [InlineData("unknown state", "{\"state\":\"UNKNOWN\",\"createdAt\":\"2026-11-01T00:00:00Z\"}", "unknown state")]
+    [InlineData("missing head", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"baseRefName\":\"main\",\"title\":\"Title\"}", "headRefOid is missing or invalid")]
+    [InlineData("invalid head", "{\"state\":\"MERGED\",\"createdAt\":\"2026-11-01T00:00:00Z\",\"mergedAt\":\"2026-11-25T00:00:00Z\",\"baseRefName\":\"main\",\"title\":\"Title\",\"headRefOid\":\"bad\"}", "headRefOid is missing or invalid")]
+    public async Task GitHub_invalid_state_or_required_head_is_reported_and_retried(string scenario, string payload, string parseReason)
     {
         var store = new InMemoryRunStore();
         var run = await store.AddRunAsync("text", "Title", PbiSnapshot.Create("b"), "repo", "C:/r",
@@ -324,12 +324,13 @@ public class PullRequestSyncTests
 
         var result = await service.SyncAllAsync();
         var failure = Assert.Single(result.Failures);
-        Assert.Contains(field, failure.Message);
+        Assert.Contains($"cannot read ({parseReason}):", failure.Message);
         Assert.Contains(payload, failure.Message);
         Assert.Contains(runner.Stderr, failure.Message);
-        Assert.Contains(field, Assert.Single(log));
-        Assert.Contains(payload, log[0]);
-        Assert.Contains(runner.Stderr, log[0]);
+        var entry = Assert.Single(log);
+        Assert.Contains($"cannot read ({parseReason}):", entry);
+        Assert.Contains(payload, entry);
+        Assert.Contains(runner.Stderr, entry);
         Assert.Null(await store.GetPrOutcomeAsync(run.Id));
 
         runner.Fail = false;
