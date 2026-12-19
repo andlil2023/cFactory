@@ -295,6 +295,7 @@ public sealed class ObservableProofFeedbackTests
             {
                 Assert.Contains("+    () => { callbackCompleted = true; },", diff);
                 Assert.Contains("+    () => { operationObserved = callbackCompleted; throw expected; }));", diff);
+                Assert.Contains("+var actual = Assert.Throws<InvalidOperationException>(() => Invoke(\n+    () => { callbackCompleted = true; },\n+    () => { operationObserved = callbackCompleted; throw expected; }));", diff);
                 Assert.Contains("+Assert.True(operationObserved);\n+Assert.Same(expected, actual);", diff);
                 Assert.DoesNotContain("early callback failure", diff);
             }
@@ -315,7 +316,10 @@ public sealed class ObservableProofFeedbackTests
         else
         {
             Assert.Contains("+Assert.Equal(\"expected\", BuildPayload());", diff);
-            Assert.DoesNotContain("+Publish(", diff);
+            var requiredBehavior = diff.Split("+public void RequiredBehavior()", StringSplitOptions.None)[1]
+                .Split("\n+}", StringSplitOptions.None)[0];
+            Assert.Equal("\n+{\n+Assert.Equal(\"expected\", BuildPayload());", requiredBehavior);
+            Assert.DoesNotContain("Publish(", requiredBehavior);
         }
     }
 
