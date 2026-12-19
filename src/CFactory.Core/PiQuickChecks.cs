@@ -27,7 +27,9 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
     }
 
     // The changes argument is unused: changed-tests reads the worktree diff, not the worker's edit list.
-    public TrackedQuickCheck BindTracked(Workspace workspace)
+    public TrackedQuickCheck BindTracked(Workspace workspace) => BindTracked(workspace, null);
+
+    internal TrackedQuickCheck BindTracked(Workspace workspace, QuickCheckHistory? history)
     {
         const string exhausted = "Denied: no more quick checks are available this attempt. Continue any needed implementation and test edits with the available file tools. Configured authoritative factory verification and review still follow under the normal attempt rules.";
         int calls = 0;
@@ -51,6 +53,7 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
                 if (used >= maxCalls) return exhausted;
             } while (Interlocked.CompareExchange(ref calls, used + 1, used) != used);
 
+            var sequence = history?.Started() ?? 0;
             var filter = filterOverride ?? check.Filter;
             var operation = changedTests ? "build" : check.Operation;
             var args = new List<string> { operation, "./" + check.Project, "--nologo", "--disable-build-servers" };
@@ -77,6 +80,8 @@ public sealed class PiQuickChecks(IReadOnlyDictionary<string, PiQuickCheck> chec
                     // JSON strings keep trusted configured filters reversible and on one log line.
                     var summary = $"{name}: {status} in {clock.Elapsed.TotalSeconds:F0}s (exploratory, non-authoritative; project={System.Text.Json.JsonSerializer.Serialize(check.Project)}; operation={check.Operation}" +
                         (shownFilter is null ? ")" : $"; filter={System.Text.Json.JsonSerializer.Serialize(shownFilter)})");
+                    if (result.ExitCode != 0 || testStatus?.StartsWith("failed", StringComparison.Ordinal) == true)
+                        history?.Failed(sequence, name, result.ExitCode, tail);
                     if (result.ExitCode == 0) return summary;
                     var lines = tail.ToArray();
                     var digest = VerifyOutputDigest.Build(lines, workspace.Path, 3000) ?? string.Join('\n', lines.TakeLast(6));
