@@ -249,6 +249,7 @@ public class ReviewPromptTests
 
     private static readonly string PromptBefore = """
 Review the change in the current directory against the PBI and the rules below.
+When a test is offered as proof of a behavior, identify the behavior claimed, what the test observes at the required boundary, and whether its assertion could still pass if that behavior were absent. A passing command alone does not establish a specific obligation. Evaluate the proof within the assigned criterion and review scope; this does not require adding a test when suitable existing evidence proves the behavior or turn a review-only criterion into a test requirement.
 
 - The diff block is the change: it compares the worktree with the commit it was cut from, new files included.
 - Read surrounding files with the tools when you need them to judge the change. You can only read files.
@@ -348,9 +349,10 @@ End your answer with that JSON object and write nothing after it.
             Assert.True(previous < first, "the first specification bullet comes after the previous_reviews bullet");
             Assert.True(first <= last);
             Assert.True(last < At(prompt, "Finish with your verdict"), "the bullets come before the verdict");
-            // The opening sentence is still followed directly by its blank line.
+            // The shared proof rubric follows the opening sentence before the remaining bullets.
             Assert.StartsWith("Review the change in the current directory against the PBI and the rules below." +
-                Environment.NewLine + Environment.NewLine + "- The diff block is the change", prompt);
+                Environment.NewLine + ObservableProofGuidance.Instruction + Environment.NewLine + Environment.NewLine +
+                "- The diff block is the change", prompt);
         }
     }
 
