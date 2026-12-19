@@ -267,7 +267,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     internal async Task<AgentStepEnd?> RunAgentStepAsync(IAgentStep step, RunContext context, CancellationToken ct)
     {
         var runId = context.Run.Id;
-        var model = config.ModelFor(step.Role);
+        var defaultModel = config.ModelFor(step.Role);
         // Without checks nothing can reject an attempt, so there is exactly one.
         var retried = step.Checks.Count > 0;
         var maxAttempts = retried && step is not SatisfactionProbeStep ? Math.Max(1, config.MaxAttempts) : 1;
@@ -356,6 +356,23 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             }
             var header = retried ? $"{step.Name}, attempt {attempt} of {maxAttempts}" : step.Name;
             var current = attempt;
+            var model = defaultModel;
+            var notes = step.Notes(context);
+            List<AttemptFeedback>? dispatchHistory = null;
+            IReadOnlyList<Review>? dispatchReviews = null;
+            // Select before starting the execution so the journal and the provider agree. A
+            // resumed check without a writer and a panel repair never consume this route.
+            if (step is ImplementStep && attempt >= 3 && context.TaskNumber is { } task && context.FixRound is null &&
+                !resumeChecks && !evidenceRecheck && config.ImplementEscalationModel() is { } stronger)
+            {
+                dispatchHistory = (await store.ListFeedbackAsync(runId, step.Name, task)).Select(f => f.Feedback).ToList();
+                dispatchReviews = await store.ListReviewsAsync(runId);
+                if (TaskReviewHandoff.RecurringUnfinished(task, attempt, dispatchHistory, dispatchReviews) is { } id)
+                {
+                    model = stronger;
+                    notes = [.. notes, $"implementation escalation: {id} remained unfinished in attempts {attempt - 2} and {attempt - 1}; this attempt uses {model}."];
+                }
+            }
             AttemptFeedback? feedback;
             bool final;
             AttemptFeedback? unavailable = null;
@@ -368,7 +385,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             try
             {
                 (feedback, final) = await RunExecutionAsync<(AttemptFeedback?, bool)>(runId, context.TaskNumber, step.Name, step.Role, model,
-                    attempt, header, step.Notes(context), context.CapturedPolicy,
+                    attempt, header, notes, context.CapturedPolicy,
                     async () =>
                     {
                         // An earlier attempt may have tampered with the worktree in a way its check did not judge (a
@@ -376,7 +393,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         // checks. Not a rejected attempt: a WorkspaceException here fails the run.
                         if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
 
-                        var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
+                        var previous = dispatchHistory ?? (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
                         if (step is ImplementStep && TaskCompletionGoals.MissingAuthority(context) is { } problem)
                         {
                             var missing = AttemptFeedback.Create(current, "task-goals", "source-specification-unavailable",
@@ -386,7 +403,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             throw new StepFailedException(step.Name, missing.Summary);
                         }
                         var ordinaryReviews = step is ImplementStep && context.TaskNumber is not null && context.FixRound is null
-                            ? await store.ListReviewsAsync(runId) : [];
+                            ? dispatchReviews ?? await store.ListReviewsAsync(runId) : [];
                         var source = step is ImplementStep && context.FixRound is null
                             ? TaskReviewHandoff.ForDispatch(context.TaskNumber, previous, ordinaryReviews) : null;
                         if (source is { Review: null })

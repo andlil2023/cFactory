@@ -6,12 +6,15 @@ namespace CFactory.Core.Tests;
 public partial class RunSchedulerTests
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Unfinished_continuation_carries_only_the_latest_exploratory_hint_and_detects_stalls(bool unchanged)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Unfinished_continuation_carries_only_the_latest_exploratory_hint_and_detects_stalls(bool unchanged, bool escalate)
     {
+        var pi = new PiConfig { DefaultModel = "model" };
+        if (escalate) pi.Models[FactoryConfig.ImplementEscalationKey] = "strong";
         await using var h = new Harness(review: true, investigate: false, verify: BuildAndTest,
-            maxAttempts: 4, maxVerifyRepairs: 2, maxReplans: 1, pi: new() { DefaultModel = "model" });
+            maxAttempts: 4, maxVerifyRepairs: 2, maxReplans: 1, pi: pi);
         h.Config.Repos["r"].PiQuickChecks.Add("focus", new("tests/Unit.csproj", "test", "FullyQualifiedName~Case"));
         h.Commands.On("dotnet test ./tests/Unit.csproj --nologo --disable-build-servers --filter FullyQualifiedName~Case",
             FakeCommand.Fail(1, "  Failed Demo.Tests.Case(value: PRIVATE) [1 ms]", "   Assert.DoesNotContain() Failure: PRIVATE",
@@ -53,9 +56,41 @@ public partial class RunSchedulerTests
         Assert.Contains("Missing proof 2", saved.Details);
         Assert.DoesNotContain("PRIVATE", saved.ToJson());
         Assert.Null(rows[1].ExploratoryHint);
-        Assert.Equal(4, (await Implements(h.Store, run.Id)).Count);
+        var implementations = await Implements(h.Store, run.Id);
+        var lastModel = escalate ? "strong" : "model";
+        Assert.Equal(["model", "model", "model", lastModel], implementations.Select(e => e.Model));
+        Assert.Equal(["model", "model", "model", "model", lastModel, "model"], h.Runner.Requests.Select(r => r.Model));
+        var output = await h.Store.ListOutputAsync(implementations.Last().Id);
+        var reason = $"implementation escalation: {Assert.Single(saved.UnfinishedIds!)} remained unfinished in attempts 2 and 3; this attempt uses strong.";
+        Assert.Equal(escalate, output.Any(o => o.Kind == "system" && o.Text == reason));
+        Assert.Empty(await h.Store.ListReplansAsync(run.Id));
         Assert.Equal(6, h.Commands.Requests.Count); // Two full gates and two exploratory calls.
         Assert.Single(h.Workspaces.CommitMessages);
+    }
+
+    [Fact]
+    public void Escalation_requires_consecutive_outer_attempts_and_a_common_current_blocker_not_matching_text()
+    {
+        var finding = new ReviewFinding(RuleSeverity.Must, null, null, null, "Missing proof", null);
+        var review = new Review(1, 12, false, "reject", [], [finding, finding], Task: 1);
+        var rejected = AttemptFeedback.Create(1, ReviewFeedback.Source, ReviewFeedback.Reason, "", "", [])
+            with { ReviewExecutionId = 12 };
+        var first = AttemptFeedback.Create(2, ReviewCheck.HandoffSource, ReviewCheck.UnfinishedHandoffReason, "R12-B2", "", [])
+            with { ReviewExecutionId = 12, UnfinishedIds = ["R12-B1", "R12-B2"] };
+        var next = first with { Attempt = 3, UnfinishedIds = ["R12-B2"] };
+        var correction = next with { Reason = ReviewCheck.CorrectionRequested, UnfinishedIds = null };
+        AttemptFeedback[] history = [rejected, first, correction, next];
+        Assert.Equal("R12-B2", TaskReviewHandoff.RecurringUnfinished(1, 4,
+            history.Select(f => AttemptFeedback.FromJson(f.ToJson())).ToList(), [review]));
+        Assert.Null(TaskReviewHandoff.RecurringUnfinished(2, 4, history, [review]));
+        Assert.Null(TaskReviewHandoff.RecurringUnfinished(1, 4, history, [review with { Round = 1 }]));
+        Assert.Null(TaskReviewHandoff.RecurringUnfinished(1, 4, history, [review, review with { ExecutionId = 15 }]));
+        Assert.Null(TaskReviewHandoff.RecurringUnfinished(1, 4, [rejected, first, next, rejected], [review]));
+        Assert.Null(TaskReviewHandoff.RecurringUnfinished(1, 4, [rejected, first, next with { Reason = ReviewCheck.BlockedHandoffReason }], [review]));
+        foreach (var other in new[] { first with { Attempt = 3 }, first with { Attempt = 1 }, first with { ReviewExecutionId = 11 },
+                     first with { UnfinishedIds = null }, first with { UnfinishedIds = ["R12-B1"] } })
+            Assert.Null(TaskReviewHandoff.RecurringUnfinished(1, 4, [rejected, other, next], [review]));
+        Assert.Null(TaskReviewHandoff.RecurringUnfinished(1, 4, history, [review with { Findings = [finding] }]));
     }
 
     [Fact]

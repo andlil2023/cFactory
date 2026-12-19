@@ -35,6 +35,24 @@ internal static class TaskReviewHandoff
         return linked;
     }
 
+    // A changed tree may still leave the same obligation unfinished. Use only validated IDs
+    // from the two immediately preceding outer attempts, never summaries or agent prose.
+    internal static string? RecurringUnfinished(int task, int attempt, IReadOnlyList<AttemptFeedback> history,
+        IReadOnlyList<Review> reviews)
+    {
+        var pair = history.Reverse().Where(f => f is not
+            { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.CorrectionRequested }).Take(2).ToArray();
+        if (pair.Length != 2 || pair[0].Attempt != attempt - 1 || pair[1].Attempt != attempt - 2 ||
+            pair.Any(f => f is not { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.UnfinishedHandoffReason,
+                UnfinishedIds.Count: > 0, ReviewExecutionId: not null })) return null;
+
+        var source = ForDispatch(task, history, reviews);
+        if (source?.Review is not { } review || pair.Any(f => f.ReviewExecutionId != review.ExecutionId) ||
+            reviews.Any(r => r.Task == task && r.Round is null && r.Reviewer is null && r.ExecutionId > review.ExecutionId))
+            return null;
+        return source.Ids.FirstOrDefault(id => pair.All(f => f.UnfinishedIds!.Contains(id, StringComparer.Ordinal)));
+    }
+
     internal static AttemptFeedback Unavailable(int attempt, Resolved resolved) => AttemptFeedback.Create(attempt,
         ReviewCheck.HandoffSource, ReviewCheck.SourceUnavailable, "Restore the missing or ambiguous source review before retrying.",
         $"The authoritative task review for {resolved.Source} is unavailable or ambiguous; do not invent blocker IDs.", []);
