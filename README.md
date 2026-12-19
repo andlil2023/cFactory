@@ -90,7 +90,7 @@ For an existing install, run the same command without `-PiModel`; the installer 
 }
 ```
 
-Use a model ID without the `openai/` prefix. `pi.models` can override `summarise`, `investigate`, `implement`, and `review` individually; an optional `implement-escalation` entry (in `pi.models`, or in `models` for Claude Code) names a stronger model that takes over a verification repair of an ordinary task once the same failure has repeated; an optional `piModel` on a panel reviewer overrides the Pi review model for that reviewer. Existing `models` and reviewer `model` values still apply to Claude only. Set `pi.nodePath` to a full Node executable path if needed.
+Use a model ID without the `openai/` prefix. `pi.models` can override `summarise`, `investigate`, `implement`, and `review` individually; an optional `implement-escalation` entry (in `pi.models`, or in `models` for Claude Code) names a stronger model for repeated verification failures or repeated unfinished task-review obligations; an optional `piModel` on a panel reviewer overrides the Pi review model for that reviewer. Existing `models` and reviewer `model` values still apply to Claude only. Set `pi.nodePath` to a full Node executable path if needed.
 
 `pi.heartbeatIntervalSeconds` controls the [live worker activity signal](docs/pi-activity.md). It defaults to 15 seconds and does not change model or command timeouts.
 
@@ -560,6 +560,8 @@ It also notes a `repos` name that matches no configured repository, and a glob w
 `cfactory start` prints a warning for each malformed rule file but still starts.
 
 ## Review
+
+**Repeated unfinished work.** If the two preceding ordinary implementation attempts both reported the same current review blocker ID as `unfinished`, the next available attempt uses `implement-escalation` when configured and distinct from `implement`. For example, after a review rejection on attempt 1 and the same unfinished obligation on attempts 2 and 3, attempt 4 uses the escalation model, even if the files changed. Check the `implementation escalation:` execution note for the ID, attempts and model. This does not grant another attempt, transfer history to a replacement task or alter review and verification gates.
 
 **Repeated failures.** The optional `implement-escalation` model also applies when two consecutive failed checks with the same name report the same complete failing test display name, even if its exception changes or other failures appear. The comparison uses up to 16 distinct unabridged .NET failure names (at most 512 characters each), preserving case and parameters. It does not infer a shared root cause. When exact case lists are unavailable, the existing normalized diagnostic comparison still applies. No extra repair slots are created. See [review repair and convergence](docs/task-review-repair-handoffs.md) for the separate independent-review policy.
 

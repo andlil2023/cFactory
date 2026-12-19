@@ -208,7 +208,7 @@ public sealed record FactoryConfig
         };
     }
 
-    /// <summary>Key in models / pi.models of the model that takes over a verification repair that repeats its failure.</summary>
+    /// <summary>Key in models / pi.models for repeated verification failures or unfinished review obligations.</summary>
     public const string ImplementEscalationKey = "implement-escalation";
 
     /// <summary>
