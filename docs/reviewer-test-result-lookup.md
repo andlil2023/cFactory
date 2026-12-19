@@ -6,8 +6,13 @@ method or exact test case name. The host binds the evidence scope before dispatc
 - **Pi task review** (including final-fix and satisfaction review) uses the current
   authoritative check pass through `AttemptServices`. It reads the pass's full rows,
   not the 48,000-character prompt excerpt, quick checks, or earlier attempts.
-- **Pi acceptance panel review** uses the durable `test-impact-evidence` events on
-  task executions of the run being reviewed. Each row gives the task number,
+  The lookup includes the producer project when known. A configured panel repair
+  captures fresh reports even without a named execution request. Methods declared
+  in changed fixtures and explicit panel test targets are considered before
+  unrelated passing rows are omitted. These are display hints, not proof.
+- **Pi acceptance panel review** first checks for matching final results (below).
+  Its historical view uses durable `test-impact-evidence` and configured
+  `task-test-evidence` events on task executions of this run. Each row gives the task number,
   execution ID, event sequence, configured command, exact method and case, and
   recorded outcome. Earlier and repair observations remain separate, even when
   their outcomes differ. This is a fixed view for the request; later requests can
@@ -18,6 +23,29 @@ method or exact test case name. The host binds the evidence scope before dispatc
   (`FinalReviewPrompt.TestEvidenceScope`). Otherwise such a blocker could never be
   resolved: in run 110 an edge-cases reviewer repeated the same evidence-only
   blockers for three rounds while the acceptance reviewer approved.
+
+## Final versus historical proof
+
+For enrolled repositories without test-impact selection, explicit required methods,
+cases or fixture files on completed tasks trigger private TRX capture on compatible
+`dotnet test` commands in the final suite. Completed panel repairs also trigger
+capture for such commands even when the ordinary plan named no individual cases.
+The factory adds result-directory and
+logger arguments, not a test filter. It checks the required outcomes again using
+the final reports only, resolves the project and checks the DLL image hash again
+after the suite. Missing or ambiguous producers, failed rows, changed images or
+unproved obligations prevent completion. This does not change the separate
+[test-impact failure capture pilot](final-trx-pilot.md).
+
+The `final-test-evidence` snapshot belongs to one final execution, invocation and
+candidate. The Pi acceptance lookup prefers matching rows from that completed pass
+and labels their source. It includes command position, project and image digest,
+not the absolute DLL path. An exact identity absent from that snapshot can still
+return historical observations. Check `source` before using a row: a historical
+match never authorizes a final pass. Older runs without a snapshot only have
+historical lookup. An unmet criterion or blocking panel finding about unavailable
+execution proof should set `missingExecutionEvidence: true`. This keeps the panel
+blocked for factory/operator investigation instead of spending a writer attempt.
 
 When a named test seems to lack execution evidence, query it before raising a
 blocker. A historical answer means that case had that outcome in that task check.

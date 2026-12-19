@@ -17,6 +17,9 @@ internal sealed record TaskCompletionGoals(int Task, long? SpecificationExecutio
     internal bool Actionable => Criteria.Any(c => c.Check != CriterionCheck.Manual) ||
         AssignedReview.Count > 0 || CurrentReview.Length > 0 || Panel?.Findings.Count > 0 || HasExecutionRequests;
 
+    // A repair may introduce, rename or split tests that no previous plan could name.
+    internal static bool ObserveCases(RunContext context) => context.Scope?.ObserveRepairResults == true || From(context)?.HasExecutionRequests == true;
+
     internal bool HasExecutionRequests => PlannedEvidence is { } e &&
         (e.RequiredTests?.Count > 0 || e.RequiredCases?.Count > 0 || e.FixtureFiles?.Count > 0);
 
@@ -62,6 +65,7 @@ internal sealed record TaskCompletionGoals(int Task, long? SpecificationExecutio
             "exit-code" or "timeout" or "failed-test-result" => "Repair the failed check and rerun verification.",
             "check-unavailable" => "Restore the configured verification capability.",
             "missing-required-result" => "Supply the missing passing execution evidence.",
+            ReviewCheck.UnfinishedHandoffReason => "Finish the missing change or proof on the retained candidate before handoff.",
             ReviewCheck.BlockedHandoffReason => "Validate the reported impediment; it is not an authorized decision.",
             _ => null
         };

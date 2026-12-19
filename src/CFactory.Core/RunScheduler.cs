@@ -140,7 +140,12 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
 
     /// <summary>A blocking item of a failed review round: its reference, its reviewer and what it says.</summary>
     private sealed record BlockingItem(string Ref, ReviewItemKind Kind, string Reviewer, ReviewFinding? Finding,
-        CriterionResult? Criterion);
+        CriterionResult? Criterion)
+    {
+        internal bool NeedsFactoryEvidence => Finding?.MissingExecutionEvidence == true || Criterion?.MissingExecutionEvidence == true;
+    }
+
+    private const string MissingPanelEvidence = "Missing factory execution evidence. Inspect the final verification command and required test outcomes; a writer cannot supply this proof.";
 
     /// <summary>
     /// The blocking items of the latest review of every reviewer in <paramref name="round"/>: an errored reviewer, a Must
@@ -239,6 +244,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 }
             }
             if (selected.Count == 0) throw new ProceedRefusedException("Select at least one item to send back, or accept the run.");
+            if (selected.Any(i => i.NeedsFactoryEvidence)) throw new ProceedRefusedException(MissingPanelEvidence);
             if (round >= config.EffectiveMaxReviewRounds)
                 throw new ProceedRefusedException(
                     $"Round {round} is the last review round (maxReviewRounds {config.EffectiveMaxReviewRounds}). Accept or stop the run.");
@@ -263,7 +269,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     $"\n\n## Repair checklist\n{checklist}" +
                     (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
                 await store.AddTasksAsync(runId, plan,
-                    [new TaskDraft($"Fix review findings (round {round})", description, criteria, [], FixRound: round)
+                    [new TaskDraft($"Fix review findings (round {round})", description, criteria, [], FixRound: round,
+                        Evidence: FinalTestEvidence.RepairRequests(tasks, specification))
                     {
                         PanelAssignment = new PanelRepairAssignment(
                             [.. toFix.Where(i => i.Kind == ReviewItemKind.Finding).Select(i => i.Ref)],
@@ -990,13 +997,21 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             {
                 // Stop wins over a failure or a needs clarification recorded while the stop was landing.
                 ct.ThrowIfCancellationRequested();
-                // Repeat only the ordinary task/panel suffix, in this run's existing slot and context.
-                if (end.State == RunState.ReviewFailed && step is ReviewPanelStep
-                    && index > 0 && pipeline[index - 1] is TaskLoopStep
-                    && await TryAutomaticFinalReviewRepairAsync(context, ct))
+                if (end.State == RunState.ReviewFailed && step is ReviewPanelStep)
                 {
-                    index -= 2;
-                    continue;
+                    var decisions = await store.ListReviewDecisionsAsync(run.Id);
+                    var round = ReviewPanelStep.CurrentRound(decisions);
+                    var reviews = await store.ListReviewsAsync(run.Id);
+                    var items = BlockingItems(reviews, decisions, round);
+                    if (items.Any(i => i.NeedsFactoryEvidence))
+                        end = end with { Reason = end.Reason + " " + MissingPanelEvidence };
+                    else if (index > 0 && pipeline[index - 1] is TaskLoopStep &&
+                        await TryAutomaticFinalReviewRepairAsync(context, round, reviews, items, ct))
+                    {
+                        // Repeat only the ordinary task/panel suffix in this run's existing slot.
+                        index -= 2;
+                        continue;
+                    }
                 }
                 if (step is TaskLoopStep && end.FailedCommand is { } failure)
                 {
@@ -1176,15 +1191,12 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         return (header + text, misses is null ? [] : [.. misses.Selected.Concat(misses.Trimmed).Concat(misses.Unselected).Order(StringComparer.Ordinal)]);
     }
 
-    private async Task<bool> TryAutomaticFinalReviewRepairAsync(RunContext context, CancellationToken ct)
+    private async Task<bool> TryAutomaticFinalReviewRepairAsync(RunContext context, int round,
+        IReadOnlyList<Review> reviews, IReadOnlyList<BlockingItem> items, CancellationToken ct)
     {
         if (!config.AutoFinalReviewRepair || store is not IAutomaticFinalReviewRepairStore repairs) return false;
         var runId = context.Run.Id;
-        var decisions = await store.ListReviewDecisionsAsync(runId);
-        var round = ReviewPanelStep.CurrentRound(decisions);
         if (round >= config.EffectiveMaxReviewRounds) return false;
-        var reviews = await store.ListReviewsAsync(runId);
-        var items = BlockingItems(reviews, decisions, round);
         // A mixed panel with an error is not a completed, actionable verdict either.
         if (items.Count == 0 || items.Any(i => i.Kind == ReviewItemKind.Error)) return false;
         // A re-plan found a criterion unsolvable and no operator decision followed: the panel had nothing that settles it.
@@ -1198,7 +1210,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         if (items.Any(i => i.Criterion is { } unmet && undecided.Contains(unmet.Id))) return false;
         var selected = items.Select(i => i.Ref).ToList();
         var repair = AutomaticFinalReviewRepair.BuildTasks(round, [.. items.Select(ChecklistItem)], reviews,
-            context.Specification, [.. decided.Select(d => d.Note!.Trim())]);
+            context.Specification, [.. decided.Select(d => d.Note!.Trim())], FinalTestEvidence.RepairRequests(tasks, context.Specification));
         ct.ThrowIfCancellationRequested();
         return await repairs.TryAllocateAutomaticFinalReviewRepairAsync(runId, round, config.EffectiveMaxReviewRounds,
             selected, repair, $"Automatic final-review repair: send actionable findings from round {round} through normal task checks and final re-review.");

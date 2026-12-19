@@ -7,7 +7,8 @@ internal static class TaskTestEvidenceFormatter
 {
     internal const int MaxCharacters = 48_000;
 
-    private static (SelectedTestActual Row, int Priority)[] Candidates(TaskTestVerificationEvidence evidence, IReadOnlyList<string> changed)
+    private static (SelectedTestActual Row, int Priority)[] Candidates(TaskTestVerificationEvidence evidence, IReadOnlyList<string> changed,
+        Func<SelectedTestActual, bool>? relevant = null)
     {
         var hints = (evidence.ReviewFixtures ?? []).Concat(evidence.Classes).Concat(changed
             .Where(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
@@ -18,15 +19,16 @@ internal static class TaskTestEvidenceFormatter
             var end = row.Method.LastIndexOf('.');
             return end > 0 && row.Method[..end].Split(['.', '+']).Any(hints.Contains);
         }
-        // Declared names are priority hints only for unsafe fallback: inheritance and
-        // file-local mangling can produce different runtime identities.
+        // Include directly referenced methods before trimming unrelated passes. A configured
+        // report has no selection classes, and a source file need not match its fixture name.
         return evidence.Results.Select(r => (Row: r, Priority: r.Outcome != SelectedTestOutcome.Passed ? 0 : Known(r) ? 1 : 2))
-            .Where(r => evidence.FallbackReason is not null || r.Priority < 2).OrderBy(r => r.Priority).ToArray();
+            .Where(r => evidence.FallbackReason is not null || r.Priority < 2 || relevant?.Invoke(r.Row) == true).OrderBy(r => r.Priority).ToArray();
     }
 
-    internal static TaskTestVerificationEvidence Project(TaskTestVerificationEvidence evidence, IReadOnlyList<string> changed, int budget)
+    internal static TaskTestVerificationEvidence Project(TaskTestVerificationEvidence evidence, IReadOnlyList<string> changed, int budget,
+        Func<SelectedTestActual, bool>? relevant = null)
     {
-        var candidates = Candidates(evidence, changed).Select(r => r.Row).ToArray();
+        var candidates = Candidates(evidence, changed, relevant).Select(r => r.Row).ToArray();
         var kept = new List<SelectedTestActual>();
         var remaining = Math.Max(0, budget);
         foreach (var row in candidates)
@@ -63,7 +65,7 @@ internal static class TaskTestEvidenceFormatter
     internal static string Format(IReadOnlyList<TaskTestVerificationEvidence> evidence, IReadOnlyList<string> changed,
         IReadOnlyList<string>? reviewReferences = null, IReadOnlySet<string>? declaredMethods = null)
     {
-        var empty = evidence.Select(e => Project(e, changed, 0)).ToArray();
+        var empty = evidence.Select(e => Project(e, changed, 0, Relevant)).ToArray();
         var envelopes = JsonSerializer.Serialize(empty, TaskTestVerificationEvidence.Json).Length;
         // Every envelope already includes all omission counters. Adding rows only decreases
         // their digit counts; reserve one extra character for true -> false per entry.
@@ -90,9 +92,14 @@ internal static class TaskTestEvidenceFormatter
             return !string.IsNullOrEmpty(method) && (reviewReferences ?? []).Any(text =>
                 Mentions(text, row.Method) || Mentions(text, method));
         }
-        bool Declared(SelectedTestActual row) => declaredMethods is not null && declaredMethods.Any(identity => row.Method.EndsWith("." + identity, StringComparison.Ordinal));
-        var candidates = evidence.SelectMany((e, i) => Candidates(e, changed).Select(r =>
-            (Index: i, r.Row, Priority: r.Priority == 0 ? 0 : Referenced(r.Row) || Declared(r.Row) ? 1 : r.Priority + 1)))
+        bool Relevant(SelectedTestActual row)
+        {
+            var end = row.Method.LastIndexOf('.');
+            var start = end > 0 ? row.Method.LastIndexOf('.', end - 1) + 1 : 0;
+            return declaredMethods?.Contains(row.Method[start..]) == true || Referenced(row);
+        }
+        var candidates = evidence.SelectMany((e, i) => Candidates(e, changed, Relevant).Select(r =>
+            (Index: i, r.Row, Priority: r.Priority == 0 ? 0 : Relevant(r.Row) ? 1 : r.Priority + 1)))
             .OrderBy(r => r.Priority);
         foreach (var candidate in candidates)
         {

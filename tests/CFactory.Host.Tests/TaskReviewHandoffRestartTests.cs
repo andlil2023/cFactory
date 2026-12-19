@@ -28,8 +28,10 @@ public sealed class TaskReviewHandoffRestartTests
                 dispositions = new[] { new { id, status = "addressed", change = "Changed delay", reference = "retry.json" } }
             }));
             var scenario = new { trigger = "request times out", failure = "no retry" };
-            object finding = prior is null ? new { severity = "must", problem = "policy", origin = "regression", regression = scenario }
-                : new { severity = "must", problem = "policy", origin = "unresolved", priorBlockerId = id, unresolved = scenario };
+            var planConflict = new { task = 1, owner = (int?)null, prerequisite = "Retry persistence contract",
+                whyBefore = "The policy cannot retry timed-out requests safely until the storage layer tracks their identity." };
+            object finding = prior is null ? new { severity = "must", problem = "policy", origin = "regression", regression = scenario, planConflict }
+                : new { severity = "must", problem = "policy", origin = "unresolved", priorBlockerId = id, unresolved = scenario, planConflict };
             return Answer(JsonSerializer.Serialize(new { findings = new[] { finding } }));
         };
         var run = await h.ExecuteAsync(RunState.Paused);

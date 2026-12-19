@@ -120,11 +120,12 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
             foreach (var criterion in criteria)
             {
                 var owner = criterion.Verification?.Ownership;
-                if (tasks.Any(t => t.Evidence is { } evidence && evidence.Criterion == criterion.Id &&
-                    (evidence.FixtureFiles?.Count > 0 || evidence.RequiredCases?.Count > 0) &&
-                    !t.Title.Equals(owner, StringComparison.OrdinalIgnoreCase)))
+                var requesters = tasks.Where(t => t.Evidence is { } e && e.Criterion == criterion.Id &&
+                    (e.FixtureFiles?.Count > 0 || e.RequiredCases?.Count > 0)).Select(t => t.Title).ToArray();
+                if (requesters.Any(title => !title.Equals(owner, StringComparison.OrdinalIgnoreCase)))
                 {
-                    planRejection = $"Verification for {criterion.Id} must name the task requesting fixture execution as its owner.";
+                    planRejection = $"Verification for {criterion.Id} must name the task requesting fixture execution as its owner. " +
+                        $"Use exactly one title. Consolidate execution requests under one covering task. Requesters: {string.Join("; ", requesters)}.";
                     return null;
                 }
                 if (owner is null || owner.Equals("unknown", StringComparison.OrdinalIgnoreCase)) continue;
@@ -140,7 +141,9 @@ public sealed record InvestigationResult(string Summary, IReadOnlyList<Criterion
                 if (!tasks.Any(t => t.Title.Equals(owner, StringComparison.OrdinalIgnoreCase) &&
                     t.Criteria.Contains(criterion.Id, StringComparer.OrdinalIgnoreCase)))
                 {
-                    planRejection = $"Verification owner '{owner}' for {criterion.Id} is not a task covering that criterion.";
+                    var covering = tasks.Where(t => t.Criteria.Contains(criterion.Id, StringComparer.OrdinalIgnoreCase)).Select(t => t.Title);
+                    planRejection = $"Verification owner '{owner}' for {criterion.Id} is not a task covering that criterion. " +
+                        $"Use exactly one title, not a combination. Covering tasks: {string.Join("; ", covering)}.";
                     return null;
                 }
             }

@@ -17,7 +17,7 @@ public sealed class ReplanLimitHistoryTests : TaskRecoveryTestBase
     [InlineData(3, 0)]
     public async Task Reopened_run_reports_decision_time_limits_not_current_configuration(int proposal, int lifetime)
     {
-        await using var h = new Harness(maxReplans: 1, maxNewTasksPerReplan: proposal, maxReplacedTasksPerRun: lifetime);
+        await using var h = new Harness(maxReplans: 1, maxNewTasksPerReplan: proposal, maxReplacedTasksPerRun: lifetime) { ReportPlanConflict = true };
         var original = h.Runner.Handler!;
         h.Runner.Handler = (call, index, ct) => call.Request.Prompt.Contains("<recovery_evidence>")
             ? Task.FromResult(new AgentResult(true, null, 1, 1, """{"solvable":false,"reason":"Need an operator decision."}"""))

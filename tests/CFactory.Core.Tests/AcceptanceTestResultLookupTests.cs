@@ -415,6 +415,37 @@ public sealed class AcceptanceTestResultLookupTests
         Assert.Null(await RunPanelAsync(store, run, runner, "acceptance"));
     }
 
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(2, false)]
+    public async Task Configured_and_impact_records_keep_their_own_task_execution_and_outcome(int omitted, bool complete)
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, AgentBackends.Pi);
+        var impact = await AddEvidenceAsync(store, run, 1, 1, [TrueCase]);
+        var execution = await store.AddExecutionAsync(run.Id, "implement", "implement", "model", 1, 2);
+        var configured = new TaskTestVerificationEvidence("configured", "configured test command", [],
+            [TrueCase with { Project = "Demo.Tests.csproj", Outcome = SelectedTestOutcome.Skipped }], omitted);
+        await store.AppendOutputAsync(execution.Id, "task-test-evidence", JsonSerializer.Serialize(configured, TaskTestVerificationEvidence.Json));
+        await store.AppendOutputAsync(execution.Id, "task-test-evidence", JsonSerializer.Serialize(configured with { Scope = "forged" }, TaskTestVerificationEvidence.Json));
+        var lookup = await RecordedTaskResultLookup.BindAsync(store, run.Id, default);
+        using var page = JsonDocument.Parse(await lookup(Method, 0, default));
+        Assert.False(page.RootElement.GetProperty("sourceComplete").GetBoolean());
+        var results = page.RootElement.GetProperty("results").EnumerateArray().ToArray();
+        Assert.Equal(2, results.Length);
+        Assert.Equal(impact.ExecutionId, results[0].GetProperty("executionId").GetInt64());
+        Assert.Equal(execution.Id, results[1].GetProperty("executionId").GetInt64());
+        Assert.Equal("Demo.Tests.csproj", results[1].GetProperty("project").GetString());
+        Assert.Equal("Skipped", results[1].GetProperty("outcome").GetString());
+        var other = await AddRunAsync(store, AgentBackends.Pi);
+        var current = await store.AddExecutionAsync(other.Id, "implement", "implement", "model", 1, 1);
+        await store.AppendOutputAsync(current.Id, "task-test-evidence", JsonSerializer.Serialize(configured, TaskTestVerificationEvidence.Json));
+        var isolated = await RecordedTaskResultLookup.BindAsync(store, other.Id, default);
+        using var single = JsonDocument.Parse(await isolated(Method, 0, default));
+        Assert.Equal(complete, single.RootElement.GetProperty("sourceComplete").GetBoolean());
+        Assert.Equal(1, single.RootElement.GetProperty("totalMatches").GetInt32());
+    }
+
     private static Task<Run> AddRunAsync(IRunStore store, string backend) =>
         store.AddRunAsync("text", "fixture", PbiSnapshot.Create("PBI"), "repo", Path.GetTempPath(), agentBackend: backend);
 

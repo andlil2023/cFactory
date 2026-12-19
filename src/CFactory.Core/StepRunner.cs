@@ -210,13 +210,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         var prepared = step is IPreparesJudgedPrompt builder
                             ? builder.PreparePrompt(context) : new PreparedPrompt(step.BuildPrompt(context));
                         var request = new AgentRequest(step.Role, model, prepared.Text, context.WorkingDirectory, step.Tools);
-                        if (step is ReviewerStep && config.AgentBackend == AgentBackends.Pi &&
+                        if (step is ReviewerStep reviewer && config.AgentBackend == AgentBackends.Pi &&
                             string.Equals(prepared.Policy?.Reviewer, Reviewers.Acceptance, StringComparison.OrdinalIgnoreCase))
                         {
                             request = request with
                             {
                                 Prompt = request.Prompt + RecordedTaskResultLookup.Prompt,
-                                ReadTestResults = await RecordedTaskResultLookup.BindAsync(store, runId, ct),
+                                ReadTestResults = await RecordedTaskResultLookup.BindAsync(store, runId, ct, reviewer.FinalPass),
                             };
                         }
                         return new PreparedAgentRequest(request, prepared.Policy, delivery);
@@ -293,7 +293,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var firstAttempt = await FirstAttemptAsync(runId, step.Name, context.TaskNumber, maxAttempts);
         // Resume of an evidence checkpoint authorizes fresh checks of those bytes, not a new edit budget.
         var evidenceRecheck = false;
-        if (step is ImplementStep && context.TaskNumber is { } evidenceTask && TaskCompletionGoals.From(context)?.HasExecutionRequests == true)
+        if (step is ImplementStep && context.TaskNumber is { } evidenceTask)
         {
             evidenceRecheck = store is ITaskRecoveryFinalizationStore recoveryStore &&
                 await recoveryStore.GetTaskRecoveryHandoffAsync(runId, evidenceTask) is { Checkpoint.FailureKind: VerificationRoute.Checkpoint };
@@ -301,6 +301,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             {
                 if (!step.Checks.Any(c => c is ReviewCheck))
                     return new AgentStepEnd("Evidence recovery requires independent task review.");
+                if (context.Scope is { } scope) context.Scope = scope with { EvidenceRecheck = true };
                 maxAttempts = firstAttempt;
             }
         }
@@ -359,6 +360,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             bool final;
             AttemptFeedback? unavailable = null;
             var reviewHandoff = "";
+            string? restoredClaims = null;
+            string? recoveryReview = null;
             TaskCompletionGoals? goals = null;
             PanelRepairRequestEvidence.ResolvedHandoff? panel = null;
             try
@@ -415,9 +418,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             : step is IPreparesAgentPrompt builder ? builder.PreparePrompt(context, previous)
                             : new PreparedPrompt(step.BuildPrompt(context, previous));
                         var prompt = reviewHandoff.Length > 0 ? prepared.Text + reviewHandoff : prepared.Text;
-                        if (step is ImplementStep) prompt += VerificationGuidance.For(previous);
-                        if (goals is not null && (previous.Count > 0 || precedingPass is not null))
-                            prompt += RepairContext(goals, previous.LastOrDefault(), previousGate, current, maxAttempts, repairLimit - usedRepairs);
+                        if (step is ImplementStep && (previous.Count > 0 || precedingPass is not null))
+                            prompt += RepairContext(goals, previous, previousGate, current, maxAttempts, repairLimit - usedRepairs);
                         if (step is ImplementStep && context.TaskNumber is { } task && store is ITaskRecoveryFinalizationStore recovery
                             && await recovery.GetTaskRecoveryHandoffAsync(runId, task) is { } handoff
                             && (evidenceRecheck || (await store.ListExecutionsAsync(runId)).Count(e => e.Task == task && e.Stage == step.Name) == 1))
@@ -426,6 +428,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                                 throw new WorkspaceException("Cannot validate the resumed task checkpoint before dispatch.");
                             prompt += await TaskRecoveryPlan.HandoffPromptAsync(store, handoff);
                             await provider.ValidateCheckpointAsync(resumedWorkspace, handoff.Checkpoint.Workspace, ct);
+                            if (evidenceRecheck)
+                            {
+                                if (panel is not null)
+                                    (panel, restoredClaims) = await PanelRepairRequestEvidence.RestoreAsync(store, handoff.Checkpoint, panel);
+                                recoveryReview = await TaskRecoveryPlan.ReviewObligationsAsync(store, handoff.Checkpoint);
+                            }
                         }
                         if (step is ImplementStep && context.ReplanHandoff?.Task == context.TaskNumber &&
                             context.RetainedCheckpoint is { } retained)
@@ -448,24 +456,55 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     },
                     async (execution, agent, output) =>
                     {
-                        context.VerifyResults.Clear();
-                        context.TaskTestEvidence.Clear();
                         var services = new AttemptServices(this, context, execution.Id, current, maxAttempts, repairLimit) { RepairsUsed = usedRepairs };
-                        context.PassChangedFiles = null;
-                        var info = new AttemptInfo(current, output, agent.FinalText);
-                        var (checkedPass, rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, panel, ct);
-                        // Count durable repair dispatches (including limited calls) for this attempt.
-                        // A restart never mints another verification-repair allowance.
-                        for (var repair = usedRepairs + 1; step is ImplementStep && verificationFailed &&
-                             repair <= repairLimit; repair++)
+                        var info = new AttemptInfo(current, output, restoredClaims ?? agent.FinalText) { RecoveryReview = recoveryReview };
+                        // Every returned edit, including a repair, goes through the same candidate gate.
+                        // Only a nonterminal mechanical rejection can spend an inner reservation.
+                        while (true)
                         {
                             ct.ThrowIfCancellationRequested();
-                            var resumedRepair = resumeChecks && interrupted!.Stage == "implement-repair" && repair == usedRepairs + 1;
-                            if (!resumedRepair || precedingPass is null)
-                                precedingPass = PassHistory(checkedPass.FinalText, context.PassChangedFiles);
-                            context.RejectedPassHistory = (context.TaskNumber, precedingPass);
+                            context.VerifyResults.Clear();
+                            context.TaskTestEvidence.Clear();
                             context.PassChangedFiles = null;
-                            if (rejection!.Routing is null) await store.AddFeedbackAsync(runId, step.Name, rejection, context.TaskNumber);
+                            context.ReadyTaskCandidate = null;
+                            var (checkedPass, rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, panel, ct);
+                            ct.ThrowIfCancellationRequested();
+                            if (rejection is null)
+                            {
+                                if (step is ImplementStep) context.RejectedPassHistory = null;
+                                context.PassChangedFiles = null;
+                                return ((null, false), ExecutionState.Succeeded, null);
+                            }
+                            if (rejection is { Source: "implement", Reason: "no-changes" } && goals?.HasExecutionRequests == true &&
+                                !checkedPass.Output.Any(o => o.Kind == "error"))
+                            {
+                                rejection = rejection with { Summary = rejection.Summary +
+                                    " Assigned goals remain unproved. Complete the missing work or supply concrete evidence through the applicable gate." };
+                                isFinal = current >= maxAttempts;
+                            }
+                            var repair = services.RepairsUsed + 1;
+                            var repairHere = step is ImplementStep && !isFinal && verificationFailed && repair <= repairLimit;
+                            var resumedRepair = repairHere && resumeChecks && interrupted!.Stage == "implement-repair" && repair == usedRepairs + 1;
+                            if (step is ImplementStep)
+                            {
+                                if (!resumedRepair || precedingPass is null)
+                                    precedingPass = PassHistory(checkedPass.FinalText, context.PassChangedFiles);
+                                context.RejectedPassHistory = (context.TaskNumber, precedingPass);
+                            }
+                            rejectedPaths = context.PassChangedFiles?.ToArray();
+                            context.PassChangedFiles = null;
+                            // Routed failures were already reserved durably by CheckAsync.
+                            if (rejection.Routing is null) await store.AddFeedbackAsync(runId, step.Name, rejection, context.TaskNumber);
+                            if (!repairHere)
+                            {
+                                if (!isFinal && current >= maxAttempts && rejection.Stall is null)
+                                    await services.ObserveAsync("exhausted", rejection);
+                                if (rejection.Stall is { } stalled)
+                                    await services.WriteAsync("system", $"review-stall: {stalled.Diagnostic} Implementation budget remaining: {maxAttempts - current}/{maxAttempts}. " +
+                                        (context.FixRound is null ? "Evaluate bounded recovery." : "Panel fix: operator action required; no replan."));
+                                return ((rejection, isFinal), ExecutionState.Failed, rejection.Summary);
+                            }
+
                             await services.WriteAsync("system", $"verification failed: repairing {repair} of {repairLimit} before ending this attempt");
                             if (context.Workspace is { } workspace) await workspaces.VerifyAsync(workspace, ct);
                             var previous = (await store.ListFeedbackAsync(runId, step.Name, context.TaskNumber)).Select(f => f.Feedback).ToList();
@@ -483,8 +522,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                                 "Do not weaken tests or verification to make them pass. " +
                                 "The factory will rerun the applicable task checks after your edits. " +
                                 "If an external blocker prevents a fix, explain the exact blocker; do not claim verification passed.";
-                            prompt += reviewHandoff + VerificationGuidance.For(previous);
-                            if (goals is not null) prompt += RepairContext(goals, rejection, services.Observation, current, maxAttempts, repairLimit - repair);
+                            prompt += reviewHandoff + RepairContext(goals, previous, services.Observation, current, maxAttempts, repairLimit - repair);
                             if (context.Workspace is not null)
                                 prompt += precedingPass;
                             if (panel is not null) prompt += panel.ContractPrompt();
@@ -498,48 +536,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             var repaired = await services.RunPreparedAgentAsync("implement-repair", step.Role, ToolProfile.WorktreeEdit,
                                 prepared with { Text = prompt }, repairStep.Notes(context), ct, escalation);
                             if (context.Workspace is { } repairedWorkspace) await workspaces.VerifyAsync(repairedWorkspace, ct);
-                            context.VerifyResults.Clear();
-                            context.TaskTestEvidence.Clear();
-                            context.PassChangedFiles = null;
                             services.Edit = repaired.ExecutionId;
                             services.RepairsUsed = repair;
                             info = new AttemptInfo(current, repaired.Output, repaired.FinalText);
-                            (checkedPass, rejection, isFinal, verificationFailed) = await CheckAsync(step, context, info, services, panel, ct);
                         }
-                        ct.ThrowIfCancellationRequested();
-
-                        rejectedPaths = context.PassChangedFiles?.ToArray();
-                        if (rejection is { Source: "implement", Reason: "no-changes" } && goals?.HasExecutionRequests == true &&
-                            !checkedPass.Output.Any(o => o.Kind == "error"))
-                        {
-                            // No edit and no accepted no-change evidence is not completion. Preserve the existing
-                            // blocked/denied/lookup and strict handoff routes; don't interpret the agent's prose.
-                            rejection = rejection with { Summary = rejection.Summary +
-                                " Assigned goals remain unproved. Complete the missing work or supply concrete evidence through the applicable gate." };
-                            isFinal = current >= maxAttempts;
-                        }
-                        if (rejection is null)
-                        {
-                            if (step is ImplementStep)
-                            {
-                                context.RejectedPassHistory = null;
-                            }
-                            context.PassChangedFiles = null;
-                            return ((null, false), ExecutionState.Succeeded, null);
-                        }
-                        if (step is ImplementStep)
-                        {
-                            precedingPass = PassHistory(checkedPass.FinalText, context.PassChangedFiles);
-                            context.RejectedPassHistory = (context.TaskNumber, precedingPass);
-                        }
-                        context.PassChangedFiles = null;
-                        if (rejection.Routing is null) await store.AddFeedbackAsync(runId, step.Name, rejection, context.TaskNumber);
-                        if (!isFinal && current >= maxAttempts && rejection.Stall is null)
-                            await services.ObserveAsync("exhausted", rejection);
-                        if (rejection.Stall is { } stalled)
-                            await services.WriteAsync("system", $"review-stall: {stalled.Diagnostic} Implementation budget remaining: {maxAttempts - current}/{maxAttempts}. " +
-                                (context.FixRound is null ? "Evaluate bounded recovery." : "Panel fix: operator action required; no replan."));
-                        return ((rejection, isFinal), ExecutionState.Failed, rejection.Summary);
                     },
                     ct, resumeChecks || evidenceRecheck ? new AgentResult(true, null, 0, 0,
                         interrupted?.Stage == "review" ? PreviousHandoff(precedingPass) : null) : null);
@@ -601,11 +601,25 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         }
     }
 
-    private static string RepairContext(TaskCompletionGoals goals, AttemptFeedback? failure, TaskGateObservation? prior,
-        int attempt, int limit, int repairs) =>
-        "\n\nRemaining actions: " + string.Join(" ", goals.Remaining(failure?.ExecutionDiagnostic is null ? failure?.Reason : null)) +
-        $" Implementation attempt {attempt}/{limit}; {Math.Max(0, repairs)} further verification repairs available this attempt." +
-        $" Previous candidate (historical only): {prior?.Candidate ?? "unknown"}. Inspect the current workspace before changing it; do not replay completed writes.";
+    private static string RepairContext(TaskCompletionGoals? goals, IReadOnlyList<AttemptFeedback> history, TaskGateObservation? prior,
+        int attempt, int limit, int repairs)
+    {
+        // Compare full durable history, not the smaller set of rows sent to the writer.
+        var guidance = VerificationGuidance.For(history);
+        if (goals is null) return guidance;
+        var failure = history.LastOrDefault(f => f is not { Source: "implement", Reason: "no-changes" });
+        var focus = failure switch
+        {
+            { ExecutionDiagnostic: not null, Reason: "exit-code" or "failed-test-result" } =>
+                "Start with the concrete failure in executionDiagnostic, not unrelated passing rows. ",
+            { ExecutionDiagnostic: not null } => "Identify why the required observation is missing before editing. ",
+            { Reason: ReviewCheck.UnfinishedHandoffReason } => "Use the remaining work in the handoff to locate the missing proof. ",
+            _ => ""
+        };
+        return guidance + "\n\nRemaining actions: " + string.Join(" ", goals.Remaining(failure?.ExecutionDiagnostic is null ? failure?.Reason : null)) +
+            " " + focus + $"Implementation attempt {attempt}/{limit}; {Math.Max(0, repairs)} further verification repairs available this attempt." +
+            $" Previous candidate (historical only): {prior?.Candidate ?? "unknown"}. Inspect the current workspace before changing it; do not replay completed writes.";
+    }
 
     private static string? PreviousHandoff(string? history)
     {
@@ -862,12 +876,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         (AttemptInfo Pass, AttemptFeedback? Feedback, bool Final, bool VerificationFailed) result;
         string? reportCommand = null;
         try { result = await CheckPassAsync(step, context, attempt, services, panel, ct); }
-        catch (StepFailedException ex) when (ex.UntrustedTestResults && TaskCompletionGoals.From(context) is { HasExecutionRequests: true } goals)
+        catch (StepFailedException ex) when (ex.UntrustedTestResults && TaskCompletionGoals.ObserveCases(context))
         {
             reportCommand = ex.CheckName;
+            var obligations = TaskCompletionGoals.From(context)?.ExecutionRequests() ?? [];
             var cause = ex.ReportProblem ?? "untrusted or unavailable report";
             var failure = AttemptFeedback.Create(attempt.Number, "task-readiness", "untrusted-test-results", cause, cause, context.PassChangedFiles ?? []);
-            result = (attempt, VerificationRoute.Block(failure, string.Join(", ", goals.ExecutionRequests()), cause + ".")
+            result = (attempt, VerificationRoute.Block(failure, obligations.Length == 0 ? "repair tests" : string.Join(", ", obligations), cause + ".")
                 with { FailedSelection = ex.FailedSelection, RejectedProof = ex.RejectedProof }, true, false);
         }
         if (step is ImplementStep && result.Feedback is { } rejection &&
@@ -880,7 +895,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 var previous = await store.ListFeedbackAsync(context.Run.Id, step.Name, context.TaskNumber);
                 rejection = route.ApplyLimit(rejection, previous.Select(f => f.Feedback), services.HasEditBudget);
             }
-            if (TaskCompletionGoals.From(context) is { HasExecutionRequests: true, PlannedEvidence: { } evidence })
+            if (rejection.Source != ReviewFeedback.Source && TaskCompletionGoals.From(context) is { HasExecutionRequests: true, PlannedEvidence: { } evidence })
                 rejection = rejection with { ExecutionDiagnostic = ExecutionDiagnostics.Explain(context, evidence, services.Candidate,
                     step.Checks, rejection, reportCommand) };
             result.Feedback = rejection;
@@ -903,8 +918,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 return (handoff.Attempt, rejection, handoff.Final, false);
             }
             attempt = handoff.Attempt;
+            if (panel is not null)
+            {
+                await services.WriteAsync(PanelRepairRequestEvidence.VerifiedHandoffKind, System.Text.Json.JsonSerializer.Serialize(
+                    new PanelRepairRequestEvidence.SavedClaims(attempt.FinalText!, panel.TaskReview?.ExecutionId)));
+                attempt = attempt with { Panel = panel };
+            }
         }
-        context.ReadyTaskCandidate = null;
         var readiness = context.TaskNumber is not null && (step is ImplementStep or SatisfactionProbeStep) &&
             context.Scope?.Task.Evidence?.IsFinalCommandRepair != true
             ? new TaskReadiness(context, workspaces, step.Checks, attempt, services) : null;
@@ -953,7 +973,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 if (verifyFailed && context.TaskNumber is not null && (context.FixRound is null || readiness is not null))
                     feedback = feedback with { FactoryVerification = context.VerifyResults.ToArray() };
                 var protocolFailure = check is ReviewCheck && feedback.Source == ReviewCheck.HandoffSource &&
-                    feedback.Reason != ReviewCheck.BlockedHandoffReason;
+                    feedback.Reason is not (ReviewCheck.BlockedHandoffReason or ReviewCheck.UnfinishedHandoffReason);
                 return (attempt, feedback, step is SatisfactionProbeStep || check.Final || protocolFailure, verifyFailed);
             }
         }

@@ -37,10 +37,9 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
         var tail = new OutputTail(AttemptFeedback.MaxDetails);
         var buffer = new Queue<string>();
         var lines = 0;
-        using var report = inspect is null && CanObserveCases && TaskCompletionGoals.From(context)?.HasExecutionRequests == true
+        using var report = inspect is null && CanObserveCases && TaskCompletionGoals.ObserveCases(context)
             ? TaskCommandReport.Create() : null;
-        IReadOnlyList<string> args = report is null ? Command.Args :
-            [.. Command.Args, "--results-directory", report.Path, "--logger", "trx;LogFilePrefix=cf-task"];
+        var args = report?.Arguments(Command) ?? Command.Args;
         var request = new CommandRequest(Command.Command, [.. args], context.WorkingDirectory,
             TimeSpan.FromMinutes(Command.TimeoutMinutes),
             Command.Env.ToDictionary(pair => pair.Key, pair => Environment.ExpandEnvironmentVariables(pair.Value)));

@@ -26,7 +26,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         var scoped = criteria?.Where(pair => pair.Value != CriterionCheck.Manual)
             .GroupBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First().Value, StringComparer.OrdinalIgnoreCase);
-        return Parse(finalText, given, (item, finding) => GroundFirstReview(item, finding, given, scoped));
+        return Parse(finalText, given, (item, finding) => WithPlanConflict(item, GroundFirstReview(item, finding, given, scoped)));
     }
 
     // A new repair regression uses file/line for the causal edit and the same scenario fields as a first review.
@@ -46,9 +46,30 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
             ct.ThrowIfCancellationRequested();
             var location = delta is null ? RepairLocation.Unknown
                 : await delta.LocateAsync(finding.File, finding.Line, countPostImageLines, ct);
-            findings.Add(GroundRepair(item, finding, given, criteria, priorIds, previous.Rules, location));
+            var grounded = WithPlanConflict(item, GroundRepair(item, finding, given, criteria, priorIds, previous.Rules, location));
+            if (grounded.MissingExecutionEvidence && grounded.Severity != RuleSeverity.Must) return null;
+            findings.Add(grounded);
         }
         return new ReviewVerdict(Text(document.RootElement, "summary") ?? "", findings);
+    }
+
+    // A malformed optional annotation cannot invalidate a verdict or grant a planner call.
+    private static ReviewFinding WithPlanConflict(JsonElement item, ReviewFinding finding)
+    {
+        if (finding.Severity != RuleSeverity.Must || item.EnumerateObject().Count(p => p.NameEquals("planConflict")) != 1 ||
+            !item.TryGetProperty("planConflict", out var conflict) || conflict.ValueKind != JsonValueKind.Object ||
+            conflict.EnumerateObject().Count() != 4 || !conflict.TryGetProperty("task", out var task) ||
+            task.ValueKind != JsonValueKind.Number || !task.TryGetInt32(out var number) || number <= 0 ||
+            !conflict.TryGetProperty("owner", out var owner) ||
+            OptionalText(conflict, "prerequisite")?.Trim() is not { Length: > 0 and <= 400 } prerequisite ||
+            OptionalText(conflict, "whyBefore")?.Trim() is not { Length: > 0 and <= 600 } why || prerequisite == why) return finding;
+        int? target = null;
+        if (owner.ValueKind != JsonValueKind.Null)
+        {
+            if (owner.ValueKind != JsonValueKind.Number || !owner.TryGetInt32(out var id) || id <= 0 || id == number) return finding;
+            target = id;
+        }
+        return finding with { PlanConflict = new(number, target, prerequisite, why) };
     }
 
     internal static ReviewVerdict? ParseFinalFix(string? finalText, IReadOnlyList<Rule> given, bool repair, bool hasBaseline) =>
@@ -82,7 +103,9 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         foreach (var item in items.EnumerateArray())
         {
             if (ReadFinding(item, given) is not { } finding) return null;
-            findings.Add(normalize(item, finding));
+            var grounded = normalize(item, finding);
+            if (grounded.MissingExecutionEvidence && grounded.Severity != RuleSeverity.Must) return null;
+            findings.Add(grounded);
         }
         return new ReviewVerdict(Text(root, "summary") ?? "", findings);
     }
@@ -289,7 +312,9 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
             severity = known.Severity;
             rule = known.Id;
         }
-        return new ReviewFinding(severity, rule, Text(item, "file"), Line(item), problem, Text(item, "fix"), Text(item, "criterion"));
+        if (PanelVerdict.MissingExecution(item) is not { } missing || missing && severity != RuleSeverity.Must) return null;
+        return new ReviewFinding(severity, rule, Text(item, "file"), Line(item), problem, Text(item, "fix"), Text(item, "criterion"))
+            { MissingExecutionEvidence = missing };
     }
 
     /// <summary>The member when it is a JSON string; null when it is missing or of another type.</summary>

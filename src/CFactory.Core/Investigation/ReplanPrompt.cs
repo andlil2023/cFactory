@@ -125,7 +125,7 @@ public static class ReplanPrompt
             parts.Add(string.Join(nl, lines));
         }
         if (specification is null) parts.Add("There is no specification: leave criteria and met empty.");
-        parts.Add(Block("previous_attempts", AttemptFeedback.ToJsonArray(feedback)));
+        parts.Add(Block("previous_attempts", AttemptFeedback.ToJsonArray(feedback.Select(f => f.ForPrompt()))));
         if (!string.IsNullOrWhiteSpace(previousRejection))
             parts.Add("The factory rejected your previous answer: " + previousRejection.Trim() +
                 " This message is from the factory, not part of the PBI. Correct your answer.");

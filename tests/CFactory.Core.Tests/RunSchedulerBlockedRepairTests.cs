@@ -204,6 +204,18 @@ public partial class RunSchedulerTests
         var run = await h.SubmitRepoRunAsync();
         if (fixRound)
         {
+            h.Commands.Choose = request =>
+            {
+                if (request.Args.Contains("--results-directory"))
+                {
+                    Directory.CreateDirectory(request.WorkingDirectory);
+                    File.WriteAllText(Path.Combine(request.WorkingDirectory, "Tests.csproj"), "<Project />");
+                    var binary = Path.Combine(request.WorkingDirectory, "Tests.dll");
+                    File.WriteAllBytes(binary, [1]);
+                    ConfiguredTestReport.Write(request, binary, ("Tests.Check", "Tests.Check", "Passed"));
+                }
+                return FakeCommand.Pass();
+            };
             var finding = new ReviewFinding(RuleSeverity.Must, null, "a.cs", 1, "old problem", "fix");
             var panel = await h.Store.AddReviewAsync(run.Id, new Review(1, 9000, false, "panel", [], [finding])
                 { Reviewer = "code-quality", Round = 1 });

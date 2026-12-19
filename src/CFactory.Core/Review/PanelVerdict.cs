@@ -7,6 +7,31 @@ public sealed record PanelVerdict(string Summary, IReadOnlyList<ReviewFinding> F
 {
     public bool Passed => Findings.All(f => f.Severity != RuleSeverity.Must);
 
+    // A reviewer can withhold approval for missing factory proof, never confer it through a routing hint.
+    internal static bool? MissingExecution(JsonElement item)
+    {
+        bool? value = null;
+        foreach (var field in item.EnumerateObject().Where(p => p.NameEquals("missingExecutionEvidence")))
+        {
+            if (value is not null || field.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+            value = field.Value.GetBoolean();
+        }
+        return value ?? false;
+    }
+
+    internal static ReviewFinding? ReadPanelFinding(JsonElement item, IReadOnlyList<Rule> given)
+    {
+        if (ReviewVerdict.ReadFinding(item, given) is not { } finding) return null;
+        var target = ReviewVerdict.Text(item, "repairTest");
+        return finding with
+        {
+            RepairTest = !finding.MissingExecutionEvidence && target is { Length: > 0 and <= 512 } && target.Contains('.') &&
+                target.Split('.').All(part => part.Length > 0 && !char.IsDigit(part[0]) &&
+                    part.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')) &&
+                item.EnumerateObject().Count(p => p.NameEquals("repairTest")) == 1 ? target : null
+        };
+    }
+
     /// <summary>Null when the text is unreadable. The agent's own "approved" is ignored.</summary>
     public static PanelVerdict? Parse(string? finalText, IReadOnlyList<Rule> given)
     {
@@ -17,7 +42,7 @@ public sealed record PanelVerdict(string Summary, IReadOnlyList<ReviewFinding> F
         var findings = new List<ReviewFinding>();
         foreach (var item in items.EnumerateArray())
         {
-            if (ReviewVerdict.ReadFinding(item, given) is not { } finding) return null;
+            if (ReadPanelFinding(item, given) is not { } finding) return null;
             findings.Add(finding);
         }
         return new PanelVerdict(ReviewVerdict.Text(root, "summary") ?? "", findings);

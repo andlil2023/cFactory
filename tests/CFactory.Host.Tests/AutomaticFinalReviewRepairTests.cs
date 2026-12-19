@@ -73,16 +73,20 @@ public sealed partial class AutomaticFinalReviewRepairTests
         public Harness(bool? enabled = true, int maxRounds = 5, bool persistent = false,
             string? repairFailure = null, bool secondPanelError = false, bool repairCapability = true,
             bool review = true, int maxActiveRuns = 1, int maxAttempts = 1, int maxReplans = 2,
-            bool investigate = true, List<ReviewerConfig>? reviewers = null, List<string>? repoReviewers = null, bool holdAllocation = false, string? gitRepo = null)
+            bool investigate = true, List<ReviewerConfig>? reviewers = null, List<string>? repoReviewers = null, bool holdAllocation = false, string? gitRepo = null,
+            bool testSuite = false, IWorkspaceProvider? provider = null)
         {
             Directory.CreateDirectory(_root);
-            _provider = gitRepo is null ? Workspaces : new CFactory.Workspaces.GitWorkspaceProvider();
+            _provider = provider ?? (testSuite ? new FinalVerificationSchedulerTests.CandidateWorkspace { Inner = Workspaces }
+                : gitRepo is null ? Workspaces : new CFactory.Workspaces.GitWorkspaceProvider());
             Store = new SqliteRunStore(Path.Combine(_root, "runs.db"), TimeProvider.System);
             var config = new FactoryConfig
             {
                 MaxAttempts = maxAttempts, MaxReplans = maxReplans, MaxReviewRounds = maxRounds, MaxActiveRuns = maxActiveRuns,
                 Repos = new() { ["r"] = new RepoConfig { Path = gitRepo ?? Path.Combine(_root, "repo"), Review = review, Investigate = investigate,
-                    Reviewers = repoReviewers, Verify = [new VerifyCommand { Name = "verify", Command = "check" }] } },
+                    Reviewers = repoReviewers, FinalVerification = testSuite,
+                    Verify = testSuite ? [new VerifyCommand { Name = "suite", Command = "dotnet", Args = ["test"] }]
+                        : [new VerifyCommand { Name = "verify", Command = "check" }] } },
                 Reviewers = reviewers ?? [new() { Name = "acceptance" }, new() { Name = "code-quality" }, new() { Name = "ui" }],
             };
             if (enabled is { } optIn) config = config with { AutoFinalReviewRepair = optIn };

@@ -128,9 +128,39 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             "</previous_attempts>";
     }
 
+    // The full audit history still drives routing, escalation and budget decisions. A fresh
+    // writer needs only the current review link, most recent check and outstanding handoff.
+    // Keep a trailing no-edit result without letting it displace the actionable failure.
+    internal static IReadOnlyList<AttemptFeedback> ContinuationHistory(IReadOnlyList<AttemptFeedback> history)
+    {
+        var review = -1;
+        var check = -1;
+        var handoff = -1;
+        var correction = -1;
+        for (var i = 0; i < history.Count; i++)
+        {
+            var row = history[i];
+            if (row is { Source: ReviewFeedback.Source, Reason: ReviewFeedback.Reason })
+            {
+                review = i;
+                check = handoff = correction = -1;
+            }
+            else if (row.Source == ReviewCheck.HandoffSource)
+            {
+                if (row.Reason == ReviewCheck.CorrectionRequested) correction = i;
+                else handoff = i;
+            }
+            else if (row.FactoryVerification is not null) check = i;
+        }
+        if (correction >= 0 && history[correction].Attempt != history[^1].Attempt) correction = -1;
+        return history.Where((_, i) => i == review || i == check || i == handoff || i == correction || i == history.Count - 1).ToArray();
+    }
+
     // Compact the implementation prompt only. The store, replan and audit history keep full evidence.
     internal static IEnumerable<AttemptFeedback> RepairHistory(IReadOnlyList<AttemptFeedback> history, bool checklist, TaskCompletionGoals? goals = null)
     {
+        if (goals is { Panel: null } && (checklist || !history.Any(f => f.Source == ReviewFeedback.Source)))
+            history = ContinuationHistory(history);
         var lastReview = -1;
         var lastCheck = -1;
         for (var i = 0; i < history.Count; i++)
@@ -145,12 +175,7 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             {
                 // The projection already contains the relevant rows. Never echo raw runner output,
                 // full display names, command arguments or superseded observations alongside it.
-                row = row with
-                {
-                    Summary = "See executionDiagnostic for this rejected pass.", Source = ExecutionDiagnostics.Label(row.Source),
-                    Details = "", FailedCases = null, Routing = null,
-                    ExecutionDiagnostic = i == lastCheck && i >= lastReview ? row.ExecutionDiagnostic : null
-                };
+                row = row.ForPrompt() with { ExecutionDiagnostic = i == lastCheck && i >= lastReview ? row.ExecutionDiagnostic : null };
             }
             if (i == lastReview && row.FactoryVerification is not null && goals?.CurrentReview.Length > 0)
                 row = row with { Details = "See current checklist. Prior references: " +
@@ -186,7 +211,10 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             section += nl + nl + "If the task appears already satisfied, do not invent a change. You may propose a no-change outcome by ending with JSON: {\"alreadySatisfied\":true,\"evidence\":[{\"criterion\":\"AC1\",\"file\":\"path/to/file\",\"line\":1,\"observation\":\"what the source proves\",\"verification\":\"how the obligation is verified\",\"verificationFile\":\"tests/test.cs\",\"verificationLine\":1,\"command\":\"verify command name\"}]}. Give exactly one concrete, existing file and line for every criterion owned by this task, with its behavior and remaining verification obligations. For test criteria give the verification file, line and configured command that executes it; do not claim a test passed just because it exists. This proposal is untrusted and may be rejected; the factory must independently verify it and run applicable checks. If the implementation or its required proof is missing, complete that work instead of proposing no change.";
         if (scope.Task.AssignedBlockers is { Count: > 0 })
             section += nl + nl + "You own the assignedBlockers in your task block. Resolve each with code and evidence; a previous verification pass was not review approval.";
-        if (scope.Task.Evidence is not null)
+        if (scope.Task is { FixRound: not null, Evidence: not null })
+            section += nl + nl + "The inherited execution requests are factory checks of the integrated candidate. " +
+                "Preserve these tests. Address the assigned findings and cite code or assertions, not a result you cannot observe.";
+        else if (scope.Task.Evidence is not null)
             section += nl + nl + "Before handoff, check the planned evidence observation against its criterion. " +
                 "Equivalent proof, including inspection of the named implementation for documentation, is acceptable. " +
                 "The example is not exhaustive or an independent requirement; check for other defects too.";

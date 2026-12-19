@@ -10,6 +10,7 @@ internal sealed class ReviewerStep(IRunStore store, ReviewerConfig reviewer, str
     IReadOnlyList<Review>? history = null) : IJudgedAgentStep, IPreparesJudgedPrompt
 {
     private int _unreadable;
+    internal FinalVerificationInvocation? FinalPass { get; init; }
 
     public string Name => $"review:{reviewer.Name}#{round}";
     public string Role => "review";

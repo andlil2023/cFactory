@@ -99,7 +99,11 @@ public interface IFactoryStep : IStep
 }
 
 /// <summary>One finished attempt of an agent step: its number and every output line the runner produced, in order.</summary>
-public sealed record AttemptInfo(int Number, IReadOnlyList<AgentOutput> Output, string? FinalText = null);
+public sealed record AttemptInfo(int Number, IReadOnlyList<AgentOutput> Output, string? FinalText = null)
+{
+    internal PanelRepairRequestEvidence.ResolvedHandoff? Panel { get; init; }
+    internal string? RecoveryReview { get; init; }
+}
 
 /// <summary>An agent a check ran as its own execution: that execution's id, the agent's final text and its output lines.</summary>
 public sealed record CheckAgentRun(long ExecutionId, string? FinalText, IReadOnlyList<AgentOutput> Output);

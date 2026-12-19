@@ -5,6 +5,40 @@ namespace CFactory.Core.Tests;
 public sealed class TaskCompletionGoalsTests
 {
     [Fact]
+    public void Panel_repairs_inherit_integrated_requests_without_manual_or_superseded_work()
+    {
+        var spec = new Specification(10, SpecificationOutcome.Clear, "fixture", [
+            new("AC1", "First", null, CriterionCheck.Test, null), new("AC2", "Second", null, CriterionCheck.Test, null),
+            new("AC3", "Manual", null, CriterionCheck.Manual, null)], [], []);
+        var first = new TaskEvidence("AC1", "first", "pass") { FixtureFiles = ["Cases.cs"], RequiredTests = ["Cases.First"],
+            RequiredCases = [new("One.csproj", "Cases.Row", "row 1")] };
+        var second = first with { Criterion = "AC2", RequiredCases = [new("Two.csproj", "Cases.Row", "row 1"), new("One.csproj", "Cases.Row", "row 2")] };
+        var ignored = first with { RequiredTests = ["Cases.Ignored"] };
+        var task = new PlanTask(1, 1, "First", "", ["AC1"], [], TaskState.Done, Evidence: first);
+        var requests = FinalTestEvidence.RepairRequests([task, task with { Number = 2, Plan = 2, Evidence = second },
+            task with { Number = 3, Evidence = ignored with { Criterion = "AC3" } },
+            task with { Number = 4, Evidence = ignored, State = TaskState.Replaced },
+            task with { Number = 5, Evidence = ignored, FixRound = 1 },
+            task with { Number = 6, Evidence = ignored with { Criterion = "" } }], spec);
+        Assert.NotNull(requests);
+        Assert.Equal(["Cases.First"], requests.RequiredTests);
+        Assert.Equal(["Cases.cs"], requests.FixtureFiles);
+        Assert.Equal(first.RequiredCases.Concat(second.RequiredCases), requests.RequiredCases);
+    }
+
+    [Fact]
+    public void Missing_execution_cannot_grant_approval_or_turn_an_ungrounded_claim_into_a_blocker()
+    {
+        const string claim = """{"findings":[{"severity":"must","problem":"missing outcome","missingExecutionEvidence":true}]}""";
+        Assert.Null(ReviewVerdict.Parse(claim, []));
+        Assert.Null(ReviewVerdict.ParseFinalFix(claim.Replace("true", "1"), [], false, false));
+        Assert.Null(ReviewVerdict.ParseFinalFix(claim.Replace("must", "should"), [], false, false));
+        var verdict = ReviewVerdict.Parse(claim.Replace("\"severity\"", "\"origin\":\"regression\",\"regression\":{\"trigger\":\"zero\",\"failure\":\"incorrect result\"},\"severity\""), []);
+        Assert.False(verdict!.Approved);
+        Assert.True(Assert.Single(verdict.Findings).MissingExecutionEvidence);
+    }
+
+    [Fact]
     public async Task Reconstructs_owned_goals_from_task_specification_and_authoritative_review()
     {
         var store = new InMemoryRunStore();

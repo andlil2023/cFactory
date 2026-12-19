@@ -10,7 +10,17 @@ public sealed record ReviewFinding(RuleSeverity Severity, string? Rule, string? 
     public string? Grounding { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ReviewRecheck? Recheck { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReviewPlanConflict? PlanConflict { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MissingExecutionEvidence { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RepairTest { get; init; }
 }
+
+/// <summary>Independent review evidence, never a ground for making a finding blocking.
+/// A null owner explicitly reports a missing prerequisite rather than a later owner.</summary>
+public sealed record ReviewPlanConflict(int Task, int? Owner, string Prerequisite, string WhyBefore);
 
 public sealed record ReviewRecheck(string PriorBlockerId, string Trigger, string Failure);
 
