@@ -211,6 +211,9 @@ public sealed record FactoryConfig
     /// <summary>Key in models / pi.models for repeated verification failures or unfinished review obligations.</summary>
     public const string ImplementEscalationKey = "implement-escalation";
 
+    internal bool IsImplementationModel(string model) => !string.IsNullOrWhiteSpace(model) &&
+        (model == ModelFor("implement") || model == ImplementEscalationModel());
+
     /// <summary>
     /// The stronger implement model, or null when none is configured or it is the implement model itself.
     /// A model that failed a check twice with the same diagnostic rarely passes it on a third try (run 117).

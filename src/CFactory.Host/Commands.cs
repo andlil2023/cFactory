@@ -335,18 +335,25 @@ public static class Commands
         var plan = new Option<int?>("--plan");
         var task = new Option<int?>("--task");
         var execution = new Option<long?>("--execution");
+        var model = new Option<string?>("--model") { Description = "Resume only: configured implement or implement-escalation model for the replacement task." };
+        command.Options.Add(model);
         command.Options.Add(mode);
         command.Options.Add(plan);
         command.Options.Add(task);
         command.Options.Add(execution);
         command.SetAction((parse, ct) => RetryAsync(context, parse.GetValue(runId), parse.GetValue(note), ct,
-            parse.GetValue(mode), parse.GetValue(plan), parse.GetValue(task), parse.GetValue(execution)));
+            parse.GetValue(mode), parse.GetValue(plan), parse.GetValue(task), parse.GetValue(execution), parse.GetValue(model)));
         return command;
     }
 
     private static async Task<int> RetryAsync(CliContext context, long runId, string? note, CancellationToken ct,
-        string? mode = null, int? plan = null, int? task = null, long? execution = null)
+        string? mode = null, int? plan = null, int? task = null, long? execution = null, string? model = null)
     {
+        if (model is not null && (mode != "resume" || string.IsNullOrWhiteSpace(model)))
+        {
+            context.Err.WriteLine("Use --model with --mode resume and a configured implementation model.");
+            return ExitCodes.Error;
+        }
         RecoverySourceDto? source = null;
         if (mode is not null || plan is not null || task is not null || execution is not null)
         {
@@ -361,7 +368,7 @@ public static class Commands
         using var client = context.CreateClient(config.ApiPort, null);
         try
         {
-            var run = await client.RetryRunAsync(runId, note, ct, mode, source);
+            var run = await client.RetryRunAsync(runId, note, ct, mode, source, model);
             if (run is null)
             {
                 context.Err.WriteLine($"Run #{runId} not found.");

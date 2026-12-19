@@ -368,6 +368,8 @@ A `changed-tests` check takes no filter and needs `testImpact` configured; witho
 
 The first ordinary Pi implement prompt also lists the current task's assigned `check: test` criteria and asks for tests exercising each stated behavior. Review/manual criteria, other tasks' criteria and repair dispatches do not receive that list.
 
+**Pi test-file protection.** The workspace tools recognize common test paths (`tests/`, `*.Tests/`, `__tests__/`, `spec/`) and names such as `OrderTests.cs`, `worker.test.mjs` and `test_order.py`. For nonempty existing test files use `workspace_edit` with exact surrounding text, not a blind `workspace_write`. An exact session revert is allowed. Edits cannot leave a populated test file blank, or reduce a baseline of at least 128 non-whitespace characters below half its size within one session. At most 128 test paths are tracked for targeted edits per session. This guard runs before opening for write; it is not a coverage proof, a backup or a restriction on other backends.
+
 The implementer selects a configured name, not a project or command. For a test check, an optional `filter` replaces the configured filter for that call only. Use `FullyQualifiedName~Name` or `FullyQualifiedName=Name` (case-sensitive, up to 256 characters total); `Name` must contain one or more ASCII letters, digits, dots or underscores. If omitted, the configured filter is used unchanged. Build checks do not accept a filter. The factory verifies the worktree, runs `dotnet` directly and returns bounded diagnostics. Each launch has a 90-second timeout. Set `piQuickCheckMaxCalls` to a positive integer to cap launches per implementation attempt (default 10; set to 2 for the previous limit). Invalid requests do not spend a slot, and each new attempt starts with a fresh budget. The execution log records only the status of each invocation. These checks execute repository build/test code under the factory account, just like verification: enable only on trusted repositories. Omit the mapping (default) or set `selfVerify` false to disable. The full configured verification still runs independently after handoff.
 
 For Claude Code:
@@ -560,6 +562,8 @@ It also notes a `repos` name that matches no configured repository, and a glob w
 `cfactory start` prints a warning for each malformed rule file but still starts.
 
 ## Review
+
+**Independently confirmed recurrence.** If the ordinary task reviewer explicitly rechecks a previous Must and confirms it unresolved, the next existing implementation attempt uses `implement-escalation` when configured. The two consecutive outcomes must be linked by a validated blocker ID, including an unfinished handoff followed by that re-review. If the escalated writer still reports that confirmed blocker unfinished, the following attempt stays on the stronger model. A similar description, changed file, or matching criterion alone is not enough. This selection does not override an explicit resume model or create extra attempts.
 
 **Repeated unfinished work.** If the two preceding ordinary implementation attempts both reported the same current review blocker ID as `unfinished`, the next available attempt uses `implement-escalation` when configured and distinct from `implement`. For example, after a review rejection on attempt 1 and the same unfinished obligation on attempts 2 and 3, attempt 4 uses the escalation model, even if the files changed. Check the `implementation escalation:` execution note for the ID, attempts and model. This does not grant another attempt, transfer history to a replacement task or alter review and verification gates.
 
@@ -960,6 +964,8 @@ Run detail JSON exposes `recovery.source` (`plan`, `taskNumber`, `executionId`) 
 cfactory retry <run-id> --mode resume --plan 1 --task 2 --execution 123 --note "Continue here"
 cfactory retry <run-id> --mode clean --plan 1 --task 2 --execution 123
 ```
+
+To pin the replacement task's implementation and verification-repair writers, add `--model <id>` to the explicit `--mode resume` command, or include `"model":"<id>"` in the request below. The ID must match this backend's configured `implement` or `implement-escalation` model. It is recorded with the checkpoint handoff and takes precedence over automatic escalation for this task only. The retry refuses clean and checks-only overrides; a removed model is not silently replaced at dispatch. Reviews and later tasks retain their configured models. This does not restore lost file contents.
 
 The existing retry endpoint and dashboard hub accept the additive payload:
 

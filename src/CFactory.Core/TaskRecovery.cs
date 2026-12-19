@@ -27,13 +27,13 @@ public interface ITaskRecoveryClaimStore
 /// <summary>The failed attempt named by an operator; stale choices must never act on another failure.</summary>
 public sealed record TaskRecoverySource(int Plan, int TaskNumber, long ExecutionId);
 public enum TaskRecoveryMode { Clean, Resume }
-public sealed record TaskRecoveryRequest(TaskRecoveryMode Mode, TaskRecoverySource Source);
-public sealed record TaskRecoveryHandoff(TaskCheckpoint Checkpoint, string? Note);
+public sealed record TaskRecoveryRequest(TaskRecoveryMode Mode, TaskRecoverySource Source, string? Model = null);
+public sealed record TaskRecoveryHandoff(TaskCheckpoint Checkpoint, string? Note, string? Model = null);
 
 /// <summary>Optional atomic completion and persisted replacement-task handoff capability.</summary>
 public interface ITaskRecoveryFinalizationStore
 {
-    Task<Run> CompleteTaskRecoveryAsync(TaskRecoveryClaim claim, TaskRecoveryMode mode, string? note);
+    Task<Run> CompleteTaskRecoveryAsync(TaskRecoveryClaim claim, TaskRecoveryMode mode, string? note, string? model = null);
     Task<TaskRecoveryHandoff?> GetTaskRecoveryHandoffAsync(long runId, int taskNumber);
 }
 

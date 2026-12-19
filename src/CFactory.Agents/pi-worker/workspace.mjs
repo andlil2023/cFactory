@@ -111,6 +111,32 @@ export function createWorkspace(cwd, workerArea) {
         edits.set(name, { path: name, original, current: hash(after) });
     }
 
+    // A Pi replacement must not silently erase a test fixture. Check the resolved path
+    // and the proposed bytes before opening for write, outside the native-error path.
+    const testSizes = new Map();
+    function protectTests(file, before, after, replace) {
+        const name = path.relative(root, file).replaceAll("\\", "/");
+        const leaf = path.basename(file);
+        const testFolder = /(^|\/)(?:__tests__|tests?|specs?|[^/]+\.tests?)\//i.test(name);
+        const testFile = /(?:^|[._-])(?:tests?|specs?)\.|^test_/i.test(leaf) || /(?:Tests?|Specs?)\./.test(leaf);
+        if (!testFolder && !testFile) return;
+        if (typeof after !== "string") fail("Test content must be text.", "path-policy");
+        const original = edits.get(name)?.original;
+        if (before === after || (original && hash(after) === original)) return;
+        const size = before.replace(/\s/g, "").length;
+        if (!size) return;
+        if (replace) fail("Existing test files require workspace_edit with exact surrounding text. Preserve existing tests.", "path-policy");
+        const key = process.platform === "win32" ? name.toLowerCase() : name;
+        if (!testSizes.has(key)) {
+            if (testSizes.size >= 128) fail("Test edit tracking limit reached. Preserve existing tests.", "path-policy");
+            testSizes.set(key, size);
+        }
+        const baseline = testSizes.get(key);
+        const remaining = after.replace(/\s/g, "").length;
+        if (!remaining || (baseline >= 128 && remaining * 2 < baseline))
+            fail("Refusing to erase or substantially truncate an existing test file. Preserve coverage and use a targeted edit.", "path-policy");
+    }
+
     function writeText(file, text, existing) {
         if (typeof text !== "string" || text.includes("\0") || Buffer.byteLength(text, "utf8") > fileLimit)
             fail("Only UTF-8 text up to 2 MiB can be written.");
@@ -270,7 +296,9 @@ export function createWorkspace(cwd, workerArea) {
         write(name, content) {
             const file = resolve(name, { create: true });
             const existing = fs.existsSync(file);
-            const before = existing ? hash(readText(file)) : null; // Do not clobber a binary/special file.
+            const current = existing ? readText(file) : null; // Do not clobber a binary/special file.
+            if (existing) protectTests(file, current, content, true);
+            const before = existing ? hash(current) : null;
             // Fail closed if a native write fails after truncating a file.
             try { writeText(file, content, existing); }
             catch (error) { complete = false; throw error; }
@@ -300,6 +328,7 @@ export function createWorkspace(cwd, workerArea) {
             if (position < 0)
                 fail("oldText must occur exactly once. Read the file and include enough surrounding text.");
             const updated = current.slice(0, position) + newText + current.slice(position + oldText.length);
+            protectTests(file, current, updated, false);
             try { writeText(file, updated, true); }
             catch (error) { complete = false; throw error; }
             record(file, hash(current), updated);
@@ -350,7 +379,7 @@ export function workspaceTools(profile, cwd, workerArea, check, testResults) {
         tool("workspace_edit", "Replace one exact occurrence in a UTF-8 file. Include enough context to find it uniquely. In a CRLF file, text written with LF line breaks matches and is written back with CRLF.",
             Type.Object({ path: pathParam, oldText: Type.String({ minLength: 1 }), newText: Type.String() }),
             p => workspace.edit(p.path, p.oldText, p.newText)),
-        tool("workspace_write", "Create or replace a UTF-8 file. Creates missing parent directories.",
+        tool("workspace_write", "Create or replace a UTF-8 file. Use workspace_edit for existing test files. Creates missing parent directories.",
             Type.Object({ path: pathParam, content: Type.String() }),
             p => workspace.write(p.path, p.content)),
     );

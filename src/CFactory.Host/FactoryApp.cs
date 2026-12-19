@@ -277,7 +277,7 @@ public static class FactoryApp
                 async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
 
         api.MapPost("/runs/{id:long}/retry", async (long id, RetryRequest? request, RunActions actions, DtoMapper mapper, IRunStore store) =>
-            await ToResultAsync(await actions.RetryAsync(id, request?.Note, request?.Mode, request?.Source), StatusCodes.Status500InternalServerError,
+            await ToResultAsync(await actions.RetryAsync(id, request?.Note, request?.Mode, request?.Source, request?.Model), StatusCodes.Status500InternalServerError,
                 async run => Results.Ok(mapper.ToDto(run, await store.ListExecutionsAsync(id), await store.ListTasksAsync(id)))));
 
         api.MapPost("/runs/{id:long}/unblock", async (long id, UnblockRequest? request, RunActions actions, DtoMapper mapper, IRunStore store) =>

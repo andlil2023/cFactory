@@ -38,6 +38,40 @@ test("edit provenance keeps the session original, drops reverts and excludes car
     assert.equal(workspace.changes()[0].original, null);
 });
 
+test("existing test sources resist blind replacement and destructive edits before truncation", async t => {
+    const { cwd } = fixture(t);
+    const tools = workspaceTools("edit", cwd);
+    const write = tools.find(t => t.name === "workspace_write");
+    const edit = tools.find(t => t.name === "workspace_edit");
+    for (const name of ["tests/Unit/Checks.cs", "src/LookupTests.cs", "src/worker.test.mjs", "specs/Feature.ts", "src/test_order.py"]) {
+        const file = path.join(cwd, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const original = "assert(value);\n".repeat(40);
+        fs.writeFileSync(file, original);
+        for (const content of ["", " \r\n", "// replaced", "a".repeat(800)]) {
+            const result = await write.execute("w", { path: name, content });
+            assert.equal(result.details.outcome, "edit-denied");
+            assert.equal(fs.readFileSync(file, "utf8"), original);
+        }
+        for (const newText of ["", "\r\n", "// stub"]) {
+            const result = await edit.execute("e", { path: name, oldText: original, newText });
+            assert.equal(result.details.outcome, "edit-denied");
+            assert.equal(fs.readFileSync(file, "utf8"), original);
+        }
+    }
+    const w = createWorkspace(cwd);
+    const name = "tests/Unit/Checks.cs";
+    const current = fs.readFileSync(path.join(cwd, name), "utf8");
+    assert.throws(() => w.write(name, ""), /workspace_edit/);
+    assert.deepEqual(w.changes(), []);
+    const shorter = current.slice(0, current.length * 0.75);
+    w.edit(name, current, shorter);
+    assert.throws(() => w.edit(name, shorter, current.slice(0, current.length * 0.4)), /truncate/);
+    assert.equal(fs.readFileSync(path.join(cwd, name), "utf8"), shorter);
+    w.write(name, current);
+    assert.deepEqual(w.changes(), []);
+});
+
 test("factory_check sends internal edits without exposing a model provenance parameter", async t => {
     const { cwd } = fixture(t);
     const calls = [];

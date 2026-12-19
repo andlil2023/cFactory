@@ -438,6 +438,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             if (run.WorktreePath is null || run.Branch is null)
                 throw new ProceedRefusedException("The run has no retained registered worktree.");
             if (!Enum.IsDefined(request.Mode)) throw new ProceedRefusedException("Unknown recovery mode.");
+            if (request.Model is { } model && (request.Mode != TaskRecoveryMode.Resume || !config.IsImplementationModel(model)))
+                throw new ProceedRefusedException("A model override requires resume and a configured implement or implement-escalation model.");
             if (store is not ITaskRecoveryClaimStore claims || store is not ITaskRecoveryFinalizationStore completion)
                 throw new ProceedRefusedException("The run store does not support atomic task recovery.");
             if (await TaskRecoveryPlan.SourceAsync(store, run) != request.Source)
@@ -456,10 +458,12 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                         throw new ProceedRefusedException("The workspace provider does not support validated checkpoints.");
                     var checkpoint = await checkpoints.GetTaskCheckpointAsync(runId, source.Plan, source.TaskNumber, source.ExecutionId)
                         ?? throw new ProceedRefusedException("The failed attempt has no recorded checkpoint.");
+                    if (request.Model is not null && checkpoint.FailureKind == VerificationRoute.Checkpoint)
+                        throw new ProceedRefusedException("Checks-only recovery does not dispatch an implementation model.");
                     await provider.ValidateCheckpointAsync(workspace, checkpoint.Workspace, CancellationToken.None);
                 }
                 else await workspaces.ResetAsync(workspace, CancellationToken.None);
-                queued = await completion.CompleteTaskRecoveryAsync(claim, request.Mode, note);
+                queued = await completion.CompleteTaskRecoveryAsync(claim, request.Mode, note, request.Model);
             }
             catch (Exception ex) when (ex is WorkspaceException or InvalidOperationException or IOException or UnauthorizedAccessException)
             {

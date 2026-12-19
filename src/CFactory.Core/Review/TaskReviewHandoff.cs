@@ -53,6 +53,42 @@ internal static class TaskReviewHandoff
         return source.Ids.FirstOrDefault(id => pair.All(f => f.UnfinishedIds!.Contains(id, StringComparer.Ordinal)));
     }
 
+    // A reviewer can independently confirm that the last repair did not resolve a prior Must.
+    // Follow the validated recheck edge, not similar prose, a criterion number or the file name.
+    internal static string? ConfirmedUnresolved(int task, int attempt, IReadOnlyList<AttemptFeedback> history,
+        IReadOnlyList<Review> reviews)
+    {
+        var pair = reviews.Where(r => r.Task == task && r.Reviewer is null && r.Round is null)
+            .OrderByDescending(r => r.ExecutionId).Take(2).ToArray();
+        if (pair.Length != 2 || pair.Any(r => r.Approved) || pair[0].ExecutionId <= pair[1].ExecutionId ||
+            ForDispatch(task, history, reviews)?.Review?.ExecutionId != pair[0].ExecutionId) return null;
+
+        var rows = history.Reverse().Where(f => f is not
+            { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.CorrectionRequested }).Take(3).ToArray();
+        if (rows.Length < 2 || rows[0].Attempt != attempt - 1 || rows[1].Attempt != attempt - 2) return null;
+        static bool Rejected(AttemptFeedback row, Review review) => row is
+            { Source: ReviewFeedback.Source, Reason: ReviewFeedback.Reason } &&
+            row.ReviewExecutionId == review.ExecutionId && row.Attempt == review.Attempt;
+        static bool Unfinished(AttemptFeedback row, Review review, string id) => row is
+            { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.UnfinishedHandoffReason } &&
+            row.ReviewExecutionId == review.ExecutionId && row.UnfinishedIds?.Contains(id, StringComparer.Ordinal) == true;
+
+        var previousIds = Blockers(pair[1]).Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var blocker in Blockers(pair[0]))
+        {
+            if (blocker.Finding is not { Origin: "unresolved", Recheck: { } link } ||
+                !previousIds.Contains(link.PriorBlockerId) || string.IsNullOrWhiteSpace(link.Trigger) ||
+                string.IsNullOrWhiteSpace(link.Failure)) continue;
+            if (Rejected(rows[0], pair[0]) && (Rejected(rows[1], pair[1]) || Unfinished(rows[1], pair[1], link.PriorBlockerId)))
+                return blocker.Id;
+            // Keep the stronger writer if its first handoff still reports this confirmed obligation unfinished.
+            if (Unfinished(rows[0], pair[0], blocker.Id) && Rejected(rows[1], pair[0]) && rows.Length == 3 &&
+                rows[2].Attempt == attempt - 3 && (Rejected(rows[2], pair[1]) || Unfinished(rows[2], pair[1], link.PriorBlockerId)))
+                return blocker.Id;
+        }
+        return null;
+    }
+
     internal static AttemptFeedback Unavailable(int attempt, Resolved resolved) => AttemptFeedback.Create(attempt,
         ReviewCheck.HandoffSource, ReviewCheck.SourceUnavailable, "Restore the missing or ambiguous source review before retrying.",
         $"The authoritative task review for {resolved.Source} is unavailable or ambiguous; do not invent blocker IDs.", []);
