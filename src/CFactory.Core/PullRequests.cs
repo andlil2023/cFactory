@@ -87,7 +87,7 @@ public sealed class PullRequestService(IRunStore store, ICommandRunner commands,
 
         var body = ClosingReference.Replace(await describe(), "Refs ");
         if (GitHubRepository.FromIssueUrl(run.Source) is { } issue && issue.Repo == github)
-            body += $"\n\nRefs {github.IssueUrl(issue.Number)}\n";
+            body += $"\n\nCloses #{issue.Number}\n";
 
         // Don't place a model-generated or multiline description on a shell command line.
         var temp = Directory.CreateTempSubdirectory("cfactory-pr-");

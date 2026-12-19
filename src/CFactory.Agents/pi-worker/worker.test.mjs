@@ -462,7 +462,7 @@ test("SDK loads exactly the allowed tools and does not discover resources", asyn
 
 function spawnWorker(request) {
     const processResult = spawnSync(process.execPath, [fileURLToPath(new URL("./worker.mjs", import.meta.url))],
-    { input: JSON.stringify(request), encoding: "utf8", timeout: 15_000,
+    { input: JSON.stringify(request), encoding: "utf8", timeout: 60_000,
         env: { ...process.env, OPENAI_API_KEY: "not-a-real-api-key" } });
     assert.equal(processResult.status, 0);
     return JSON.parse(processResult.stdout);

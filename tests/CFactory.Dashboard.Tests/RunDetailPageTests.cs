@@ -3324,8 +3324,8 @@ public class RunDetailPageTests : BunitContext
         _store.SetConnected("c1", new FactoryStateDto("BOX", [run]));
         var cut = RenderDetail(7);
         cut.Find("[data-detail-section='request-policy'] button").Click();
-        Assert.Contains(captured ? "captured inventory is empty" : "Captured policy unknown or unavailable",
-            cut.Find(".policy-evidence").TextContent);
+        cut.WaitForAssertion(() => Assert.Contains(captured ? "captured inventory is empty" : "Captured policy unknown or unavailable",
+            cut.Find(".policy-evidence").TextContent));
         cut.WaitForAssertion(() => Assert.Equal("original PBI", cut.Find(".snapshot").TextContent));
     }
 

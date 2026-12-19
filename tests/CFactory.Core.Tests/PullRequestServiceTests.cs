@@ -120,15 +120,18 @@ public class PullRequestServiceTests
         Assert.All(commands.Requests, r => Assert.Equal("C:/r", r.WorkingDirectory));
     }
 
-    [Fact]
-    public async Task Text_run_gets_no_work_item_link()
+    [Theory]
+    [InlineData("text")]
+    [InlineData("https://github.com/acme/widgets/issues/7")]
+    public async Task Non_work_item_source_leaves_the_Azure_description_unchanged(string source)
     {
-        var (store, run) = await SeedAsync("text");
+        var (store, run) = await SeedAsync(source);
         var commands = new FakeCommandRunner();
-        await new PullRequestService(store, new ScriptedAz(commands, AzOk), Config()).OpenAsync(run.Id, Describe);
+        var created = await new PullRequestService(store, new ScriptedAz(commands, AzOk), Config()).OpenAsync(run.Id, Describe);
+        Assert.Equal(42L, created!.PullRequestId);
         var az = commands.Requests.Single(r => r.FileName == "az");
-        Assert.DoesNotContain("--work-items", az.Args);
-        Assert.Contains("--draft", az.Args);
+        Assert.Equal(["repos", "pr", "create", "--draft", "--source-branch", "cfactory/run-1", "--target-branch", "develop",
+            "--title", "Add logout", "--description", "DESC", "--output", "json"], az.Args);
     }
 
     [Fact]
