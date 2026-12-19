@@ -15,6 +15,9 @@ internal sealed record DeliveryGate(int Number, bool Tracker, bool PullRequest)
         @"(?:merge|tracker) prerequisites?\s*:|" +
         @"(?<before>before (?:start(?:ing)?|(?:we|you|I) (?:start|begin)|implementation|work (?:starts|begins))\b)|" +
         @"(?<merge>(?:must|shall) (?:already )?(?:be |have |have been )?merged?(?: first)?[.!\s]*$))", Options);
+    // Unlike advisory submission ordering, this explicitly names an after-merge gate owned by the operator.
+    // Permit a reference-free Markdown heading before the label, as in issue #227.
+    private static readonly Regex OperatorMerge = new(@"^(?:[^#]*·\s*)?operator sequencing\s*:\s*after\b", Options);
     private static readonly Regex Ordering = new(@"^(?:recommended|ordering only|operator[- ]only(?: sequencing)?)\s*:", Options);
     private static readonly Regex Delivery = new(@"\b(?:merge[ds]?|completed?|delivered|tracker)\b", Options);
     private static readonly Regex HistoricalDelivery = new(@"\bdelivered\s+by\s+(?:(?:issue|PR)\s+)?#[1-9][0-9]*\b", Options);
@@ -33,6 +36,8 @@ internal sealed record DeliveryGate(int Number, bool Tracker, bool PullRequest)
 
     private static Match? DeliveryObligation(string sentence)
     {
+        var operatorMerge = OperatorMerge.Match(sentence);
+        if (operatorMerge.Success && Delivery.IsMatch(sentence[operatorMerge.Length..])) return operatorMerge;
         var strict = StrictStart.Match(sentence);
         if (strict.Success) return strict;
         var start = Start.Match(sentence);
@@ -72,6 +77,13 @@ internal sealed record DeliveryGate(int Number, bool Tracker, bool PullRequest)
 
             if (DeliveryObligation(sentence) is not { } start) continue;
             var references = sentence.Remove(start.Index, start.Length);
+            if (OperatorMerge.IsMatch(sentence))
+            {
+                // Only syntactic issue labels and the explicit main-branch suffix are decoration.
+                // Leave foreign references, alternatives and unknown requirements for the fail-closed grammar check.
+                references = Regex.Replace(references, @"(#[1-9][0-9]*)\s+\([A-Z]+[0-9]*-[0-9]+[A-Z]?\)", "$1", Options);
+                references = Regex.Replace(references, @"\s+into\s+main\s*$", "", Options);
+            }
             var trackerList = start.Value.StartsWith("tracker", StringComparison.OrdinalIgnoreCase);
             var invalid = false;
             var rest = Reference.Replace(references, match =>

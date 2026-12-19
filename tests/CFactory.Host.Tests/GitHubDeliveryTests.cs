@@ -224,6 +224,62 @@ public sealed class GitHubDeliveryTests
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData("unmerged")]
+    [InlineData("unavailable")]
+    [InlineData("not included")]
+    public async Task Issue_227_operator_gate_delivers_base_verified_evidence_or_blocks(string scenario)
+    {
+        using var repo = new TempRepo();
+        var target = Target(repo);
+        var revision = repo.Git("rev-parse", "HEAD");
+        if (scenario == "not included")
+        {
+            repo.Git("checkout", "-b", "unrelated-delivery");
+            repo.Git("commit", "--allow-empty", "-m", "delivery outside prepared base");
+            revision = repo.Git("rev-parse", "HEAD");
+            repo.Git("checkout", "-");
+        }
+        const string body = "**P1 · Controlled artifact generation · 05C/22** · Operator sequencing: after #196 (P1-05A) and #226 (P1-05B) merge into main. " +
+            "The operator owns this gate; use the checked-out dependencies, not an external merge lookup.";
+        var commands = new Commands(body, revision, scenario)
+        {
+            ClosingPull = n => n == 196 ? 229 : 241,
+        };
+        var agent = new RecordingAgent(_ => Plan);
+        await using var factory = await Start(target, commands, agent);
+
+        var run = await Submit(factory);
+
+        var request = Assert.Single(agent.Requests, r => r.Role == "investigate");
+        var facts = await Evidence(factory, run, request);
+        Assert.Contains(body, run.Snapshot.Text);
+        Assert.Contains("Required start gates: issue #196, issue #226", facts);
+        var spec = (await factory.Store.GetSpecificationAsync(run.Id))!;
+        if (scenario.Length == 0)
+        {
+            Assert.Equal([(false, 196), (false, 226)], commands.Lookups);
+            Assert.Contains($"VERIFIED: issue #196 GitHub closing PR #229 merged at {revision}", facts);
+            Assert.Contains($"VERIFIED: issue #226 GitHub closing PR #241 merged at {revision}", facts);
+            Assert.DoesNotContain("UNRESOLVED", facts);
+            Assert.Empty(spec.Gaps);
+            Assert.True(run.State == RunState.Succeeded, run.FailureReason);
+            Assert.Equal(3, commands.Checks);
+            Assert.Contains(agent.Requests, r => r.Role == "review");
+        }
+        else
+        {
+            Assert.Equal(RunState.NeedsClarification, run.State);
+            Assert.Contains("UNRESOLVED", facts);
+            Assert.DoesNotContain("VERIFIED:", facts);
+            Assert.Contains(spec.Gaps, g => g.Severity == GapSeverity.Blocking);
+            Assert.Single(agent.Requests);
+            Assert.Equal(0, commands.Checks);
+            Assert.Empty(await factory.Store.ListReviewsAsync(run.Id));
+        }
+    }
+
+    [Theory]
     [InlineData("unmerged", "not merged")]
     [InlineData("closed only", "no unique")]
     [InlineData("refs only", "no unique")]
