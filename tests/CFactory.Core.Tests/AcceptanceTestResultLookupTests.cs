@@ -29,6 +29,8 @@ public sealed class AcceptanceTestResultLookupTests
             {
                 await seed.InitializeAsync();
                 run = await AddRunAsync(seed, AgentBackends.Pi);
+                // The scoped task has approved this candidate; acceptance must still make an independent verdict.
+                await seed.AddReviewAsync(run.Id, new Review(1, 1, true, "Scoped task approved", [], [], Task: 3));
                 other = await AddRunAsync(seed, AgentBackends.ClaudeCode);
                 original = await AddEvidenceAsync(seed, run, task: 3, attempt: 1,
                     [FalseCase, TrueCase, new("Demo.Noise.Other", "Unrelated case", SelectedTestOutcome.Passed)]);

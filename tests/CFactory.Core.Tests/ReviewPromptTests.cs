@@ -47,6 +47,24 @@ public class ReviewPromptTests
     }
 
     [Fact]
+    public void Task_review_delivers_observable_proof_guidance_once_for_initial_and_repair_requests()
+    {
+        var prompts = new[]
+        {
+            ReviewPrompt.Build(NewRun(), [Grpc], [Build], ["a.cs"], "diff --git a/a.cs b/a.cs\\n+x\\n", []),
+            ReviewPrompt.Build(NewRun(), [Grpc], [Build], ["a.cs"], "diff --git a/a.cs b/a.cs\\n+x\\n", [], repairDelta: "repair", repairSummary: "summary"),
+        };
+        foreach (var prompt in prompts)
+        {
+            Assert.Equal(1, prompt.Split(ObservableProofGuidance.Instruction).Length - 1);
+            Assert.Contains("behavior claimed", prompt);
+            Assert.Contains("observes at the required boundary", prompt);
+            Assert.Contains("could still pass if that behavior", prompt);
+            Assert.Contains("does not require adding", prompt);
+        }
+    }
+
+    [Fact]
     public void The_prompt_holds_every_part_in_order()
     {
         var prompt = ReviewPrompt.Build(NewRun(), [Grpc], [Build], ["src/Api/a.proto"], "diff --git a/x b/x\n+new\n", []);

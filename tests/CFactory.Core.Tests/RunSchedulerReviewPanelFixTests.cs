@@ -230,6 +230,8 @@ public partial class RunSchedulerTests
         var taskRequests = h.Runner.Requests.Where(r => r.Role == "review"
             && !r.Prompt.StartsWith("## Your focus", StringComparison.Ordinal)).ToArray();
         Assert.Equal(2, taskRequests.Length);
+        AssertObservableProofGuidance(taskRequests[0].Prompt);
+        AssertObservableProofGuidance(taskRequests[1].Prompt);
         var fixReview = Assert.Single(executions, e => e.Stage == "review" && e.Task == tasks[1].Number);
         Assert.Equal(1, fixReview.Attempt);
         await AssertReviewReceiptAsync(h, fixReview, taskRequests[1], ["general"]);
@@ -238,6 +240,16 @@ public partial class RunSchedulerTests
         {
             var requests = h.Runner.Requests.Where(r => IsPanelReviewer(r, reviewer)).ToArray();
             Assert.Equal(2, requests.Length);
+            if (reviewer == "acceptance")
+            {
+                AssertObservableProofGuidance(requests[0].Prompt);
+                AssertObservableProofGuidance(requests[1].Prompt);
+            }
+            else
+            {
+                AssertObservableProofGuidance(requests[0].Prompt, occurrences: 0);
+                AssertObservableProofGuidance(requests[1].Prompt, occurrences: 0);
+            }
             var row = Assert.Single(executions, e => e.Stage == $"review:{reviewer}#2");
             await AssertReviewReceiptAsync(h, row, requests[1], ["general"], reviewer, round: 2);
         }

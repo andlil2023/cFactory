@@ -36,6 +36,14 @@ public partial class RunSchedulerTests
 
     private static readonly AgentResult Unreadable = new(true, null, 5, 3, "Looks fine.");
 
+    private static void AssertObservableProofGuidance(string prompt, int occurrences = 1)
+    {
+        Assert.Equal(occurrences, prompt.Split(ObservableProofGuidance.Instruction).Length - 1);
+        Assert.Equal(occurrences, prompt.Split("identify the behavior claimed").Length - 1);
+        Assert.Equal(occurrences, prompt.Split("what the test observes at the required boundary").Length - 1);
+        Assert.Equal(occurrences, prompt.Split("whether its assertion could still pass if that behavior were absent").Length - 1);
+    }
+
     private static async Task AssertReviewReceiptAsync(Harness h, AgentExecution execution, AgentRequest request,
         string[] ruleIds, string? reviewer = null, int? round = null)
     {
@@ -135,6 +143,10 @@ public partial class RunSchedulerTests
         Assert.Contains("regression.failure", firstReview);
         Assert.DoesNotContain("or a concrete defect with evidence", firstReview);
         var repair = h.Runner.Requests[3].Prompt;
+        // Request 3 is the second review of task 1 after the rejection and repair handoff above.
+        Assert.Equal("review", h.Runner.Requests[3].Role);
+        AssertObservableProofGuidance(firstReview);
+        AssertObservableProofGuidance(repair);
         Assert.Contains("regression.trigger and regression.failure", repair);
         Assert.Contains("unresolved.trigger and unresolved.failure", repair);
         Assert.Contains("\"priorBlockerId\"", repair);
