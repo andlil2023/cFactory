@@ -359,6 +359,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             AttemptFeedback? feedback;
             bool final;
             AttemptFeedback? unavailable = null;
+            var exploratory = new QuickCheckHistory();
             var reviewHandoff = "";
             string? restoredClaims = null;
             string? recoveryReview = null;
@@ -445,7 +446,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             prompt += precedingPass;
                         if (panel is not null) prompt += panel.ContractPrompt();
                         if (step is ImplementStep) await VerifyRepairHeadAsync(context, ct);
-                        var trackedCheck = checks?.BindTracked(context.Workspace ?? throw new InvalidOperationException("No implementation worktree."));
+                        var trackedCheck = checks?.BindTracked(context.Workspace ?? throw new InvalidOperationException("No implementation worktree."), exploratory);
                         return new PreparedAgentRequest(new AgentRequest(step.Role, model, prompt,
                             context.WorkingDirectory, step.Tools, step.AllowedCommands, step.CommandTimeoutMinutes)
                         {
@@ -482,6 +483,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                                     " Assigned goals remain unproved. Complete the missing work or supply concrete evidence through the applicable gate." };
                                 isFinal = current >= maxAttempts;
                             }
+                            // Inner verification repairs have no quick-check tools; never transfer an earlier edit's hint.
+                            if (rejection is { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.UnfinishedHandoffReason } &&
+                                services.Edit == execution.Id && exploratory.Failure is { } hint)
+                                rejection = rejection with { ExploratoryHint = hint };
                             var repair = services.RepairsUsed + 1;
                             var repairHere = step is ImplementStep && !isFinal && verificationFailed && repair <= repairLimit;
                             var resumedRepair = repairHere && resumeChecks && interrupted!.Stage == "implement-repair" && repair == usedRepairs + 1;

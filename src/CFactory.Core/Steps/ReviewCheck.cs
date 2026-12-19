@@ -94,8 +94,18 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
             BlockedComparison = comparison, BlockedRepairDelta = delta };
         if (comparison is not null)
             feedback = feedback with { Summary = feedback.Summary + $" Blocked candidate comparison: {comparison}." };
+        if (RepeatedUnfinished(feedback, priorRejection))
+            feedback = feedback with { Summary = feedback.Summary +
+                " Same unfinished IDs and unchanged candidate. Change strategy: reproduce the smallest failing case, inspect the actual boundary and make a targeted correction rather than repeating the previous plan." };
         return (attempt, feedback, blocked.Final);
     }
+
+    internal static bool RepeatedUnfinished(AttemptFeedback current, AttemptFeedback? prior) =>
+        current is { Source: HandoffSource, Reason: UnfinishedHandoffReason, ReviewExecutionId: { } review,
+            BlockedCandidateTree: { Length: > 0 } tree, UnfinishedIds.Count: > 0 } &&
+        prior is { Source: HandoffSource, Reason: UnfinishedHandoffReason, UnfinishedIds.Count: > 0 } &&
+        prior.ReviewExecutionId == review && prior.BlockedCandidateTree == tree &&
+        current.UnfinishedIds.ToHashSet(StringComparer.Ordinal).SetEquals(prior.UnfinishedIds);
 
     private static (AttemptFeedback Feedback, bool Final) BlockedFeedback(int attempt, TaskReviewDispositionResult claims,
         IReadOnlyList<string> changed, AttemptFeedback? previous)
@@ -107,7 +117,8 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         {
             var open = string.Join(", ", unfinished.Select(d => d.Id));
             return (AttemptFeedback.Create(attempt, HandoffSource, UnfinishedHandoffReason,
-                $"Continue the unfinished work ({open}). Preserve completed changes and recheck all current IDs.", remaining, changed), false);
+                $"Continue the unfinished work ({open}). Preserve completed changes and recheck all current IDs.", remaining, changed)
+                with { UnfinishedIds = unfinished.Select(d => d.Id).ToArray() }, false);
         }
         var ids = blocked.Select(d => d.Id).ToArray();
         // Compare validated IDs, not possibly clipped (and agent-supplied) impediment text.
