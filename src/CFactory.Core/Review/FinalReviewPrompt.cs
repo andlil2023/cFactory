@@ -47,6 +47,7 @@ public static class FinalReviewPrompt
 
     private static readonly string[] AcceptanceInstructions =
     [
+        ObservableProofGuidance.Instruction,
         "- When a replan_met block is present, it lists criteria the re-planner reported as met by the committed code. " +
             "That is its own judgement: check it, do not trust it.",
         "- Judge, for every criterion in the specification block, whether the whole change meets it. Give a short reason " +

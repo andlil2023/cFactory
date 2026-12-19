@@ -281,6 +281,62 @@ public partial class ReviewCheckTests
     }
 
     [Fact]
+    public async Task Split_review_with_green_command_still_records_weak_assertion_and_preserves_owned_scope()
+    {
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("pbi:42", "title", PbiSnapshot.Create("body"), "r", @"C:\\repos\\r");
+        var own = new PlanTask(2, 1, "Save orders", "Save orders", ["AC1", "AC3"], []);
+        var sibling = new PlanTask(1, 1, "Reload orders", "Reload orders", ["AC2"], []);
+        var context = new RunContext(run, @"C:\\wt\\run-7")
+        {
+            Workspace = new Workspace(@"C:\\repos\\r", @"C:\\wt\\run-7", "b", @"C:\\repos\\r\\.git", "gitdir: fake"),
+            TaskNumber = own.Number,
+            Scope = new TaskScope(own, 2, 2, [sibling, own], null),
+            Specification = new Specification(5, SpecificationOutcome.Clear, "s",
+                [new Criterion("AC1", "Save orders", null, CriterionCheck.Test, null),
+                 new Criterion("AC2", "Reload orders", null, CriterionCheck.Test, null),
+                 new Criterion("AC3", "Operator confirms rollout", null, CriterionCheck.Review, null)], [], []),
+        };
+        context.VerifyResults.Add(new VerifyResult("test", true, 0, TimeSpan.FromSeconds(1)));
+        const string verdict = """{"summary":"Weak assertion despite green command","findings":[{"severity":"must","criterion":"AC1","problem":"The callback can throw before the later save failure, so this assertion passes without exercising the required operation.","criterionEvidence":{"kind":"test-gap","trigger":"save orders","failure":"later save failure is not observed","inspection":{"result":"gap-found","inspectedTests":["Orders.Save"],"missing":"assert callback completion and observe the later operation failing"}}},{"severity":"must","criterion":"AC3","problem":"Test gap against review-only criterion","criterionEvidence":{"kind":"test-gap","trigger":"rollout","failure":"operator confirmation absent","inspection":{"result":"gap-found","inspectedTests":["Orders.Save"],"missing":"confirmation test"}}},{"severity":"must","criterion":"AC2","problem":"Sibling-owned criterion finding","criterionEvidence":{"kind":"defect","trigger":"reload","failure":"wrong value"}}]}""";
+        var services = new VerdictServices("unreadable", verdict);
+        var workspace = new FakeWorkspaceProvider
+        {
+            Diff = "@@ test @@\n[Fact] public void Save_orders() { Assert.Throws<Exception>(() => callback()); } // callback may throw before SaveOrder executes\n"
+        };
+
+        var feedback = await new ReviewCheck(store, workspace, []).CheckAsync(context,
+            new AttemptInfo(1, []), services, CancellationToken.None);
+
+        Assert.Contains(ObservableProofGuidance.Instruction, services.Prompt);
+        Assert.Contains("\"Name\":\"test\",\"Passed\":true", services.Prompt);
+        Assert.Contains("AC1", services.Prompt);
+        Assert.Contains("Assert.Throws<Exception>(() => callback())", services.Prompt);
+        Assert.Contains("callback may throw before SaveOrder executes", services.Prompt);
+        Assert.Contains("A configured command's success does not prove a specific assertion", services.Prompt);
+        Assert.Contains("criterion must be a specification ID assigned to the current task", services.Prompt);
+        var taskStart = services.Prompt.IndexOf("<task>", StringComparison.Ordinal);
+        var taskEnd = services.Prompt.IndexOf("</task>", taskStart, StringComparison.Ordinal);
+        var taskBlock = services.Prompt[taskStart..taskEnd];
+        Assert.Contains("AC1", taskBlock);
+        Assert.DoesNotContain("AC2", taskBlock);
+        Assert.Contains("AC3", taskBlock);
+        Assert.Contains("Criteria marked manual cannot ground a blocker", services.Prompt);
+        var review = Assert.Single(await store.ListReviewsAsync(run.Id));
+        Assert.False(review.Approved);
+        Assert.Collection(review.Findings,
+            finding =>
+            {
+                Assert.Equal("AC1", finding.Criterion);
+                Assert.Equal(RuleSeverity.Must, finding.Severity);
+                Assert.Contains("callback can throw before the later save failure", finding.Problem);
+            },
+            finding => { Assert.Equal("AC3", finding.Criterion); Assert.Equal(RuleSeverity.Should, finding.Severity); },
+            finding => { Assert.Equal("AC2", finding.Criterion); Assert.Equal(RuleSeverity.Should, finding.Severity); });
+        Assert.NotNull(feedback);
+    }
+
+    [Fact]
     public async Task Gap_inspection_requires_a_test_criterion()
     {
         foreach (var (check, blocks) in new[] { (CriterionCheck.Test, true), (CriterionCheck.Review, false) })

@@ -167,11 +167,76 @@ public partial class RunSchedulerTests
     [Fact]
     public async Task A_rejected_final_review_ends_the_run_ReviewFailed_and_keeps_the_commits_and_the_worktree()
     {
-        await using var h = new Harness(review: true);
-        AnswerFinal(h, Investigation("First", "Second"), FinalUnmet);
-
+        await using var h = new Harness(startLoop: false, review: true, verify: BuildAndTest);
         var run = await h.SubmitRepoRunAsync();
+        const string integration = "Observe the order at the storage boundary after saving through the application.";
+        const string missingObservation = "The assertion checks the request wrapper but never observes the order written to storage.";
+        const string candidate = """
+            diff --git a/OrderTests.cs b/OrderTests.cs
+            @@ -20,0 +21,8 @@
+            +    [Fact]
+            +    public void Saves_order_through_application()
+            +    {
+            +        var order = new Order(42);
+            +        var saveRequest = new SaveRequest(order);
+            +        app.Save(saveRequest);
+            +        Assert.Equal(order, saveRequest.Order);
+            +    }
+            """;
+        h.Workspaces.Diff = h.Workspaces.BaseDiff = candidate;
+        Answer(h, Ok with { FinalText = $$"""
+            {"summary":"Split the order change","criteria":[
+              {"id":"AC1","text":"Validate the order before saving.","check":"test"},
+              {"id":"AC2","text":"{{integration}}","check":"test"},
+              {"id":"AC3","text":"Confirm the storage adapter is registered.","check":"review"}
+            ],"gaps":[],"tasks":[
+              {"title":"Order application","description":"Implement validation and construct the save request.","criteria":["AC1","AC3"]},
+              {"title":"Order storage","description":"Wire application saves to storage.","criteria":["AC2"]}
+            ]}
+            """ }, async (call, _, _) =>
+        {
+            if (call.Request.Role != "review") return Ok;
+            if (!IsFinalReview(call.Request)) return Approve;
+
+            // Check that the approvals exist at dispatch, not just by the time the run ends.
+            var approvals = (await h.Store.ListReviewsAsync(run.Id)).Where(r => r.Task is not null).ToArray();
+            Assert.Equal(new int?[] { 1, 2 }, approvals.Select(r => r.Task).Order());
+            Assert.All(approvals, approval => Assert.True(approval.Approved));
+            var prompt = call.Request.Prompt;
+            AssertObservableProofGuidance(prompt);
+            Assert.Contains("Review the whole change on the branch", prompt);
+            Assert.Contains(integration, prompt);
+            Assert.Contains(candidate, prompt);
+            var verifyBlock = prompt.Split("<verify>")[1].Split("</verify>")[0];
+            Assert.Contains($"- test: {Test}", verifyBlock);
+            Assert.Contains("its listed commands have passed", prompt);
+            Assert.Contains("A passing command alone does not establish a specific obligation", prompt);
+            return Ok with { FinalText = $$"""
+                {"approved":true,"summary":"Integration proof missing","criteria":[
+                  {"id":"AC1","met":true,"reason":"Local validation verified"},
+                  {"id":"AC2","met":false,"reason":"{{missingObservation}}"},
+                  {"id":"AC3","met":true,"reason":"Adapter registration inspected"}
+                ],"findings":[]}
+                """ };
+        });
+
+        h.AttachLoop(h.Scheduler.RunLoopAsync(h.LoopToken));
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.ReviewFailed);
+
+        var taskReviews = RequestsOf(h, "review").Where(r => !IsFinalReview(r)).ToArray();
+        Assert.Equal(2, taskReviews.Length);
+        var scoped = taskReviews[0].Prompt;
+        Assert.Contains("AC1", TaskBlockOf(scoped));
+        Assert.Contains("AC3", TaskBlockOf(scoped));
+        Assert.DoesNotContain("AC2", TaskBlockOf(scoped));
+        Assert.Contains("AC2", TaskBlockOf(taskReviews[1].Prompt));
+        Assert.All(taskReviews, request =>
+        {
+            AssertObservableProofGuidance(request.Prompt);
+            Assert.Contains(candidate, request.Prompt);
+            Assert.Contains("\"Name\":\"test\",\"Passed\":true", request.Prompt);
+            Assert.Contains("A configured command's success does not prove a specific assertion", request.Prompt);
+        });
 
         var stored = (await h.Store.GetRunAsync(run.Id))!;
         Assert.Equal("review panel round 1: acceptance failed", stored.FailureReason);
@@ -184,6 +249,9 @@ public partial class RunSchedulerTests
         var review = (await h.Store.ListReviewsAsync(run.Id)).Single(r => r.Task is null);
         Assert.False(review.Approved);
         Assert.Equal(ReviewStatus.Fail, review.Status);
+        var unmet = Assert.Single(review.Criteria!, c => !c.Met);
+        Assert.Equal("AC2", unmet.Id);
+        Assert.Equal(missingObservation, unmet.Reason);
     }
 
     [Fact]

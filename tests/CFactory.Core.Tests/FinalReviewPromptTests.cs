@@ -29,6 +29,19 @@ public class FinalReviewPromptTests
             spec ?? Spec(), Tasks, met ?? ["AC1"]);
 
     [Fact]
+    public void Only_acceptance_requests_deliver_observable_proof_guidance()
+    {
+        var acceptance = Build_();
+        var sibling = FinalReviewPrompt.Build(NewRun(), [], [], "", Spec(), Tasks, [], acceptance: false);
+        Assert.Equal(1, acceptance.Split(ObservableProofGuidance.Instruction).Length - 1);
+        Assert.Contains("behavior claimed", acceptance);
+        Assert.Contains("observes at the required boundary", acceptance);
+        Assert.Contains("could still pass if that behavior", acceptance);
+        Assert.Contains("does not require adding", acceptance);
+        Assert.DoesNotContain(ObservableProofGuidance.Instruction, sibling);
+    }
+
+    [Fact]
     public void The_prompt_asks_for_evidence_and_shows_it_in_the_example()
     {
         var prompt = Build_();

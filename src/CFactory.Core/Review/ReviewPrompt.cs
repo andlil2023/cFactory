@@ -21,6 +21,7 @@ public static class ReviewPrompt
     private static readonly string[] InstructionLines =
     [
         "Review the change in the current directory against the PBI and the rules below.",
+        ObservableProofGuidance.Instruction,
         "",
         "- The diff block is the change: it compares the worktree with the commit it was cut from, new files included.",
         "- Read surrounding files with the tools when you need them to judge the change. You can only read files.",

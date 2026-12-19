@@ -53,3 +53,31 @@ Independent validation on 2026-12-09:
 
 Raw logs/TRX and retained-task backup stay outside source control. No historical run
 state is rewritten and no missing-evidence blocker is automatically dismissed.
+
+## Offline comparison: does the assertion observe the claimed behavior?
+
+`ObservableProofFeedbackTests.Observable_proof_examples_reach_both_reviewers_and_weak_findings_reach_repair`
+provides a reproducible, offline comparison using recording agents and synthetic
+candidate diffs. For each pair, hold the criterion, method identity, and `fixture-tests`
+passing result fixed; only change the assertion in the candidate:
+
+| Example | Weak evidence | Positive control | Observation needed |
+| --- | --- | --- | --- |
+| Callback then operation | Both callbacks throw `InvalidOperationException`; `Assert.Throws` can pass on the callback before the operation runs. | The callback completes, the operation records that it was reached and throws the expected exception; assertions check reachability and exception identity. | Show that the callback completed and the later operation itself was reached and caused the observed failure. |
+| Publishing a payload | `Assert.Equal("expected", BuildPayload())` checks only a helper return value. | Call `Publish` with a recording sink and assert the delivered operation and payload. | Observe the publish operation and its value at the production sink boundary. |
+
+The fixture inspects each dispatched task-review and acceptance request before
+returning its scripted verdict, including the criterion, candidate assertion, and
+available passing command/result row. For each weak case it follows the concrete
+missing observation and proposed proof through a grounded finding and repair
+feedback; controls use the sufficient assertion and scripted approval. To repeat the
+comparison, run the focused `ObservableProofFeedbackTests` cases offline, or inspect
+the recording-agent assertions and captured `AgentRequest` values in that fixture.
+Keep the command status and criterion constant when comparing captured requests.
+
+These deterministic scripts establish what evidence was delivered and how the
+existing finding/feedback paths handled a response. The scripted verdict is not a
+measurement of model judgment, and passing command evidence is not proof of the
+criterion. The comparison cannot establish that a live reviewer will identify the
+gap more accurately; that requires a separately designed evaluation of reviewer
+quality, outside this offline regression.
