@@ -21,13 +21,11 @@ public sealed record PanelVerdict(string Summary, IReadOnlyList<ReviewFinding> F
 
     internal static ReviewFinding? ReadPanelFinding(JsonElement item, IReadOnlyList<Rule> given)
     {
-        if (ReviewVerdict.ReadFinding(item, given) is not { } finding || MissingExecution(item) is not { } missing ||
-            (missing && finding.Severity != RuleSeverity.Must)) return null;
+        if (ReviewVerdict.ReadFinding(item, given) is not { } finding) return null;
         var target = ReviewVerdict.Text(item, "repairTest");
         return finding with
         {
-            MissingExecutionEvidence = missing,
-            RepairTest = !missing && target is { Length: > 0 and <= 512 } && target.Contains('.') &&
+            RepairTest = !finding.MissingExecutionEvidence && target is { Length: > 0 and <= 512 } && target.Contains('.') &&
                 target.Split('.').All(part => part.Length > 0 && !char.IsDigit(part[0]) &&
                     part.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')) &&
                 item.EnumerateObject().Count(p => p.NameEquals("repairTest")) == 1 ? target : null

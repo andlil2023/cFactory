@@ -409,7 +409,20 @@ public sealed class TaskGoalGateTests
         image.CopyTo(output);
     }
 
-    internal static void WriteReport(CommandRequest command, string binary, params (string Method, string Case, string Outcome)[] rows)
+    internal static void WriteReport(CommandRequest command, string binary, params (string Method, string Case, string Outcome)[] rows) =>
+        ConfiguredTestReport.Write(command, binary, rows);
+
+    private sealed class DisposableDirectory : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("cf-task-goals-");
+        public string Path => directory.FullName;
+        public void Dispose() => directory.Delete(recursive: true);
+    }
+}
+
+public static class ConfiguredTestReport
+{
+    public static void Write(CommandRequest command, string binary, params (string Method, string Case, string Outcome)[] rows)
     {
         XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
         var report = new XElement(ns + "TestRun",
@@ -418,13 +431,6 @@ public sealed class TaskGoalGateTests
             new XElement(ns + "TestDefinitions", rows.Select((r, i) => new XElement(ns + "UnitTest", new XAttribute("id", i),
                 new XElement(ns + "TestMethod", new XAttribute("codeBase", Path.GetFullPath(binary)),
                     new XAttribute("className", r.Method[..r.Method.LastIndexOf('.')]), new XAttribute("name", r.Method[(r.Method.LastIndexOf('.') + 1)..]))))));
-        report.Save(Path.Combine(Arg(command, "--results-directory"), "task.trx"));
-    }
-
-    private sealed class DisposableDirectory : IDisposable
-    {
-        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("cf-task-goals-");
-        public string Path => directory.FullName;
-        public void Dispose() => directory.Delete(recursive: true);
+        report.Save(Path.Combine(command.Args[command.Args.ToList().IndexOf("--results-directory") + 1], "task.trx"));
     }
 }

@@ -51,7 +51,10 @@ internal static class FinalVerificationGate
         // failure finish the first execution before starting a separate, full-suite invocation.
         // Impact-selected requests can span producers outside the configured suite. Do not
         // reinterpret those as configured-only obligations or change the pilot TRX contract.
-        var requests = pilot ? Array.Empty<TaskEvidence>() : FinalTestEvidence.Requests(plan, context.Specification);
+        // Repair tasks repeat the ordinary plan's requests. Validate those once, but also
+        // capture newly introduced repair tests when the original plan named none.
+        var requests = pilot ? [] : FinalTestEvidence.Requests([.. plan.Where(t => t.FixRound is null)], context.Specification);
+        var capture = requests.Length > 0 || !pilot && plan.Any(t => t.FixRound is not null) && suite.Any(VerifyCommandCheck.ObservesCases);
         var retryOf = autoRetry ? await FinalVerificationRetry.EligibleAsync(store, run, suite) : null;
         var end = await AttemptAsync(retryOf);
         if (end is null || !autoRetry || retryOf is not null) return end;
@@ -60,12 +63,12 @@ internal static class FinalVerificationGate
         return await AttemptAsync(retryOf);
 
         Task<StepEnd?> AttemptAsync(long? source) => RunSuiteAsync(store, history, workspaces, commands, context,
-            run, suite, tasks.Max(t => t.Plan), source, pilot, autoRepair, requests, notify, ct);
+            run, suite, tasks.Max(t => t.Plan), source, pilot, autoRepair, requests, capture, notify, ct);
     }
 
     private static async Task<StepEnd?> RunSuiteAsync(IRunStore store, IFinalVerificationStore history,
         IWorkspaceProvider workspaces, ICommandRunner commands, RunContext context, Run run,
-        IReadOnlyList<VerifyCommand> suite, int plan, long? retryOf, bool pilot, bool autoRepair, IReadOnlyList<TaskEvidence> requests,
+        IReadOnlyList<VerifyCommand> suite, int plan, long? retryOf, bool pilot, bool autoRepair, IReadOnlyList<TaskEvidence> requests, bool capture,
         Func<Func<IRunNotifier, Task>, Task> notify, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -86,7 +89,7 @@ internal static class FinalVerificationGate
                     $"Retrying the complete final suite on unchanged candidate {run.CommitSha} after failed invocation {retryOf}.");
                 await notify(n => n.OutputAppendedAsync(run.Id, message));
             }
-            var tests = requests.Count > 0 ? new FinalTestEvidence() : null;
+            var tests = capture ? new FinalTestEvidence() : null;
             for (var i = 0; i < suite.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();

@@ -11,6 +11,28 @@ public interface IPanelRepairAssignmentReader
 /// <summary>Projects source records, not rendered feedback, into the implementation request.</summary>
 public static class PanelRepairRequestEvidence
 {
+    internal const string VerifiedHandoffKind = "panel-handoff-claims";
+    internal sealed record SavedClaims(string Text, long? PriorReview);
+
+    // Only the validated claims are reusable, never a previous outcome. Rebind the exact
+    // checklist to the checkpoint's source execution, including a prior task rejection.
+    internal static async Task<(ResolvedHandoff Panel, string Text)> RestoreAsync(IRunStore store,
+        TaskCheckpoint source, ResolvedHandoff panel)
+    {
+        var saved = (await store.ListOutputAsync(source.ExecutionId)).Where(o => o.Kind == VerifiedHandoffKind).MaxBy(o => o.Seq);
+        if (saved is null || JsonSerializer.Deserialize<SavedClaims>(saved.Text) is not { Text: not null } claims)
+            throw new WorkspaceException("Missing panel handoff for evidence recheck.");
+        if (claims.PriorReview is { } id)
+        {
+            var prior = (await store.ListReviewsAsync(source.RunId)).SingleOrDefault(r => r.ExecutionId == id &&
+                !r.Approved && r.Task is not null && r.Round is null && r.Reviewer is null);
+            if (prior is null) throw new WorkspaceException("Missing prior task review for evidence recheck.");
+            panel = panel with { TaskReview = prior, ExpectedIds = [.. panel.Assignment.Findings, .. TaskReviewHandoff.Blockers(prior).Select(b => b.Id)] };
+        }
+        if (!panel.Classify(claims.Text).Reviewable) throw new WorkspaceException("Panel handoff does not match the saved assignment.");
+        return (panel, claims.Text);
+    }
+
     internal sealed record ResolvedHandoff(string Evidence, IReadOnlyList<string> ExpectedIds,
         PanelRepairAssignment Assignment, IReadOnlyList<Review> PanelReviews, Review? TaskReview)
     {

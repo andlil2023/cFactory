@@ -293,7 +293,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         var firstAttempt = await FirstAttemptAsync(runId, step.Name, context.TaskNumber, maxAttempts);
         // Resume of an evidence checkpoint authorizes fresh checks of those bytes, not a new edit budget.
         var evidenceRecheck = false;
-        if (step is ImplementStep && context.TaskNumber is { } evidenceTask && TaskCompletionGoals.From(context)?.HasExecutionRequests == true)
+        if (step is ImplementStep && context.TaskNumber is { } evidenceTask)
         {
             evidenceRecheck = store is ITaskRecoveryFinalizationStore recoveryStore &&
                 await recoveryStore.GetTaskRecoveryHandoffAsync(runId, evidenceTask) is { Checkpoint.FailureKind: VerificationRoute.Checkpoint };
@@ -301,6 +301,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             {
                 if (!step.Checks.Any(c => c is ReviewCheck))
                     return new AgentStepEnd("Evidence recovery requires independent task review.");
+                if (context.Scope is { } scope) context.Scope = scope with { EvidenceRecheck = true };
                 maxAttempts = firstAttempt;
             }
         }
@@ -359,6 +360,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             bool final;
             AttemptFeedback? unavailable = null;
             var reviewHandoff = "";
+            string? restoredClaims = null;
+            string? recoveryReview = null;
             TaskCompletionGoals? goals = null;
             PanelRepairRequestEvidence.ResolvedHandoff? panel = null;
             try
@@ -425,6 +428,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                                 throw new WorkspaceException("Cannot validate the resumed task checkpoint before dispatch.");
                             prompt += await TaskRecoveryPlan.HandoffPromptAsync(store, handoff);
                             await provider.ValidateCheckpointAsync(resumedWorkspace, handoff.Checkpoint.Workspace, ct);
+                            if (evidenceRecheck)
+                            {
+                                if (panel is not null)
+                                    (panel, restoredClaims) = await PanelRepairRequestEvidence.RestoreAsync(store, handoff.Checkpoint, panel);
+                                recoveryReview = await TaskRecoveryPlan.ReviewObligationsAsync(store, handoff.Checkpoint);
+                            }
                         }
                         if (step is ImplementStep && context.ReplanHandoff?.Task == context.TaskNumber &&
                             context.RetainedCheckpoint is { } retained)
@@ -448,7 +457,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     async (execution, agent, output) =>
                     {
                         var services = new AttemptServices(this, context, execution.Id, current, maxAttempts, repairLimit) { RepairsUsed = usedRepairs };
-                        var info = new AttemptInfo(current, output, agent.FinalText);
+                        var info = new AttemptInfo(current, output, restoredClaims ?? agent.FinalText) { RecoveryReview = recoveryReview };
                         // Every returned edit, including a repair, goes through the same candidate gate.
                         // Only a nonterminal mechanical rejection can spend an inner reservation.
                         while (true)
@@ -867,12 +876,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         (AttemptInfo Pass, AttemptFeedback? Feedback, bool Final, bool VerificationFailed) result;
         string? reportCommand = null;
         try { result = await CheckPassAsync(step, context, attempt, services, panel, ct); }
-        catch (StepFailedException ex) when (ex.UntrustedTestResults && TaskCompletionGoals.From(context) is { HasExecutionRequests: true } goals)
+        catch (StepFailedException ex) when (ex.UntrustedTestResults && TaskCompletionGoals.ObserveCases(context))
         {
             reportCommand = ex.CheckName;
+            var obligations = TaskCompletionGoals.From(context)?.ExecutionRequests() ?? [];
             var cause = ex.ReportProblem ?? "untrusted or unavailable report";
             var failure = AttemptFeedback.Create(attempt.Number, "task-readiness", "untrusted-test-results", cause, cause, context.PassChangedFiles ?? []);
-            result = (attempt, VerificationRoute.Block(failure, string.Join(", ", goals.ExecutionRequests()), cause + ".")
+            result = (attempt, VerificationRoute.Block(failure, obligations.Length == 0 ? "repair tests" : string.Join(", ", obligations), cause + ".")
                 with { FailedSelection = ex.FailedSelection, RejectedProof = ex.RejectedProof }, true, false);
         }
         if (step is ImplementStep && result.Feedback is { } rejection &&
@@ -885,7 +895,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 var previous = await store.ListFeedbackAsync(context.Run.Id, step.Name, context.TaskNumber);
                 rejection = route.ApplyLimit(rejection, previous.Select(f => f.Feedback), services.HasEditBudget);
             }
-            if (TaskCompletionGoals.From(context) is { HasExecutionRequests: true, PlannedEvidence: { } evidence })
+            if (rejection.Source != ReviewFeedback.Source && TaskCompletionGoals.From(context) is { HasExecutionRequests: true, PlannedEvidence: { } evidence })
                 rejection = rejection with { ExecutionDiagnostic = ExecutionDiagnostics.Explain(context, evidence, services.Candidate,
                     step.Checks, rejection, reportCommand) };
             result.Feedback = rejection;
@@ -908,6 +918,12 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                 return (handoff.Attempt, rejection, handoff.Final, false);
             }
             attempt = handoff.Attempt;
+            if (panel is not null)
+            {
+                await services.WriteAsync(PanelRepairRequestEvidence.VerifiedHandoffKind, System.Text.Json.JsonSerializer.Serialize(
+                    new PanelRepairRequestEvidence.SavedClaims(attempt.FinalText!, panel.TaskReview?.ExecutionId)));
+                attempt = attempt with { Panel = panel };
+            }
         }
         var readiness = context.TaskNumber is not null && (step is ImplementStep or SatisfactionProbeStep) &&
             context.Scope?.Task.Evidence?.IsFinalCommandRepair != true

@@ -84,6 +84,10 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         {
             await ShowRunAsync(context);
             tasks = await store.ListTasksAsync(runId);
+            // Legacy allocations predate persisted repair requests. Reconstruct only from
+            // completed source tasks, not the repair description or previous observations.
+            if (running is { FixRound: not null, Evidence: null })
+                running = running with { Evidence = FinalTestEvidence.RepairRequests(tasks, context.Specification) };
             var replan = (await store.ListReplansAsync(runId)).LastOrDefault();
             scope = ScopeFor(tasks, running, replan);
             context.TaskTestEvidence.Clear();
@@ -245,13 +249,13 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         var kind = failed switch
         {
             { ProviderFailure: true } => "provider-interruption",
+            { Rejection.Routing.Stop: true } => VerificationRoute.Checkpoint,
             { Rejection.Source: ReviewFeedback.Source } => "review-exhaustion",
             _ when task.FixRound is not null || task.Evidence?.FinalSuiteRepair is not null => null,
             { Rejection: { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason,
                 BlockedCandidateTree: { Length: > 0 }, BlockedIds.Count: > 0, ReviewExecutionId: not null } } => "blocked-handoff",
             { Rejection: { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.UnfinishedHandoffReason,
                 BlockedCandidateTree: { Length: > 0 }, ReviewExecutionId: not null } } => ReviewCheck.UnfinishedHandoffReason,
-            { Rejection.Routing.Stop: true } => VerificationRoute.Checkpoint,
             { UntrustedTestResults: true } => "test-runner-failure",
             { Rejection.FactoryVerification: not null } => "verification-exhaustion",
             { Rejection: { Source: "implement", Reason: "no-changes" } } => "no-change",

@@ -46,7 +46,9 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
             ct.ThrowIfCancellationRequested();
             var location = delta is null ? RepairLocation.Unknown
                 : await delta.LocateAsync(finding.File, finding.Line, countPostImageLines, ct);
-            findings.Add(WithPlanConflict(item, GroundRepair(item, finding, given, criteria, priorIds, previous.Rules, location)));
+            var grounded = WithPlanConflict(item, GroundRepair(item, finding, given, criteria, priorIds, previous.Rules, location));
+            if (grounded.MissingExecutionEvidence && grounded.Severity != RuleSeverity.Must) return null;
+            findings.Add(grounded);
         }
         return new ReviewVerdict(Text(document.RootElement, "summary") ?? "", findings);
     }
@@ -101,7 +103,9 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         foreach (var item in items.EnumerateArray())
         {
             if (ReadFinding(item, given) is not { } finding) return null;
-            findings.Add(normalize(item, finding));
+            var grounded = normalize(item, finding);
+            if (grounded.MissingExecutionEvidence && grounded.Severity != RuleSeverity.Must) return null;
+            findings.Add(grounded);
         }
         return new ReviewVerdict(Text(root, "summary") ?? "", findings);
     }
@@ -308,7 +312,9 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
             severity = known.Severity;
             rule = known.Id;
         }
-        return new ReviewFinding(severity, rule, Text(item, "file"), Line(item), problem, Text(item, "fix"), Text(item, "criterion"));
+        if (PanelVerdict.MissingExecution(item) is not { } missing || missing && severity != RuleSeverity.Must) return null;
+        return new ReviewFinding(severity, rule, Text(item, "file"), Line(item), problem, Text(item, "fix"), Text(item, "criterion"))
+            { MissingExecutionEvidence = missing };
     }
 
     /// <summary>The member when it is a JSON string; null when it is missing or of another type.</summary>

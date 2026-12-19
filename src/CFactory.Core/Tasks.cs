@@ -88,7 +88,11 @@ public sealed record Replan(int Plan, int FailedTask, long ExecutionId, bool Sol
 /// FailedTaskTitle is the title of the task whose failure caused the latest re-plan, null when the run was never re-planned.
 /// </summary>
 public sealed record TaskScope(PlanTask Task, int Position, int Size, IReadOnlyList<PlanTask> Plan, Replan? Replan,
-    string? FailedTaskTitle = null, bool EvidenceOnly = false);
+    string? FailedTaskTitle = null, bool EvidenceOnly = false)
+{
+    internal bool EvidenceRecheck { get; init; }
+    internal bool ObserveRepairResults => Task.FixRound is not null || EvidenceRecheck;
+}
 
 /// <summary>Task: the task the feedback belongs to, or null.</summary>
 public sealed record StoredFeedback(string Step, int? Task, AttemptFeedback Feedback)

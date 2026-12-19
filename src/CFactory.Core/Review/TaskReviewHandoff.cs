@@ -47,6 +47,7 @@ internal static class TaskReviewHandoff
     internal const string EvidencePolicy =
         "Check every obligation against the current candidate before reporting. Never label unfinished work as addressed, promise future edits as completed, or invent an external impediment. " +
         "For addressed, identify the actual change (including an existing fix) and where it proves the required observation. For tests cite the exercised path and discriminating assertion, not just a test name or pass count. " +
+        "The factory runs authoritative tests AFTER this handoff. Cite the implemented assertion and expected observation; never claim an unobserved pass. Pending factory execution is not an impediment. " +
         "If the finding is wrong, dispute it with the applicable requirement and concrete counterevidence. Missing work alone is not a dispute. ";
 
     internal static string ReplacementInstructions(IEnumerable<string> requiredIds) =>

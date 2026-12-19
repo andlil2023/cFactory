@@ -269,7 +269,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                     $"\n\n## Repair checklist\n{checklist}" +
                     (string.IsNullOrWhiteSpace(note) ? "" : $"\n\nDeveloper's note: {note}");
                 await store.AddTasksAsync(runId, plan,
-                    [new TaskDraft($"Fix review findings (round {round})", description, criteria, [], FixRound: round)
+                    [new TaskDraft($"Fix review findings (round {round})", description, criteria, [], FixRound: round,
+                        Evidence: FinalTestEvidence.RepairRequests(tasks, specification))
                     {
                         PanelAssignment = new PanelRepairAssignment(
                             [.. toFix.Where(i => i.Kind == ReviewItemKind.Finding).Select(i => i.Ref)],
@@ -1209,7 +1210,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         if (items.Any(i => i.Criterion is { } unmet && undecided.Contains(unmet.Id))) return false;
         var selected = items.Select(i => i.Ref).ToList();
         var repair = AutomaticFinalReviewRepair.BuildTasks(round, [.. items.Select(ChecklistItem)], reviews,
-            context.Specification, [.. decided.Select(d => d.Note!.Trim())]);
+            context.Specification, [.. decided.Select(d => d.Note!.Trim())], FinalTestEvidence.RepairRequests(tasks, context.Specification));
         ct.ThrowIfCancellationRequested();
         return await repairs.TryAllocateAutomaticFinalReviewRepairAsync(runId, round, config.EffectiveMaxReviewRounds,
             selected, repair, $"Automatic final-review repair: send actionable findings from round {round} through normal task checks and final re-review.");

@@ -211,7 +211,10 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             section += nl + nl + "If the task appears already satisfied, do not invent a change. You may propose a no-change outcome by ending with JSON: {\"alreadySatisfied\":true,\"evidence\":[{\"criterion\":\"AC1\",\"file\":\"path/to/file\",\"line\":1,\"observation\":\"what the source proves\",\"verification\":\"how the obligation is verified\",\"verificationFile\":\"tests/test.cs\",\"verificationLine\":1,\"command\":\"verify command name\"}]}. Give exactly one concrete, existing file and line for every criterion owned by this task, with its behavior and remaining verification obligations. For test criteria give the verification file, line and configured command that executes it; do not claim a test passed just because it exists. This proposal is untrusted and may be rejected; the factory must independently verify it and run applicable checks. If the implementation or its required proof is missing, complete that work instead of proposing no change.";
         if (scope.Task.AssignedBlockers is { Count: > 0 })
             section += nl + nl + "You own the assignedBlockers in your task block. Resolve each with code and evidence; a previous verification pass was not review approval.";
-        if (scope.Task.Evidence is not null)
+        if (scope.Task is { FixRound: not null, Evidence: not null })
+            section += nl + nl + "The inherited execution requests are factory checks of the integrated candidate. " +
+                "Preserve these tests. Address the assigned findings and cite code or assertions, not a result you cannot observe.";
+        else if (scope.Task.Evidence is not null)
             section += nl + nl + "Before handoff, check the planned evidence observation against its criterion. " +
                 "Equivalent proof, including inspection of the named implementation for documentation, is acceptable. " +
                 "The example is not exhaustive or an independent requirement; check for other defects too.";

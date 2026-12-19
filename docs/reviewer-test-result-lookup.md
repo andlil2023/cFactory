@@ -6,6 +6,10 @@ method or exact test case name. The host binds the evidence scope before dispatc
 - **Pi task review** (including final-fix and satisfaction review) uses the current
   authoritative check pass through `AttemptServices`. It reads the pass's full rows,
   not the 48,000-character prompt excerpt, quick checks, or earlier attempts.
+  The lookup includes the producer project when known. A configured panel repair
+  captures fresh reports even without a named execution request. Methods declared
+  in changed fixtures and explicit panel test targets are considered before
+  unrelated passing rows are omitted. These are display hints, not proof.
 - **Pi acceptance panel review** first checks for matching final results (below).
   Its historical view uses durable `test-impact-evidence` and configured
   `task-test-evidence` events on task executions of this run. Each row gives the task number,
@@ -24,7 +28,9 @@ method or exact test case name. The host binds the evidence scope before dispatc
 
 For enrolled repositories without test-impact selection, explicit required methods,
 cases or fixture files on completed tasks trigger private TRX capture on compatible
-`dotnet test` commands in the final suite. The factory adds result-directory and
+`dotnet test` commands in the final suite. Completed panel repairs also trigger
+capture for such commands even when the ordinary plan named no individual cases.
+The factory adds result-directory and
 logger arguments, not a test filter. It checks the required outcomes again using
 the final reports only, resolves the project and checks the DLL image hash again
 after the suite. Missing or ambiguous producers, failed rows, changed images or

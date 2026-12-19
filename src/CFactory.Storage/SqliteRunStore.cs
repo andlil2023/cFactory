@@ -1137,14 +1137,15 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 foreach (var repair in repairs)
                 {
                     await using var task = Cmd(conn, """
-                        INSERT INTO tasks (run_id, number, plan, title, description, criteria, areas, state, created_at, fix_round)
+                        INSERT INTO tasks (run_id, number, plan, title, description, criteria, areas, state, created_at, fix_round, evidence)
                         VALUES ($run, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE run_id = $run),
                             (SELECT COALESCE(MAX(plan), 1) FROM tasks WHERE run_id = $run),
-                            $title, $description, $criteria, $areas, 'Pending', $now, $round) RETURNING number
+                            $title, $description, $criteria, $areas, 'Pending', $now, $round, $evidence) RETURNING number
                         """);
                     task.Parameters.AddWithValue("$run", runId);
                     task.Parameters.AddWithValue("$round", round);
                     task.Parameters.AddWithValue("$title", repair.Title);
+                    task.Parameters.AddWithValue("$evidence", repair.Evidence is null ? DBNull.Value : JsonSerializer.Serialize(repair.Evidence, FindingJson));
                     task.Parameters.AddWithValue("$description", repair.Description);
                     task.Parameters.AddWithValue("$criteria", JsonSerializer.Serialize(repair.Criteria, FindingJson));
                     task.Parameters.AddWithValue("$areas", JsonSerializer.Serialize(repair.Areas, FindingJson));

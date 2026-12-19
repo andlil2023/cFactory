@@ -18,7 +18,7 @@ internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider works
 
     internal async Task<AttemptFeedback?> BeforeCheckAsync(IAttemptCheck check, CancellationToken ct)
     {
-        if (goals?.HasExecutionRequests == true && check is VerifyCommandCheck { CanObserveCases: true, CanPrepareTestOutputs: false } &&
+        if (TaskCompletionGoals.ObserveCases(context) && check is VerifyCommandCheck { CanObserveCases: true, CanPrepareTestOutputs: false } &&
             !mechanical.Take(completed).OfType<VerifyCommandCheck>().Any(c => c.CanPrepareTestOutputs))
             return Feedback("check-unavailable", "A test-only command needs a configured task command that first prepares the candidate's test outputs.");
         if (IsMechanical(check) && completed == 0)
@@ -46,6 +46,28 @@ internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider works
             !mechanical.TakeWhile(c => c is not TestImpactCheck { UsesImpactSelection: true })
                 .OfType<VerifyCommandCheck>().Any(c => c.CanPrepareTestOutputs))
             return (Feedback("check-unavailable", "Selected rows are not authoritative without a configured task command that prepares the candidate's test outputs."), true);
+        if (context.Scope?.ObserveRepairResults == true)
+        {
+            // An empty impact selection can be legitimate. A configured-only repair with
+            // no passing observations must not be presented as a verified test suite.
+            if (context.TaskTestEvidence.Count > 0 && context.TaskTestEvidence.All(e => e.Scope != TestImpactCheck.SelectionScope) &&
+                !context.TaskTestEvidence.Any(e => e.Results.Any(r => r.Outcome == SelectedTestOutcome.Passed)) &&
+                goals?.HasExecutionRequests != true)
+                return (Feedback("check-unavailable", "Configured repair checks reported no passing tests."), true);
+            foreach (var group in context.TaskTestEvidence.SelectMany(e => e.Results).GroupBy(r => r.CodeBase))
+            {
+                if (group.Key is not { } dll || group.Any(r => r.Project is null || r.FixtureImage is null ||
+                        r.Outcome is not (SelectedTestOutcome.Passed or SelectedTestOutcome.Skipped)))
+                    throw InvalidProducer();
+                var image = TaskExecutionProof.ImageHash(dll);
+                if (group.Any(r => r.FixtureImage != image)) throw InvalidProducer();
+            }
+            static StepFailedException InvalidProducer()
+            {
+                const string reason = "Unattributed, ambiguous or stale repair test results";
+                return new("task-readiness", reason, failureKind: "tool failure") { UntrustedTestResults = true, ReportProblem = reason };
+            }
+        }
         if (goals?.HasExecutionRequests == true)
         {
             if (!mechanical.Any(c => c is TestImpactCheck { CanObserveCases: true } or VerifyCommandCheck { CanObserveCases: true }))
@@ -85,8 +107,9 @@ internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider works
     private AttemptFeedback Feedback(string reason, string summary)
     {
         var failure = AttemptFeedback.Create(attempt.Number, "task-readiness", reason, summary, null, context.PassChangedFiles ?? []);
-        return reason == "check-unavailable" && goals?.HasExecutionRequests == true
-            ? VerificationRoute.Block(failure, string.Join(", ", goals.ExecutionRequests()), summary) : failure;
+        if (reason != "check-unavailable" || !TaskCompletionGoals.ObserveCases(context)) return failure;
+        return VerificationRoute.Block(failure, goals?.HasExecutionRequests == true
+            ? string.Join(", ", goals.ExecutionRequests()) : "repair tests", summary);
     }
 
     private AttemptFeedback UnsafeCandidate(string summary) => Feedback("candidate-unavailable", summary);

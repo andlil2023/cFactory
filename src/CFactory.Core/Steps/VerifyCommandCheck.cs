@@ -37,7 +37,7 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
         var tail = new OutputTail(AttemptFeedback.MaxDetails);
         var buffer = new Queue<string>();
         var lines = 0;
-        using var report = inspect is null && CanObserveCases && TaskCompletionGoals.From(context)?.HasExecutionRequests == true
+        using var report = inspect is null && CanObserveCases && TaskCompletionGoals.ObserveCases(context)
             ? TaskCommandReport.Create() : null;
         var args = report?.Arguments(Command) ?? Command.Args;
         var request = new CommandRequest(Command.Command, [.. args], context.WorkingDirectory,
