@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -19,13 +20,13 @@ public sealed class ArtifactSealServiceTests
         using var tree = new TempTree();
         await using var store = tree.OpenStore();
         await tree.InitializeAsync(store);
-        string id = await ReserveAsync(store, mode: "baseline");
+        string id = await tree.ReserveAsync(store, mode: "baseline");
         byte[] bomAndCrlf = [0xef, 0xbb, 0xbf, .. "a\r\n"u8];
         byte[] lf = "é\n"u8.ToArray();
         tree.Write("out/generated.txt", bomAndCrlf);
         tree.Write("out/baseline.txt", lf);
-        Assert.Equal(ArtifactPathDecision.Match, TempTree.Policy.EvaluateProtection("out/baseline.txt"));
-        Assert.Equal(ArtifactPathDecision.Match, TempTree.Policy.EvaluateBaseline("app", "out/baseline.txt"));
+        Assert.Equal(ArtifactPathDecision.Match, tree.Policy.EvaluateProtection("out/baseline.txt"));
+        Assert.Equal(ArtifactPathDecision.Match, tree.Policy.EvaluateBaseline("app", "out/baseline.txt"));
 
         Assert.True(await tree.SealAsync(new(store, store), id));
 
@@ -34,7 +35,7 @@ public sealed class ArtifactSealServiceTests
         await using var reopened = tree.OpenStore();
         var row = Assert.Single(await reopened.GetGenerationHistoryAsync(1));
         Assert.Equal(id, row.GenerationId);
-        Assert.Equal(TempTree.Policy.Revision, row.PolicyRevision);
+        Assert.Equal(tree.Policy.Revision, row.PolicyRevision);
         Assert.NotNull(row.FinishedAt);
         Assert.Equal(new GenerationHistoryResult(GenerationOutcome.Sealed, "Generation sealed.", Fingerprint,
             InputHash, GenerationMethodEvidence.Completed, digest), row.Result);
@@ -52,7 +53,7 @@ public sealed class ArtifactSealServiceTests
         using var tree = new TempTree();
         await using var store = tree.OpenStore();
         await tree.InitializeAsync(store);
-        string id = await ReserveAsync(store);
+        string id = await tree.ReserveAsync(store);
         if (rejection != "empty") tree.Write("out/a.txt", "abcdef"u8.ToArray());
         if (rejection == "policy") tree.Write("out/z.bin", "text"u8.ToArray());
         if (rejection == "utf8") tree.Write("out/z.txt", [0xc3, 0x28]);
@@ -90,9 +91,8 @@ public sealed class ArtifactSealServiceTests
         const string output = "out/value.txt";
         byte[] earlierBytes = "prior"u8.ToArray();
         byte[] rejectedBytes = "0123456789"u8.ToArray();
-        // Prior sealed usage in the same run is deliberately denied at this task's
-        // conservative gate. Another run's actual sealed candidate shares the private root.
-        string earlier = await ReserveAsync(store, run: 2);
+        // Another run's actual sealed candidate shares the private root but not the budget.
+        string earlier = await tree.ReserveAsync(store, run: 2);
         tree.Write(output, earlierBytes);
         Assert.True(await tree.SealAsync(new(store, store), earlier, run: 2));
         string priorCandidate = Assert.Single(Directory.GetDirectories(tree.Private));
@@ -103,7 +103,7 @@ public sealed class ArtifactSealServiceTests
         string outside = Directory.CreateDirectory(Path.Combine(tree.Root, "outside")).FullName;
         string sentinel = Path.Combine(outside, "sentinel");
         File.WriteAllText(sentinel, "outside");
-        string id = await ReserveAsync(store);
+        string id = await tree.ReserveAsync(store);
         string? losingCandidate = null;
         string? redirect = null;
         var boundary = new CompletionBoundary(store, async attempted =>
@@ -145,7 +145,7 @@ public sealed class ArtifactSealServiceTests
             Fingerprint, GenerationMethodEvidence.Invoked, null), winner.Result);
         Assert.Equal(before, Assert.Single(await reopened.GetGenerationHistoryAsync(2)));
 
-        string next = await ReserveAsync(reopened, secondExecution: true);
+        string next = await tree.ReserveAsync(reopened, secondExecution: true);
         Assert.True(await tree.SealAsync(new(reopened, reopened), next)); // Exactly the whole 10-byte allowance.
         var history = await reopened.GetGenerationHistoryAsync(1);
         Assert.Equal(winner, history[0]);
@@ -164,7 +164,7 @@ public sealed class ArtifactSealServiceTests
         using var tree = new TempTree();
         await using var store = tree.OpenStore();
         await tree.InitializeAsync(store);
-        string id = await ReserveAsync(store);
+        string id = await tree.ReserveAsync(store);
         byte[] bytes = "text"u8.ToArray();
         tree.Write("out/value.txt", bytes);
         await using var winnerStore = tree.OpenStore();
@@ -197,14 +197,14 @@ public sealed class ArtifactSealServiceTests
     }
 
     [Fact]
-    public async Task DistinctReservationsInSameRunCannotCollectAgainstTheSameAllowance()
+    public async Task DistinctReservationsInSameRunCannotSpendCapacityHeldByASealedSet()
     {
-        using var tree = new TempTree();
+        using var tree = new TempTree(maxGenerationBytes: 6);
         await using var store = tree.OpenStore();
         await tree.InitializeAsync(store);
         await using var competitor = tree.OpenStore();
-        string first = await ReserveAsync(store);
-        string second = await ReserveAsync(competitor, secondExecution: true);
+        string first = await tree.ReserveAsync(store);
+        string second = await tree.ReserveAsync(competitor, secondExecution: true);
         tree.Write("out/value.txt", "123456"u8.ToArray());
         var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -216,6 +216,9 @@ public sealed class ArtifactSealServiceTests
             return await store.CompleteGenerationAsync(completion);
         });
         var observed = new CompletionBoundary(competitor, competitor.CompleteGenerationAsync, () => secondRead.TrySetResult());
+        byte[]? rejectedScratch = null;
+        var secondService = new ArtifactSealService(observed, competitor, rejectedScratchObserver: path =>
+            rejectedScratch = File.ReadAllBytes(Assert.Single(Directory.GetFileSystemEntries(path))));
         Task<bool> firstSeal = tree.SealAsync(new(paused, store), first);
         Task<bool>? secondSeal = null;
         bool readDuringCollection;
@@ -223,7 +226,8 @@ public sealed class ArtifactSealServiceTests
         try
         {
             await prepared.Task.WaitAsync(BoundaryTimeout);
-            secondSeal = tree.SealAsync(new(observed, competitor), second);
+            tree.Write("out/value.txt", "abcde"u8.ToArray()); // Fits alone, exceeds the post-winner remainder by one.
+            secondSeal = tree.SealAsync(secondService, second);
             // While the first candidate is prepared but not committed, the second must
             // not even start the history read that establishes its available allowance.
             readDuringCollection = await Task.WhenAny(secondRead.Task, Task.Delay(250)) == secondRead.Task;
@@ -231,25 +235,127 @@ public sealed class ArtifactSealServiceTests
         }
         finally { release.TrySetResult(); }
 
-        bool won = await firstSeal.WaitAsync(BoundaryTimeout);
-        bool competitorWon = await secondSeal.WaitAsync(BoundaryTimeout);
+        Assert.True(await firstSeal.WaitAsync(BoundaryTimeout));
+        await Assert.ThrowsAsync<InvalidDataException>(() => secondSeal!.WaitAsync(BoundaryTimeout));
         Assert.False(readDuringCollection);
         Assert.Equal(1, candidatesDuringCollection);
-        Assert.True(won);
-        Assert.False(competitorWon);
         Assert.True(secondRead.Task.IsCompletedSuccessfully);
-        var history = await competitor.GetGenerationHistoryAsync(1);
-        Assert.Equal(GenerationOutcome.Sealed, history[0].Result?.Outcome);
-        Assert.Null(history[1].Result);
-        Assert.Single(Directory.GetDirectories(tree.Private));
+        Assert.Equal("abcd"u8.ToArray(), rejectedScratch); // Observed before the losing candidate was discarded.
+
+        await using var reopened = tree.OpenStore();
+        var history = await reopened.GetGenerationHistoryAsync(1);
+        var winner = Assert.Single(history, row => row.Result?.Outcome == GenerationOutcome.Sealed);
+        Assert.Equal(first, winner.GenerationId);
+        var unfinished = Assert.Single(history, row => row.GenerationId == second);
+        Assert.Null(unfinished.Result);
+        Assert.Null(unfinished.FinishedAt);
+        string firstCandidate = Assert.Single(Directory.GetDirectories(tree.Private));
+        Assert.Equal(winner.Result!.ManifestHash, AssertCandidate(firstCandidate,
+            new() { ["out/value.txt"] = "123456"u8.ToArray() }));
+
+        // The rejected five bytes must not charge the run. The four-byte retry
+        // takes cumulative usage to ten, above the six-byte generation ceiling.
+        // Unrelated, unreadable private scratch must not affect that calculation.
+        string unrelated = Directory.CreateDirectory(Path.Combine(tree.Private, Digest(Guid.NewGuid().ToByteArray()))).FullName;
+        string unrelatedManifest = Path.Combine(unrelated, "manifest.json");
+        File.WriteAllText(unrelatedManifest, "unpublished");
+        tree.Write("out/value.txt", "1234"u8.ToArray());
+        using (File.Open(unrelatedManifest, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.True(await tree.SealAsync(new(reopened, reopened), second));
+        Assert.Equal("unpublished", File.ReadAllText(unrelatedManifest));
+
+        // A third reservation cannot spend either prior winner's bytes again.
+        await using var finalStore = tree.OpenStore();
+        string third = await tree.ReserveAsync(finalStore, thirdExecution: true);
+        await Assert.ThrowsAsync<InvalidDataException>(() => tree.SealAsync(new(finalStore, finalStore), third));
+        var finalHistory = await finalStore.GetGenerationHistoryAsync(1);
+        Assert.Equal(winner, Assert.Single(finalHistory, row => row.GenerationId == first));
+        var secondWinner = Assert.Single(finalHistory, row => row.GenerationId == second);
+        Assert.Equal(GenerationOutcome.Sealed, secondWinner.Result?.Outcome);
+        Assert.Null(Assert.Single(finalHistory, row => row.GenerationId == third).Result);
+        string secondCandidate = Assert.Single(Directory.GetDirectories(tree.Private), path => path != firstCandidate && path != unrelated);
+        Assert.Equal(winner.Result.ManifestHash, AssertCandidate(firstCandidate,
+            new() { ["out/value.txt"] = "123456"u8.ToArray() }));
+        Assert.Equal(secondWinner.Result?.ManifestHash, AssertCandidate(secondCandidate,
+            new() { ["out/value.txt"] = "1234"u8.ToArray() }));
     }
+
+    [Theory]
+    [InlineData("missing manifest")]
+    [InlineData("manifest digest mismatch")]
+    [InlineData("missing payload")]
+    [InlineData("changed payload")]
+    [InlineData("extra payload")]
+    [InlineData("redirected candidate")]
+    [InlineData("linked payload")]
+    public async Task ReopenedRunRejectsUnprovablePriorUsageBeforeCollection(string damage)
+    {
+        using var tree = new TempTree();
+        string next;
+        GenerationHistoryRecord winner;
+        const string output = "out/value.txt";
+        byte[] earlierBytes = "abcdef"u8.ToArray();
+        await using (var store = tree.OpenStore())
+        {
+            await tree.InitializeAsync(store);
+            string first = await tree.ReserveAsync(store);
+            tree.Write(output, earlierBytes);
+            Assert.True(await tree.SealAsync(new(store, store), first));
+            winner = Assert.Single(await store.GetGenerationHistoryAsync(1));
+            next = await tree.ReserveAsync(store, secondExecution: true);
+        }
+
+        string candidate = Assert.Single(Directory.GetDirectories(tree.Private));
+        Assert.Equal(winner.Result?.ManifestHash, AssertCandidate(candidate, new() { [output] = earlierBytes }));
+        string manifest = Path.Combine(candidate, "manifest.json");
+        string payload = Path.Combine(candidate, "00000000");
+        string outside = Path.Combine(tree.Root, "outside");
+        switch (damage)
+        {
+            case "missing manifest": File.Delete(manifest); break;
+            case "manifest digest mismatch":
+                // Trailing whitespace changes the digest without changing the JSON or candidate inventory.
+                File.AppendAllText(manifest, "\n");
+                break;
+            case "missing payload": File.Delete(payload); break;
+            case "changed payload": File.WriteAllBytes(payload, "ABCDEF"u8.ToArray()); break;
+            case "extra payload": File.WriteAllText(Path.Combine(candidate, "00000001"), "not listed"); break;
+            case "redirected candidate":
+                Directory.Move(candidate, outside);
+                RedirectTestSupport.CreateDirectoryRedirect(candidate, outside, junction: true);
+                break;
+            case "linked payload":
+                File.Move(payload, outside);
+                Assert.True(CreateHardLink(payload, outside, IntPtr.Zero));
+                break;
+        }
+
+        tree.Write(output, "1234"u8.ToArray());
+        await using var reopened = tree.OpenStore();
+        bool started = false;
+        var service = new ArtifactSealService(reopened, reopened, collectionStarted: () => started = true);
+        Assert.False(await tree.SealAsync(service, next));
+        Assert.False(started);
+        Assert.Equal(candidate, Assert.Single(Directory.GetFileSystemEntries(tree.Private)));
+        var history = await reopened.GetGenerationHistoryAsync(1);
+        Assert.Equal(winner, Assert.Single(history, row => row.GenerationId == winner.GenerationId));
+        var unfinished = Assert.Single(history, row => row.GenerationId == next);
+        Assert.Null(unfinished.Result);
+        Assert.Null(unfinished.FinishedAt);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLink(string newName, string existingName, IntPtr securityAttributes);
 
     private static string AssertCandidate(string candidate, Dictionary<string, byte[]> expected)
     {
         byte[] manifest = File.ReadAllBytes(Path.Combine(candidate, "manifest.json"));
         using var json = JsonDocument.Parse(manifest);
         Assert.Equal(1, json.RootElement.GetProperty("Version").GetInt32());
-        Assert.Equal(Path.GetFileName(candidate), json.RootElement.GetProperty("CandidateId").GetString());
+        Assert.True(Guid.TryParseExact(json.RootElement.GetProperty("CandidateId").GetString(), "N", out _));
+        string digest = Digest(manifest);
+        Assert.Equal(digest, Path.GetFileName(candidate));
         var entries = json.RootElement.GetProperty("Entries").EnumerateArray().ToArray();
         Assert.Equal(expected.Keys.Order(StringComparer.Ordinal),
             entries.Select(entry => entry.GetProperty("Name").GetString()).Order(StringComparer.Ordinal));
@@ -266,20 +372,10 @@ public sealed class ArtifactSealServiceTests
         }
         Assert.Equal(payloads.Order(StringComparer.Ordinal),
             Directory.GetFileSystemEntries(candidate).Select(Path.GetFileName).Order(StringComparer.Ordinal));
-        return Digest(manifest);
+        return digest;
     }
 
     private static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-
-    private static async Task<string> ReserveAsync(SqliteRunStore store, long run = 1, bool secondExecution = false, string mode = "current")
-    {
-        int number = secondExecution ? 2 : 1;
-        long execution = secondExecution ? 3 : run;
-        var reservation = await store.ReserveGenerationAsync(new(run, number, number, execution,
-            TempTree.Policy.Revision, "app", "Example.Tests.Method", mode, new string('a', 40)));
-        Assert.NotNull(reservation.GenerationId);
-        return reservation.GenerationId;
-    }
 
     private sealed class CompletionBoundary(SqliteRunStore inner, Func<GenerationCompletion, Task<bool>> complete,
         Action? onRead = null) : IGenerationResultStore
@@ -294,20 +390,21 @@ public sealed class ArtifactSealServiceTests
 
     private sealed class TempTree : IDisposable
     {
-        internal static readonly ArtifactPolicySnapshot Policy = ArtifactPolicySnapshot.Capture(new ArtifactGenerationConfig
-        {
-            Enabled = true, MaxFileBytes = 10, MaxGenerationBytes = 10, MaxRunBytes = 10,
-            Projects = new() { ["app"] = new() { Project = "App.csproj", BaselineInputs = ["out/baseline.txt"] } },
-            AllowedDestinations = ["out/*.txt"], ProtectedPaths = ["out/baseline.txt"], AllowedExtensions = [".txt"]
-        });
+        internal ArtifactPolicySnapshot Policy { get; }
         internal string Root { get; } = Path.Combine(Path.GetTempPath(), "seal-" + Guid.NewGuid().ToString("N"));
         internal string Private { get; }
         private string Source { get; }
         private ArtifactStorageBoundaries Boundaries { get; }
         private string Database => Path.Combine(Root, "runs.db");
 
-        internal TempTree()
+        internal TempTree(long maxGenerationBytes = 10)
         {
+            Policy = ArtifactPolicySnapshot.Capture(new ArtifactGenerationConfig
+            {
+                Enabled = true, MaxFileBytes = maxGenerationBytes, MaxGenerationBytes = maxGenerationBytes, MaxRunBytes = 10,
+                Projects = new() { ["app"] = new() { Project = "App.csproj", BaselineInputs = ["out/baseline.txt"] } },
+                AllowedDestinations = ["out/*.txt"], ProtectedPaths = ["out/baseline.txt"], AllowedExtensions = [".txt"]
+            });
             string copy = Make("source-copy");
             Source = Directory.CreateDirectory(Path.Combine(copy, "output")).FullName;
             Private = Make("private");
@@ -330,11 +427,23 @@ public sealed class ArtifactSealServiceTests
                 INSERT INTO executions(id,run_id,stage,role,model,state,started_at,attempt,task)
                 VALUES (1,1,'implement','implement','model','Running','2026',1,1),
                        (2,2,'implement','implement','model','Running','2026',1,1),
-                       (3,1,'implement','implement','model','Running','2026',2,2);
+                       (3,1,'implement','implement','model','Running','2026',2,2),
+                       (4,1,'implement','implement','model','Running','2026',3,3);
                 """;
             await cmd.ExecuteNonQueryAsync();
             await store.CaptureArtifactPolicyAsync(1, Policy);
             await store.CaptureArtifactPolicyAsync(2, Policy);
+        }
+
+        internal async Task<string> ReserveAsync(SqliteRunStore store, long run = 1, bool secondExecution = false,
+            string mode = "current", bool thirdExecution = false)
+        {
+            int number = thirdExecution ? 3 : secondExecution ? 2 : 1;
+            long execution = number == 1 ? run : number + 1;
+            var reservation = await store.ReserveGenerationAsync(new(run, number, number, execution,
+                Policy.Revision, "app", "Example.Tests.Method", mode, new string('a', 40)));
+            Assert.NotNull(reservation.GenerationId);
+            return reservation.GenerationId;
         }
 
         internal void Write(string name, byte[] bytes)

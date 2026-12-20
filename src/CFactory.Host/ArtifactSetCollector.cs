@@ -8,18 +8,38 @@ internal sealed class ArtifactSetCollector
 {
     internal sealed record Entry(string Name, long Length, byte[] Sha256, string ScratchName);
     internal sealed record Collection(PrivateArtifactCandidate Candidate, IReadOnlyList<Entry> Entries, long TotalBytes) : IDisposable
-    { public void Dispose() => Candidate.Dispose(); }
+    {
+        internal VerifiedArtifactDirectory? OwnedRoot { get; init; }
+
+        public void Dispose()
+        {
+            try { Candidate.Dispose(); }
+            finally { OwnedRoot?.Dispose(); }
+        }
+    }
 
     internal static Collection Collect(string sourceRoot, string privateRoot, ArtifactStorageBoundaries boundaries, ArtifactPolicySnapshot policy, long remainingRunAllowance, Action<string>? rejectedScratchObserver = null)
     {
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentOutOfRangeException.ThrowIfNegative(remainingRunAllowance);
+        var root = PrivateArtifactCandidate.OpenStorage(privateRoot, sourceRoot, boundaries);
+        try { return Collect(sourceRoot, root, policy, remainingRunAllowance, rejectedScratchObserver) with { OwnedRoot = root }; }
+        catch { root.Dispose(); throw; }
+    }
+
+    internal static Collection Collect(string sourceRoot, VerifiedArtifactDirectory privateRoot,
+        ArtifactPolicySnapshot policy, long remainingRunAllowance, Action<string>? rejectedScratchObserver = null,
+        Action? collectionStarted = null)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        ArgumentOutOfRangeException.ThrowIfNegative(remainingRunAllowance);
         var settings = policy.Settings;
         var entries = new List<Entry>();
-        var candidate = new PrivateArtifactCandidate(privateRoot, sourceRoot, boundaries);
+        var candidate = new PrivateArtifactCandidate(privateRoot);
         long total = 0;
         try
         {
+            collectionStarted?.Invoke();
             ArtifactOutputTraversal.Traverse(sourceRoot, policy, (name, input) =>
             {
                 if (entries.Count >= settings.MaxFiles) throw new InvalidDataException("Artifact file count exceeds policy.");

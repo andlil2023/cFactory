@@ -5,7 +5,8 @@ using CFactory.Core;
 namespace CFactory.Host;
 
 /// <summary>Host-only sealing boundary. A successful ledger completion is the publication decision.</summary>
-internal sealed class ArtifactSealService(IGenerationResultStore results, IArtifactPolicyStore policies)
+internal sealed class ArtifactSealService(IGenerationResultStore results, IArtifactPolicyStore policies,
+    Action<string>? rejectedScratchObserver = null, Action? collectionStarted = null)
 {
     // Run IDs are shared across service/store instances in the host. A run with the same
     // numeric ID in another database also waits; store-object identity cannot split the gate.
@@ -53,23 +54,24 @@ internal sealed class ArtifactSealService(IGenerationResultStore results, IArtif
             if (capture is null || capture.Policy.Revision != reservation.PolicyRevision) return false;
             var settings = capture.Policy.Settings;
             if (!settings.Enabled) return false;
-            // Until prior manifest accounting is available, fail closed rather than spending an
-            // allowance that may already belong to another generation in this run.
-            if (history.Any(x => x.Result?.Outcome == GenerationOutcome.Sealed)) return false;
+            using var storage = PrivateArtifactCandidate.OpenStorage(privateRoot, sourceRoot, boundaries);
+            if (!ArtifactRunBudget.TryGetRemaining(history, storage, settings.MaxRunBytes,
+                cancellationToken, out long remaining)) return false;
 
             cancellationToken.ThrowIfCancellationRequested();
-            using var collection = ArtifactSetCollector.Collect(sourceRoot, privateRoot, boundaries,
-                capture.Policy, settings.MaxRunBytes);
+            using var collection = ArtifactSetCollector.Collect(sourceRoot, storage, capture.Policy, remaining,
+                rejectedScratchObserver, collectionStarted);
             if (collection.Entries.Count == 0) return false;
 
             var candidate = collection.Candidate;
-            var entries = collection.Entries.Select(e => new ManifestEntry(e.Name, e.ScratchName, e.Length,
+            var entries = collection.Entries.Select(e => new ArtifactRunBudget.ManifestEntry(e.Name, e.ScratchName, e.Length,
                 Convert.ToHexStringLower(e.Sha256))).ToArray();
             // Bind the digest to this exact private candidate, not merely to the set of
             // payload bytes (which another attempt could also have staged).
-            byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(new Manifest(1, candidate.Id, entries));
+            byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(new ArtifactRunBudget.Manifest(1, candidate.Id, entries));
             string digest = Convert.ToHexStringLower(SHA256.HashData(manifest));
             using (var stream = candidate.CreateManifest()) stream.Write(manifest);
+            candidate.PrepareReference(digest);
 
             var completion = new GenerationCompletion(generationId, GenerationOutcome.Sealed,
                 GenerationDiagnostic.Sealed, inputFingerprint, inputHash, methodEvidence, digest);
@@ -116,7 +118,4 @@ internal sealed class ArtifactSealService(IGenerationResultStore results, IArtif
         internal readonly SemaphoreSlim Semaphore = new(1, 1);
         internal int Users;
     }
-
-    private sealed record Manifest(int Version, string CandidateId, ManifestEntry[] Entries);
-    private sealed record ManifestEntry(string Name, string Payload, long Size, string Sha256);
 }

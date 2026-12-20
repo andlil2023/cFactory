@@ -20,13 +20,21 @@ internal sealed class PrivateArtifactCandidate : IDisposable
     internal string Id { get; }
     internal string Path { get; }
 
+    internal PrivateArtifactCandidate(VerifiedArtifactDirectory privateRoot)
+    {
+        root = privateRoot;
+        Id = Guid.NewGuid().ToString("N");
+        Path = System.IO.Path.Combine(root.GetPhysicalPath(), Id);
+        directory = root.CreateScratchDirectory(Id);
+    }
+
     // The host must provide an existing private root that is not writable by the producer.
     // Merely being outside the source tree is not a substitute for that access boundary.
-    internal PrivateArtifactCandidate(string privateRoot, string sourceRoot, ArtifactStorageBoundaries boundaries)
+    internal static VerifiedArtifactDirectory OpenStorage(string privateRoot, string sourceRoot, ArtifactStorageBoundaries boundaries)
     {
         ArgumentNullException.ThrowIfNull(boundaries);
         ArgumentException.ThrowIfNullOrWhiteSpace(boundaries.CommonGitDirectory, nameof(boundaries.CommonGitDirectory));
-        root = VerifiedArtifactDirectory.OpenRoot(privateRoot);
+        var root = VerifiedArtifactDirectory.OpenRoot(privateRoot);
         try
         {
             string physical = root.GetPhysicalPath();
@@ -45,9 +53,7 @@ internal sealed class PrivateArtifactCandidate : IDisposable
                     throw new IOException("Private storage must be separate from source and excluded host trees.");
             }
 
-            Id = Guid.NewGuid().ToString("N");
-            Path = System.IO.Path.Combine(physical, Id);
-            directory = root.CreateScratchDirectory(Id);
+            return root;
         }
         catch
         {
@@ -63,6 +69,10 @@ internal sealed class PrivateArtifactCandidate : IDisposable
     }
 
     internal FileStream CreateManifest() => CreateOwnedFile("manifest.json");
+
+    // Address the prepared set by digest before the ledger can publish it. The same
+    // open directory handle still owns cleanup after this no-replacement rename.
+    internal void PrepareReference(string digest) => directory.RenameScratchDirectory(root, digest);
 
     private FileStream CreateOwnedFile(string name)
     {
@@ -92,10 +102,6 @@ internal sealed class PrivateArtifactCandidate : IDisposable
                 directory.TryDeleteScratchDirectory();
             }
         }
-        finally
-        {
-            directory.Dispose();
-            root.Dispose();
-        }
+        finally { directory.Dispose(); }
     }
 }

@@ -27,6 +27,34 @@ internal sealed partial class VerifiedArtifactDirectory
     internal VerifiedArtifactDirectory CreateScratchDirectory(string name) =>
         new(OpenScratchChild(name, DirectoryAccess(true) | DeleteAccess, FileCreate, Native.DirectoryFile));
 
+    internal void RenameScratchDirectory(VerifiedArtifactDirectory parent, string digest)
+    {
+        if (!ArtifactRunBudget.IsDigest(digest)) throw new ArgumentException("Expected a manifest digest.", nameof(digest));
+
+        // FILE_RENAME_INFORMATION: no replacement, a parent handle, then an inline
+        // UTF-16 name (byte length, no terminator). Keep the source handle for cleanup.
+        int nameOffset = 2 * IntPtr.Size + sizeof(uint);
+        byte[] name = Encoding.Unicode.GetBytes(digest);
+        int size = nameOffset + name.Length;
+        IntPtr info = Marshal.AllocHGlobal(size);
+        bool retained = false;
+        try
+        {
+            parent._handle.DangerousAddRef(ref retained);
+            Marshal.WriteIntPtr(info, IntPtr.Zero);
+            Marshal.WriteIntPtr(info, IntPtr.Size, parent._handle.DangerousGetHandle());
+            Marshal.WriteInt32(info, 2 * IntPtr.Size, name.Length);
+            Marshal.Copy(name, 0, IntPtr.Add(info, nameOffset), name.Length);
+            int status = NtSetInformationFile(_handle, out _, info, (uint)size, 10 /* FileRenameInformation */);
+            if (status != 0) throw new IOException($"Unable to prepare private candidate (NTSTATUS 0x{status:X8}).");
+        }
+        finally
+        {
+            if (retained) parent._handle.DangerousRelease();
+            Marshal.FreeHGlobal(info);
+        }
+    }
+
     internal FileStream CreateScratchPayload(string name, out Guid identity)
     {
         var handle = OpenScratchChild(name, Native.ReadAttributes | Native.Synchronize | WriteData | DeleteAccess,
@@ -105,6 +133,10 @@ internal sealed partial class VerifiedArtifactDirectory
             if (retained) _handle.DangerousRelease();
         }
     }
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtSetInformationFile(SafeFileHandle handle, out Native.IoStatusBlock status,
+        IntPtr information, uint length, int informationClass);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
