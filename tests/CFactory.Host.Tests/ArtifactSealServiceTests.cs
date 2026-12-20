@@ -58,7 +58,9 @@ public sealed class ArtifactSealServiceTests
         if (rejection == "policy") tree.Write("out/z.bin", "text"u8.ToArray());
         if (rejection == "utf8") tree.Write("out/z.txt", [0xc3, 0x28]);
         if (rejection == "bytes") tree.Write("out/z.txt", "12345"u8.ToArray());
-        Task<bool> Seal() => tree.SealAsync(new(store, store), id);
+        byte[]? prefix = null;
+        Task<bool> Seal() => tree.SealAsync(new(store, store, path =>
+            prefix = File.ReadAllBytes(Path.Combine(path, "00000000"))), id);
 
         switch (rejection)
         {
@@ -74,6 +76,114 @@ public sealed class ArtifactSealServiceTests
         Assert.Equal(id, row.GenerationId);
         Assert.Null(row.FinishedAt);
         Assert.Null(row.Result);
+        if (rejection == "empty") return;
+        Assert.Equal("abcdef"u8.ToArray(), prefix);
+        File.Delete(Path.Combine(tree.Source, "out", rejection == "policy" ? "z.bin" : "z.txt"));
+        tree.Write("out/a.txt", "0123456789"u8.ToArray());
+        Assert.True(await tree.SealAsync(new(reopened, reopened), id));
+        var retry = Assert.Single(await reopened.GetGenerationHistoryAsync(1));
+        Assert.Equal(retry.Result?.ManifestHash, AssertCandidate(Assert.Single(Directory.GetDirectories(tree.Private)),
+            new() { ["out/a.txt"] = "0123456789"u8.ToArray() }));
+    }
+
+    [Fact]
+    public async Task ExtendedStoragePreservesSupplementaryNamesAndRejectsLossyUnicode()
+    {
+        using var tree = new TempTree();
+        await using var store = tree.OpenStore();
+        await tree.InitializeAsync(store);
+        string id = await tree.ReserveAsync(store);
+        const string invalid = "out/\ud800.txt";
+        tree.Write(invalid, [65]);
+        tree.Write("out/\ufffd.txt", [66]);
+        await Assert.ThrowsAsync<EncoderFallbackException>(() => tree.SealAsync(new(store, store), id));
+        Assert.Empty(Directory.GetFileSystemEntries(tree.Private));
+        Assert.Null(Assert.Single(await store.GetGenerationHistoryAsync(1)).Result);
+        File.Delete(Path.Combine(tree.Source, invalid));
+        tree.Write("out/\U0001F331.txt", [67]);
+        Assert.True(await tree.SealAsync(new(store, store), id, extended: true));
+        AssertCandidate(Assert.Single(Directory.GetDirectories(tree.Private)),
+            new() { ["out/\ufffd.txt"] = [66], ["out/\U0001F331.txt"] = [67] });
+    }
+
+    [Fact]
+    public async Task ReferenceFlushFailurePreventsCompletion()
+    {
+        using var tree = new TempTree();
+        await using var store = tree.OpenStore();
+        await tree.InitializeAsync(store);
+        string id = await tree.ReserveAsync(store);
+        tree.Write("out/a.txt", [65]);
+        var boundary = new CompletionBoundary(store, _ => throw new InvalidOperationException("Premature completion"));
+        var failure = new IOException("Flush failed");
+        var service = new ArtifactSealService(boundary, store, beforeReferenceFlush: () => throw failure);
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => tree.SealAsync(service, id)));
+        Assert.Empty(Directory.GetFileSystemEntries(tree.Private));
+        Assert.Null(Assert.Single(await store.GetGenerationHistoryAsync(1)).Result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NewServiceReconcilesUncertainPublicationFromPrivateReceipt(bool commit)
+    {
+        using var tree = new TempTree();
+        await using var store = tree.OpenStore();
+        await tree.InitializeAsync(store);
+        string id = await tree.ReserveAsync(store);
+        tree.Write("out/a.txt", [65]);
+        var failure = new IOException("Completion interrupted");
+        bool unavailable = false;
+        var boundary = new CompletionBoundary(store, async completion =>
+        {
+            if (commit) Assert.True(await store.CompleteGenerationAsync(completion));
+            unavailable = true;
+            throw failure;
+        }, () => { if (unavailable) throw new IOException("History temporarily unavailable"); });
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => tree.SealAsync(new(boundary, store), id)));
+        string prepared = Assert.Single(Directory.GetDirectories(tree.Private));
+        string digest = AssertCandidate(prepared, new() { ["out/a.txt"] = [65] });
+        Assert.Single(Directory.GetFiles(tree.Private));
+        await using var reopened = tree.OpenStore();
+        var prior = Assert.Single(await reopened.GetGenerationHistoryAsync(1));
+        Assert.Equal(commit ? digest : null, prior.Result?.ManifestHash);
+        File.Delete(Path.Combine(tree.Source, "out/a.txt"));
+        Assert.False(await tree.SealAsync(new(reopened, reopened), id));
+        Assert.Empty(Directory.GetFiles(tree.Private));
+        Assert.Equal(prior, Assert.Single(await reopened.GetGenerationHistoryAsync(1)));
+        if (commit) Assert.Equal(digest, AssertCandidate(Assert.Single(Directory.GetDirectories(tree.Private)), new() { ["out/a.txt"] = [65] }));
+        else Assert.Empty(Directory.GetDirectories(tree.Private));
+    }
+
+    [Fact]
+    public async Task TerminalLossRemainsFalseAndCleanupRetriesAfterReaderCloses()
+    {
+        using var tree = new TempTree();
+        await using var store = tree.OpenStore();
+        await tree.InitializeAsync(store);
+        string id = await tree.ReserveAsync(store);
+        tree.Write("out/a.txt", [65]);
+        FileStream? held = null;
+        var boundary = new CompletionBoundary(store, async attempted =>
+        {
+            held = File.Open(Path.Combine(tree.Private, attempted.ManifestHash!, "00000000"), FileMode.Open, FileAccess.Read, FileShare.Read);
+            Assert.True(await store.CompleteGenerationAsync(new(id, GenerationOutcome.Canceled,
+                GenerationDiagnostic.Canceled, InputHash, Fingerprint, GenerationMethodEvidence.Invoked, null)));
+            return await store.CompleteGenerationAsync(attempted);
+        });
+        try
+        {
+            Assert.False(await tree.SealAsync(new(boundary, store), id));
+            Assert.Equal(65, held!.ReadByte());
+            Assert.Single(Directory.GetFiles(tree.Private));
+        }
+        finally { held?.Dispose(); }
+        await using var reopened = tree.OpenStore();
+        var winner = Assert.Single(await reopened.GetGenerationHistoryAsync(1));
+        Assert.Equal(GenerationOutcome.Canceled, winner.Result?.Outcome);
+        Assert.False(await tree.SealAsync(new(reopened, reopened), id));
+        Assert.Empty(Directory.GetFileSystemEntries(tree.Private));
+        Assert.Equal(winner, Assert.Single(await reopened.GetGenerationHistoryAsync(1)));
     }
 
     [Fact]
@@ -217,8 +327,10 @@ public sealed class ArtifactSealServiceTests
         });
         var observed = new CompletionBoundary(competitor, competitor.CompleteGenerationAsync, () => secondRead.TrySetResult());
         byte[]? rejectedScratch = null;
+        var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondService = new ArtifactSealService(observed, competitor, rejectedScratchObserver: path =>
-            rejectedScratch = File.ReadAllBytes(Assert.Single(Directory.GetFileSystemEntries(path))));
+            rejectedScratch = File.ReadAllBytes(Assert.Single(Directory.GetFileSystemEntries(path))),
+            waitingForRun: () => queued.TrySetResult());
         Task<bool> firstSeal = tree.SealAsync(new(paused, store), first);
         Task<bool>? secondSeal = null;
         bool readDuringCollection;
@@ -230,7 +342,8 @@ public sealed class ArtifactSealServiceTests
             secondSeal = tree.SealAsync(secondService, second);
             // While the first candidate is prepared but not committed, the second must
             // not even start the history read that establishes its available allowance.
-            readDuringCollection = await Task.WhenAny(secondRead.Task, Task.Delay(250)) == secondRead.Task;
+            await queued.Task.WaitAsync(BoundaryTimeout);
+            readDuringCollection = secondRead.Task.IsCompleted;
             candidatesDuringCollection = Directory.GetDirectories(tree.Private).Length;
         }
         finally { release.TrySetResult(); }
@@ -393,7 +506,7 @@ public sealed class ArtifactSealServiceTests
         internal ArtifactPolicySnapshot Policy { get; }
         internal string Root { get; } = Path.Combine(Path.GetTempPath(), "seal-" + Guid.NewGuid().ToString("N"));
         internal string Private { get; }
-        private string Source { get; }
+        internal string Source { get; }
         private ArtifactStorageBoundaries Boundaries { get; }
         private string Database => Path.Combine(Root, "runs.db");
 
@@ -453,8 +566,8 @@ public sealed class ArtifactSealServiceTests
             File.WriteAllBytes(path, bytes);
         }
 
-        internal Task<bool> SealAsync(ArtifactSealService service, string id, long run = 1) =>
-            service.SealAsync(run, id, Source, Private, Boundaries, Fingerprint, InputHash, GenerationMethodEvidence.Completed);
+        internal Task<bool> SealAsync(ArtifactSealService service, string id, long run = 1, bool extended = false) =>
+            service.SealAsync(run, id, Source, extended ? @"\\?\" + Private : Private, Boundaries, Fingerprint, InputHash, GenerationMethodEvidence.Completed);
 
         public void Dispose()
         {

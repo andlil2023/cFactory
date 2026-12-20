@@ -1,4 +1,6 @@
 using CFactory.Core;
+using System.Security.AccessControl;
+using System.Security.Principal;
 
 namespace CFactory.Host.Tests;
 
@@ -113,7 +115,8 @@ public sealed class ArtifactSetCollectorTests
         using var tree = new TempTree();
         tree.WriteOutput("a.txt", "a");
         tree.WriteOutput("b.txt", "b");
-        var collection = ArtifactSetCollector.Collect(tree.Source, tree.Private, tree.Boundaries, Policy(2, 4, 4), 4);
+        tree.WriteOutput("c.txt", "c");
+        var collection = ArtifactSetCollector.Collect(tree.Source, tree.Private, tree.Boundaries, Policy(3, 4, 4), 4);
         string replacement;
         string original;
         using (collection)
@@ -127,9 +130,105 @@ public sealed class ArtifactSetCollectorTests
             original = Path.Combine(candidate, collection.Entries[1].ScratchName);
             File.Move(replacement, Path.Combine(tree.Root, "moved-payload"));
             File.WriteAllText(replacement, "unrelated");
+            File.Delete(Path.Combine(candidate, collection.Entries[2].ScratchName));
         }
         Assert.False(File.Exists(original));
+        Assert.Equal(replacement, Assert.Single(Directory.GetFileSystemEntries(Path.GetDirectoryName(replacement)!)));
         Assert.Equal("unrelated", File.ReadAllText(replacement));
+    }
+
+    [Fact]
+    public void RemovesMovedPayloadWithoutOpeningInaccessibleReplacement()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var tree = new TempTree();
+        tree.WriteOutput("a.txt", "a");
+        tree.WriteOutput("b.txt", "b");
+        var collection = ArtifactSetCollector.Collect(tree.Source, tree.Private, tree.Boundaries, Policy(2, 4, 4), 4);
+        var directory = Assert.Single(Directory.GetDirectories(tree.Private));
+        var replacement = new FileInfo(Path.Combine(directory, collection.Entries[0].ScratchName));
+        File.Move(replacement.FullName, Path.Combine(directory, "moved"));
+        File.WriteAllText(replacement.FullName, "not ours");
+        using var user = WindowsIdentity.GetCurrent();
+        var original = replacement.GetAccessControl(AccessControlSections.Access);
+        var restricted = replacement.GetAccessControl(AccessControlSections.Access);
+        restricted.AddAccessRule(new FileSystemAccessRule(user.User!, FileSystemRights.ReadAttributes | FileSystemRights.ReadData | FileSystemRights.Delete, AccessControlType.Deny));
+        try
+        {
+            replacement.SetAccessControl(restricted);
+            Assert.Throws<UnauthorizedAccessException>(() => File.ReadAllBytes(replacement.FullName));
+            collection.Dispose();
+            Assert.Equal(replacement.FullName, Assert.Single(Directory.GetFileSystemEntries(directory)));
+        }
+        finally
+        {
+            original.SetSecurityDescriptorBinaryForm(original.GetSecurityDescriptorBinaryForm(), AccessControlSections.Access);
+            replacement.SetAccessControl(original);
+            collection.Dispose();
+        }
+        Assert.Equal("not ours", File.ReadAllText(replacement.FullName));
+    }
+
+    [Fact]
+    public void InitializationFailureSurvivesFailedRollbackAndCleanupRetry()
+    {
+        using var tree = new TempTree();
+        using var storage = PrivateArtifactCandidate.OpenStorage(tree.Private, tree.Source, tree.Boundaries);
+        var candidate = new PrivateArtifactCandidate(storage);
+        var failure = new IOException("Initialization failed");
+        var path = Path.Combine(candidate.Path, "00000000");
+        try
+        {
+            var actual = Assert.Throws<IOException>(() => candidate.CreatePayload(out _, () =>
+            {
+                File.SetAttributes(path, FileAttributes.ReadOnly);
+                throw failure;
+            }));
+            Assert.Same(failure, actual);
+            candidate.CleanupAfterFailure(actual);
+            var pending = Assert.IsType<PrivateArtifactCandidate.CleanupPendingException>(
+                actual.Data[typeof(PrivateArtifactCandidate.CleanupPendingException)]);
+            Assert.True(File.Exists(path));
+            File.SetAttributes(path, FileAttributes.Normal);
+            pending.Retry();
+            Assert.Empty(Directory.GetFileSystemEntries(tree.Private));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.SetAttributes(path, FileAttributes.Normal);
+            candidate.Dispose();
+        }
+    }
+
+    [Fact]
+    public void RejectedPayloadBlockedByReaderReportsPendingCleanupWithoutMaskingRejection()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var tree = new TempTree();
+        tree.WriteOutput("a.txt", "payload");
+        FileStream? reader = null;
+        string? payload = null;
+        PrivateArtifactCandidate.CleanupPendingException? pending = null;
+        try
+        {
+            var rejection = Assert.Throws<InvalidDataException>(() => ArtifactSetCollector.Collect(
+                tree.Source, tree.Private, tree.Boundaries, Policy(2, 4, 8), 8, path =>
+                {
+                    payload = Assert.Single(Directory.GetFiles(path));
+                    reader = new FileStream(payload, FileMode.Open, FileAccess.Read, FileShare.Read);
+                }));
+            pending = Assert.IsType<PrivateArtifactCandidate.CleanupPendingException>(
+                rejection.Data[typeof(PrivateArtifactCandidate.CleanupPendingException)]);
+            Assert.Contains("byte allowance", rejection.Message);
+            Assert.Equal(Path.GetFileName(payload), pending.ScratchName);
+            Assert.True(File.Exists(payload));
+        }
+        finally
+        {
+            reader?.Dispose();
+            pending?.Retry();
+        }
+        Assert.Empty(Directory.GetFileSystemEntries(tree.Private));
     }
 
     private static long[] ScratchLengths(string path) => Directory.GetFiles(path)

@@ -11,7 +11,10 @@ internal sealed class PrivateArtifactCandidate : IDisposable
 {
     private readonly VerifiedArtifactDirectory root;
     private readonly VerifiedArtifactDirectory directory;
-    private readonly List<(string Name, Guid Identity)> payloads = [];
+    private readonly HashSet<Guid> payloads = [];
+    private VerifiedArtifactDirectory.PendingRollback? rollback;
+    internal Guid DirectoryId => directory.ScratchId;
+    internal Guid[] OwnedFiles => [.. payloads];
     private bool disposed;
     private bool retained;
 
@@ -26,6 +29,15 @@ internal sealed class PrivateArtifactCandidate : IDisposable
         Id = Guid.NewGuid().ToString("N");
         Path = System.IO.Path.Combine(root.GetPhysicalPath(), Id);
         directory = root.CreateScratchDirectory(Id);
+    }
+
+    internal PrivateArtifactCandidate(VerifiedArtifactDirectory privateRoot, string name, Guid directoryId, Guid[] ownedFiles)
+    {
+        root = privateRoot;
+        Id = name;
+        Path = System.IO.Path.Combine(root.GetPhysicalPath(), name);
+        payloads.UnionWith(ownedFiles);
+        directory = root.ReopenScratch(name, directoryId);
     }
 
     // The host must provide an existing private root that is not writable by the producer.
@@ -49,6 +61,7 @@ internal sealed class PrivateArtifactCandidate : IDisposable
             string physical = root.GetPhysicalPath();
             // Refuse to use aliases or DOS-normalized spellings for the destination. By this
             // point OpenRoot has already rejected redirects in the entire handle chain.
+            if (privateRoot.StartsWith(@"\\?\", StringComparison.Ordinal)) privateRoot = privateRoot[4..];
             int volumeEnd = physical.IndexOf('}');
             if (volumeEnd < 0 || !string.Equals(physical[(volumeEnd + 1)..].TrimEnd('\\'),
                 privateRoot[2..].Replace('/', '\\').TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
@@ -74,25 +87,33 @@ internal sealed class PrivateArtifactCandidate : IDisposable
         }
     }
 
-    internal FileStream CreatePayload(out string name)
+    internal FileStream CreatePayload(out string name, Action? initializing = null)
     {
         name = payloads.Count.ToString("D8", System.Globalization.CultureInfo.InvariantCulture);
-        return CreateOwnedFile(name);
+        return CreateOwnedFile(name, initializing);
     }
 
     internal FileStream CreateManifest() => CreateOwnedFile("manifest.json");
 
     // Address the prepared set by digest before the ledger can publish it. The same
     // open directory handle still owns cleanup after this no-replacement rename.
-    internal void PrepareReference(string digest) => directory.RenameScratchDirectory(root, digest);
+    internal void PrepareReference(string digest, Action? beforeFlush)
+    {
+        directory.RenameScratchDirectory(root, digest);
+        beforeFlush?.Invoke();
+        directory.FlushScratch();
+    }
 
-    private FileStream CreateOwnedFile(string name)
+    private FileStream CreateOwnedFile(string name, Action? initializing = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         payloads.EnsureCapacity(payloads.Count + 1);
-        FileStream stream = directory.CreateScratchPayload(name, out Guid identity);
-        payloads.Add((name, identity));
-        return stream;
+        try { return directory.CreateScratchPayload(name, id => payloads.Add(id), initializing); }
+        catch (Exception failure)
+        {
+            rollback = failure.Data[typeof(VerifiedArtifactDirectory.PendingRollback)] as VerifiedArtifactDirectory.PendingRollback;
+            throw;
+        }
     }
 
     private static bool IsWithin(string child, string parent)
@@ -105,15 +126,68 @@ internal sealed class PrivateArtifactCandidate : IDisposable
     public void Dispose()
     {
         if (disposed) return;
-        disposed = true;
+        if (retained)
+        {
+            disposed = true;
+            directory.Dispose();
+            return;
+        }
+
+        // Keep the pinned directory and identities on failure. Retry never reopens
+        // the candidate by name, and rechecks the identity of each payload it finds.
+        string? pendingName = null;
         try
         {
-            if (!retained)
+            rollback?.Retry();
+            Exception? firstFailure = null;
+            // Names can be replaced or moved. Never even open unrelated entries.
+            foreach (var entry in directory.EnumerateEntries().Where(e => payloads.Contains(e.FileId)).ToArray())
             {
-                foreach (var (name, identity) in payloads) directory.TryDeleteScratchPayload(name, identity);
-                directory.TryDeleteScratchDirectory();
+                try { directory.DeleteOwnedScratchPayload(entry.Name, entry.FileId); }
+                catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception)
+                {
+                    pendingName ??= entry.Name;
+                    firstFailure ??= error;
+                }
+            }
+            if (firstFailure is not null) throw firstFailure;
+            if (!directory.TryDeleteScratchDirectory())
+            {
+                // A delete-pending owned file can keep the directory nonempty until
+                // another handle closes. Only a directory with demonstrably unowned
+                // contents is safe to leave behind without a retry.
+                bool foundUnowned = false;
+                foreach (var entry in directory.EnumerateEntries())
+                {
+                    if (entry.FileId == Guid.Empty || payloads.Contains(entry.FileId))
+                        throw new IOException("Private candidate still contains owned or unverified entries.");
+                    foundUnowned = true;
+                }
+                if (!foundUnowned) throw new IOException("Private candidate deletion remains pending.");
             }
         }
-        finally { directory.Dispose(); }
+        catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception)
+        {
+            throw new CleanupPendingException(this, pendingName, error);
+        }
+        disposed = true;
+        directory.Dispose();
+    }
+
+    internal void CleanupAfterFailure(Exception failure)
+    {
+        try { Dispose(); }
+        catch (CleanupPendingException pending)
+        {
+            // Preserve the original rejection, with a host-only retry token attached.
+            failure.Data[typeof(CleanupPendingException)] = pending;
+        }
+    }
+
+    internal sealed class CleanupPendingException(PrivateArtifactCandidate candidate, string? scratchName, Exception cause)
+        : IOException("Owned private candidate cleanup remains pending.", cause)
+    {
+        internal string? ScratchName { get; } = scratchName;
+        internal void Retry() => candidate.Dispose();
     }
 }

@@ -46,6 +46,14 @@ The three required lists may not contain blank entries. `baselineInputs` entries
 
 Supplied limits must be JSON integer numbers, not quoted numbers, fractions, `null` or overflow: the first three must fit a signed 32-bit integer and the byte limits a signed 64-bit integer. This binding requirement applies even when disabled. When enabled, all six effective values must be positive, and `maxFileBytes <= maxGenerationBytes <= maxRunBytes`; equality is allowed. These are configuration declarations, not runtime metering.
 
+## Internal sealing boundary
+
+`ArtifactSealService` is a Windows host primitive, not a workflow step or agent tool. Its caller supplies an unfinished reservation, a disposable source and an existing host-only local storage root outside the source, worktree and both Git directories. Keep that root exclusive to one host and ledger, inaccessible to producers, and stable across retries. The per-run admission gate coordinates service instances in that host, not separate host processes.
+
+Sealing applies the captured count and raw-byte limits during collection. Before collecting, it verifies the complete inventory and hashes of prior winners. Unknown usage stops admission. A private candidate is published only by a matching `Sealed` ledger result. Neither its presence nor a protected baseline match authorizes promotion. Payloads, paths and cleanup receipts stay outside permanent run JSON.
+
+Before renaming a prepared candidate the host flushes a private `pending-<run>-<checksum>` receipt containing its directory and file identities. A subsequent same-run seal reconciles receipts against SQLite before admission, even for an already finished reservation. It preserves winners and retries identity-checked cleanup of unpublished sets; it does not sweep unrelated directories. An interrupted history read leaves the candidate private. For failures during collection before a receipt exists, a cleanup obstruction is attached to the original exception as a host-only retry handle. This is not a general orphan sweeper for crashes during collection.
+
 ## Lexical paths and matching
 
 All paths and patterns are repository-relative and slash-separated. Validation is lexical only: it does not check existence, inspect the filesystem, resolve links or establish physical containment. A successful match does not authorize filesystem access.

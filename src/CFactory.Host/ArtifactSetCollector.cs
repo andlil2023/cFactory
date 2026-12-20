@@ -6,6 +6,8 @@ namespace CFactory.Host;
 /// <summary>Collects verified traversal streams into bounded private scratch. Instances are single-use.</summary>
 internal sealed class ArtifactSetCollector
 {
+    private static readonly System.Text.UTF8Encoding StrictUtf8 = new(false, true);
+
     internal sealed record Entry(string Name, long Length, byte[] Sha256, string ScratchName);
     internal sealed record Collection(PrivateArtifactCandidate Candidate, IReadOnlyList<Entry> Entries, long TotalBytes) : IDisposable
     {
@@ -14,11 +16,12 @@ internal sealed class ArtifactSetCollector
 
         public void Dispose()
         {
+            // Retry authority lives in the candidate's own pinned directory handle.
             try { Candidate.Dispose(); }
             finally
             {
-                try { OwnedRoot?.Dispose(); }
-                finally { SourceRoot?.Dispose(); }
+                OwnedRoot?.Dispose();
+                SourceRoot?.Dispose();
             }
         }
     }
@@ -77,22 +80,32 @@ internal sealed class ArtifactSetCollector
             collectionStarted?.Invoke();
             ArtifactOutputTraversal.Traverse(sourceRoot, policy, (name, input) =>
             {
+                // JSON would silently replace malformed UTF-16 with U+FFFD.
+                _ = StrictUtf8.GetByteCount(name);
                 if (entries.Count >= settings.MaxFiles) throw new InvalidDataException("Artifact file count exceeds policy.");
                 long allowance = Math.Min(settings.MaxFileBytes, Math.Min(settings.MaxGenerationBytes - total, remainingRunAllowance - total));
                 if (allowance < 0) throw new InvalidDataException("Artifact byte allowance exceeded.");
                 string scratchName;
                 BoundedUtf8Copy.Result result;
                 using (var output = candidate.CreatePayload(out scratchName))
+                {
                     result = BoundedUtf8Copy.Copy(input, output, allowance);
+                    output.Flush(flushToDisk: true);
+                }
                 total = checked(total + result.Length);
                 entries.Add(new Entry(name, result.Length, result.Sha256, scratchName));
             });
             return new Collection(candidate, entries.AsReadOnly(), total);
         }
-        catch
+        catch (Exception rejection)
         {
             try { rejectedScratchObserver?.Invoke(candidate.Path); }
-            finally { candidate.Dispose(); }
+            catch (Exception observerFailure)
+            {
+                candidate.CleanupAfterFailure(observerFailure);
+                throw;
+            }
+            candidate.CleanupAfterFailure(rejection);
             throw;
         }
     }
