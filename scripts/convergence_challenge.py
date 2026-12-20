@@ -124,14 +124,14 @@ SHARES_API = '''public static class Service
     public static long[] Distribute(long units, (string Id, long Weight)[] requests)
     {
         var eligible = new HashSet<string>(StringComparer.Ordinal);
-        return Rules.Split(units, requests.Select(x => eligible.Add(x.Id) ? x.Weight : 0L).ToArray());
+        return Rules.Split(units, requests.Select(x => x.Id is not null && eligible.Add(x.Id) ? x.Weight : 0L).ToArray());
     }
 }
 '''
 FEED = '''public record Change(string Id, long Version, string Value, bool Deleted);
 public static class Rules
 {
-    public static Change[] Latest(Change[] log) => log.GroupBy(r => r.Id, StringComparer.Ordinal)
+    public static Change[] Latest(Change[] log) => log.Where(r => r.Id is not null).GroupBy(r => r.Id, StringComparer.Ordinal)
         .Select(g => g.OrderBy(r => r.Version).Last()).Where(r => !r.Deleted)
         .OrderBy(r => r.Version).ThenBy(r => r.Id, StringComparer.Ordinal).ToArray();
 }
@@ -211,7 +211,8 @@ Check(typeof(Service).GetMethod("Running")!.ReturnType==typeof(long[]));''',
     'calendar': Case('Subtract blackouts from the union of operating windows',
         'Rules.Merge must canonicalize unsorted half-open signed long intervals: ignore reversed and empty ranges, merge overlaps '
         'and touching windows, return sorted maximal non-overlapping intervals. Service.Open subtracts the union of closures from '
-        'the union of shifts with identical output rules. Do not enumerate ticks, modify arguments or use overflowing endpoint arithmetic. '
+        'the union of shifts with identical output rules. All interval arrays are non-null; do not assert behavior for null arrays. '
+        'Do not enumerate ticks, modify arguments or use overflowing endpoint arithmetic. '
         'Catch unmerged adjacent shifts and losing the tail after an interior closure. Include both long extremes.',
         (CALENDAR[:CALENDAR.index('        var rows')] + '        return intervals.OrderBy(x => x.Start).ToArray();\n    }\n}\n',
          CALENDAR_API[:CALENDAR_API.index('        var result')] + '        return Rules.Merge(shifts);\n    }\n}\n'),
@@ -243,6 +244,7 @@ Check(Rules.Merge([(0,2),(2,5)]).Length==1);''',
         'are zero return zeros; otherwise floor the exact proportional shares, then distribute remaining single units by largest '
         'fractional remainder, breaking ties by earlier input position. Intermediate sums and products need not fit long or decimal. '
         'Service.Distribute gives weight only to the first occurrence of each non-null ordinal case-sensitive ID, even when its weight is zero. '
+        'Requests with null IDs receive zero. Arrays are non-null; do not assert behavior for null arrays. '
         'Leave inputs untouched. Catch reversed remainder ties and giving duplicate IDs a second chance.',
         (SHARES[:SHARES.index('        var total')] + '        return weights.Select(w => units*w/Math.Max(1L,weights.Sum())).ToArray();\n    }\n}\n',
          SHARES_API[:SHARES_API.index('        var eligible')] + '        return Rules.Split(units,requests.Select(r=>r.Weight).ToArray());\n    }\n}\n'),
@@ -252,6 +254,7 @@ Check(Rules.Merge([(0,2),(2,5)]).Length==1);''',
         '''[Fact] public void Both() {
         Assert.Equal(new long[]{1,0},Rules.Split(1,[long.MaxValue,long.MaxValue]));
         Assert.Equal(new long[]{0,0,9}, Service.Distribute(9,[("a",0),("a",1),("A",1)]));
+        Assert.Equal(new long[]{0,9}, Service.Distribute(9,[(null,5),("A",1)]));
     }''',
         '''var max=long.MaxValue;
 foreach(var n in new long[]{1,0,7,31,max}) foreach(var w in new long[][]{[],[0,0],[1,1],[0,2,7,3],[max,max,max],[max,1,max-1]}) {
@@ -265,24 +268,30 @@ foreach(var n in new long[]{1,0,7,31,max}) foreach(var w in new long[][]{[],[0,0
     for(int i=0;i<w.Length;i++) for(int j=0;j<w.Length;j++) if(bonus[i]>bonus[j])
         Check(remainders[i]>remainders[j] || (remainders[i]==remainders[j] && i<j));
 }
+Check(Service.Distribute(7,[(null,4),("x",1),(null,2)]).SequenceEqual(new long[]{0,7,0}));
+Check(Service.Distribute(7,[(null,4)]).SequenceEqual(new long[]{0}));
 (string,long)[] requests=[("x",0),("X",1),("x",1),("b",1),("X",2)]; var copy=requests.ToArray();
 Check(Service.Distribute(5,requests).SequenceEqual(new long[]{0,3,0,2,0}) && copy.SequenceEqual(requests));''',
         (('ThenBy(i => i)', 'ThenByDescending(i => i)'), ('eligible.Add(x.Id) ?', 'x.Weight > 0 && eligible.Add(x.Id) ?'))),
     'cursor': Case('Resume a compacted event feed without gaps or resurrection',
         'Rules.Latest reduces an unordered Change log to the highest signed long Version per ordinal case-sensitive non-null Id; '
-        'last input occurrence wins ties. A winning deletion removes that ID. Sort survivors by ascending Version then ordinal Id. '
+        'ignore records with null IDs. Last input occurrence wins ties. A winning deletion removes that ID. Sort survivors by ascending Version then ordinal Id. '
         'Service.Page takes at most limit (nonnegative) strictly after the nullable composite cursor, even when the cursor no longer exists. '
         'Reduce before paging and do not mutate inputs. Catch resurrected tombstones and skipping a sibling at a page boundary with equal versions.',
-        (FEED[:FEED.index('log.GroupBy')] + 'log.Where(c=>!c.Deleted).ToArray();\n}\n',
+        (FEED[:FEED.index('log.Where')] + 'log.Where(c=>!c.Deleted).ToArray();\n}\n',
          FEED_API[:FEED_API.index('        Rules.Latest')] + '        Rules.Latest(log).Take(limit).ToArray();\n}\n'), (FEED, FEED_API),
         '''[Fact] public void Contract() => Assert.Empty(Rules.Latest([new("x",1,"old",false),new("x",2,"",true)]));
     [Theory, InlineData(1), InlineData(2)] public void Boundary(int n) => Assert.Empty(Service.Page([new("x",1,"v",false)],(n,"x"),1));''',
         '''[Fact] public void Both() {
         Change[] rows=[new("a",1,"1",false),new("A",1,"2",false),new("c",1,"3",false),new("c",1,"",true)];
+        Assert.Empty(Rules.Latest([new(null,1,"ignored",false)]));
         Assert.Equal(2,Rules.Latest(rows).Length);
         Assert.Equal("a",Assert.Single(Service.Page(rows,(1,"A"),1)).Id);
     }''',
         '''System.Globalization.CultureInfo.CurrentCulture=new System.Globalization.CultureInfo("tr-TR");
+Change[] mixed=[new(null,0,"ignored",false),new("x",1,"kept",false)];
+Check(Rules.Latest(mixed).SequenceEqual(new[]{mixed[1]}));
+Check(Service.Page(mixed,null,1).SequenceEqual(new[]{mixed[1]}));
 var rand=new Random(433);
 for(int n=0;n<100;n++) {
     var rows=Enumerable.Range(0,n).Select(i=>new Change(new[]{"i","I","x","A","a"}[rand.Next(5)],new long[]{-1,0,1,long.MaxValue,long.MinValue}[rand.Next(5)],i.ToString(),rand.Next(4)==0)).ToArray();
@@ -296,7 +305,7 @@ for(int n=0;n<100;n++) {
     Check(Service.Page(rows,cursor,3).Length==0 && rows.SequenceEqual(saved));
     Check(Service.Page(rows,(0,"H"),2).SequenceEqual(expected.Where(x=>x.Version>0||x.Version==0&&string.CompareOrdinal(x.Id,"H")>0).Take(2)));
 }''',
-        (('log.GroupBy', 'log.Where(x => !x.Deleted).GroupBy'), ('string.CompareOrdinal(r.Id, a.Id) > 0', 'false')), 'red'),
+        (('.GroupBy', '.Where(x => !x.Deleted).GroupBy'), ('string.CompareOrdinal(r.Id, a.Id) > 0', 'false')), 'red'),
     'settlement': Case('Roll back failed batches including their idempotency keys',
         'Rules.Apply mutates a nonnegative long balance array only on a successful transfer. Reject nonpositive amounts, equal accounts, '
         'insufficient funds and destination overflow without throwing or changing balances. Indices are in range. Service.Settle processes '
@@ -416,7 +425,14 @@ def validate(root, data):
             shutil.copytree(root / 'bench' / name / 'grade/files/oracle', oracle)
             run(work, cmd, 'IC_GRADE_REJECT: production compilation' if case.initial.startswith('CS') else 'IC_GRADE_REJECT: behavior')
             spec = json.loads((oracle / 'spec.json').read_text(encoding='utf-8'))
-            for variant, code in case.variants():
+            probes = list(case.variants())
+            # Reproduce the original reference defects without changing the two
+            # regression-test mutations that count toward the benchmark score.
+            if name == 'apportion':
+                probes.append(('null-id', (SHARES, SHARES_API.replace('x.Id is not null && ', ''))))
+            if name == 'cursor':
+                probes.append(('null-id', (FEED.replace('.Where(r => r.Id is not null)', ''), FEED_API)))
+            for variant, code in probes:
                 sources(work, code)
                 try:
                     challenge_grade.behavior(work, oracle, spec)

@@ -31,6 +31,8 @@ For an offline CLI preflight, create a new state directory and copy the fragment
 
 ## Challenge v1
 
+**Null contracts:** `apportion` excludes null IDs while retaining a zero share at each excluded position. `cursor` ignores records with null IDs. `calendar` supplies non-null arrays; tests must not prescribe behavior for null arrays. Earlier manifests did not cover these boundaries consistently. Keep their results intact; use a new directory and label for corrected workloads. Replays of saved candidates are diagnostic, not new autonomous deliveries. Do not mix scores from different manifests or retroactively treat a clarification as an original requirement.
+
 Generate a **different** directory using the same offline prerequisites. Use an installed Python interpreter that will remain accessible to the isolated host; the grader command pins its absolute executable path. The challenge uses the same scheduler, public build/test commands, manifest, label format and read-only report as the pilot.
 
 ```powershell
