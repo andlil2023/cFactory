@@ -144,18 +144,23 @@ public sealed class ArtifactSetCollectorTests
         using var tree = new TempTree();
         tree.WriteOutput("a.txt", "a");
         tree.WriteOutput("b.txt", "b");
-        var collection = ArtifactSetCollector.Collect(tree.Source, tree.Private, tree.Boundaries, Policy(2, 4, 4), 4);
+        using var collection = ArtifactSetCollector.Collect(tree.Source, tree.Private, tree.Boundaries, Policy(2, 4, 4), 4);
         var directory = Assert.Single(Directory.GetDirectories(tree.Private));
         var replacement = new FileInfo(Path.Combine(directory, collection.Entries[0].ScratchName));
         File.Move(replacement.FullName, Path.Combine(directory, "moved"));
         File.WriteAllText(replacement.FullName, "not ours");
         using var user = WindowsIdentity.GetCurrent();
-        var original = replacement.GetAccessControl(AccessControlSections.Access);
-        var restricted = replacement.GetAccessControl(AccessControlSections.Access);
-        restricted.AddAccessRule(new FileSystemAccessRule(user.User!, FileSystemRights.ReadAttributes | FileSystemRights.ReadData | FileSystemRights.Delete, AccessControlType.Deny));
+        // Acquire restoration rights before restricting the file. Do not depend on
+        // reopening it by path under the runner's newly restricted permissions.
+        using var control = replacement.Create(FileMode.Open, FileSystemRights.Read | FileSystemRights.ChangePermissions,
+            FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.None, null);
+        var original = control.GetAccessControl();
+        var restricted = control.GetAccessControl();
+        restricted.AddAccessRule(new FileSystemAccessRule(user.User!,
+            FileSystemRights.ReadAttributes | FileSystemRights.ReadData | FileSystemRights.Delete, AccessControlType.Deny));
         try
         {
-            replacement.SetAccessControl(restricted);
+            control.SetAccessControl(restricted);
             Assert.Throws<UnauthorizedAccessException>(() => File.ReadAllBytes(replacement.FullName));
             collection.Dispose();
             Assert.Equal(replacement.FullName, Assert.Single(Directory.GetFileSystemEntries(directory)));
@@ -163,8 +168,7 @@ public sealed class ArtifactSetCollectorTests
         finally
         {
             original.SetSecurityDescriptorBinaryForm(original.GetSecurityDescriptorBinaryForm(), AccessControlSections.Access);
-            replacement.SetAccessControl(original);
-            collection.Dispose();
+            control.SetAccessControl(original);
         }
         Assert.Equal("not ours", File.ReadAllText(replacement.FullName));
     }
