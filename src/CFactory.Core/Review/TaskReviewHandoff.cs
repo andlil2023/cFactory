@@ -40,11 +40,27 @@ internal static class TaskReviewHandoff
     internal static string? RecurringUnfinished(int task, int attempt, IReadOnlyList<AttemptFeedback> history,
         IReadOnlyList<Review> reviews)
     {
-        var pair = history.Reverse().Where(f => f is not
-            { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.CorrectionRequested }).Take(2).ToArray();
-        if (pair.Length != 2 || pair[0].Attempt != attempt - 1 || pair[1].Attempt != attempt - 2 ||
-            pair.Any(f => f is not { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.UnfinishedHandoffReason,
-                UnfinishedIds.Count: > 0, ReviewExecutionId: not null })) return null;
+        var rows = history.Where(f => f is not
+            { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.CorrectionRequested }).ToArray();
+        var pair = new List<AttemptFeedback>(2);
+        var index = rows.Length - 1;
+        for (var expected = attempt - 1; expected >= attempt - 2; expected--)
+        {
+            if (index < 0 || rows[index] is not { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.UnfinishedHandoffReason,
+                    UnfinishedIds.Count: > 0, ReviewExecutionId: not null } terminal || terminal.Attempt != expected) return null;
+            pair.Add(terminal);
+            index--;
+            // An inner command rejection does not replace the outer attempt's final handoff.
+            // Only skip positively identified earlier command failures from that same attempt;
+            // do not hide provider/protocol failures, stop decisions or out-of-order history.
+            while (index >= 0 && rows[index].Attempt == expected)
+            {
+                var check = rows[index--];
+                if (check is not { Reason: "exit-code" or "timeout", FactoryVerification: not null, ExecutionDiagnostic: null } ||
+                    check.Routing is not (null or { Kind: VerificationRoute.Candidate, Stop: false }) ||
+                    !check.FactoryVerification.Any(v => v.Name == check.Source && !v.Passed)) return null;
+            }
+        }
 
         var source = ForDispatch(task, history, reviews);
         if (source?.Review is not { } review || pair.Any(f => f.ReviewExecutionId != review.ExecutionId) ||
