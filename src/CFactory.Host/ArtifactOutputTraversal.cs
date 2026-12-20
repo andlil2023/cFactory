@@ -12,6 +12,15 @@ internal static class ArtifactOutputTraversal
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(consumer);
         using var root = VerifiedArtifactDirectory.OpenRoot(hostAssignedPath);
+        return Traverse(root, policy, consumer, afterEnumeration);
+    }
+
+    internal static bool Traverse(VerifiedArtifactDirectory root, ArtifactPolicySnapshot policy,
+        Action<string, Stream> consumer, Action<string>? afterEnumeration = null)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+        ArgumentNullException.ThrowIfNull(policy);
+        ArgumentNullException.ThrowIfNull(consumer);
         Walk(root, "", policy, consumer, afterEnumeration);
         return true;
     }

@@ -32,7 +32,16 @@ internal sealed class PrivateArtifactCandidate : IDisposable
     // Merely being outside the source tree is not a substitute for that access boundary.
     internal static VerifiedArtifactDirectory OpenStorage(string privateRoot, string sourceRoot, ArtifactStorageBoundaries boundaries)
     {
+        using var source = VerifiedArtifactDirectory.OpenRoot(sourceRoot);
+        return OpenStorage(privateRoot, source, sourceRoot, boundaries);
+    }
+
+    internal static VerifiedArtifactDirectory OpenStorage(string privateRoot, VerifiedArtifactDirectory sourceRoot,
+        string sourcePath, ArtifactStorageBoundaries boundaries)
+    {
         ArgumentNullException.ThrowIfNull(boundaries);
+        ArgumentNullException.ThrowIfNull(sourceRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(boundaries.CommonGitDirectory, nameof(boundaries.CommonGitDirectory));
         var root = VerifiedArtifactDirectory.OpenRoot(privateRoot);
         try
@@ -45,7 +54,10 @@ internal sealed class PrivateArtifactCandidate : IDisposable
                 privateRoot[2..].Replace('/', '\\').TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Ambiguous private storage path.");
 
-            foreach (string excluded in new[] { sourceRoot, boundaries.DisposableSourceCopy, boundaries.Worktree, boundaries.GitDirectory, boundaries.CommonGitDirectory })
+            string sourcePhysical = sourceRoot.GetPhysicalPath();
+            if (IsWithin(physical, sourcePhysical) || IsWithin(sourcePhysical, physical))
+                throw new IOException("Private storage must be separate from source and excluded host trees.");
+            foreach (string excluded in new[] { boundaries.DisposableSourceCopy, boundaries.Worktree, boundaries.GitDirectory, boundaries.CommonGitDirectory })
             {
                 using var exclusion = VerifiedArtifactDirectory.OpenRoot(excluded);
                 string excludedPhysical = exclusion.GetPhysicalPath();

@@ -10,11 +10,16 @@ internal sealed class ArtifactSetCollector
     internal sealed record Collection(PrivateArtifactCandidate Candidate, IReadOnlyList<Entry> Entries, long TotalBytes) : IDisposable
     {
         internal VerifiedArtifactDirectory? OwnedRoot { get; init; }
+        internal VerifiedArtifactDirectory? SourceRoot { get; init; }
 
         public void Dispose()
         {
             try { Candidate.Dispose(); }
-            finally { OwnedRoot?.Dispose(); }
+            finally
+            {
+                try { OwnedRoot?.Dispose(); }
+                finally { SourceRoot?.Dispose(); }
+            }
         }
     }
 
@@ -22,14 +27,44 @@ internal sealed class ArtifactSetCollector
     {
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentOutOfRangeException.ThrowIfNegative(remainingRunAllowance);
-        var root = PrivateArtifactCandidate.OpenStorage(privateRoot, sourceRoot, boundaries);
-        try { return Collect(sourceRoot, root, policy, remainingRunAllowance, rejectedScratchObserver) with { OwnedRoot = root }; }
-        catch { root.Dispose(); throw; }
+        var verifiedSource = VerifiedArtifactDirectory.OpenRoot(sourceRoot);
+        VerifiedArtifactDirectory? root = null;
+        try
+        {
+            root = PrivateArtifactCandidate.OpenStorage(privateRoot, verifiedSource, sourceRoot, boundaries);
+            return CollectCore(verifiedSource, root, policy, remainingRunAllowance, rejectedScratchObserver, null) with { OwnedRoot = root, SourceRoot = verifiedSource };
+        }
+        catch
+        {
+            root?.Dispose();
+            verifiedSource.Dispose();
+            throw;
+        }
     }
 
     internal static Collection Collect(string sourceRoot, VerifiedArtifactDirectory privateRoot,
         ArtifactPolicySnapshot policy, long remainingRunAllowance, Action<string>? rejectedScratchObserver = null,
         Action? collectionStarted = null)
+    {
+        var verifiedSource = VerifiedArtifactDirectory.OpenRoot(sourceRoot);
+        try
+        {
+            var result = CollectCore(verifiedSource, privateRoot, policy, remainingRunAllowance, rejectedScratchObserver, collectionStarted);
+            return result with { SourceRoot = verifiedSource };
+        }
+        catch { verifiedSource.Dispose(); throw; }
+    }
+
+    // The host may pin the source before validating private storage and retain that exact
+    // directory identity through traversal. Ownership remains with the caller.
+    internal static Collection Collect(VerifiedArtifactDirectory sourceRoot, VerifiedArtifactDirectory privateRoot,
+        ArtifactPolicySnapshot policy, long remainingRunAllowance, Action<string>? rejectedScratchObserver = null,
+        Action? collectionStarted = null) =>
+        CollectCore(sourceRoot, privateRoot, policy, remainingRunAllowance, rejectedScratchObserver, collectionStarted);
+
+    private static Collection CollectCore(VerifiedArtifactDirectory sourceRoot, VerifiedArtifactDirectory privateRoot,
+        ArtifactPolicySnapshot policy, long remainingRunAllowance, Action<string>? rejectedScratchObserver,
+        Action? collectionStarted)
     {
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentOutOfRangeException.ThrowIfNegative(remainingRunAllowance);

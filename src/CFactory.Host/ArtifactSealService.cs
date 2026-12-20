@@ -54,12 +54,13 @@ internal sealed class ArtifactSealService(IGenerationResultStore results, IArtif
             if (capture is null || capture.Policy.Revision != reservation.PolicyRevision) return false;
             var settings = capture.Policy.Settings;
             if (!settings.Enabled) return false;
-            using var storage = PrivateArtifactCandidate.OpenStorage(privateRoot, sourceRoot, boundaries);
+            using var verifiedSource = VerifiedArtifactDirectory.OpenRoot(sourceRoot);
+            using var storage = PrivateArtifactCandidate.OpenStorage(privateRoot, verifiedSource, sourceRoot, boundaries);
             if (!ArtifactRunBudget.TryGetRemaining(history, storage, settings.MaxRunBytes,
                 cancellationToken, out long remaining)) return false;
 
             cancellationToken.ThrowIfCancellationRequested();
-            using var collection = ArtifactSetCollector.Collect(sourceRoot, storage, capture.Policy, remaining,
+            using var collection = ArtifactSetCollector.Collect(verifiedSource, storage, capture.Policy, remaining,
                 rejectedScratchObserver, collectionStarted);
             if (collection.Entries.Count == 0) return false;
 
