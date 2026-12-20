@@ -13,7 +13,11 @@ internal sealed class PrivateArtifactCandidate : IDisposable
     private readonly VerifiedArtifactDirectory directory;
     private readonly List<(string Name, Guid Identity)> payloads = [];
     private bool disposed;
+    private bool retained;
 
+    internal void Retain() => retained = true;
+
+    internal string Id { get; }
     internal string Path { get; }
 
     // The host must provide an existing private root that is not writable by the producer.
@@ -41,9 +45,9 @@ internal sealed class PrivateArtifactCandidate : IDisposable
                     throw new IOException("Private storage must be separate from source and excluded host trees.");
             }
 
-            string name = Guid.NewGuid().ToString("N");
-            Path = System.IO.Path.Combine(physical, name);
-            directory = root.CreateScratchDirectory(name);
+            Id = Guid.NewGuid().ToString("N");
+            Path = System.IO.Path.Combine(physical, Id);
+            directory = root.CreateScratchDirectory(Id);
         }
         catch
         {
@@ -54,8 +58,15 @@ internal sealed class PrivateArtifactCandidate : IDisposable
 
     internal FileStream CreatePayload(out string name)
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
         name = payloads.Count.ToString("D8", System.Globalization.CultureInfo.InvariantCulture);
+        return CreateOwnedFile(name);
+    }
+
+    internal FileStream CreateManifest() => CreateOwnedFile("manifest.json");
+
+    private FileStream CreateOwnedFile(string name)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
         payloads.EnsureCapacity(payloads.Count + 1);
         FileStream stream = directory.CreateScratchPayload(name, out Guid identity);
         payloads.Add((name, identity));
@@ -75,8 +86,11 @@ internal sealed class PrivateArtifactCandidate : IDisposable
         disposed = true;
         try
         {
-            foreach (var (name, identity) in payloads) directory.TryDeleteScratchPayload(name, identity);
-            directory.TryDeleteScratchDirectory();
+            if (!retained)
+            {
+                foreach (var (name, identity) in payloads) directory.TryDeleteScratchPayload(name, identity);
+                directory.TryDeleteScratchDirectory();
+            }
         }
         finally
         {
