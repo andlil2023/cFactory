@@ -6,7 +6,7 @@ using Microsoft.Win32.SafeHandles;
 namespace CFactory.Host;
 
 /// <summary>Authority for opening one component at a time, never a reconstructed child path.</summary>
-internal sealed class VerifiedArtifactDirectory : IDisposable
+internal sealed partial class VerifiedArtifactDirectory : IDisposable
 {
     internal readonly record struct Entry(string Name, Guid FileId);
     internal sealed class NotDirectoryException() : IOException("Artifact child is not a directory.");

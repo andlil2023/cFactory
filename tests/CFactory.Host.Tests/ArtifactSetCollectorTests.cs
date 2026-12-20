@@ -1,0 +1,165 @@
+using CFactory.Core;
+
+namespace CFactory.Host.Tests;
+
+public sealed class ArtifactSetCollectorTests
+{
+    [Theory]
+    [InlineData("count", 1, 3, 5, 8, 1)]
+    [InlineData("per-file", 2, 2, 4, 8, 1)]
+    [InlineData("generation", 2, 3, 4, 8, 2)]
+    [InlineData("run", 2, 3, 8, 4, 2)]
+    public void StagesEqualityButDoesNotCreateAnExtraFileOrWriteAnExcessByte(
+        string limit, int maxFiles, int maxFileBytes, int maxGenerationBytes, int remainingRunBytes,
+        int filesAtEquality)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var tree = new TempTree();
+        var policy = Policy(maxFiles, maxFileBytes, maxGenerationBytes);
+        tree.WriteOutput("a.txt", "ab");
+        if (filesAtEquality == 2) tree.WriteOutput("b.txt", "cd");
+
+        using (var exact = ArtifactSetCollector.Collect(tree.Source, tree.Private, tree.Boundaries, policy, remainingRunBytes))
+        {
+            Assert.Equal(2L * filesAtEquality, exact.TotalBytes);
+            Assert.Equal(filesAtEquality, exact.Entries.Count);
+            Assert.Equal(Enumerable.Repeat(2L, filesAtEquality), ScratchLengths(exact.Candidate.Path));
+        }
+        Assert.Empty(Directory.GetFileSystemEntries(tree.Private));
+
+        // For aggregate failures, keep the input lengths identical so either enumeration
+        // order must leave two staged bytes in the first file and one in the second.
+        if (limit == "generation") policy = Policy(maxFiles, maxFileBytes, maxGenerationBytes - 1);
+        if (limit == "run") remainingRunBytes--;
+        if (limit == "per-file") tree.WriteOutput("a.txt", "abc");
+        if (limit == "count") tree.WriteOutput("b.txt", "cd");
+
+        long[]? rejectedLengths = null;
+        var rejection = Assert.Throws<InvalidDataException>(() => ArtifactSetCollector.Collect(
+            tree.Source, tree.Private, tree.Boundaries, policy, remainingRunBytes,
+            path => rejectedLengths = ScratchLengths(path)));
+        Assert.Contains(limit == "count" ? "file count" : "byte allowance", rejection.Message);
+        Assert.NotNull(rejectedLengths);
+        Assert.Equal(limit is "count" or "per-file" ? new long[] { 2 } : new long[] { 2, 1 }, rejectedLengths);
+        Assert.Empty(Directory.GetFileSystemEntries(tree.Private));
+    }
+
+    [Theory]
+    [InlineData("source-copy")]
+    [InlineData("worktree")]
+    [InlineData("git")]
+    public void RejectsPrivateStorageInsideAnyExcludedTreeBeforeStaging(string exclusion)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var tree = new TempTree();
+        tree.WriteOutput("a.txt", "a");
+        string destination = Directory.CreateDirectory(Path.Combine(tree.Root, exclusion, "private-sibling")).FullName;
+        var error = Assert.Throws<IOException>(() => ArtifactSetCollector.Collect(
+            tree.Source, destination, tree.Boundaries, Policy(2, 4, 4), 4));
+        Assert.Contains("separate", error.Message);
+        Assert.Empty(Directory.GetFileSystemEntries(destination));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RejectsPrivateStorageInCommonGitDirectoryOutsideWorktreeRegistration(bool supplyCommonDirectory)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var tree = new TempTree();
+        tree.WriteOutput("a.txt", "a");
+        string common = Directory.CreateDirectory(Path.Combine(tree.Root, "repo", ".git")).FullName;
+        string registration = Directory.CreateDirectory(Path.Combine(common, "worktrees", "run")).FullName;
+        string destination = Directory.CreateDirectory(Path.Combine(common, "private-scratch")).FullName;
+        var boundaries = new ArtifactStorageBoundaries(registration, tree.Boundaries.Worktree,
+            tree.Boundaries.DisposableSourceCopy, supplyCommonDirectory ? common : null!);
+
+        if (supplyCommonDirectory)
+            Assert.Contains("separate", Assert.Throws<IOException>(Collect).Message);
+        else
+            Assert.Equal(nameof(ArtifactStorageBoundaries.CommonGitDirectory),
+                Assert.Throws<ArgumentNullException>(Collect).ParamName);
+        Assert.Empty(Directory.GetFileSystemEntries(destination));
+
+        void Collect()
+        {
+            using var collection = ArtifactSetCollector.Collect(tree.Source, destination, boundaries, Policy(2, 4, 4), 4);
+        }
+    }
+
+    [Fact]
+    public void RejectsOrdinaryDirectoryUnderRedirectedAncestorBeforeStaging()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var tree = new TempTree();
+        tree.WriteOutput("a.txt", "a");
+        string target = Directory.CreateDirectory(Path.Combine(tree.Boundaries.Worktree, "ordinary-child")).FullName;
+        string junction = Path.Combine(tree.Root, "redirect");
+        RedirectTestSupport.CreateDirectoryRedirect(junction, tree.Boundaries.Worktree, junction: true);
+        try
+        {
+            var error = Assert.Throws<IOException>(() => ArtifactSetCollector.Collect(tree.Source,
+                Path.Combine(junction, "ordinary-child"), tree.Boundaries, Policy(2, 4, 4), 4));
+            Assert.Contains("reparse point", error.Message);
+            Assert.Empty(Directory.GetFileSystemEntries(target));
+        }
+        finally { Directory.Delete(junction); }
+    }
+
+    [Fact]
+    public void CandidateCannotBeRenamedAndDisposalPreservesUnownedReplacementPayload()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var tree = new TempTree();
+        tree.WriteOutput("a.txt", "a");
+        tree.WriteOutput("b.txt", "b");
+        var collection = ArtifactSetCollector.Collect(tree.Source, tree.Private, tree.Boundaries, Policy(2, 4, 4), 4);
+        string replacement;
+        string original;
+        using (collection)
+        {
+            string candidate = Assert.Single(Directory.GetDirectories(tree.Private));
+            var moved = Path.Combine(tree.Root, "moved");
+            Assert.ThrowsAny<IOException>(() => Directory.Move(candidate, moved));
+            Assert.False(Directory.Exists(moved));
+
+            replacement = Path.Combine(candidate, collection.Entries[0].ScratchName);
+            original = Path.Combine(candidate, collection.Entries[1].ScratchName);
+            File.Move(replacement, Path.Combine(tree.Root, "moved-payload"));
+            File.WriteAllText(replacement, "unrelated");
+        }
+        Assert.False(File.Exists(original));
+        Assert.Equal("unrelated", File.ReadAllText(replacement));
+    }
+
+    private static long[] ScratchLengths(string path) => Directory.GetFiles(path)
+        .OrderBy(f => f, StringComparer.Ordinal).Select(f => new FileInfo(f).Length).ToArray();
+
+    private static ArtifactPolicySnapshot Policy(int files, long perFile, long generation) => ArtifactPolicySnapshot.Capture(new ArtifactGenerationConfig
+    {
+        Enabled = true, MaxFiles = files, MaxFileBytes = perFile, MaxGenerationBytes = generation,
+        Projects = new Dictionary<string, ArtifactProject> { ["p"] = new() { Project = "p.csproj" } },
+        AllowedExtensions = [".txt"], AllowedDestinations = ["*.txt"], ProtectedPaths = ["never"]
+    });
+
+    private sealed class TempTree : IDisposable
+    {
+        public string Root { get; } = Path.Combine(Path.GetTempPath(), "collector-" + Guid.NewGuid().ToString("N"));
+        public string Source { get; }
+        public string Private { get; }
+        public ArtifactStorageBoundaries Boundaries { get; }
+
+        public TempTree()
+        {
+            string copy = Make("source-copy");
+            Source = Directory.CreateDirectory(Path.Combine(copy, "output")).FullName;
+            Private = Make("private");
+            string git = Make("git");
+            Boundaries = new(git, Make("worktree"), copy, git);
+        }
+
+        private string Make(string name) => Directory.CreateDirectory(Path.Combine(Root, name)).FullName;
+        public void WriteOutput(string name, string text) => File.WriteAllText(Path.Combine(Source, name), text);
+        public void Dispose() => Directory.Delete(Root, recursive: true);
+    }
+}
