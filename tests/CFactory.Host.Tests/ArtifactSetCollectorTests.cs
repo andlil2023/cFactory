@@ -1,5 +1,7 @@
 using CFactory.Core;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using Microsoft.Win32.SafeHandles;
 using System.Security.Principal;
 
 namespace CFactory.Host.Tests;
@@ -147,7 +149,9 @@ public sealed class ArtifactSetCollectorTests
         using var collection = ArtifactSetCollector.Collect(tree.Source, tree.Private, tree.Boundaries, Policy(2, 4, 4), 4);
         var directory = Assert.Single(Directory.GetDirectories(tree.Private));
         var replacement = new FileInfo(Path.Combine(directory, collection.Entries[0].ScratchName));
-        File.Move(replacement.FullName, Path.Combine(directory, "moved"));
+        RenameWithinPinnedDirectory(replacement.FullName);
+        Assert.False(File.Exists(replacement.FullName));
+        Assert.True(File.Exists(Path.Combine(directory, "moved")));
         File.WriteAllText(replacement.FullName, "not ours");
         using var user = WindowsIdentity.GetCurrent();
         // Acquire restoration rights before restricting the file. Do not depend on
@@ -172,6 +176,34 @@ public sealed class ArtifactSetCollectorTests
         }
         Assert.Equal("not ours", File.ReadAllText(replacement.FullName));
     }
+
+    // A full destination path can cause Windows to reopen the pinned parent with
+    // incompatible sharing. A simple NT rename acts in the file's existing parent.
+    private static void RenameWithinPinnedDirectory(string path)
+    {
+        using var file = CreateFileW(path, 0x10000 /* DELETE */, 7 /* share all */, IntPtr.Zero,
+            3 /* OPEN_EXISTING */, 0x00200000 /* OPEN_REPARSE_POINT */, IntPtr.Zero);
+        if (file.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        byte[] name = System.Text.Encoding.Unicode.GetBytes("moved");
+        // FILE_RENAME_INFORMATION: no replacement, null RootDirectory, byte count, name.
+        int offset = 2 * IntPtr.Size;
+        byte[] info = new byte[offset + sizeof(int) + name.Length];
+        BitConverter.TryWriteBytes(info.AsSpan(offset), name.Length);
+        name.CopyTo(info, offset + sizeof(int));
+        int status = NtSetInformationFile(file, out _, info, (uint)info.Length, 10 /* FileRenameInformation */);
+        Assert.True(status == 0, $"Same-directory rename failed: NTSTATUS 0x{status:X8}");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoStatusBlock { internal IntPtr Status; internal UIntPtr Information; }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security,
+        uint creation, uint flags, IntPtr template);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtSetInformationFile(SafeFileHandle file, out IoStatusBlock status,
+        byte[] information, uint length, int informationClass);
 
     [Fact]
     public void InitializationFailureSurvivesFailedRollbackAndCleanupRetry()
