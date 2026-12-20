@@ -365,12 +365,24 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             var notes = step.Notes(context);
             List<AttemptFeedback>? dispatchHistory = null;
             IReadOnlyList<Review>? dispatchReviews = null;
-            // Select before starting the execution so the journal and the provider agree. A
-            // resumed check without a writer and a panel repair never consume this route.
+            (PanelRepairRequestEvidence.ResolvedHandoff? Handoff, AttemptFeedback? Failure)? dispatchPanel = null;
+            // Select before starting the execution so the journal and the provider agree.
+            // Resumed checks without a writer never consume this route.
             if (resumeModel is not null)
             {
                 model = resumeModel;
                 notes = [.. notes, $"implementation model: operator selected {model} for this resumed task."];
+            }
+            else if (step is ImplementStep && attempt >= 2 && context.TaskNumber is { } panelTaskNumber && context.FixRound is { } panelRound &&
+                !resumeChecks && !evidenceRecheck && config.ImplementEscalationModel() is { } panelModel)
+            {
+                dispatchHistory = (await store.ListFeedbackAsync(runId, step.Name, panelTaskNumber)).Select(f => f.Feedback).ToList();
+                dispatchPanel = await PanelRepairRequestEvidence.ResolveHandoffAsync(store, runId, panelTaskNumber, panelRound, attempt, dispatchHistory);
+                if (dispatchPanel.Value.Handoff?.EscalationBlocker(attempt, dispatchHistory) is { } panelId)
+                {
+                    model = panelModel;
+                    notes = [.. notes, $"panel repair escalation: {panelId} remained blocked after attempt {attempt - 1}; this attempt uses {model} within the existing budget."];
+                }
             }
             else if (step is ImplementStep && attempt >= 3 && context.TaskNumber is { } task && context.FixRound is null &&
                 !resumeChecks && !evidenceRecheck && config.ImplementEscalationModel() is { } stronger)
@@ -433,7 +445,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         {
                             if (!step.Checks.OfType<ReviewCheck>().Any())
                                 throw new StepFailedException(step.Name, "Panel repair requires independent task review.");
-                            var resolved = await PanelRepairRequestEvidence.ResolveHandoffAsync(store, runId, panelTask, round, current, previous);
+                            var resolved = dispatchPanel ?? await PanelRepairRequestEvidence.ResolveHandoffAsync(store, runId, panelTask, round, current, previous);
                             if (resolved.Failure is { } failure)
                             {
                                 await store.AddFeedbackAsync(runId, step.Name, failure, panelTask);
@@ -476,7 +488,13 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         }
                         if (step is ImplementStep && precedingPass is not null)
                             prompt += precedingPass;
-                        if (panel is not null) prompt += panel.ContractPrompt();
+                        if (panel is not null)
+                        {
+                            prompt += panel.ContractPrompt();
+                            if (panel.EscalationBlocker(current, previous) is { } recurring)
+                                prompt += $"\nChange strategy for unresolved panel repair {recurring}. Inspect the concrete missing change or observation at the assigned boundary and implement it with the available file tools. " +
+                                    "Preserve completed work and all assigned obligations. This handoff grants no new permissions, attempts or evidence; all existing verification and independent review remain required.";
+                        }
                         if (step is ImplementStep) await VerifyRepairHeadAsync(context, ct);
                         var trackedCheck = checks?.BindTracked(context.Workspace ?? throw new InvalidOperationException("No implementation worktree."), exploratory);
                         return new PreparedAgentRequest(new AgentRequest(step.Role, model, prompt,

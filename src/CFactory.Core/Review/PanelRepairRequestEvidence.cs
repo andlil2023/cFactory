@@ -39,6 +39,21 @@ public static class PanelRepairRequestEvidence
         internal TaskReviewDispositionResult Classify(string? finalText) =>
             TaskReviewDispositions.Parse(finalText, ExpectedIds);
 
+        // The panel/task review already rejected these obligations. A validated blocked
+        // handoff is a second unresolved observation, not an independent review verdict.
+        // Select the stronger writer on the next existing attempt: a second identical
+        // blocked handoff can end retries, so waiting for two would be too late.
+        internal string? EscalationBlocker(int attempt, IReadOnlyList<AttemptFeedback> history)
+        {
+            var prior = history.LastOrDefault(f => f is not
+                { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.CorrectionRequested });
+            if (prior is not { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason,
+                    BlockedIds.Count: > 0 } || prior.Attempt != attempt - 1 ||
+                prior.ReviewExecutionId != TaskReview?.ExecutionId ||
+                prior.BlockedIds.Any(id => !ExpectedIds.Contains(id, StringComparer.Ordinal))) return null;
+            return ExpectedIds.FirstOrDefault(id => prior.BlockedIds.Contains(id, StringComparer.Ordinal));
+        }
+
         internal string ContractPrompt()
         {
             return Evidence + "\nPanel disposition response contract:\n" +
