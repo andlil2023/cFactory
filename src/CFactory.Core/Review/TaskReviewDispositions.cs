@@ -52,9 +52,12 @@ internal static class TaskReviewDispositions
             Missing([]);
             return Result();
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
-            errors.Add("Final response must be a single valid JSON disposition object with valid strings.");
+            // The exception message can quote private model output. Only expose the
+            // parser position; never search for an embedded JSON object to accept.
+            errors.Add($"Invalid disposition JSON (line {ex.LineNumber + 1}, byte {ex.BytePositionInLine + 1}). " +
+                "Return one JSON object with no preface, code fence or trailing text.");
             Missing([]);
             return Result();
         }
@@ -85,7 +88,7 @@ internal static class TaskReviewDispositions
                     errors.Add("Malformed disposition: provide an object with a current ID and valid fields.");
                     continue;
                 }
-                if (!expected.Contains(id)) { errors.Add($"{id}: foreign or stale ID; use only current IDs."); continue; }
+                if (!expected.Contains(id)) { errors.Add("A foreign or stale ID was supplied; use only current IDs."); continue; }
                 if (!seen.Add(id)) { errors.Add($"{id}: duplicate disposition; provide exactly one."); continue; }
                 var allowed = new HashSet<string>(["id", "status", "change", "reference", "justification", "impediment"], StringComparer.Ordinal);
                 var fieldNames = new HashSet<string>(StringComparer.Ordinal);
@@ -94,13 +97,15 @@ internal static class TaskReviewDispositions
                 {
                     if (!allowed.Contains(property.Name))
                     {
-                        errors.Add($"{id}: unexpected field '{property.Name}'; remove it.");
+                        errors.Add($"{id}: unexpected field; use only id, status, change, reference, justification or impediment.");
                         invalidShape = true;
+                        break;
                     }
                     else if (!fieldNames.Add(property.Name))
                     {
                         errors.Add($"{id}: duplicate field '{property.Name}'; provide it only once.");
                         invalidShape = true;
+                        break;
                     }
                 }
                 if (invalidShape) continue;

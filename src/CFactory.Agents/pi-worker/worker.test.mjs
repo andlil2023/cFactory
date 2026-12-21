@@ -540,13 +540,17 @@ async function runWorker(request) {
 test("local readiness is offline; a real Pi chat completion streams a scoped worktree tool round trip", async t => {
     const { cwd, agentDirectory } = fixture(t);
     const requests = [];
+    // The pinned session has no final-only schema capability. Keep tool turns intact
+    // and pass even a malformed final handoff to the host without extracting JSON.
+    const prompt = "Check status. Return only the dispositions JSON object.";
+    const finalText = 'I checked the status.\n{"dispositions":[]}';
     const server = createServer(async (req, res) => {
         let data = "";
         for await (const chunk of req) data += chunk;
         requests.push({ path: req.url, headers: req.headers, body: JSON.parse(data) });
         const first = requests.length === 1;
         const delta = first ? { tool_calls: [{ index: 0, id: "read1", type: "function",
-            function: { name: "workspace_read", arguments: '{"path":"status.txt"}' } }] } : { content: "ready" };
+            function: { name: "workspace_read", arguments: '{"path":"status.txt"}' } }] } : { content: finalText };
         const chunk = { id: `chat-${requests.length}`, object: "chat.completion.chunk", model: localProvider.model,
             choices: [{ index: 0, delta, finish_reason: first ? "tool_calls" : "stop" }],
             usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 } };
@@ -569,7 +573,7 @@ test("local readiness is offline; a real Pi chat completion streams a scoped wor
         [local.name]: { baseUrl: "http://127.0.0.1:1/v1", headers: { "X-Private": "inert-model" } },
     } }));
     fs.writeFileSync(path.join(agentDirectory, "settings.json"), '{"defaultTools":["bash"],"defaultThinkingLevel":"off"}');
-    const output = await runWorker({ command: "run", agentDirectory, workingDirectory: cwd, tools: "read", prompt: "Check status",
+    const output = await runWorker({ command: "run", agentDirectory, workingDirectory: cwd, tools: "read", prompt,
         localProvider: local, model: qualified, heartbeatIntervalSeconds: 15 });
     assert.equal(requests.length, 2, JSON.stringify(output));
     for (const { path, headers, body } of requests) {
@@ -579,6 +583,9 @@ test("local readiness is offline; a real Pi chat completion streams a scoped wor
         assert.equal(body.model, local.model);
         assert.equal(body.stream, true);
         assert.equal(body.max_completion_tokens, local.maxTokens);
+        assert.equal(body.response_format, undefined);
+        assert.equal(body.text?.format, undefined);
+        assert.ok(JSON.stringify(body.messages.find(m => m.role === "user").content).includes(prompt));
         assert.equal(body.reasoning_effort, "high");
         assert.ok(body.thinking_budget_tokens > 0);
         assert.deepEqual(body.tools.map(tool => tool.function.name).sort(), ["workspace_list", "workspace_read", "workspace_search"]);
@@ -587,7 +594,7 @@ test("local readiness is offline; a real Pi chat completion streams a scoped wor
     assert.ok(output.some(e => e.kind === "system" && e.text === `Pi session started (${qualified})`));
     assert.ok(output.some(e => e.kind === "tool" && e.text === "workspace_read"));
     assert.ok(output.some(e => e.signal === "progress" && e.phase === "streaming"));
-    assert.deepEqual(output.at(-1), { type: "result", success: true, model: qualified, finalText: "ready",
+    assert.deepEqual(output.at(-1), { type: "result", success: true, model: qualified, finalText,
         turns: 2, inputTokens: 8, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 });
 });
 

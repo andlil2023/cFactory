@@ -492,10 +492,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         prompt += reviewHandoff;
                         if (panel is not null)
                         {
-                            prompt += panel.ContractPrompt();
                             if (panel.EscalationBlocker(current, previous) is { } recurring)
                                 prompt += $"\nChange strategy for unresolved panel repair {recurring}. Inspect the concrete missing change or observation at the assigned boundary and implement it with the available file tools. " +
                                     "Preserve completed work and all assigned obligations. This handoff grants no new permissions, attempts or evidence; all existing verification and independent review remain required.";
+                            prompt += panel.ContractPrompt();
                         }
                         if (step is ImplementStep) await VerifyRepairHeadAsync(context, ct);
                         var trackedCheck = checks?.BindTracked(context.Workspace ?? throw new InvalidOperationException("No implementation worktree."), exploratory);
@@ -509,7 +509,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     },
                     async (execution, agent, output) =>
                     {
-                        var services = new AttemptServices(this, context, execution.Id, current, maxAttempts, repairLimit) { RepairsUsed = usedRepairs };
+                        var services = new AttemptServices(this, context, execution.Id, current, maxAttempts, repairLimit)
+                            { RepairsUsed = usedRepairs, ResumeModel = resumeModel };
                         var info = new AttemptInfo(current, output, restoredClaims ?? agent.FinalText) { RecoveryReview = recoveryReview };
                         // Every returned edit, including a repair, goes through the same candidate gate.
                         // Only a nonterminal mechanical rejection can spend an inner reservation.
@@ -970,7 +971,20 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
     {
         if (step is ImplementStep && step.Checks.OfType<ReviewCheck>().FirstOrDefault() is { } review)
         {
-            var handoff = await review.PrepareHandoffAsync(context, attempt, services, panel, ct);
+            Task<CheckAgentRun> CorrectHandoffAsync(string prompt, CancellationToken token)
+            {
+                // Use the run-scoped model map. A pin applies to this task's implementer,
+                // including a correction on a later verification repair.
+                var (model, reason) = services.ResumeModel is { } pin
+                    ? (pin, "operator selected " + pin)
+                    : config.ImplementEscalationModel() is { } stronger
+                        ? (stronger, "invalid handoff; using implement-escalation")
+                        : (config.ModelFor("implement"), "no distinct implement-escalation configured");
+                return services.RunPreparedAgentAsync("handoff-correction", "implement", ToolProfile.WorktreeRead,
+                    new PreparedPrompt(prompt, new PromptPolicy([])), [$"handoff correction model: {model} ({reason})"], token, model);
+            }
+
+            var handoff = await review.PrepareHandoffAsync(context, attempt, CorrectHandoffAsync, panel, ct);
             if (handoff.Rejection is { } rejection)
             {
                 await services.WriteAsync("system", "task repair: skipping verification and review. " + rejection.Summary);
@@ -1053,6 +1067,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         public long Edit { get; set; } = executionId;
         public bool HasEditBudget => attempt < maxAttempts || RepairsUsed < repairLimit;
         public int RepairsUsed { get; set; }
+        public string? ResumeModel { get; init; }
         public string? Candidate { get; set; }
         public TaskGateObservation? Observation { get; private set; }
 

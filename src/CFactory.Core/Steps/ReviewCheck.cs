@@ -22,7 +22,8 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
     internal const string CorrectionExhausted = "handoff-correction-exhausted";
 
     internal async Task<(AttemptInfo Attempt, AttemptFeedback? Rejection, bool Final)> PrepareHandoffAsync(
-        RunContext context, AttemptInfo attempt, IAttemptServices services, PanelRepairRequestEvidence.ResolvedHandoff? panel, CancellationToken ct)
+        RunContext context, AttemptInfo attempt, Func<string, CancellationToken, Task<CheckAgentRun>> correctHandoff,
+        PanelRepairRequestEvidence.ResolvedHandoff? panel, CancellationToken ct)
     {
         if (context.TaskNumber is null) return (attempt, null, false);
         ct.ThrowIfCancellationRequested();
@@ -57,8 +58,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 context.RejectedPassHistory = (context.TaskNumber, StepRunner.PassHistory(attempt.FinalText, changed));
                 var prompt = panel?.CorrectionPrompt(attempt.FinalText, claims) ??
                     TaskReviewHandoff.CorrectionPrompt(review!, [.. previous, request], attempt.FinalText, claims);
-                var corrected = await services.RunPreparedAgentAsync("handoff-correction", "implement", ToolProfile.WorktreeRead,
-                    new PreparedPrompt(prompt, new PromptPolicy([])), [], ct);
+                var corrected = await correctHandoff(prompt, ct);
                 await workspaces.VerifyAsync(workspace, ct);
                 attempt = attempt with { FinalText = corrected.FinalText };
                 claims = TaskReviewDispositions.Parse(corrected.FinalText, ids, allowUnfinished: panel is null);
