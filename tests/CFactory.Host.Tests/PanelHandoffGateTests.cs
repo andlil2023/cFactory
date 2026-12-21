@@ -32,6 +32,70 @@ public sealed partial class AutomaticFinalReviewRepairTests
     }
 
     [Theory]
+    [InlineData(true, "preface")]
+    [InlineData(false, "overlong")]
+    [InlineData(true, "valid")]
+    [InlineData(false, "valid")]
+    public async Task Panel_correction_must_be_reviewable_not_just_a_successful_call(bool automatic, string answer)
+    {
+        await using var h = new Harness(enabled: automatic, maxAttempts: 4);
+        h.Config.Models[FactoryConfig.ImplementEscalationKey] = "strong";
+        ScriptPanel(h, (request, _) =>
+        {
+            var json = PanelReply.Success(request)!;
+            if (request.Tools != ToolProfile.WorktreeRead) return Task.FromResult(Reply("My changes:\n" + json));
+            return Task.FromResult(Reply(answer switch
+            {
+                "preface" => "Private explanation before JSON:\n" + json,
+                "overlong" => json.Replace("Added guard", new string('x', 1501)),
+                _ => json
+            }));
+        });
+        var expected = answer == "valid" ? RunState.Succeeded : RunState.Failed;
+        var run = await h.ExecuteAsync(automatic ? expected : RunState.ReviewFailed);
+        if (!automatic)
+        {
+            var source = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Reviewer == "code-quality");
+            await h.Scheduler.FixAsync(run.Id, [$"{source.Id}:0"], false, "Repair this finding");
+            await h.Notifier.WaitForRunStateAsync(run.Id, expected);
+        }
+
+        var task = Assert.Single(await h.Store.ListTasksAsync(run.Id), t => t.FixRound == 1);
+        var calls = h.Runner.Calls.Select(c => c.Request).Where(r => r.Role == "implement").Skip(1).ToArray();
+        Assert.Equal(2, calls.Length);
+        Assert.Equal(PanelReply.Ids(calls[0]), PanelReply.Ids(calls[1]));
+        Assert.All(calls, r =>
+        {
+            Assert.EndsWith("No preface, summary, code fence or trailing text.", r.Prompt);
+            Assert.DoesNotContain("finish with a short summary", r.Prompt);
+        });
+        Assert.Contains("</prior_response>", calls[1].Prompt);
+        Assert.Equal(("strong", ToolProfile.WorktreeRead), (calls[1].Model, calls[1].Tools));
+        var executions = (await h.Store.ListExecutionsAsync(run.Id)).Where(e => e.Task == task.Number).ToArray();
+        var correction = Assert.Single(executions, e => e.Stage == "handoff-correction");
+        Assert.Equal((ExecutionState.Succeeded, 1, "strong"), (correction.State, correction.Attempt, correction.Model));
+        var feedback = await h.Store.ListFeedbackAsync(run.Id, "implement", task.Number);
+        Assert.Equal("handoff-correction-requested", feedback[0].Feedback.Reason);
+        Assert.Contains("preface", feedback[0].Feedback.Details);
+        if (answer == "valid")
+        {
+            Assert.Equal(2, h.Commands.Requests.Count);
+            Assert.Contains(executions, e => e.Stage == "review");
+            Assert.NotNull(task.CommitSha);
+            Assert.Contains(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 2);
+        }
+        else
+        {
+            Assert.Single(h.Commands.Requests);
+            Assert.Equal(["implement", "handoff-correction"], executions.Select(e => e.Stage));
+            Assert.Null(task.CommitSha);
+            Assert.Equal("handoff-correction-exhausted", feedback[1].Feedback.Reason);
+            Assert.Contains(answer == "preface" ? "preface" : "1500", feedback[1].Feedback.Details);
+            Assert.DoesNotContain("Private explanation", feedback[1].Feedback.Details);
+        }
+    }
+
+    [Theory]
     [InlineData("missing")]
     [InlineData("duplicate")]
     [InlineData("foreign")]
@@ -171,7 +235,7 @@ public sealed partial class AutomaticFinalReviewRepairTests
             Assert.Null((await h.Store.ListTasksAsync(active.Id)).Single(t => t.FixRound == 1).CommitSha);
             return Reply(outcome switch
             {
-                "spent" => "incomplete again",
+                "spent" => "Repaired the build:\n" + PanelReply.Success(request),
                 "blocked" => Dispositions(Block(ids[0]), Address(ids[1])),
                 _ => PanelReply.Success(request)!
             });
@@ -182,6 +246,8 @@ public sealed partial class AutomaticFinalReviewRepairTests
         Assert.Equal(outcome == "success" ? new[] { "implement", "handoff-correction", "implement-repair", "review" }
             : ["implement", "handoff-correction", "implement-repair"], calls.Select(e => e.Stage));
         Assert.All(calls, e => Assert.Equal(1, e.Attempt));
+        var repair = h.Runner.Calls.Last(c => c.Request.Role == "implement").Request;
+        Assert.EndsWith("No preface, summary, code fence or trailing text.", repair.Prompt);
         var feedback = await h.Store.ListFeedbackAsync(run.Id, "implement", task.Number);
         Assert.Equal("handoff-correction-requested", feedback[0].Feedback.Reason);
         Assert.Equal("verify", feedback[1].Feedback.Source);

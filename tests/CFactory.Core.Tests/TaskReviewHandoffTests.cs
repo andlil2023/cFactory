@@ -121,8 +121,25 @@ public class TaskReviewHandoffTests
     {
         var result = TaskReviewDispositions.Parse(Json(new { id = Ids[0], status = "addressed", change = "test", evidence = "test:42" }), [Ids[0]]);
         Assert.False(result.Complete);
-        Assert.Contains(result.Corrections, e => e.Contains(Ids[0]) && e.Contains("unexpected field 'evidence'"));
+        Assert.Contains(result.Corrections, e => e.Contains(Ids[0]) && e.Contains("unexpected field") && e.Contains("reference"));
         Assert.DoesNotContain(result.Corrections, e => e.Contains(Ids[0]) && e.Contains("provide exactly one disposition"));
+    }
+
+    [Fact]
+    public void Diagnostics_do_not_quote_untrusted_text_or_repeat_unbounded_field_names()
+    {
+        const string privateText = "sensitive-model-output";
+        var fields = Enumerable.Range(0, 100).ToDictionary(i => privateText + i, _ => "value");
+        fields["id"] = Ids[0];
+        var badShape = TaskReviewDispositions.Parse(Json(fields), [Ids[0]]);
+        Assert.Single(badShape.Corrections);
+        string[] replies = [Json(fields), Json(new { id = privateText }), privateText + "\n" + Json(fields)];
+        foreach (var reply in replies)
+        {
+            var result = TaskReviewDispositions.Parse(reply, [Ids[0]]);
+            Assert.False(result.Reviewable);
+            Assert.DoesNotContain(privateText, string.Join("\n", result.Corrections));
+        }
     }
 
     [Fact]

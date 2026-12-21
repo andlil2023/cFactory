@@ -246,7 +246,8 @@ public partial class RunSchedulerTests
         h.Commands.On(Build, FakeCommand.Pass(), FakeCommand.Fail(1, "compiler failure"));
         h.Runner.Handler = (call, index, _) => Task.FromResult(index switch
         {
-            0 => Ok, 1 => Reject, 3 => CompleteRepairClaims(call.Request, Ok), _ => Ok with { FinalText = "malformed" }
+            0 => Ok, 1 => Reject, 3 => CompleteRepairClaims(call.Request, Ok),
+            _ => Ok with { FinalText = "Summary:\n" + CompleteRepairClaims(call.Request, Ok).FinalText }
         });
         var run = await h.SubmitRepoRunAsync();
         await h.Notifier.WaitForRunStateAsync(run.Id, RunState.Failed);
@@ -260,6 +261,8 @@ public partial class RunSchedulerTests
         using var prior = JsonDocument.Parse(h.Runner.Requests[^1].Prompt.Split("<previous_attempts>")[1].Split("</previous_attempts>")[0]);
         var build = prior.RootElement[2];
         Assert.Contains("compiler failure", build.GetProperty("details").GetString());
+        Assert.Contains("preface", rejected[^1].Details);
+        Assert.EndsWith("No preface, summary, code fence or trailing text.", h.Runner.Requests[^1].Prompt);
         Assert.False(build.GetProperty("factoryVerification")[0].GetProperty("passed").GetBoolean());
         using var history = History(h.Runner.Requests[^1].Prompt);
         using var corrected = JsonDocument.Parse(history.RootElement.GetProperty("finalText").GetString()!);

@@ -114,6 +114,11 @@ internal static class TaskReviewHandoff
     internal static IEnumerable<Blocker> Blockers(Review review) => ReviewFeedback.Checklist(review.ExecutionId, review.Findings)
         .Where(item => item.Id is not null).Select(item => new Blocker(item.Id!, item.Finding));
 
+    // Last on every active repair request, after history, examples and strategy guidance.
+    internal const string FinalAnswer =
+        "After tool use, return ONLY the dispositions JSON object. Start with { and end with }. " +
+        "Keep fields concise. No preface, summary, code fence or trailing text.";
+
     internal const string EvidencePolicy =
         "Check every obligation against the current candidate before reporting. Never label unfinished work as addressed, promise future edits as completed, or invent an external impediment. " +
         "For addressed, identify the actual change (including an existing fix) and where it proves the required observation. For tests cite the exercised path and discriminating assertion, not just a test name or pass count. " +
@@ -164,11 +169,11 @@ internal static class TaskReviewHandoff
             "{\"dispositions\":[{\"id\":\"<current blocker ID>\",\"status\":\"addressed\",\"change\":\"specific change\",\"reference\":\"test name and assertion or code reference\"}]}. " +
             "Provide exactly one entry per current ID. For status disputed, provide justification instead of change/reference; " +
             "for status blocked, provide impediment. Optional fields, if present, must be nonblank strings. " +
-            "Keep editing until the work is complete. If returning with known missing work, use status unfinished with justification naming the missing change or proof and the next concrete action. " +
+            "If returning with known missing work, use status unfinished with justification naming the missing change or proof and the next concrete action. " +
             "Unfinished is not addressed or externally blocked. It skips checks and review and consumes the current attempt; it grants no extra budget. " +
             "Each descriptive field is limited to 1500 UTF-16 code units. A reference is an untrusted claim, not a passed check. " +
             EvidencePolicy + "Do not invent evidence. An incomplete response gets at most one read-only correction within this attempt; if still incomplete the task stops for operator action. " +
             "Use blocked only to identify a specific dependency, unavailable permission/resource, or unresolved operator decision preventing the work; " +
             "'not implemented', 'tests missing', and an exhausted quick-check allowance describe remaining work, not an external impediment.\n" +
-            "After tool use, return ONLY the dispositions JSON object. Start with { and end with }. No preface, summary, code fence or trailing text.";
+            FinalAnswer;
 }
