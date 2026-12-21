@@ -91,6 +91,7 @@ public sealed record TaskScope(PlanTask Task, int Position, int Size, IReadOnlyL
     string? FailedTaskTitle = null, bool EvidenceOnly = false)
 {
     internal bool EvidenceRecheck { get; init; }
+    internal bool ObserveReviewResults { get; init; }
     internal bool ObserveRepairResults => Task.FixRound is not null || EvidenceRecheck;
 }
 

@@ -30,7 +30,7 @@ internal sealed class TaskCommandReport : IDisposable
                 {
                     var project = TaskExecutionProof.ProjectForBinary(projects, context.WorkingDirectory, p);
                     return (Project: project, Image: project is null || !captureImage ? null :
-                        final ? TaskExecutionProof.ImageHash(p) : TaskExecutionProof.FixtureImage(context, p));
+                        final || context.Scope?.ObserveReviewResults == true ? TaskExecutionProof.ImageHash(p) : TaskExecutionProof.FixtureImage(context, p));
                 }, StringComparer.Ordinal);
         var rows = reports.SelectMany(p => TaskExecutionProof.MarkAmbiguousRows(p.Actual)).Select(r => r with
         {

@@ -197,6 +197,9 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 "Only when an independently grounded must finding is solely about unavailable factory execution proof, add \"missingExecutionEvidence\":true to that finding. " +
                 "Identify the required observation. Report missing tests, weak assertions and code defects separately without that flag. " +
                 "Do not require a stronger contract or a specific implementation technique without a supplied requirement.";
+        var criteria = ApplicableCriterionChecks(context.Specification, context.Scope);
+        if (!finalFix && criteria.Values.Contains(CriterionCheck.Test))
+            prompt += "\n" + ReviewVerdict.ExecutionEvidenceInstructions;
         if (context.TaskTestEvidence.Count > 0)
         {
             var readCurrent = TestImpactInputs.ReadCurrent(workspace.Path);
@@ -211,8 +214,9 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 "The evidence lists exactly which selected tests ran and their outcomes, as actual TRX method identities, case names and outcomes " +
                 "from the latest successful check pass, not inferred from names, agent claims or an exit code. " +
                 "Trimmed tiers and skipped tests are reported counts, not failures. " +
-                "When the evidence has no rows, no tests reach this change and it is left to the final full run: that is not missing verification " +
-                "and must not by itself be a blocker. You may still require a test for new behaviour, through the normal test-quality rules. " +
+                "For an empty impact selection only: When the evidence has no rows, no tests reach this change and it is left to the final full run; " +
+                "this must not by itself be a blocker. An empty configured report or excerpt does not prove a required case ran. " +
+                "You may still require a test for new behaviour, through the normal test-quality rules. " +
                 "Ordinarily relevant selected/changed fixtures and non-passing rows are included; " +
                 "omittedResults counts unrelated passing rows retained in durable test-impact-evidence output, and " +
                 "omittedPotentiallyRelevantResults counts rows not shown; missing rows must not be assumed passed. All rows remain in durable output. " +
@@ -263,7 +267,6 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 "A complete handoff does not imply approval.\n<task_repair_claims>\n" + json + "\n</task_repair_claims>\n\n" + ReviewPrompt.EndSentence;
         }
 
-        var criteria = ApplicableCriterionChecks(context.Specification, context.Scope);
         async Task<ReviewVerdict?> ParseAsync(string? text) => finalFix
             ? ReviewVerdict.ParseFinalFix(text, rules, repair, diff.Repair is not null)
             : prior is not null
@@ -280,7 +283,9 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         {
             if (used != 0) throw new StepFailedException(StepName, "review produced no verdict");
             await services.WriteAsync("system", "review: verdict unreadable, running the review once more");
-            review = await ReviewAsync(services, prompt, rules, ct);
+            var guidance = ReviewVerdict.RetryGuidance(review.FinalText, !finalFix);
+            review = await ReviewAsync(services, prompt + "\n\nPrevious verdict was unreadable. " + guidance +
+                " Reassess the candidate independently; keep every supported blocker.", rules, ct);
             verdict = await ParseAsync(review.FinalText)
                 ?? throw new StepFailedException(StepName, "review produced no verdict");
         }

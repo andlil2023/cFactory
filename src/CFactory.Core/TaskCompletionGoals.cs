@@ -18,7 +18,8 @@ internal sealed record TaskCompletionGoals(int Task, long? SpecificationExecutio
         AssignedReview.Count > 0 || CurrentReview.Length > 0 || Panel?.Findings.Count > 0 || HasExecutionRequests;
 
     // A repair may introduce, rename or split tests that no previous plan could name.
-    internal static bool ObserveCases(RunContext context) => context.Scope?.ObserveRepairResults == true || From(context)?.HasExecutionRequests == true;
+    internal static bool ObserveCases(RunContext context) => context.Scope is { ObserveRepairResults: true } or { ObserveReviewResults: true }
+        || From(context)?.HasExecutionRequests == true;
 
     internal bool HasExecutionRequests => PlannedEvidence is { } e &&
         (e.RequiredTests?.Count > 0 || e.RequiredCases?.Count > 0 || e.FixtureFiles?.Count > 0);

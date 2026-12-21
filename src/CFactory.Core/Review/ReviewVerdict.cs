@@ -26,7 +26,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         var scoped = criteria?.Where(pair => pair.Value != CriterionCheck.Manual)
             .GroupBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First().Value, StringComparer.OrdinalIgnoreCase);
-        return Parse(finalText, given, (item, finding) => WithPlanConflict(item, GroundFirstReview(item, finding, given, scoped)));
+        return Parse(finalText, given, (item, finding) => WithPlanConflict(item, GroundFirstReview(item, finding, given, scoped)), ordinary: true);
     }
 
     // A new repair regression uses file/line for the causal edit and the same scenario fields as a first review.
@@ -92,7 +92,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         });
 
     private static ReviewVerdict? Parse(string? finalText, IReadOnlyList<Rule> given,
-        Func<JsonElement, ReviewFinding, ReviewFinding> normalize)
+        Func<JsonElement, ReviewFinding, ReviewFinding> normalize, bool ordinary = false)
     {
         using var document = FinalJson.LastObject(finalText);
         if (document is null) return null;
@@ -102,13 +102,38 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         var findings = new List<ReviewFinding>();
         foreach (var item in items.EnumerateArray())
         {
-            if (ReadFinding(item, given) is not { } finding) return null;
+            if (ReadFinding(item, given) is not { } finding || ordinary && MissingExecutionFlag(item, finding)) return null;
             var grounded = normalize(item, finding);
             if (grounded.MissingExecutionEvidence && grounded.Severity != RuleSeverity.Must) return null;
             findings.Add(grounded);
         }
         return new ReviewVerdict(Text(root, "summary") ?? "", findings);
     }
+
+    // Do not let a missing flag silently downgrade an execution blocker to advice.
+    private static bool MissingExecutionFlag(JsonElement item, ReviewFinding finding) =>
+        finding.Severity == RuleSeverity.Must && !finding.MissingExecutionEvidence &&
+        item.TryGetProperty("criterionEvidence", out var evidence) && evidence.ValueKind == JsonValueKind.Object &&
+        OptionalText(evidence, "kind") == "execution-evidence";
+
+    // A diagnostic for the existing read-only retry. Never interpolate untrusted verdict text.
+    internal static string RetryGuidance(string? text, bool ordinary)
+    {
+        using var document = FinalJson.LastObject(text);
+        if (document is null || !TryReadItems(document.RootElement, out var items))
+            return "Return one final JSON object with a findings array, without trailing text.";
+        if (ordinary && items.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.Object &&
+            (item.TryGetProperty("missingExecutionEvidence", out _) ||
+             item.TryGetProperty("criterionEvidence", out var evidence) && evidence.ValueKind == JsonValueKind.Object &&
+             OptionalText(evidence, "kind") == "execution-evidence")))
+            return "Check missingExecutionEvidence on each finding. It requires an independently grounded must. " + ExecutionEvidenceInstructions;
+        return "Check every finding: severity must be must or should, problem must be nonblank, and missingExecutionEvidence may be true only on an independently grounded must.";
+    }
+
+    internal const string ExecutionEvidenceInstructions =
+        "For a criterion-only blocker solely about unavailable required execution, use an assigned test criterion, " +
+        "missingExecutionEvidence:true and criterionEvidence with kind execution-evidence, nonblank trigger naming the required observation and nonblank failure describing the missing outcome. " +
+        "Do not use this kind for missing tests, weak assertions, defects or observed failures.";
 
     private static bool TryReadItems(JsonElement root, out JsonElement items) =>
         root.TryGetProperty("findings", out items) && items.ValueKind == JsonValueKind.Array;
@@ -119,7 +144,7 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         var findings = new List<(JsonElement, ReviewFinding)>();
         foreach (var item in items.EnumerateArray())
         {
-            if (ReadFinding(item, given) is not { } finding) return null;
+            if (ReadFinding(item, given) is not { } finding || MissingExecutionFlag(item, finding)) return null;
             findings.Add((item, finding));
         }
         return findings;
@@ -151,7 +176,12 @@ public sealed record ReviewVerdict(string Summary, IReadOnlyList<ReviewFinding> 
         var failure = OptionalText(value, "failure");
         if (string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(failure)) return null;
         if (kind == "defect") return new(kind, trigger, failure);
-        if (kind != "test-gap" || check != CriterionCheck.Test) return null;
+        if (check != CriterionCheck.Test) return null;
+        // Missing execution is a factory stop, not an assertion gap for the writer.
+        if (kind == "execution-evidence" && PanelVerdict.MissingExecution(item) == true &&
+            UniqueFields(item) && UniqueFields(value) && !item.TryGetProperty("inspection", out _) &&
+            !value.TryGetProperty("inspection", out _)) return new(kind, trigger, failure);
+        if (kind != "test-gap") return null;
         // Run 25: the reviewer supplied the complete inspection beside criterionEvidence.
         // Accept one unambiguous location only, then enforce exactly the same inspection contract.
         var nested = value.TryGetProperty("inspection", out var inspection);
