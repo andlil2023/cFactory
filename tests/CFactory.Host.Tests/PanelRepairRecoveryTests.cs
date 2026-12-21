@@ -18,6 +18,7 @@ public sealed partial class AutomaticFinalReviewRepairTests
         var edits = 0;
         var restored = false;
         var checks = 0;
+        var ordinaryChecks = 0;
         h.PanelResponse = (name, round) => name == "acceptance" ? Acceptance(true) : name == "code-quality" && round == 1
             ? """{"summary":"boundary","findings":[{"severity":"must","file":"Cases.cs","line":1,"problem":"panel boundary","fix":"add assertion"}]}""" : Pass;
         h.Runner.Handler = async (call, index, ct) =>
@@ -35,13 +36,25 @@ public sealed partial class AutomaticFinalReviewRepairTests
         {
             if (request.Args.Contains("--results-directory"))
             {
-                checks++;
-                if (restored || reviewGap) ConfiguredTestReport.Write(request, Path.Combine(request.WorkingDirectory, "Demo.dll"),
-                    (AddedMethod, restored ? "fresh row" : "first row", "Passed"));
+                // The original task now records its own results. Only the later
+                // panel edit should encounter the simulated evidence outage.
+                if (edits == 1)
+                {
+                    ordinaryChecks++;
+                    ConfiguredTestReport.Write(request, Path.Combine(request.WorkingDirectory, "Demo.dll"),
+                        (AddedMethod, "ordinary row", "Passed"));
+                }
+                else
+                {
+                    checks++;
+                    if (restored || reviewGap) ConfiguredTestReport.Write(request, Path.Combine(request.WorkingDirectory, "Demo.dll"),
+                        (AddedMethod, restored ? "fresh row" : "first row", "Passed"));
+                }
             }
             return FakeCommand.Pass();
         };
         var run = await h.ExecuteAsync(RunState.Failed);
+        Assert.Equal(1, ordinaryChecks);
         Assert.Equal((2, 1), (edits, checks));
         await h.ReopenAsync();
         var source = Assert.IsType<TaskRecoverySource>(await TaskRecoveryPlan.SourceAsync(h.Store, run));

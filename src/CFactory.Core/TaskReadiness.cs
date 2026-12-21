@@ -46,15 +46,16 @@ internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider works
             !mechanical.TakeWhile(c => c is not TestImpactCheck { UsesImpactSelection: true })
                 .OfType<VerifyCommandCheck>().Any(c => c.CanPrepareTestOutputs))
             return (Feedback("check-unavailable", "Selected rows are not authoritative without a configured task command that prepares the candidate's test outputs."), true);
-        if (context.Scope?.ObserveRepairResults == true)
+        if (context.Scope is { ObserveRepairResults: true } or { ObserveReviewResults: true })
         {
             // An empty impact selection can be legitimate. A configured-only repair with
             // no passing observations must not be presented as a verified test suite.
-            if (context.TaskTestEvidence.Count > 0 && context.TaskTestEvidence.All(e => e.Scope != TestImpactCheck.SelectionScope) &&
+            if (context.Scope.ObserveRepairResults && context.TaskTestEvidence.Count > 0 && context.TaskTestEvidence.All(e => e.Scope != TestImpactCheck.SelectionScope) &&
                 !context.TaskTestEvidence.Any(e => e.Results.Any(r => r.Outcome == SelectedTestOutcome.Passed)) &&
                 goals?.HasExecutionRequests != true)
                 return (Feedback("check-unavailable", "Configured repair checks reported no passing tests."), true);
-            foreach (var group in context.TaskTestEvidence.SelectMany(e => e.Results).GroupBy(r => r.CodeBase))
+            var observed = context.TaskTestEvidence.Where(e => context.Scope.ObserveRepairResults || e.Scope != TestImpactCheck.SelectionScope);
+            foreach (var group in observed.SelectMany(e => e.Results).GroupBy(r => r.CodeBase))
             {
                 if (group.Key is not { } dll || group.Any(r => r.Project is null || r.FixtureImage is null ||
                         r.Outcome is not (SelectedTestOutcome.Passed or SelectedTestOutcome.Skipped)))
@@ -64,7 +65,7 @@ internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider works
             }
             static StepFailedException InvalidProducer()
             {
-                const string reason = "Unattributed, ambiguous or stale repair test results";
+                const string reason = "Unattributed, ambiguous or stale task test results";
                 return new("task-readiness", reason, failureKind: "tool failure") { UntrustedTestResults = true, ReportProblem = reason };
             }
         }
@@ -109,7 +110,7 @@ internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider works
         var failure = AttemptFeedback.Create(attempt.Number, "task-readiness", reason, summary, null, context.PassChangedFiles ?? []);
         if (reason != "check-unavailable" || !TaskCompletionGoals.ObserveCases(context)) return failure;
         return VerificationRoute.Block(failure, goals?.HasExecutionRequests == true
-            ? string.Join(", ", goals.ExecutionRequests()) : "repair tests", summary);
+            ? string.Join(", ", goals.ExecutionRequests()) : context.Scope?.ObserveRepairResults == true ? "repair tests" : "review tests", summary);
     }
 
     private AttemptFeedback UnsafeCandidate(string summary) => Feedback("candidate-unavailable", summary);
