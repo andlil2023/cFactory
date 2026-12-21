@@ -64,9 +64,7 @@ public sealed partial class AutomaticFinalReviewRepairTests
         public ScriptedRunner Runner { get; } = new() { AnswersInvestigation = false };
         public FakeWorkspaceProvider Workspaces { get; } = new();
         public FakeCommandRunner Commands { get; } = new();
-        // Two complete implementation/verification/panel rounds write to SQLite. Allow for
-        // loaded CI workers without changing the short default for simpler scheduler tests.
-        public RecordingNotifier Notifier { get; } = new() { WaitTimeout = TimeSpan.FromSeconds(30) };
+        public RecordingNotifier Notifier { get; }
         public RunScheduler Scheduler { get; private set; }
         public Func<string, int, string>? PanelResponse { get; set; }
 
@@ -79,6 +77,13 @@ public sealed partial class AutomaticFinalReviewRepairTests
             Directory.CreateDirectory(_root);
             _provider = provider ?? (testSuite ? new FinalVerificationSchedulerTests.CandidateWorkspace { Inner = Workspaces }
                 : gitRepo is null ? Workspaces : new CFactory.Workspaces.GitWorkspaceProvider());
+            // Two panel rounds plus a verification repair launch many Git processes.
+            // Bound the whole run separately from startup, shutdown and fake-workspace tests.
+            Notifier = new RecordingNotifier
+            {
+                WaitTimeout = _provider is CFactory.Workspaces.GitWorkspaceProvider
+                    ? TimeSpan.FromMinutes(2) : TimeSpan.FromSeconds(30)
+            };
             Store = new SqliteRunStore(Path.Combine(_root, "runs.db"), TimeProvider.System);
             var config = new FactoryConfig
             {
@@ -197,14 +202,21 @@ public sealed partial class AutomaticFinalReviewRepairTests
         public async Task<Run> ExecuteAsync(RunState expected)
         {
             var run = await BeginAsync();
-            await Notifier.WaitForRunStateAsync(run.Id, expected);
+            try { await Notifier.WaitForRunStateAsync(run.Id, expected); }
+            catch (TimeoutException ex)
+            {
+                var last = Notifier.Executions.LastOrDefault(e => e.RunId == run.Id);
+                throw new TimeoutException($"Run {run.Id} did not reach {expected} within {Notifier.WaitTimeout}. " +
+                    $"Last run state: {Notifier.StatesOf(run.Id).LastOrDefault()}; last execution: {last?.Stage} {last?.State}.", ex);
+            }
             return (await Store.GetRunAsync(run.Id))!;
         }
 
         // Unlike WaitForRunStateAsync, distinguish a new failure from a previous round's notification.
         public async Task WaitForStateOccurrenceAsync(long runId, RunState state, int occurrence)
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var timeout = new CancellationTokenSource(_provider is CFactory.Workspaces.GitWorkspaceProvider
+                ? Notifier.WaitTimeout : TimeSpan.FromSeconds(10));
             while (Notifier.StatesOf(runId).Count(s => s == state) < occurrence)
                 await Task.Delay(10, timeout.Token);
             Assert.Equal(state, (await Store.GetRunAsync(runId))!.State);
