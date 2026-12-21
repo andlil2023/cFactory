@@ -39,7 +39,7 @@ A script does all the work, so the PBI text never passes through you and is neve
    writes the snapshot file with the fields exactly as returned, and runs `cfactory submit --pbi <id> --snapshot-file <path>` (plus `--repo <name>` with `-Repo`).
    Do not fetch the work item yourself, do not write the snapshot yourself and do not build any `cfactory` command line.
 
-4. **Report.** On success the script prints `Queued run #<n>: <title>`. Tell the user the run number and that progress is at http://localhost:8080.
+4. **Report.** On success the script prints `Queued run #<n>: <title>`. Tell the user the run number and that progress is at http://localhost:8088.
    If no repository was given, say that the run only summarises the PBI.
    On failure, show the script's output unchanged and stop. Do not retry and do not try to start the factory yourself.
    For example `Unknown repository '<name>'. Configured repositories: a, b.` is shown as is: do not pick another repository for the user.

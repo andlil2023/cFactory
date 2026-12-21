@@ -35,6 +35,28 @@ public sealed partial class PiAgentRunnerTests : IDisposable
     }
 
     [NodeFact]
+    public async Task Local_and_OpenAI_checks_and_runs_use_separate_provider_requests()
+    {
+        await FakeAsync("""
+            const ids = request.models ?? [request.model];
+            if (ids.length !== 1) process.exit(1);
+            const p = request.localProvider;
+            if (ids[0] === 'local-demo/qwen') {
+                if (p?.name !== 'local-demo' || p.model !== 'qwen' || p.baseUrl !== 'http://127.0.0.1:8080/v1') process.exit(2);
+            } else if (p || ids[0] !== 'gpt-example') process.exit(3);
+            send({type:'result',success:true,finalText:'done'});
+            """);
+        var runner = new PiAgentRunner("node", _state, localProviders:
+            [new("local-demo", "http://127.0.0.1:8080/v1", "qwen", 8192, 1024)]);
+        Assert.True((await runner.CheckAsync(["gpt-example", "local-demo/qwen"], default)).Success);
+        foreach (var id in new[] { "local-demo/qwen", "gpt-example", "local-demo/unknown" })
+        {
+            var result = await runner.RunAsync(Request() with { Model = id }, _ => Task.CompletedTask, default);
+            Assert.Equal(id != "local-demo/unknown", result.Success);
+        }
+    }
+
+    [NodeFact]
     public async Task Sends_UTF8_and_reads_stream_usage_and_final_text()
     {
         var runner = await FakeAsync("""

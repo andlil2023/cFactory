@@ -42,6 +42,8 @@ public sealed class PullRequestService(IRunStore store, ICommandRunner commands,
         if (!config.TryGetRepo(run.Repo, out _, out var repo))
             throw new PullRequestRefusedException($"Repository '{run.Repo}' of run #{id} is no longer configured.");
 
+        if (repo.LocalOnly)
+            throw new PullRequestRefusedException($"Repository '{run.Repo}' is local-only. Pushing and opening pull requests are disabled.");
         if (run.HostingProvider != config.HostingFor(repo))
             throw new PullRequestRefusedException($"The configured hosting provider for run #{id} changed. Restore the original configuration or submit a new run.");
         if (run.HostingProvider == GitHosting.GitHub)

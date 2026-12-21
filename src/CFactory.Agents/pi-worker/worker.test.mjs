@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { createServer } from "node:http";
 import childProcess from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { startActivity } from "./activity.mjs";
 import { classifyFailure, observeSession, providerFailure } from "./events.mjs";
 import { createFactorySession, oauthCredentials, openModels } from "./session.mjs";
@@ -488,7 +489,7 @@ test("SDK loads exactly the allowed tools and does not discover resources", asyn
             assert.doesNotMatch(session.systemPrompt, /DO-NOT-DISCOVER-ME/);
         } finally { session.dispose(); }
     }
-    const expected = spawnWorker({ command: "check", agentDirectory, models: [model.id] });
+    const expected = spawnWorker({ command: "check", agentDirectory, models: [model.id], localProvider: null });
     assert.deepEqual(expected, { type: "result", success: true });
     assert.deepEqual(spawnWorker({ command: "check", agentDirectory, models: ["not-a-real-model"] }),
         { type: "result", success: false, error: "model", model: "not-a-real-model" });
@@ -501,6 +502,115 @@ function spawnWorker(request) {
     assert.equal(processResult.status, 0);
     return JSON.parse(processResult.stdout);
 }
+
+const localProvider = { name: "local-qwen4", baseUrl: "http://127.0.0.1:8080/v1",
+    model: "qwen4-35b-a3b-gsq-rco-q3_k_xl", contextWindow: 262144, maxTokens: 32768 };
+const qualified = `${localProvider.name}/${localProvider.model}`;
+
+test("local checks and runs reject mismatches and invalid loopback configurations before opening a runtime", t => {
+    const { agentDirectory } = fixture(t);
+    const check = { command: "check", agentDirectory, models: [qualified], localProvider };
+    const rejected = { type: "result", success: false, error: "request" };
+    for (const models of [[qualified, "gpt-test"], [localProvider.model], ["local-other/" + localProvider.model], [qualified + "2"]])
+        assert.deepEqual(spawnWorker({ ...check, models }), rejected);
+    assert.deepEqual(spawnWorker({ ...check, localProvider: undefined }), rejected);
+    assert.deepEqual(spawnWorker({ ...check, command: "run", model: "gpt-test" }), rejected);
+    for (const change of [{ name: "openai" }, { name: "local-" }, { name: "local-" + "x".repeat(61) }, { model: "../bad" },
+        { maxTokens: 0 }, { maxTokens: 2.5 }, { contextWindow: localProvider.maxTokens }, { contextWindow: "262144" },
+        ...["http://localhost:8080/v1", "https://127.0.0.1:8080/v1", "http://127.0.0.1:8080@other/v1",
+            "http://127.0.0.1/v1", "http://127.0.0.1:0/v1", "http://127.0.0.1:65536/v1", "http://127.0.0.1:80/v1?x"]
+            .map(baseUrl => ({ baseUrl }))]) {
+        const local = { ...localProvider, ...change };
+        assert.deepEqual(spawnWorker({ ...check, localProvider: local, models: [`${local.name}/${local.model}`] }), rejected);
+    }
+});
+
+async function runWorker(request) {
+    const child = childProcess.spawn(process.execPath, [fileURLToPath(new URL("./worker.mjs", import.meta.url))], {
+        timeout: 30_000, env: { ...process.env, OPENAI_API_KEY: "inert-key", OPENAI_CUSTOM_HEADERS: "X-Private: inert-header" },
+    });
+    let output = "";
+    child.stdout.setEncoding("utf8").on("data", chunk => output += chunk);
+    child.stdin.end(JSON.stringify(request));
+    const [code] = await once(child, "close");
+    assert.equal(code, 0, output);
+    return output.trim().split("\n").map(line => JSON.parse(line));
+}
+
+test("local readiness is offline; a real Pi chat completion streams a scoped worktree tool round trip", async t => {
+    const { cwd, agentDirectory } = fixture(t);
+    const requests = [];
+    const server = createServer(async (req, res) => {
+        let data = "";
+        for await (const chunk of req) data += chunk;
+        requests.push({ path: req.url, headers: req.headers, body: JSON.parse(data) });
+        const first = requests.length === 1;
+        const delta = first ? { tool_calls: [{ index: 0, id: "read1", type: "function",
+            function: { name: "workspace_read", arguments: '{"path":"status.txt"}' } }] } : { content: "ready" };
+        const chunk = { id: `chat-${requests.length}`, object: "chat.completion.chunk", model: localProvider.model,
+            choices: [{ index: 0, delta, finish_reason: first ? "tool_calls" : "stop" }],
+            usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 } };
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const local = { ...localProvider, baseUrl: `http://127.0.0.1:${server.address().port}/v1` };
+    assert.deepEqual(await runWorker({ command: "check", agentDirectory, models: [qualified], localProvider: local }),
+        [{ type: "result", success: true }]);
+    assert.equal(requests.length, 0);
+    fs.writeFileSync(path.join(cwd, "status.txt"), "status=ready");
+    fs.writeFileSync(path.join(agentDirectory, "auth.json"), JSON.stringify({
+        openai: { type: "oauth", access: "inert-access", refresh: "inert-refresh", expires: Date.now() + 3600_000 },
+        [local.name]: { type: "api_key", key: "inert-stored" },
+    }));
+    fs.writeFileSync(path.join(agentDirectory, "models.json"), JSON.stringify({ providers: {
+        [local.name]: { baseUrl: "http://127.0.0.1:1/v1", headers: { "X-Private": "inert-model" } },
+    } }));
+    fs.writeFileSync(path.join(agentDirectory, "settings.json"), '{"defaultTools":["bash"],"defaultThinkingLevel":"off"}');
+    const output = await runWorker({ command: "run", agentDirectory, workingDirectory: cwd, tools: "read", prompt: "Check status",
+        localProvider: local, model: qualified, heartbeatIntervalSeconds: 15 });
+    assert.equal(requests.length, 2, JSON.stringify(output));
+    for (const { path, headers, body } of requests) {
+        assert.equal(path, "/v1/chat/completions");
+        assert.equal(headers.authorization, "Bearer cfactory-local");
+        assert.doesNotMatch(JSON.stringify(headers), /inert/);
+        assert.equal(body.model, local.model);
+        assert.equal(body.stream, true);
+        assert.equal(body.max_completion_tokens, local.maxTokens);
+        assert.equal(body.reasoning_effort, "high");
+        assert.ok(body.thinking_budget_tokens > 0);
+        assert.deepEqual(body.tools.map(tool => tool.function.name).sort(), ["workspace_list", "workspace_read", "workspace_search"]);
+    }
+    assert.match(requests[1].body.messages.find(m => m.role === "tool").content, /status=ready/);
+    assert.ok(output.some(e => e.kind === "system" && e.text === `Pi session started (${qualified})`));
+    assert.ok(output.some(e => e.kind === "tool" && e.text === "workspace_read"));
+    assert.ok(output.some(e => e.signal === "progress" && e.phase === "streaming"));
+    assert.deepEqual(output.at(-1), { type: "result", success: true, model: qualified, finalText: "ready",
+        turns: 2, inputTokens: 8, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 });
+});
+
+test("local inference never follows redirects and reports the local provider on failure", async t => {
+    const { cwd, agentDirectory } = fixture(t);
+    const paths = [];
+    const server = createServer((req, res) => {
+        paths.push(req.url);
+        if (paths.length === 1) res.writeHead(307, { Location: "/unexpected" });
+        else res.writeHead(400);
+        res.end("rejected");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const local = { ...localProvider, baseUrl: `http://127.0.0.1:${server.address().port}/v1` };
+    const output = await runWorker({ command: "run", agentDirectory, workingDirectory: cwd, tools: "none", prompt: "Hello",
+        localProvider: local, model: qualified });
+    assert.deepEqual(paths, ["/v1/chat/completions"]);
+    assert.ok(output.some(e => e.kind === "error" && e.text.startsWith("local-qwen4 request failed:")));
+    assert.equal(output.at(-1).success, false);
+    assert.equal(output.at(-1).model, qualified);
+});
 
 // A fake of Pi's file store: modify runs the update on the stored entry; undefined means "no change".
 function fakeStore(entry) {

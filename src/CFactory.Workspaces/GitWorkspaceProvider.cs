@@ -52,7 +52,7 @@ namespace CFactory.Workspaces;
 /// the repository-level <c>worktree add</c>, sets <c>core.hooksPath</c> to an empty folder in a git dir.</item>
 /// </list>
 /// </remarks>
-public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspaceProvider, IFreshOriginWorkspaceProvider, IWorkspaceDeliveryHistory,
+public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspaceProvider, IFreshOriginWorkspaceProvider, ILocalBranchWorkspaceProvider, IWorkspaceDeliveryHistory,
     IWorkspaceCheckpointProvider, IWorkspaceCandidateValidator, IWorkspaceCommittedSnapshot, IWorkspaceRepairCommitter
 {
     /// <summary>An empty folder used as <c>core.hooksPath</c>, so no hook from anywhere runs.</summary>
@@ -86,6 +86,20 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             throw new WorkspaceException($"Base branch '{baseBranch}' was not found in '{repoPath}'.");
 
         return await AddWorktreeAsync(repoPath, repoOptions, worktreePath, branch, baseBranch, baseCommit.Stdout.Trim(), ct);
+    }
+
+    public async Task<Workspace> CreateFromLocalBranchAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)
+    {
+        repoPath = Path.GetFullPath(repoPath);
+        worktreePath = Path.GetFullPath(worktreePath);
+        using var held = await LockRepoAsync(repoPath, ct);
+        var (repoGitDir, _) = await ProbeRepositoryAsync(repoPath, ct);
+        string[] options = [.. RepoOptions(repoPath, repoGitDir), "--no-replace-objects", "--no-lazy-fetch"];
+        var tip = await git.RunAsync(null, options, ["show-ref", "--verify", "--hash", "--end-of-options", $"refs/heads/{baseBranch}"], ct);
+        if (tip.ExitCode != 0)
+            throw new WorkspaceException($"Local branch '{baseBranch}' was not found. Check the localOnly repository's baseBranch.");
+        var sha = tip.Stdout.Trim();
+        return await AddWorktreeAsync(repoPath, options, worktreePath, branch, sha, sha, ct);
     }
 
     public async Task<Workspace> CreateFromOriginAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct)

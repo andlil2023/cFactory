@@ -40,7 +40,7 @@ public sealed record CliContext(
 
     internal static IAgentRunner CreateAgentRunner(FactoryConfig config, string stateDirectory) =>
         config.AgentBackend == AgentBackends.Pi
-            ? new PiAgentRunner(config.Pi!.NodePath, stateDirectory, config.Pi.HeartbeatIntervalSeconds)
+            ? new PiAgentRunner(config.Pi!.NodePath, stateDirectory, config.Pi.HeartbeatIntervalSeconds, config.Pi.LocalProviders)
             : new ClaudeAgentRunner(config.ClaudePath);
 
     /// <summary>Runs the repositories' verify commands.</summary>

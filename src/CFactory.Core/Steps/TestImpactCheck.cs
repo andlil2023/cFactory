@@ -208,7 +208,7 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                     var dir = directory.CreateSubdirectory((++invocation).ToString(System.Globalization.CultureInfo.InvariantCulture));
                     var feedback = await RunAsync(context, attempt, services, tier.Name, group.Key, testDlls[group.Key], [.. group],
                         map.Tests.Where(t => t.Assembly == group.Key).ToArray(), dir, rows, skipped, ct,
-                        context.Scope?.ObserveRepairResults == true || goals?.HasExecutionRequests == true ? projects[group.Key] : null, Describe);
+                        context.Scope?.RequireVerifiedResults == true || goals?.HasExecutionRequests == true ? projects[group.Key] : null, Describe);
                     ran.Add(tier.Name, group.Count());
                     await VerifyUnchangedAsync();
                     if (feedback is not null)

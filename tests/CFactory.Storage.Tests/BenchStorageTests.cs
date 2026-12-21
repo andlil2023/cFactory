@@ -89,6 +89,16 @@ public sealed class BenchStorageTests : IDisposable
     }
 
     [Fact]
+    public async Task Pi_execution_preserves_qualified_model_and_actual_provider()
+    {
+        var store = await OpenAsync();
+        var run = await store.AddRunAsync("text", "t", PbiSnapshot.Create("x"), agentBackend: AgentBackends.Pi);
+        var execution = await store.AddExecutionAsync(run.Id, "implement", "implement", "local-demo/qwen");
+        Assert.Equal("local-demo", execution.Provider);
+        Assert.Equal("local-demo/qwen", execution.Model);
+    }
+
+    [Fact]
     public async Task Ordinary_runs_have_no_bench_and_a_failed_create_leaves_nothing()
     {
         var store = await OpenAsync();

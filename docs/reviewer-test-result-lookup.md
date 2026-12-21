@@ -24,6 +24,28 @@ method or exact test case name. The host binds the evidence scope before dispatc
   resolved: in run 110 an edge-cases reviewer repeated the same evidence-only
   blockers for three rounds while the acceptance reviewer approved.
 
+### Capture new tests before their names are known
+
+Set `repos.<name>.captureTaskTestResults` to `true` for a repository with compatible
+`dotnet test` verification and no test-impact selection. Restart the factory.
+This opts ordinary task checks into the same private TRX, producer and image
+checks used for repairs, even when investigation did not name individual tests.
+Use an earlier build check with `--no-build` test commands. The factory supplies
+the results directory and TRX logger. Missing or untrustworthy reports stop
+verification. This records actual outcomes for task review and historical lookup.
+For enrolled runs it also requests fresh per-case evidence on the final candidate
+from the original compatible test commands. It does not enroll new commands
+or establish assertion coverage. A matching completed pass with a case report
+is reused; an aggregate-only pass must be repeated before case-level review.
+
+If an existing Pi run is in ReviewFailed solely because acceptance lacked
+execution evidence and the enrolled final pass has no case report, enable
+capture and use `cfactory fix <run-id> --all`. This consumes a review round,
+reruns the original final suite on the unchanged validated candidate and sends
+all blockers to acceptance again. It creates no writer task and dismisses
+nothing. Mixed blockers, partial selections and existing final reports do not
+qualify for this evidence-only path.
+
 ## Final versus historical proof
 
 For enrolled repositories without test-impact selection, explicit required methods,

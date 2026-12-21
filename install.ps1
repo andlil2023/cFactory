@@ -393,7 +393,7 @@ function Write-DefaultConfig {
         $json = @'
 {
   "apiPort": 5080,
-  "dashboardPort": 8080,
+  "dashboardPort": 8088,
   "maxActiveRuns": 1,
   "claudePath": "claude",
   "models": {

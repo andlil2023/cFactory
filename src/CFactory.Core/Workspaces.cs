@@ -15,6 +15,12 @@ public sealed record ReviewDiff(string Full, string? Tree = null, string? Repair
 
 public sealed class WorkspaceException(string message) : Exception(message);
 
+/// <summary>Resolve a local branch only, with no fallback to another ref or origin.</summary>
+public interface ILocalBranchWorkspaceProvider
+{
+    Task<Workspace> CreateFromLocalBranchAsync(string repoPath, string baseBranch, string worktreePath, string branch, CancellationToken ct);
+}
+
 /// <summary>Optional capability for new runs that follow the configured branch on origin, not a local revision.</summary>
 public interface IFreshOriginWorkspaceProvider
 {

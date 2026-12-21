@@ -70,7 +70,7 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
                     "Unsafe or empty selection reports a reason and runs no tests; it never falls back to the full suite.");
 
         if (context.Specification is { } specification)
-            prompt += nl + nl + SpecificationSection(specification, nl);
+            prompt += nl + nl + SpecificationSection(specification, nl, taskReviewHandoff || panelRetry);
 
         if (context.Scope is { } scope)
         {
@@ -230,7 +230,7 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
     }
 
     /// <summary>The sentences about the specification (the proceed one only on a proceed run), a blank line and the block.</summary>
-    private static string SpecificationSection(Specification specification, string nl)
+    private static string SpecificationSection(Specification specification, string nl, bool dispositionsOnly)
     {
         var sentences = new List<string>
         {
@@ -241,7 +241,8 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
         };
         if (specification.Outcome == SpecificationOutcome.Proceeded)
             sentences.Add("The gaps marked accepted are known to the developer and could not be resolved. " +
-                "Choose the most reasonable reading and say in your summary what you chose.");
+                (dispositionsOnly ? "Choose the most reasonable reading. Explain relevant choices only inside the required JSON fields."
+                    : "Choose the most reasonable reading and say in your summary what you chose."));
         return string.Join(" ", sentences) + nl + nl + SpecificationPrompt.Block(specification);
     }
 

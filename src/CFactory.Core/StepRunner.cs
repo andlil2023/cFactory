@@ -71,8 +71,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
         if (end is not null) return end;
         if (loop.FinalVerificationCommands is { } commands)
         {
-            var pilot = context.Run.Repo is { } name && config.TryGetRepo(name, out _, out var repo) && repo.TestImpact is not null;
-            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, pilot, config.AutoFinalSuiteRepair, config.AutoFinalVerificationRetry, notify, ct);
+            var repo = context.Run.Repo is { } name && config.TryGetRepo(name, out _, out var configured) ? configured : null;
+            return await FinalVerificationGate.ExecuteAsync(store, workspaces, commands, context, repo?.TestImpact is not null,
+                config.AutoFinalSuiteRepair, config.AutoFinalVerificationRetry, notify, ct, captureConfiguredCases: repo?.CaptureTaskTestResults == true);
         }
         return null;
     }
@@ -462,7 +463,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                             ? implement.PreparePrompt(context, previous, reviewHandoff.Length > 0, panel is not null, goals)
                             : step is IPreparesAgentPrompt builder ? builder.PreparePrompt(context, previous)
                             : new PreparedPrompt(step.BuildPrompt(context, previous));
-                        var prompt = reviewHandoff.Length > 0 ? prepared.Text + reviewHandoff : prepared.Text;
+                        var prompt = prepared.Text;
                         if (step is ImplementStep && (previous.Count > 0 || precedingPass is not null))
                             prompt += RepairContext(goals, previous, previousGate, current, maxAttempts, repairLimit - usedRepairs);
                         if (step is ImplementStep && context.TaskNumber is { } task && store is ITaskRecoveryFinalizationStore recovery
@@ -488,6 +489,7 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                         }
                         if (step is ImplementStep && precedingPass is not null)
                             prompt += precedingPass;
+                        prompt += reviewHandoff;
                         if (panel is not null)
                         {
                             prompt += panel.ContractPrompt();
@@ -577,9 +579,10 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                                 "Do not weaken tests or verification to make them pass. " +
                                 "The factory will rerun the applicable task checks after your edits. " +
                                 "If an external blocker prevents a fix, explain the exact blocker; do not claim verification passed.";
-                            prompt += reviewHandoff + RepairContext(goals, previous, services.Observation, current, maxAttempts, repairLimit - repair);
+                            prompt += RepairContext(goals, previous, services.Observation, current, maxAttempts, repairLimit - repair);
                             if (context.Workspace is not null)
                                 prompt += precedingPass;
+                            prompt += reviewHandoff;
                             if (panel is not null) prompt += panel.ContractPrompt();
                             await VerifyRepairHeadAsync(context, ct);
                             // The same model has now failed this check twice with the same diagnostic.

@@ -24,7 +24,7 @@ public sealed class VerifyCommandCheck(VerifyCommand command, ICommandRunner run
 
     private static bool IsDotnet(VerifyCommand command) => Path.GetFileNameWithoutExtension(command.Command).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
 
-    internal static bool ObservesCases(VerifyCommand command) => IsDotnet(command) &&
+    public static bool ObservesCases(VerifyCommand command) => IsDotnet(command) &&
         command.Args.FirstOrDefault() == "test" && !command.Args.Any(a => a == "--" || a.StartsWith('@') ||
             a is "--results-directory" or "-r" || a.StartsWith("--results-directory=", StringComparison.Ordinal));
 

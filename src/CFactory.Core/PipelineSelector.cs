@@ -53,7 +53,7 @@ public sealed class PipelineSelector(IRunStore store, IWorkspaceProvider workspa
             new ImplementStep(checks, taskVerify, configured && repo.SelfVerify && !pi && pilot is null, factoryOnlyVerify: pi || pilot is not null, quickChecks: quickChecks, piImplement: pi),
             new CommitStep(store, workspaces)) { FinalVerificationCommands = commands });
         // The review panel decides at run time which reviewers run (acceptance needs a criterion).
-        if (configured && repo.Review) steps.Add(new ReviewPanelStep(store, workspaces, config, repo, reviewersPath));
+        if (configured && repo.Review) steps.Add(new ReviewPanelStep(store, workspaces, config.ForRun(run), repo, reviewersPath));
         return steps;
     }
 }

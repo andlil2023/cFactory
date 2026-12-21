@@ -49,6 +49,31 @@ export async function openModels(agentDirectory) {
     return ModelRuntime.create({ credentials, modelsPath: null, refreshOnCreate: false });
 }
 
+export async function openLocalModels({ name, baseUrl, model, contextWindow, maxTokens }) {
+    const { InMemoryCredentialStore } = await import("@earendil-works/pi-ai");
+    const { streamSimple } = await import("@earendil-works/pi-ai/api/openai-completions");
+    const runtime = await ModelRuntime.create({
+        credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false,
+    });
+    // Match the local Qwen server's reasoning controls without loading the interactive Pi profile.
+    const qwen = model === "qwen4-35b-a3b-gsq-rco-q3_k_xl";
+    runtime.registerProvider(name, {
+        baseUrl, api: "openai-completions", apiKey: "cfactory-local",
+        // Never follow a redirect with a prompt, worktree contents or tool results.
+        streamSimple: (model, context, options) => streamSimple(model, context, {
+            ...options, fetch: (url, init) => fetch(url, { ...init, redirect: "manual" }),
+        }),
+        models: [{
+            id: model, name: model, contextWindow, maxTokens, input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            reasoning: qwen,
+            thinkingLevelMap: qwen ? { off: "none", minimal: null, medium: "high" } : undefined,
+            compat: qwen ? { thinkingFormat: "openai", supportsReasoningEffort: true, thinkingTokenBudgetField: "thinking_budget_tokens" } : undefined,
+        }],
+    });
+    return runtime;
+}
+
 export async function createFactorySession({ modelRuntime, model, cwd, agentDirectory, profile, check, testResults, retryBaseDelayMs = 2000 }) {
     const customTools = workspaceTools(profile, cwd, path.dirname(agentDirectory), check, testResults);
     const resourceLoader = {

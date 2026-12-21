@@ -411,13 +411,15 @@ public sealed partial class SqliteRunStore(string dbPath, TimeProvider time) : I
                 INSERT INTO executions (run_id, stage, role, model, state, started_at, attempt, task, agent_backend, provider)
                 VALUES ($run, $stage, $role, $model, $state, $now, $attempt, $task,
                         (SELECT agent_backend FROM runs WHERE id = $run AND $role <> 'factory'),
-                        (SELECT 'openai' FROM runs WHERE id = $run AND $role <> 'factory' AND agent_backend = 'pi'))
+                        (SELECT $provider FROM runs WHERE id = $run AND $role <> 'factory' AND agent_backend = 'pi'))
                 RETURNING id
                 """);
             cmd.Parameters.AddWithValue("$run", runId);
             cmd.Parameters.AddWithValue("$stage", stage);
             cmd.Parameters.AddWithValue("$role", role);
             cmd.Parameters.AddWithValue("$model", model);
+            var separator = model.IndexOf('/');
+            cmd.Parameters.AddWithValue("$provider", separator > 0 ? model[..separator] : AgentBackends.OpenAi);
             cmd.Parameters.AddWithValue("$state", ExecutionState.Running.ToString());
             cmd.Parameters.AddWithValue("$now", Now());
             cmd.Parameters.AddWithValue("$attempt", attempt);

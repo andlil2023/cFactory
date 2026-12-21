@@ -77,10 +77,23 @@ public static class ConfigLoader
             if (repo.GitHubDeliveries is { } deliveries && (config.HostingFor(repo) != GitHosting.GitHub ||
                 !GitHubDelivery.Valid(deliveries, GitHubRepository.Parse(repo.GitHubRepository))))
                 return $"repos.{name}.githubDeliveries must map unique same-repository issue URLs to either delivery pullRequests or tracker requiredIssues (1-12 distinct positive numbers, no self-links, nested trackers or numbers used as both issue and PR).";
+            if (config.AgentBackend == AgentBackends.Pi)
+            {
+                if (repo.PiModels is null) return $"repos.{name}.piModels must not be null.";
+                foreach (var (role, id) in repo.PiModels)
+                {
+                    if (role is not ("implement" or "investigate" or "review" or FactoryConfig.ImplementEscalationKey))
+                        return $"repos.{name}.piModels contains an unknown repository role: '{role}'.";
+                    if (!PiModelId.IsMatch(id ?? "") && !config.Pi!.LocalProviders.Any(p => p.QualifiedId == id))
+                        return $"repos.{name}.piModels.{role} must be an OpenAI model ID or a configured local provider/model.";
+                }
+            }
             if (repo.PiQuickChecks is null || repo.PiQuickChecks.Count > 32 || repo.PiQuickChecks.Any(p => p.Value is null || !PiQuickChecks.Valid(p.Key, p.Value)))
                 return $"repos.{name}.piQuickChecks must contain at most 32 named build, filtered test or changed-tests checks with relative .csproj paths.";
             if (repo.PiQuickCheckMaxCalls < 1) return $"repos.{name}.piQuickCheckMaxCalls must be at least 1.";
             if (ValidateVerify(name, repo.Verify) is { } problem) return problem;
+            if (repo.CaptureTaskTestResults && (repo.TestImpact is not null || !repo.Verify.Any(VerifyCommandCheck.ObservesCases)))
+                return $"repos.{name}.captureTaskTestResults requires a compatible dotnet test command without testImpact.";
             if (repo.TestImpact is { } pilot)
             {
                 try { pilot.Validate(repo.Verify); }
@@ -144,6 +157,21 @@ public static class ConfigLoader
         if (pi.ProviderSilenceWarningSeconds < 1)
             return "pi.providerSilenceWarningSeconds must be a positive whole number of seconds.";
         if (!PiModelId.IsMatch(pi.DefaultModel ?? "")) return "pi.defaultModel must be an OpenAI model ID (without a provider prefix).";
+        if (pi.LocalProviders is null) return "pi.localProviders must not be null.";
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var provider in pi.LocalProviders)
+        {
+            if (provider is null || !Regex.IsMatch(provider.Name ?? "", @"\Alocal-[A-Za-z0-9._-]{1,60}\z")
+                || !names.Add(provider.Name!))
+                return "pi.localProviders entries need unique names starting with local-.";
+            if (!PiModelId.IsMatch(provider.Model ?? ""))
+                return "pi.localProviders model must be an unqualified model ID.";
+            if (!Regex.IsMatch(provider.BaseUrl ?? "", @"\Ahttp://127\.0\.0\.1:[1-9][0-9]{0,4}/v1\z")
+                || !Uri.TryCreate(provider.BaseUrl, UriKind.Absolute, out _))
+                return "pi.localProviders baseUrl must be http://127.0.0.1:<port>/v1.";
+            if (provider.MaxTokens <= 0 || provider.ContextWindow <= provider.MaxTokens)
+                return "pi.localProviders maxTokens must be positive and smaller than contextWindow.";
+        }
         if (pi.Models is null) return "pi.models must not be null.";
         foreach (var (role, model) in pi.Models)
         {

@@ -10,7 +10,7 @@ public class FactoryConfigTests
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "config.json");
         var config = FactoryConfig.Load(path);
         Assert.Equal(5080, config.ApiPort);
-        Assert.Equal(8080, config.DashboardPort);
+        Assert.Equal(8088, config.DashboardPort);
         Assert.Equal(1, config.MaxActiveRuns);
         Assert.Equal("claude", config.ClaudePath);
         Assert.Equal("haiku", config.ModelFor("summarise"));
@@ -80,6 +80,32 @@ public class FactoryConfigTests
         var config = new FactoryConfig { Models = new() { ["review"] = "opus" } };
         Assert.Equal("opus", config.ModelFor(new ReviewerConfig { Name = "acceptance" }));
         Assert.Equal("haiku", config.ModelFor(new ReviewerConfig { Name = "ui", Model = "haiku" }));
+    }
+
+    [Fact]
+    public void Repository_Pi_models_are_isolated_and_benchmarks_keep_the_recorded_factory_models()
+    {
+        const string local = "local-example/qwen";
+        var config = new FactoryConfig
+        {
+            AgentBackend = AgentBackends.Pi,
+            Pi = new() { DefaultModel = "default", Models = new() { ["implement"] = "code" } },
+            Repos = new() { ["demo"] = new() { PiModels = new()
+                { ["implement"] = local, ["implement-escalation"] = "stronger", ["review"] = "judge" } } }
+        };
+        var run = new Run(1, "text", "test", PbiSnapshot.Create("test"), RunState.Running, null,
+            default, null, null, Repo: "Demo", AgentBackend: AgentBackends.Pi);
+        var scoped = config.ForRun(run);
+        Assert.Equal(local, scoped.ModelFor("implement"));
+        Assert.Equal("stronger", scoped.ImplementEscalationModel());
+        Assert.Equal("default", scoped.ModelFor("investigate"));
+        Assert.Equal("judge", scoped.ModelFor(new ReviewerConfig { Name = "panel" }));
+        Assert.Equal("pinned", scoped.ModelFor(new ReviewerConfig { Name = "panel", PiModel = "pinned" }));
+        Assert.Equal("code", config.ModelFor("implement"));
+        Assert.Null(config.ImplementEscalationModel());
+        Assert.Same(config, config.ForRun(run with { Repo = "other" }));
+        Assert.Same(config, config.ForRun(run with { BenchId = 1 }));
+        Assert.Equal(["code", "default", "judge", local, "stronger"], config.PiModelIds().Order(StringComparer.Ordinal));
     }
 
     [Fact]

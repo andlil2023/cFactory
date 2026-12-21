@@ -29,9 +29,12 @@ internal static class FinalVerificationGate
         await validator.ValidateCandidateAsync(workspace, run.CommitSha, ct);
     }
 
+    internal static async Task<bool> HasCaseReportAsync(IRunStore store, FinalVerificationInvocation pass) =>
+        (await store.ListOutputAsync(pass.ExecutionId)).Any(e => e.Kind == FinalTestEvidence.Kind);
+
     internal static async Task<StepEnd?> ExecuteAsync(IRunStore store, IWorkspaceProvider workspaces,
         ICommandRunner commands, RunContext context, bool pilot, bool autoRepair, bool autoRetry,
-        Func<Func<IRunNotifier, Task>, Task> notify, CancellationToken ct)
+        Func<Func<IRunNotifier, Task>, Task> notify, CancellationToken ct, bool captureConfiguredCases = false)
     {
         var suite = await CommandsAsync(store, context.Run.Id);
         if (suite is null) return null;
@@ -41,10 +44,14 @@ internal static class FinalVerificationGate
         var plan = TaskPlan.Current(tasks);
         if (plan.Count == 0 || plan.Any(t => t.State != TaskState.Done))
             return StepEnd.FailedWith("Final verification requires successful task-loop exhaustion.");
+        // A green aggregate from before capture was enabled cannot establish individual cases.
+        // Re-run the enrolled suite on the same validated commit, never reuse task rows as final proof.
+        var collectCases = captureConfiguredCases && !pilot && suite.Any(VerifyCommandCheck.ObservesCases);
         try
         {
             await ValidateAsync(workspaces, run, context.Workspace, ct);
-            if (await history.FindFinalVerificationPassAsync(run.Id, run.CommitSha!) is not null) return null;
+            if (await history.FindFinalVerificationPassAsync(run.Id, run.CommitSha!) is { } pass &&
+                (!collectCases || await HasCaseReportAsync(store, pass))) return null;
         }
         catch (WorkspaceException ex) { return StepEnd.FailedWith(ex.Message); }
         // A manually requeued failure enters here with a source already recorded. For a new
@@ -54,7 +61,7 @@ internal static class FinalVerificationGate
         // Repair tasks repeat the ordinary plan's requests. Validate those once, but also
         // capture newly introduced repair tests when the original plan named none.
         var requests = pilot ? [] : FinalTestEvidence.Requests([.. plan.Where(t => t.FixRound is null)], context.Specification);
-        var capture = requests.Length > 0 || !pilot && plan.Any(t => t.FixRound is not null) && suite.Any(VerifyCommandCheck.ObservesCases);
+        var capture = collectCases || requests.Length > 0 || !pilot && plan.Any(t => t.FixRound is not null) && suite.Any(VerifyCommandCheck.ObservesCases);
         var retryOf = autoRetry ? await FinalVerificationRetry.EligibleAsync(store, run, suite) : null;
         var end = await AttemptAsync(retryOf);
         if (end is null || !autoRetry || retryOf is not null) return end;

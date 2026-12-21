@@ -95,6 +95,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             context.VerifiedSatisfaction = null;
             context.TaskNumber = task.Number;
             context.Scope = scope ?? new TaskScope(running, 1, 1, TaskPlan.Current(tasks), replan, EvidenceOnly: true);
+            if (context.Run.Repo is { } name && config.TryGetRepo(name, out _, out var repo) && repo.CaptureTaskTestResults)
+                context.Scope = context.Scope with { CaptureTaskTestResults = true };
             context.FixRound = running.FixRound;
 
             implemented = null;

@@ -17,7 +17,7 @@ internal delegate ProofGap? TaskProofReader(TaskEvidence evidence, IReadOnlyList
 internal static class TaskExecutionProof
 {
     internal static string? FixtureImage(RunContext context, string dll) =>
-        context.Scope?.ObserveRepairResults == true || context.Scope?.Task.Evidence?.FixtureFiles is { Count: > 0 } ? ImageHash(dll) : null;
+        context.Scope?.RequireVerifiedResults == true || context.Scope?.Task.Evidence?.FixtureFiles is { Count: > 0 } ? ImageHash(dll) : null;
 
     internal static string ImageHash(string dll)
     {

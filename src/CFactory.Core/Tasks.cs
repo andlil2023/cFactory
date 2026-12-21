@@ -91,7 +91,8 @@ public sealed record TaskScope(PlanTask Task, int Position, int Size, IReadOnlyL
     string? FailedTaskTitle = null, bool EvidenceOnly = false)
 {
     internal bool EvidenceRecheck { get; init; }
-    internal bool ObserveRepairResults => Task.FixRound is not null || EvidenceRecheck;
+    internal bool CaptureTaskTestResults { get; init; }
+    internal bool RequireVerifiedResults => CaptureTaskTestResults || Task.FixRound is not null || EvidenceRecheck;
 }
 
 /// <summary>Task: the task the feedback belongs to, or null.</summary>

@@ -18,6 +18,6 @@ For an Azure DevOps PBI:
    ```
 
    Add `-Repo "<name>"` only when the user provided a repository. Resolve `<skill-directory>` from this skill's actual path.
-3. Report the queued run number and point to the dashboard at http://localhost:8080. If no repository was supplied, say the run only summarises. On failure, show the script's error and stop; don't retry or start the factory yourself.
+3. Report the queued run number and point to the dashboard at http://localhost:8088. If no repository was supplied, say the run only summarises. On failure, show the script's error and stop; don't retry or start the factory yourself.
 
 The script reads the PBI and passes the snapshot to cFactory as a file. Do not fetch or rewrite the work item yourself. This skill never writes to Azure DevOps.

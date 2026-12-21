@@ -195,7 +195,8 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 ". A configured command's success does not prove a specific assertion or unobserved execution. " +
                 "Inspect the candidate independently; distinguish test coverage, review evidence and manual observations. " +
                 "Only when an independently grounded must finding is solely about unavailable factory execution proof, add \"missingExecutionEvidence\":true to that finding. " +
-                "Identify the required observation. Report missing tests, weak assertions and code defects separately without that flag. " +
+                "This flag does not replace grounding. For an explicit test-execution requirement with unavailable proof, use criterionEvidence.kind=defect with the required check as trigger and the unverified outcome as failure. Never use kind=execution. " +
+                "Do not infer that a test failed or was skipped. Report missing tests, weak assertions and code defects separately without that flag. " +
                 "Do not require a stronger contract or a specific implementation technique without a supplied requirement.";
         if (context.TaskTestEvidence.Count > 0)
         {

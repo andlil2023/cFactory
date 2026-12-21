@@ -7,6 +7,8 @@ public sealed record RepoConfig
 {
     public string Path { get; init; } = "";
     public string BaseBranch { get; init; } = "main";
+    /// <summary>Use the exact local branch tip without fetching. Factory push and PR actions are refused.</summary>
+    public bool LocalOnly { get; init; }
     /// <summary>Maximum acceptance criteria in a new investigation.</summary>
     public int MaxAcceptanceCriteria { get; init; } = 6;
     /// <summary>MaxAcceptanceCriteria, at least 1.</summary>
@@ -20,6 +22,8 @@ public sealed record RepoConfig
     public List<VerifyCommand> Verify { get; init; } = [];
     /// <summary>Enroll the original full suite for an independent committed-candidate gate.</summary>
     public bool FinalVerification { get; init; }
+    /// <summary>Collect per-case TRX evidence on every ordinary configured task test pass, including new fixtures.</summary>
+    public bool CaptureTaskTestResults { get; init; }
     /// <summary>Deterministic per-task test selection; implies full final verification enrollment.</summary>
     public CFactory.Core.TestImpact.TestImpactConfig? TestImpact { get; init; }
     /// <summary>Whether a review agent judges an attempt after verify accepted it.</summary>
@@ -30,6 +34,8 @@ public sealed record RepoConfig
     public bool SelfVerify { get; init; } = true;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ArtifactGenerationConfig? ArtifactGeneration { get; init; }
+    /// <summary>Overrides for ordinary Pi repository runs only. Qualified IDs select an explicitly configured local model.</summary>
+    public Dictionary<string, string> PiModels { get; init; } = [];
     public Dictionary<string, PiQuickCheck> PiQuickChecks { get; init; } = [];
     public const int DefaultPiQuickCheckMaxCalls = 10;
     /// <summary>Maximum Pi quick-check calls that may launch per implementation attempt.</summary>
@@ -90,8 +96,14 @@ public static class AgentBackends
     public const string OpenAi = "openai";
 }
 
+public sealed record LocalPiProvider(string Name, string BaseUrl, string Model, int ContextWindow, int MaxTokens)
+{
+    [JsonIgnore] public string QualifiedId => $"{Name}/{Model}";
+}
+
 public sealed record PiConfig
 {
+    public List<LocalPiProvider> LocalProviders { get; init; } = [];
     public string NodePath { get; init; } = "node";
     public const int DefaultHeartbeatIntervalSeconds = 15;
     public const int DefaultProviderSilenceWarningSeconds = 60;
@@ -110,7 +122,7 @@ public sealed record FactoryConfig
     };
 
     public int ApiPort { get; init; } = 5080;
-    public int DashboardPort { get; init; } = 8080;
+    public int DashboardPort { get; init; } = 8088;
     public int MaxActiveRuns { get; init; } = 1;
     public string AgentBackend { get; init; } = AgentBackends.ClaudeCode;
     public string HostingProvider { get; init; } = GitHosting.AzureDevOps;
@@ -248,10 +260,22 @@ public sealed record FactoryConfig
 
     public string HostingFor(RepoConfig? repo) => repo?.HostingProvider ?? HostingProvider;
 
+    /// <summary>Build a run-scoped model map. Benchmarks use their recorded factory-wide setup.</summary>
+    public FactoryConfig ForRun(Run run)
+    {
+        if (AgentBackend != AgentBackends.Pi || Pi is null || run.BenchId is not null ||
+            run.Repo is null || !TryGetRepo(run.Repo, out _, out var repo) || repo.PiModels.Count == 0)
+            return this;
+        var models = new Dictionary<string, string>(Pi.Models, StringComparer.Ordinal);
+        foreach (var (role, model) in repo.PiModels) models[role] = model;
+        return this with { Pi = Pi with { Models = models } };
+    }
+
     public IEnumerable<string> PiModelIds() =>
         AgentRoles.Select(ModelFor)
             .Concat((Reviewers ?? []).Where(r => r.Enabled).Select(ModelFor))
             .Concat(ImplementEscalationModel() is { } escalation ? [escalation] : [])
+            .Concat(Repos.Values.SelectMany(repo => repo.PiModels.Values))
             .Distinct(StringComparer.Ordinal);
 
     /// <summary>Finds a configured repository by name, ignoring case; canonicalName is the name as configured.</summary>

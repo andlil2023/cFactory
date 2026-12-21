@@ -185,6 +185,22 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         return items;
     }
 
+    // Only the acceptance reviewer can query final rows. A proof-only send-back must
+    // preserve every blocker, use the original suite and never allocate a writer.
+    private async Task<bool> CanCollectFinalCasesAsync(Run run, RepoConfig repo, IReadOnlyList<BlockingItem> items)
+    {
+        if (!repo.CaptureTaskTestResults || repo.TestImpact is not null || !run.FinalVerificationEnrolled ||
+            run.AgentBackend != AgentBackends.Pi || run.AgentBackend != config.AgentBackend ||
+            run.WorktreePath is null || run.CommitSha is null || store is not IFinalVerificationStore history ||
+            !config.ReviewersFor(repo).Any(r => r.Name.Equals(Reviewers.Acceptance, StringComparison.OrdinalIgnoreCase)) ||
+            !items.All(i => i.NeedsFactoryEvidence && i.Reviewer.Equals(Reviewers.Acceptance, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        var suite = await FinalVerificationGate.CommandsAsync(store, run.Id);
+        return suite?.Any(VerifyCommandCheck.ObservesCases) == true &&
+            await history.FindFinalVerificationPassAsync(run.Id, run.CommitSha) is { } pass &&
+            !await FinalVerificationGate.HasCaseReportAsync(store, pass);
+    }
+
     private static string Describe(BlockingItem item)
     {
         if (item.Criterion is { } criterion)
@@ -206,8 +222,8 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
     }
 
     /// <summary>
-    /// Sends review findings back from a ReviewFailed run: stores the decision, adds one Pending fix task (none when only
-    /// errored reviewers were selected) and queues the run. Null when the run does not exist; throws ProceedRefusedException
+    /// Sends review findings back from a ReviewFailed run: stores the decision, adds one Pending fix task (none for
+    /// reviewer errors or an eligible evidence-only rerun) and queues the run. Null when the run does not exist; throws ProceedRefusedException
     /// when it cannot be sent back. With <paramref name="all"/> every blocking item of the round is selected.
     /// </summary>
     public async Task<Run?> FixAsync(long runId, IReadOnlyList<string> refs, bool all, string? note)
@@ -244,7 +260,9 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 }
             }
             if (selected.Count == 0) throw new ProceedRefusedException("Select at least one item to send back, or accept the run.");
-            if (selected.Any(i => i.NeedsFactoryEvidence)) throw new ProceedRefusedException(MissingPanelEvidence);
+            var evidenceOnly = selected.Any(i => i.NeedsFactoryEvidence);
+            if (evidenceOnly && (!all || !await CanCollectFinalCasesAsync(run, repo, items)))
+                throw new ProceedRefusedException(MissingPanelEvidence);
             if (round >= config.EffectiveMaxReviewRounds)
                 throw new ProceedRefusedException(
                     $"Round {round} is the last review round (maxReviewRounds {config.EffectiveMaxReviewRounds}). Accept or stop the run.");
@@ -257,7 +275,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             });
 
             var toFix = selected.Where(i => i.Kind != ReviewItemKind.Error).ToList();
-            if (toFix.Count > 0)
+            if (!evidenceOnly && toFix.Count > 0)
             {
                 var tasks = await store.ListTasksAsync(runId);
                 var plan = tasks.Count == 0 ? 1 : tasks.Max(t => t.Plan);
@@ -438,7 +456,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             if (run.WorktreePath is null || run.Branch is null)
                 throw new ProceedRefusedException("The run has no retained registered worktree.");
             if (!Enum.IsDefined(request.Mode)) throw new ProceedRefusedException("Unknown recovery mode.");
-            if (request.Model is { } model && (request.Mode != TaskRecoveryMode.Resume || !config.IsImplementationModel(model)))
+            if (request.Model is { } model && (request.Mode != TaskRecoveryMode.Resume || !config.ForRun(run).IsImplementationModel(model)))
                 throw new ProceedRefusedException("A model override requires resume and a configured implement or implement-escalation model.");
             if (store is not ITaskRecoveryClaimStore claims || store is not ITaskRecoveryFinalizationStore completion)
                 throw new ProceedRefusedException("The run store does not support atomic task recovery.");
@@ -988,7 +1006,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 $"Run proceeds from run #{from} but has no specification. Run cfactory proceed {from} again.");
             return;
         }
-        var steps = new StepRunner(store, runner, workspaces, config, NotifyAsync, PolicyWriteTimeProvider, PiActivities);
+        var steps = new StepRunner(store, runner, workspaces, config.ForRun(run), NotifyAsync, PolicyWriteTimeProvider, PiActivities);
 
         var pipeline = pipelines.For(run);
         for (var index = 0; index < pipeline.Count; index++)

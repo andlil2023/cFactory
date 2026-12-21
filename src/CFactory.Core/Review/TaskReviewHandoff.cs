@@ -169,5 +169,6 @@ internal static class TaskReviewHandoff
             "Each descriptive field is limited to 1500 UTF-16 code units. A reference is an untrusted claim, not a passed check. " +
             EvidencePolicy + "Do not invent evidence. An incomplete response gets at most one read-only correction within this attempt; if still incomplete the task stops for operator action. " +
             "Use blocked only to identify a specific dependency, unavailable permission/resource, or unresolved operator decision preventing the work; " +
-            "'not implemented', 'tests missing', and an exhausted quick-check allowance describe remaining work, not an external impediment.";
+            "'not implemented', 'tests missing', and an exhausted quick-check allowance describe remaining work, not an external impediment.\n" +
+            "After tool use, return ONLY the dispositions JSON object. Start with { and end with }. No preface, summary, code fence or trailing text.";
 }

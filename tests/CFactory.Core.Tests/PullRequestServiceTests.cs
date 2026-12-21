@@ -30,6 +30,19 @@ public class PullRequestServiceTests
     private static bool IsAz(string line) => line.StartsWith("az ", StringComparison.Ordinal);
 
     [Fact]
+    public async Task Local_only_refuses_push_before_any_command()
+    {
+        var (store, run) = await SeedAsync();
+        var commands = new FakeCommandRunner();
+        var config = Config();
+        config.Repos["repo"] = config.Repos["repo"] with { LocalOnly = true };
+        var ex = await Assert.ThrowsAsync<PullRequestRefusedException>(() =>
+            new PullRequestService(store, commands, config).OpenAsync(run.Id, Describe));
+        Assert.Contains("local-only", ex.Message);
+        Assert.Empty(commands.Requests);
+    }
+
+    [Fact]
     public async Task Unknown_run_returns_null()
     {
         var service = new PullRequestService(new InMemoryRunStore(), new FakeCommandRunner(), Config());

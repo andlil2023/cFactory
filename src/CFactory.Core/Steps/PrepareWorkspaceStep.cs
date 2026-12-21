@@ -20,16 +20,26 @@ public sealed class PrepareWorkspaceStep(IRunStore store, IWorkspaceProvider wor
         var repoPath = string.IsNullOrEmpty(run.RepoPath) ? repo.Path : run.RepoPath;
         var baseRef = string.IsNullOrEmpty(run.BaseCommit) ? repo.BaseBranch : run.BaseCommit;
         Workspace workspace;
-        string? fetchedBase = null;
+        string? resolvedBase = null;
+        var source = baseRef;
         try
         {
             // The run already has its worktree: it was paused by a usage limit and the factory restarted since.
             if (run.WorktreePath is not null)
                 workspace = await workspaces.OpenRunWorkspaceAsync(run, repo, ct);
+            else if (string.IsNullOrEmpty(run.BaseCommit) && repo.LocalOnly)
+            {
+                if (workspaces is not ILocalBranchWorkspaceProvider local)
+                    return StepResult.Fail("The workspace provider does not support local-only branches.");
+                workspace = await local.CreateFromLocalBranchAsync(repoPath, repo.BaseBranch, path, branch, ct);
+                resolvedBase = workspace.BaseCommit;
+                source = $"local {repo.BaseBranch} at {resolvedBase}";
+            }
             else if (string.IsNullOrEmpty(run.BaseCommit) && workspaces is IFreshOriginWorkspaceProvider origin)
             {
                 workspace = await origin.CreateFromOriginAsync(repoPath, repo.BaseBranch, path, branch, ct);
-                fetchedBase = workspace.BaseCommit;
+                resolvedBase = workspace.BaseCommit;
+                source = $"origin/{repo.BaseBranch} at {resolvedBase}";
             }
             else
                 workspace = await workspaces.CreateAsync(repoPath, baseRef, path, branch, ct);
@@ -39,10 +49,9 @@ public sealed class PrepareWorkspaceStep(IRunStore store, IWorkspaceProvider wor
             return StepResult.Fail(ex.Message);
         }
 
-        await store.SetRunWorkspaceAsync(run.Id, workspace.Branch, workspace.Path, fetchedBase);
+        await store.SetRunWorkspaceAsync(run.Id, workspace.Branch, workspace.Path, resolvedBase);
         context.Workspace = workspace;
         context.WorkingDirectory = workspace.Path;
-        var source = fetchedBase is null ? baseRef : $"origin/{repo.BaseBranch} at {fetchedBase}";
         await write("system", $"Worktree {workspace.Path} on branch {workspace.Branch} from {source}");
         return StepResult.Ok;
     }

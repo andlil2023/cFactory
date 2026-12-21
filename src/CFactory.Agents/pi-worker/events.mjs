@@ -36,7 +36,7 @@ function toolFailure(result) {
     return (text.length <= 300 ? text : text.slice(0, 300) + "…").toWellFormed();
 }
 
-export function observeSession(emit) {
+export function observeSession(emit, provider = "OpenAI") {
     let pending = "";
     let lastLogAt = -Infinity;
     const seen = new Set();
@@ -65,7 +65,7 @@ export function observeSession(emit) {
         } else if (ev.type === "auto_retry_start") {
             flush();
             const reason = providerFailure(ev.errorMessage);
-            emit({ type: "output", kind: "error", text: `OpenAI request failed, retry ${ev.attempt} of ${ev.maxAttempts} in `
+            emit({ type: "output", kind: "error", text: `${provider} request failed, retry ${ev.attempt} of ${ev.maxAttempts} in `
                 + `${Math.round(ev.delayMs / 1000)} s` + (reason ? ": " + reason : "") });
         } else if (ev.type === "message_end" && ev.message.role === "assistant") {
             flush();
@@ -97,7 +97,7 @@ export function observeSession(emit) {
         if (failureLogged) return;
         failureLogged = true;
         const reason = providerFailure(message);
-        if (reason) emit({ type: "output", kind: "error", text: "OpenAI request failed: " + reason });
+        if (reason) emit({ type: "output", kind: "error", text: `${provider} request failed: ` + reason });
     }
     return { event, result, logFailure };
 }

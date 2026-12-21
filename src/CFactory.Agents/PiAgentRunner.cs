@@ -7,7 +7,8 @@ using CFactory.Core;
 namespace CFactory.Agents;
 
 /// <summary>Runs the pinned Pi SDK worker as a subprocess. Prompts and paths go over stdin, never the command line.</summary>
-public sealed class PiAgentRunner(string nodePath, string stateDirectory, int heartbeatIntervalSeconds = 15) : IAgentRunner
+public sealed class PiAgentRunner(string nodePath, string stateDirectory, int heartbeatIntervalSeconds = 15,
+    IReadOnlyList<LocalPiProvider>? localProviders = null) : IAgentRunner
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly UTF8Encoding Utf8 = new(false);
@@ -18,14 +19,26 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory, int he
     private string AgentDirectory => Path.Combine(FactoryPiDirectory(stateDirectory), "agent");
     private string WorkerPath => Path.Combine(FactoryPiDirectory(stateDirectory), "worker", "worker.mjs");
 
+    private LocalPiProvider? ProviderFor(string model) =>
+        localProviders?.SingleOrDefault(p => p.QualifiedId == model);
+
     public async Task<AgentResult> CheckAsync(IEnumerable<string> models, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
         try
         {
-            return await InvokeAsync(new { command = "check", agentDirectory = AgentDirectory, models = models.ToArray() },
-                _ => Task.CompletedTask, timeout.Token);
+            // Never mix the OpenAI OAuth runtime and a loopback provider in the same process.
+            AgentResult? result = null;
+            foreach (var group in models.GroupBy(ProviderFor))
+            {
+                if (group.Key is null && group.Any(id => id.Contains('/')))
+                    return Failure("Unknown local Pi model. Check pi.localProviders.");
+                result = await InvokeAsync(new { command = "check", agentDirectory = AgentDirectory,
+                    models = group.ToArray(), localProvider = group.Key }, _ => Task.CompletedTask, timeout.Token);
+                if (!result.Success) return result;
+            }
+            return result ?? Failure("No Pi models configured.");
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -51,13 +64,18 @@ public sealed class PiAgentRunner(string nodePath, string stateDirectory, int he
         var lookup = request.ReadTestResults;
         if (lookup is not null && (request.Role != "review" || tools != "read"))
             return Failure("Test result lookup requires a read-only review request.");
+        var localProvider = ProviderFor(request.Model);
+        if (localProvider is null && request.Model.Contains('/'))
+            return Failure("Unknown local Pi model. Check pi.localProviders.");
         var result = await InvokeAsync(new
         {
-            command = "run", agentDirectory = AgentDirectory, request.Model, request.Prompt,
+            command = "run", agentDirectory = AgentDirectory, request.Model, request.Prompt, localProvider,
             workingDirectory = Path.GetFullPath(request.WorkingDirectory), tools, checks = check is null ? Array.Empty<string>() : request.QuickCheckNames,
             testResults = lookup is not null,
             heartbeatIntervalSeconds = request.PiActivity is null ? (int?)null : heartbeatIntervalSeconds,
         }, onOutput, ct, check, request.RunTrackedQuickCheck, lookup, request.PiActivity);
+        if (localProvider is not null && result.FailureOrigin == AgentFailureOrigin.Provider)
+            return result with { Error = $"Local Pi request failed for {request.Model}. Check the loopback server and loaded model." };
         return result.Success && string.IsNullOrWhiteSpace(result.FinalText)
             ? result with { Success = false, Error = "Pi stopped without a complete final answer.", FailureOrigin = AgentFailureOrigin.Worker }
             : result;

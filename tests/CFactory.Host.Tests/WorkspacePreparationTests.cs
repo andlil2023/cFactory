@@ -16,6 +16,36 @@ public sealed class WorkspacePreparationTests
     private const string Secret = "secret-remote-location-sentinel";
 
     [Fact]
+    public async Task Local_only_uses_committed_local_branch_without_origin_and_records_the_exact_base()
+    {
+        using var repo = new TempRepo("tracked.txt");
+        repo.Git("branch", BaseBranch);
+        var tip = TempRepo.Run(repo.Path, "rev-parse", LocalRef);
+        var file = Path.Combine(repo.Path, "tracked.txt");
+        File.WriteAllText(file, "dirty checkout");
+        var store = new InMemoryRunStore();
+        var config = new FactoryConfig
+        {
+            Repos = new() { ["r"] = new RepoConfig { Path = repo.Path, BaseBranch = BaseBranch, LocalOnly = true } }
+        };
+        var step = new PrepareWorkspaceStep(store, new GitWorkspaceProvider(), config, repo.WorktreeRoot);
+        var context = await NewContextAsync(store, repo.Path);
+        var result = await step.ExecuteAsync(context, IgnoreOutput, default);
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(tip, (await store.GetRunAsync(context.Run.Id))!.BaseCommit);
+        Assert.Equal(tip, TempRepo.Run(context.Workspace!.Path, "rev-parse", "HEAD"));
+        Assert.NotEqual("dirty checkout", File.ReadAllText(Path.Combine(context.Workspace.Path, "tracked.txt")));
+        Assert.Equal("dirty checkout", File.ReadAllText(file));
+
+        // A tag of the same name must not satisfy a missing branch.
+        repo.Git("branch", "-D", BaseBranch);
+        repo.Git("tag", BaseBranch);
+        var missing = await step.ExecuteAsync(await NewContextAsync(store, repo.Path), IgnoreOutput, default);
+        Assert.False(missing.Success);
+        Assert.Contains("Local branch", missing.Error);
+    }
+
+    [Fact]
     public async Task Each_new_run_uses_the_fetched_tip_without_changing_the_dirty_target()
     {
         using var repo = new TempRepo("tracked.txt");

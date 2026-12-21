@@ -123,6 +123,16 @@ public class StepsTests
             "Choose the most reasonable reading and say in your summary what you chose.", prompt);
     }
 
+    [Fact]
+    public void Proceeded_repairs_do_not_request_prose_outside_the_disposition_contract()
+    {
+        var context = Context(NewRun());
+        context.Specification = SpecFor(SpecificationOutcome.Proceeded);
+        var text = new ImplementStep([]).PreparePrompt(context, [], taskReviewHandoff: true).Text;
+        Assert.DoesNotContain("say in your summary", text);
+        Assert.Contains("only inside the required JSON fields", text);
+    }
+
     private const string TaskSentence =
         "This PBI is implemented as a series of tasks. Implement only the task in the task block. " +
         "Earlier tasks are already committed in this directory; do not redo them. " +

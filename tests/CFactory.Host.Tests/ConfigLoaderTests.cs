@@ -67,6 +67,41 @@ public sealed class ConfigLoaderTests : IDisposable
         Assert.Equal((suite, review), (reopened.AutoFinalSuiteRepair, reopened.AutoFinalReviewRepair));
     }
 
+    [Theory]
+    [InlineData("http://127.0.0.1:8080/v1", "implement", "local-demo/qwen", true)]
+    [InlineData("http://127.0.0.1:8080/v1", "implement", "gpt-other", true)]
+    [InlineData("http://127.0.0.1:8080/v1", "implement", "local-demo/wrong", false)]
+    [InlineData("http://127.0.0.1:8080/v1", "typo", "local-demo/qwen", false)]
+    [InlineData("http://example.org:8080/v1", "implement", "local-demo/qwen", false)]
+    [InlineData("http://127.0.0.1:99999/v1", "implement", "local-demo/qwen", false)]
+    [InlineData("http://127.0.0.1:8080/v1?secret", "implement", "local-demo/qwen", false)]
+    public void Pi_repository_routes_require_exact_model_and_loopback_provider(string url, string role, string id, bool valid)
+    {
+        var path = ConfigLoader.ConfigPath(_directory);
+        new FactoryConfig
+        {
+            AgentBackend = "pi",
+            Pi = new() { DefaultModel = "gpt-default", LocalProviders = [new("local-demo", url, "qwen", 8192, 1024)] },
+            Repos = new() { ["test"] = new() { Path = _directory, PiModels = new() { [role] = id } } }
+        }.Save(path);
+        if (valid) Assert.Equal(id, ConfigLoader.Load(_directory).Repos["test"].PiModels[role]);
+        else Assert.Throws<ConfigInvalidException>(() => ConfigLoader.Load(_directory));
+    }
+
+    [Theory]
+    [InlineData("test", true)]
+    [InlineData("build", false)]
+    public void Task_result_capture_requires_a_compatible_test_command(string operation, bool valid)
+    {
+        new FactoryConfig { Repos = new() { ["example"] = new()
+        {
+            Path = _directory, CaptureTaskTestResults = true,
+            Verify = [new() { Name = "check", Command = "dotnet", Args = [operation] }]
+        } } }.Save(ConfigLoader.ConfigPath(_directory));
+        if (valid) Assert.True(ConfigLoader.Load(_directory).Repos["example"].CaptureTaskTestResults);
+        else Assert.Contains("captureTaskTestResults", Assert.Throws<ConfigInvalidException>(() => ConfigLoader.Load(_directory)).Message);
+    }
+
     private ConfigInvalidException LoadInvalid(string json)
     {
         File.WriteAllText(ConfigLoader.ConfigPath(_directory), json);

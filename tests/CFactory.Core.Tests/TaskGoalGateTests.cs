@@ -370,6 +370,51 @@ public sealed class TaskGoalGateTests
         Assert.Equal(dispatches, (await store.ListFeedbackAsync(run.Id, "implement", context.TaskNumber)).Count);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Configured_task_capture_exposes_new_theory_rows_without_preplanned_names(bool capture)
+    {
+        using var root = new DisposableDirectory();
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "save", PbiSnapshot.Create("save"), "r", root.Path);
+        await store.AddTasksAsync(run.Id, 1, [Draft() with { Evidence = null }]);
+        var context = Context(run, Assert.Single(await store.ListTasksAsync(run.Id)), root.Path);
+        var config = new FactoryConfig { Repos = new() { ["r"] = new() { Path = root.Path, CaptureTaskTestResults = capture } } };
+        var workspace = new FakeWorkspaceProvider { ChangedFiles = [[Source]] };
+        var dll = Path.Combine(root.Path, Assembly);
+        Directory.CreateDirectory(Path.GetDirectoryName(dll)!);
+        File.WriteAllText(Path.Combine(root.Path, Project), "<Project/>");
+        File.WriteAllText(dll, "candidate");
+        var commands = new FakeCommandRunner
+        {
+            Choose = request =>
+            {
+                Assert.Equal(capture, request.Args.Contains("--results-directory"));
+                if (capture) WriteReport(request, dll, (Method, RequiredRow, "Passed"), (Method, OtherRow, "Passed"));
+                return FakeCommand.Pass();
+            }
+        };
+        var agents = new FakeAgentRunner();
+        agents.Handler = async (call, _, ct) =>
+        {
+            if (call.Request.Role != "review") return Answer("done");
+            Assert.Contains("Never use kind=execution", call.Request.Prompt);
+            var lookup = call.Request.ReadTestResults!;
+            using var result = JsonDocument.Parse(await lookup(Method, 0, ct));
+            Assert.Equal(capture ? "observed" : "unavailable", result.RootElement.GetProperty("status").GetString());
+            Assert.Equal(capture ? 2 : 0, result.RootElement.GetProperty("totalMatches").GetInt32());
+            return Answer("""{"summary":"inspected","findings":[]}""");
+        };
+        var verify = new VerifyCommand { Name = "test", Command = "dotnet", Args = ["test", "Proof.slnx"] };
+        var step = new TaskLoopStep(new ImplementStep([new NoChangesCheck(workspace, store),
+            new VerifyCommandCheck(verify, commands), new ReviewCheck(store, workspace, [verify])]), new CommitStep(store, workspace));
+        var end = await new StepRunner(store, agents, workspace, config, _ => Task.CompletedTask).RunAsync(step, context, default);
+        Assert.Null(end);
+        Assert.Equal(["implement", "review"], agents.Requests.Select(r => r.Role));
+        Assert.Single(workspace.CommitMessages);
+    }
+
     private static TaskDraft Draft() => new("Save", "", ["AC1", "AC2"], [], Evidence: new("AC1", "Save 4", "Persisted value is 4")
     {
         RequiredCases = [new(Project, Method, RequiredRow)]

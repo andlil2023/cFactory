@@ -1,7 +1,7 @@
 # cFactory
 
 cFactory is a local "software factory". You hand it a PBI, and it runs agents in the background using Claude Code or Pi with OpenAI models.
-A dashboard at http://localhost:8080 shows the queue, the active run, finished runs and live agent output.
+A dashboard at http://localhost:8088 shows the queue, the active run, finished runs and live agent output.
 The factory and worktrees run on your machine; the chosen backend sends prompts to its model provider. Use your Claude Code login or Sign in with ChatGPT in Pi. cFactory does not accept or store API keys.
 
 **Limits.** A submitted PBI is queued, snapshotted (frozen and hashed) and *summarised* by an agent.
@@ -107,6 +107,42 @@ Choose **Sign in with ChatGPT**. The dedicated worker profile is separate from y
 
 **Smoke test:** After starting Pi, use `cfactory submit --text "Reply with a short greeting"` and inspect the log and backend in the dashboard. Then submit a small PBI to a disposable configured repository with a build or test command. Check that cFactory runs verification and that the run records Pi/OpenAI on its executions. Don't use a production repository for the first test.
 
+### Use a loopback model for one Pi repository
+
+Keep the factory's OpenAI login and global Pi settings. Merge a named provider into `pi.localProviders` and set `repos.<name>.piModels` for the roles to override. Replace the sample OpenAI IDs with IDs available to your account.
+
+```json
+{
+  "pi": {
+    "defaultModel": "gpt-example",
+    "localProviders": [
+      {
+        "name": "local-qwen4",
+        "baseUrl": "http://127.0.0.1:8080/v1",
+        "model": "qwen4-35b-a3b-gsq-rco-q3_k_xl",
+        "contextWindow": 262144,
+        "maxTokens": 32768
+      }
+    ]
+  },
+  "repos": {
+    "demo": {
+      "path": "C:\\repos\\demo",
+      "baseBranch": "master",
+      "piModels": {
+        "implement": "local-qwen4/qwen4-35b-a3b-gsq-rco-q3_k_xl",
+        "implement-escalation": "gpt-code"
+      }
+    }
+  }
+}
+```
+
+- A bare ID uses OpenAI. A qualified ID must exactly match a configured local provider and model. Names start with `local-`; use a unique name per model. The endpoint must be `http://127.0.0.1:<port>/v1` and accept OpenAI-compatible streaming chat completions and tools without a secret. Only use a trusted loopback service: it receives the assigned prompts, code and tool results. The local worker has no OpenAI OAuth store and does not import interactive Pi settings.
+- Ordinary repository runs can override `investigate`, `implement`, `implement-escalation` and `review`. Unset roles inherit the factory defaults. Explicit panel reviewer models still take precedence. Benchmarks and non-repository summaries keep the factory-wide models. This example still sends investigation, escalation and review to OpenAI. Escalation follows the existing repair rules, not a fallback for an offline server.
+- Restart after editing. Startup checks the local model registration, **not** endpoint availability. Check the loaded ID with `Invoke-RestMethod http://127.0.0.1:8080/v1/models` before submitting. Execution history records the provider and qualified model.
+- To submit one UTF-8 Markdown PBI from PowerShell 7.3+, use `cfactory submit --repo demo --text (Get-Content -Raw -Encoding utf8 ./pbis/PBI-01-domain-kernel.md)`. Review and integrate each dependency into the configured origin branch before submitting its successor.
+
 ## Daily use
 
 ```
@@ -134,7 +170,7 @@ acceptance criteria exactly as returned, and runs `cfactory submit --pbi 12345 -
 The PBI text never passes through the model or a hand-built command line.
 In interactive Pi, use `/skill:factory-submit 12345 cfactory` (omit the repository to summarise only). You can also run the same script from PowerShell; for example, from a checkout use `powershell.exe -File .\skills\factory-submit\submit-pbi.ps1 -Id 12345` (add `-Repo <name>` for a repository run). Pi does not install an update skill; the existing `skills\factory-update-pbi\update-pbi.ps1` script still works from the checkout. Run it without `-Apply` to preview any write-back first.
 `--title` is optional with `--pbi`: without it the run title is taken from the snapshot's first line (`# PBI <id>: <title>`), else `PBI <id>`.
-Open http://localhost:8080 to follow the run: Queue, then Active, then Finished.
+Open http://localhost:8088 to follow the run: Queue, then Active, then Finished.
 By default one run is active at a time; the rest wait in the queue.
 
 ### Holding queued runs
@@ -198,10 +234,12 @@ Set the environment variable `CFACTORY_HOME` to use another folder instead (for 
 
 ### Config keys (`config.json`)
 
+Existing installations keep their configuration. To change the dashboard port, set `dashboardPort` to `8088` in `config.json`, stop the factory, remove the old port mapping with `podman rm -f cfactory-dashboard`, and start the factory again. The dashboard container is recreated with the configured host port.
+
 | Key | Default | Meaning |
 |---|---|---|
 | `apiPort` | `5080` | Factory API port on 127.0.0.1 |
-| `dashboardPort` | `8080` | Dashboard port on 127.0.0.1 |
+| `dashboardPort` | `8088` | Dashboard port on 127.0.0.1 |
 | `maxActiveRuns` | `1` | Runs at the same time |
 | `agentBackend` | `"claude-code"` | Factory-wide selection: `"claude-code"` or `"pi"` |
 | `hostingProvider` | `"azure-devops"` | Default hosting provider: `"azure-devops"` or `"github"`. A repository can override it. |
@@ -331,7 +369,8 @@ The `investigate` step is left out when the repository has `"investigate": false
 `load-rules` reads the rules folder first (see "Rules"), so a rule file that cannot be used fails the run before any worktree exists.
 
 - The worktree is `<worktreeRoot>\run-<id>` and the branch is `cfactory/run-<id>`.
-- For a new branch-based run, workspace preparation fetches the configured `baseBranch` from the target clone's `origin` and starts the worktree at the exact commit returned by that fetch. The factory logs and saves the full base SHA. You do not need to pull the target clone first: its checked-out branch, index, and working files are left unchanged.
+- For a local Git experiment, set `repos.<name>.localOnly` to `true`. New runs use the exact committed `refs/heads/<baseBranch>` in the configured checkout, even without an origin. Dirty edits are excluded. Review and merge successful run branches into that local branch before dependent submissions. The factory refuses `cfactory pr` for these repositories. This controls Git workspace preparation and PR publication, not model endpoints, package restores or custom verification commands.
+- By default, for a new branch-based run, workspace preparation fetches the configured `baseBranch` from the target clone's `origin` and starts the worktree at the exact commit returned by that fetch. The factory logs and saves the full base SHA. You do not need to pull the target clone first: its checked-out branch, index, and working files are left unchanged.
 - If `origin` is missing, the branch does not exist on `origin`, or the fetch fails (for example, because the remote is unreachable or authentication fails), preparation stops before creating a run branch or worktree or starting implementation. It reports `origin` and the branch to check without exposing credentials. It does not fall back to a stale local ref.
 - Resuming with a retained worktree does not fetch or move the run. The workspace keeps its recorded base even if `origin` has advanced or is unreachable. A benchmark or replay explicitly pinned to a commit uses that local commit instead of fetching the latest branch tip.
 - The base is current as of the preparation fetch, not necessarily when you open a pull request. The factory does not automatically rebase or resolve conflicts if the base branch advances. It pushes and opens a pull request only when you run `cfactory pr` (see "Pull request").

@@ -34,7 +34,8 @@ export function startActivity(session, runtime, seconds, emit, now = () => perfo
         lastProgress = -Infinity;
         phase('waiting');
         return original.call(this, model, context, { ...options, onProviderStreamEvent(data, ...args) {
-            if (!closed && current === request && progressEvents.has(data?.type)) {
+            if (!closed && current === request && (progressEvents.has(data?.type)
+                || (model?.api === 'openai-completions' && data?.object === 'chat.completion.chunk'))) {
                 const time = now();
                 if (time - lastProgress >= 250) {
                     lastProgress = time;
