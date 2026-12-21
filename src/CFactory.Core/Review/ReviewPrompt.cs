@@ -124,6 +124,9 @@ public static class ReviewPrompt
             const string previousBullet = "- When a previous_reviews block is present";
             var after = Find(lines, previousBullet, l => l.StartsWith(previousBullet, StringComparison.Ordinal)) + 1;
             var specificationLines = ordinary ? OrdinarySpecificationLines : SpecificationLines;
+            if (ordinary && ObservableProofGuidance.HasTestGoal(specification, scope))
+                lines.Insert(after, "- Independently check the candidate. " + ObservableProofGuidance.TaskCheck +
+                    " For a test gap, identify the required observation and why the inspected assertions miss it. Follow the grounding and scope rules below.");
             lines.InsertRange(after, specificationLines);
             if (specification.Outcome == SpecificationOutcome.Proceeded)
                 lines.Insert(after + specificationLines.Length, AcceptedGapsLine);

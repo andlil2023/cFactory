@@ -125,6 +125,30 @@ public class ReviewPromptTests
     private static readonly Specification ScopedSpec = new(1, SpecificationOutcome.Clear, "Summary.",
         [new Criterion("AC1", "Criterion text.", null, CriterionCheck.Test, "Unit test.")], [], []);
 
+    [Theory]
+    [InlineData(CriterionCheck.Test, false, false, true)]
+    [InlineData(CriterionCheck.Test, true, false, true)]
+    [InlineData(CriterionCheck.Manual, false, false, false)]
+    [InlineData(CriterionCheck.Review, true, false, false)]
+    [InlineData(CriterionCheck.Review, false, true, true)]
+    public void Assertion_check_respects_ordinary_task_scope(CriterionCheck check, bool repair, bool whole, bool expected)
+    {
+        var spec = ScopedSpec with { Criteria = [ScopedSpec.Criteria[0] with { Check = check },
+            new("AC2", "Other task", null, CriterionCheck.Test, "Other proof")] };
+        var scope = Scope with { EvidenceOnly = whole };
+        var prompt = ReviewPrompt.Build(NewRun(), [], [], [], "diff", [], spec, scope,
+            firstOrdinaryReview: !repair, ordinaryRepair: repair);
+        Assert.Equal(expected ? 1 : 0, prompt.Split(ObservableProofGuidance.TaskCheck).Length - 1);
+        if (expected)
+        {
+            Assert.Contains("Keep required cases distinct from illustrative examples", prompt);
+            Assert.Contains("why the inspected assertions miss it", prompt);
+            Assert.Contains("These examples add no requirements", prompt);
+        }
+        Assert.DoesNotContain(ObservableProofGuidance.TaskCheck,
+            ReviewPrompt.Build(NewRun(), [], [], [], "diff", [], spec, scope));
+    }
+
     private const string FirstTaskBullet =
         "- This change is one task of a series. Judge it against the task in the task block and the criteria that task covers.";
 
