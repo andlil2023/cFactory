@@ -335,12 +335,11 @@ public sealed class GitHubDeliveryTests
         if (scenario is "foreign reference" or "unmapped tracker") Assert.Empty(commands.Lookups);
     }
 
-    [Theory]
-    [InlineData("Operator-only sequencing: submit after #12 has merged. Child of #4. Related: #5, #9.")]
-    [InlineData("Recommended before submitting #12. Preserve #19 behavior.")]
-    [InlineData("Publish widgets.")]
-    public async Task Ordinary_and_operator_only_issues_require_no_runtime_lookup(string body)
+    // DeliveryGateTests covers the wording matrix; exercise each distinct runtime outcome here.
+    [Fact]
+    public async Task Ordinary_and_operator_only_issues_require_no_runtime_lookup()
     {
+        const string body = "Operator-only sequencing: submit after #12 has merged. Child of #4. Related: #5, #9.";
         using var repo = new TempRepo();
         var commands = new Commands(body, "unavailable");
         var agent = new RecordingAgent(_ => Plan);
@@ -356,12 +355,10 @@ public sealed class GitHubDeliveryTests
         Assert.DoesNotContain(await factory.Store.ListOutputAsync(spec.ExecutionId), o => o.Kind == "delivery-evidence");
     }
 
-    [Theory]
-    [InlineData("Ordering only: #12 must merge first.")]
-    [InlineData("Before starting, verify that the hook delivered by #12 is still available.")]
-    [InlineData("Prerequisite: the hook delivered by #12 must still be available.")]
-    public async Task Ordering_and_available_capabilities_do_not_create_delivery_blockers(string note)
+    [Fact]
+    public async Task Ordering_and_available_capabilities_do_not_create_delivery_blockers()
     {
+        const string note = "Prerequisite: the hook delivered by #12 must still be available.";
         using var repo = new TempRepo("widget-hook.txt");
         var commands = new Commands(note + " Publish widgets.", "unavailable", "unavailable");
         var agent = new RecordingAgent(request => File.Exists(Path.Combine(request.WorkingDirectory, "widget-hook.txt"))
@@ -378,16 +375,10 @@ public sealed class GitHubDeliveryTests
         Assert.DoesNotContain(await factory.Store.ListOutputAsync(spec.ExecutionId), o => o.Kind == "delivery-evidence");
     }
 
-    [Theory]
-    [InlineData("Do not start before #12 is merged.")]
-    [InlineData("#12 must be merged before we start.")]
-    [InlineData("#12 must already be merged before starting.")]
-    [InlineData("Prerequisite: #12 must be merged.")]
-    [InlineData("Merge prerequisite: #12.")]
-    [InlineData("#12 must be merged!")]
-    [InlineData("Ordering only: #15 must merge first. #12 must merge first.")]
-    public async Task Mandatory_merge_wording_blocks_despite_a_clear_plan(string gate)
+    [Fact]
+    public async Task Mandatory_merge_wording_blocks_despite_a_clear_plan()
     {
+        const string gate = "Ordering only: #15 must merge first. #12 must merge first.";
         using var repo = new TempRepo();
         var commands = new Commands(gate, repo.Git("rev-parse", "HEAD"), "unmerged");
         var agent = new RecordingAgent(_ => Plan);
