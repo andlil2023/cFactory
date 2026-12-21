@@ -35,6 +35,16 @@ class ChallengeTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             challenge.prepare(self.root)
 
+    def test_null_ids_are_excluded_in_reference_and_both_mutants(self):
+        for name, file, guard in [('apportion', challenge.GATEWAY, 'x.Id is not null'),
+                                  ('cursor', challenge.ENGINE, 'r.Id is not null')]:
+            oracle = self.root/'bench'/name/'grade/files/oracle'
+            for version in ('reference', 'mutant-1', 'mutant-2'):
+                with self.subTest(case=name, version=version):
+                    self.assertIn(guard, (oracle/version/file).read_text())
+            self.assertIn('null,', (oracle/'Program.cs').read_text())
+            self.assertIn('null,', challenge.CASES[name].tests)
+
     def test_mutation_tampering_invalidates_manifest(self):
         (self.root/'bench/calendar/grade/files/oracle/mutant-1/Engine/Rules.cs').write_text('drift')
         with self.assertRaisesRegex(ValueError, 'changed'):
