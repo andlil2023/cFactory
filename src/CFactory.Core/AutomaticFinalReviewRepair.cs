@@ -74,7 +74,7 @@ internal static class AutomaticFinalReviewRepair
         var targets = new Dictionary<(string File, string Test, string Criterion), List<int>>();
         for (var i = 0; i < groups.Parts.Count; i++)
         {
-            if (groups.Parts[i] is not [var item] || EvidenceKey(item.FixOrReason) is null ||
+            if (groups.Parts[i] is not [var item] || !HasTestEditAnchors(item.FixOrReason) ||
                 ReviewItemRef.Parse(item.Reference) is not { Index: int index } reference ||
                 reviews.FirstOrDefault(r => r.Id == reference.ReviewId) is not { Reviewer: not null } review ||
                 index < 0 || index >= review.Findings.Count ||
@@ -144,7 +144,11 @@ internal static class AutomaticFinalReviewRepair
     }
 
     // Each case must carry explicit anchors; arbitrary prose and test names are not semantic IDs.
-    private static string? EvidenceKey(string? text)
+    private static string? EvidenceKey(string? text) => ParseEvidence(text, forTestEdit: false);
+
+    private static bool HasTestEditAnchors(string? text) => ParseEvidence(text, forTestEdit: true) is not null;
+
+    private static string? ParseEvidence(string? text, bool forTestEdit)
     {
         if (text is null) return null;
         var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
@@ -170,6 +174,14 @@ internal static class AutomaticFinalReviewRepair
                 if (trimmed.Length == 0) return null;
             }
             var fields = trimmed.Split(';').Select(s => s.Trim()).ToArray();
+            // Only for shared edit ownership, keep a standalone value like "Expected: 42; input
+            // unchanged" intact. Never absorb another label, an empty value or a proof wrapper.
+            if (forTestEdit && !proofDetail && fields.Length > 1 &&
+                (fields[0].StartsWith("Case:", StringComparison.OrdinalIgnoreCase) ||
+                 fields[0].StartsWith("Expected:", StringComparison.OrdinalIgnoreCase)) &&
+                fields[0][(fields[0].IndexOf(':') + 1)..].Trim().Length > 0 &&
+                fields.Skip(1).All(s => s.Length > 0 && !s.Contains(':')))
+                fields = [trimmed];
             foreach (var rawField in fields)
             {
                 var field = rawField;

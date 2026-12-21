@@ -26,6 +26,8 @@ Case sets are compared in their entirety, independent of order; values are other
 
 After exact grouping, two or more singleton checklists from the same or different reviewers can share one writer when they each have complete proof anchors and explicitly name the same repository-relative `file`, `criterion` (a test criterion in the current specification), and `repairTest` (fully qualified existing test method, without arguments). A common test target is an edit location, not a finding identity. Keep every finding ID, reviewer, case, expected outcome and proof boundary, even when the wording or cases differ. Each ID still requires a disposition; normal checks, independent task review and panel re-review still apply. The factory does not infer a shared target from similar prose or nearby line numbers.
 
+For shared test edits only, a standalone `Case:` or `Expected:` line may contain semicolon-separated prose such as `Expected: int.MaxValue; input unchanged`. Each segment must be nonempty and the continuation must contain no colon. Labeled fields still use the normal proof parser. This does not change exact grouping or allow missing proof anchors.
+
 ## Repair execution and recheck
 
 Automatic and explicit panel send-backs carry the union of completed ordinary tasks' execution requests. The allocator stores them with the assignment, excluding manual observations, superseded work and final-command repair hints. The unit of deduplication for a case is the full project, method and runtime case name. Previous pass results are never copied. Legacy repairs reconstruct missing requests from completed tasks.
