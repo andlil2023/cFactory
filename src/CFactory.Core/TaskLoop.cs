@@ -80,6 +80,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         TaskScope? scope;
         AgentStepEnd? implemented;
         StepEnd? committed = null;
+        TaskRecoveryHandoff? handoffOnly = null;
         try
         {
             await ShowRunAsync(context);
@@ -107,18 +108,28 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
 
             implemented = null;
             var probed = false;
-            if (await CanProbeSatisfactionAsync(step, context, task, tasks))
+            if (store is ITaskRecoveryFinalizationStore recovery &&
+                await recovery.GetTaskRecoveryHandoffAsync(runId, task.Number) is { Checkpoint.FailureKind: TaskCheckpoint.HandoffKind } savedHandoff)
+            {
+                handoffOnly = savedHandoff;
+                implemented = await steps.RunHandoffRecoveryAsync(step.Implement, context, savedHandoff, ct);
+            }
+            else if (await CanProbeSatisfactionAsync(step, context, task, tasks))
             {
                 var probe = await steps.RunAgentStepAsync(new SatisfactionProbeStep(step.Implement.Checks), context, ct);
                 if (probe is null) probed = true;
                 else if (probe.Rejection is not { Source: "implement", Reason: "no-changes" }) implemented = probe;
                 // An inconclusive proposal is not evidence of satisfaction. Continue with normal implementation.
             }
-            if (!probed && implemented is null) implemented = await steps.RunAgentStepAsync(step.Implement, context, ct);
+            if (handoffOnly is null && !probed && implemented is null) implemented = await steps.RunAgentStepAsync(step.Implement, context, ct);
             // The accepted attempt's verify results replace those of earlier tasks.
             if (implemented is null) await store.ReplaceVerifyResultsAsync(runId, [.. context.VerifyResults]);
             context.Scope = scope; // A singleton's context scope is only for the implement/review attempt.
-            if (implemented is null) committed =await steps.RunFactoryStepAsync(step.Commit, context, ct);
+            if (implemented is null)
+            {
+                context.HandoffToCommit = handoffOnly?.Checkpoint.Workspace;
+                committed = await steps.RunFactoryStepAsync(step.Commit, context, ct);
+            }
         }
         catch (Exception ex) when (ex is not UsageLimitException && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
         {
@@ -134,6 +145,7 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             context.Scope = null;
             context.FixRound = null;
             context.ReadyTaskCandidate = null;
+            context.HandoffToCommit = null;
         }
 
         if (implemented is null && committed is null)
@@ -146,6 +158,11 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
         ct.ThrowIfCancellationRequested();
         await SetTaskStateAsync(store, runId, task.Number, TaskState.Failed);
         await TryShowRunAsync(context);
+        // This was an explicit, one-shot read-only choice. A failed gate cannot turn it
+        // into a writer, another checkpoint or an automatic replan.
+        if (handoffOnly is not null)
+            return StepEnd.FailedWith((implemented?.Reason ?? committed!.Reason) +
+                " Handoff-only recovery stopped. Inspect the retained candidate before choosing a clean restart.");
         // Neither the panel fix nor the single allocated final-suite repair can be replaced by
         // planner tasks that drop the assigned findings or the failed method's verification obligation.
         if (running.FixRound is not null || running.Evidence?.FinalSuiteRepair is not null)
@@ -259,6 +276,8 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             { ProviderFailure: true } => "provider-interruption",
             { Rejection.Routing.Stop: true } => VerificationRoute.Checkpoint,
             { Rejection.Source: ReviewFeedback.Source } => "review-exhaustion",
+            { Rejection: { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.CorrectionExhausted, HandoffIdentity: not null } }
+                when task.Evidence?.IsFinalCommandRepair != true => TaskCheckpoint.HandoffKind,
             _ when task.FixRound is not null || task.Evidence?.FinalSuiteRepair is not null => null,
             { Rejection: { Source: ReviewCheck.HandoffSource, Reason: ReviewCheck.BlockedHandoffReason,
                 BlockedCandidateTree: { Length: > 0 }, BlockedIds.Count: > 0, ReviewExecutionId: not null } } => "blocked-handoff",
@@ -286,17 +305,18 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             var checkpoint = await provider.ProbeCheckpointAsync(workspace, ct);
             // Blocked edits never reached review. Bind them to the observed handoff tree,
             // not the older tree whose review supplied the blocker IDs.
-            if (kind is "blocked-handoff" or ReviewCheck.UnfinishedHandoffReason)
+            var saved = new TaskCheckpoint(context.Run.Id, task.Plan, task.Number, execution.Id, checkpoint, kind, failed.Reason);
+            if (kind == TaskCheckpoint.HandoffKind)
+                await HandoffRecovery.ResolveAsync(store, context.Run, saved);
+            else if (kind is "blocked-handoff" or ReviewCheck.UnfinishedHandoffReason)
             {
                 if (failed.Rejection!.BlockedCandidateTree != checkpoint.Tree) return false;
             }
             else if (failed.Rejection?.ReviewExecutionId is { } id && context.LastReviewedTree is { } reviewed &&
                 reviewed.Execution == id && reviewed.Tree != checkpoint.Tree) return false;
-            var acceptedHead = context.Run.CommitSha ?? workspace.BaseCommit;
-            if (string.IsNullOrEmpty(acceptedHead) || !string.Equals(checkpoint.Head, acceptedHead, StringComparison.OrdinalIgnoreCase)) return false;
+            if (saved.HeadMismatch(context.Run, workspace)) return false;
             ct.ThrowIfCancellationRequested();
-            await checkpoints.SaveTaskCheckpointAsync(new TaskCheckpoint(context.Run.Id, task.Plan, task.Number,
-                execution.Id, checkpoint, kind, failed.Reason));
+            await checkpoints.SaveTaskCheckpointAsync(saved);
             return true;
         }
         catch (Exception) when (!ct.IsCancellationRequested)

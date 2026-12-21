@@ -331,7 +331,7 @@ public static class Commands
         var command = new Command("retry", "Queue a failed or stopped run again from the task that failed.");
         command.Arguments.Add(runId);
         command.Options.Add(note);
-        var mode = new Option<string?>("--mode") { Description = "Explicit failed-task recovery: resume or clean. Requires --plan, --task and --execution." };
+        var mode = new Option<string?>("--mode") { Description = "Failed-task recovery: resume, handoff (read-only handoff, fresh checks and independent review), or clean (discard edits). Requires --plan, --task and --execution." };
         var plan = new Option<int?>("--plan");
         var task = new Option<int?>("--task");
         var execution = new Option<long?>("--execution");
@@ -357,9 +357,9 @@ public static class Commands
         RecoverySourceDto? source = null;
         if (mode is not null || plan is not null || task is not null || execution is not null)
         {
-            if (plan is null || task is null || execution is null || mode is not (null or "resume" or "clean"))
+            if (plan is null || task is null || execution is null || mode is not (null or "resume" or "handoff" or "clean"))
             {
-                context.Err.WriteLine("Use --mode resume|clean with --plan, --task and --execution to name the failed attempt.");
+                context.Err.WriteLine("Use --mode resume|handoff|clean with --plan, --task and --execution to name the failed attempt.");
                 return ExitCodes.Error;
             }
             source = new(plan.Value, task.Value, execution.Value);

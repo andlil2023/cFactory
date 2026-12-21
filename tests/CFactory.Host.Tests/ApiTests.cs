@@ -721,7 +721,8 @@ public class ApiTests
     [Theory]
     [InlineData("resume")]
     [InlineData("clean")]
-    public async Task Retry_forwards_explicit_mode_and_source_and_maps_candidate_and_refusal(string mode)
+    [InlineData(null)]
+    public async Task Retry_forwards_explicit_mode_and_source_and_maps_candidate_and_refusal(string? mode)
     {
         await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, startScheduler: false);
         var (run, source) = await SeedRecoveryTaskAsync(factory);
@@ -747,7 +748,40 @@ public class ApiTests
         }
     }
 
-    internal static async Task<(Run Run, RecoverySourceDto Source)> SeedRecoveryTaskAsync(TestFactory factory)
+    [Fact]
+    public async Task Handoff_checkpoint_publishes_candidate_and_requires_explicit_handoff_or_clean()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), repos: Repos, startScheduler: false);
+        var (run, source) = await SeedRecoveryTaskAsync(factory, TaskCheckpoint.HandoffKind);
+        var detail = await DetailAsync(factory, run.Id);
+        Assert.Equal(new RecoveryCandidateDto(source, false, new("tree", "content")), detail.Recovery);
+
+        var url = $"/api/runs/{run.Id}/retry";
+        async Task RefusedAsync(RetryRequest request, string reason)
+        {
+            var refused = await factory.Http.PostAsJsonAsync(url, request);
+            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+            Assert.Contains(reason, await refused.Content.ReadAsStringAsync());
+        }
+
+        await RefusedAsync(new(), "handoff");
+        await RefusedAsync(new(Source: source), "handoff");
+        await RefusedAsync(new(Mode: "resume", Source: source), "handoff");
+        await RefusedAsync(new(Mode: "handoff"), "execution ID");
+        await RefusedAsync(new(Mode: "handoff", Source: source, Model: "strong"), "model override");
+        // The fake workspace cannot validate the candidate. A handoff request must never fall back to reset.
+        await RefusedAsync(new(Mode: "handoff", Source: source), "does not support validated checkpoints");
+        Assert.DoesNotContain("reset", factory.Workspaces.Calls);
+        Assert.Empty(await InterventionKindsAsync(factory, run.Id));
+
+        var clean = await factory.Http.PostAsJsonAsync(url, new RetryRequest(Mode: "clean", Source: source));
+        Assert.Equal(HttpStatusCode.OK, clean.StatusCode);
+        Assert.Contains("reset", factory.Workspaces.Calls);
+        Assert.Equal(["retry"], await InterventionKindsAsync(factory, run.Id));
+    }
+
+    internal static async Task<(Run Run, RecoverySourceDto Source)> SeedRecoveryTaskAsync(TestFactory factory,
+        string failureKind = "provider-interruption")
     {
         var run = await factory.SeedRunAsync(RunState.Failed, repo: "cfactory", repoPath: @"C:\repos\cfactory",
             branch: "cfactory/recovery", worktreePath: Path.Combine(factory.Directory, "retained"), failureReason: "interrupted");
@@ -756,7 +790,7 @@ public class ApiTests
         var execution = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", task: task.Number);
         await factory.Store.FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, "interrupted");
         await ((ITaskRecoveryStore)factory.Store).SaveTaskCheckpointAsync(new(run.Id, 1, task.Number, execution.Id,
-            new(run.RepoPath!, run.WorktreePath!, "gitdir", run.Branch!, "head", "tree"), "provider-interruption", "interrupted"));
+            new(run.RepoPath!, run.WorktreePath!, "gitdir", run.Branch!, "head", "tree", "content"), failureKind, "interrupted"));
         return (run, new(1, task.Number, execution.Id));
     }
 

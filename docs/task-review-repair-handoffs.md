@@ -79,6 +79,14 @@ A successful correction execution means the agent returned, not that its respons
 
 **Pi capability boundary.** In the pinned 1.7.0 SDK, neither `createAgentSession` nor `session.prompt` exposes a final-answer-only schema. Tool argument constraints do not constrain the assistant's final text. Both the OAuth OpenAI session and the local OpenAI-compatible chat session may issue tool calls; the worker does not know before a request whether it is the last turn. Generic payload hooks are not a capability guarantee. We do not force `response_format` or `text.format`, drop tools, or redispatch unconstrained. The offline loopback worker test checks tool availability and unchanged delivery of a prose-prefixed reply. Scripted regressions establish routing and validation, not live model compliance.
 
+## Operator-only recovery after correction exhaustion
+
+A new failure with identifiable dirty edits can retain a checkpoint bound to the exact task, failed implementation, review and panel assignment, specification and candidate bytes. A checkpoint is **not** approval. See [Recover handoff only](../README.md#recover-handoff-only) for the UI, CLI and API choices. No historical failure is enrolled.
+
+The operator selection and replacement task are recorded with the retry in one transaction. Before dispatch, a separate one-shot reservation is consumed even if the request is interrupted or limited. This is not a second automatic correction. Look for `retry: handoff`, then the replacement task's `implement` execution with a `handoff-only recovery` header. The request is read-only and has no quick checks. It uses the original resume pin or the correction model selection described above. A newly enabled investigation cannot replace the retained plan.
+
+A bad or open response produces `handoff-recovery-rejected`; a stale workspace, failed check or review rejection also stops recovery. There is no automatic edit, replan or repeated handoff. Inspect and preserve wanted changes before restarting cleanly. The committed tree must still match the approved checkpoint, including when there are no configured mechanical checks. Final verification and panel review apply as usual.
+
 ## Panel-fix handoffs
 
 A panel-fix task has an active handoff even on its first edit pass. The persisted assignment supplies the original `reviewId:index` references and criterion context. Only the assigned findings and latest effective task-review Must IDs are obligations. A criterion-only selection with no task-review blockers requires `{"dispositions":[]}` and still goes through verification and independent review. Missing mandatory sources stop dispatch; neither rendered prose nor another task's selection can supply them. Operator replacement of a panel fix copies its original assignment to the new task, without moving historical task reviews or creating a new send-back.

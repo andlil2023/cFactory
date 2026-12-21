@@ -526,9 +526,18 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             throw new WorkspaceException("Final-suite repair branch or parent changed.");
     }
 
-    public async Task<string> CommitRepairAsync(Workspace workspace, string parent, string message, CancellationToken ct)
+    public Task<string> CommitRepairAsync(Workspace workspace, string parent, string message, CancellationToken ct) =>
+        CommitGuardedAsync(workspace, parent, message, null, ct);
+
+    public Task<string> CommitCheckpointAsync(Workspace workspace, WorkspaceCheckpoint checkpoint, string message, CancellationToken ct) =>
+        CommitGuardedAsync(workspace, checkpoint.Head, message, checkpoint, ct);
+
+    private async Task<string> CommitGuardedAsync(Workspace workspace, string parent, string message,
+        WorkspaceCheckpoint? checkpoint, CancellationToken ct)
     {
         using var locked = await LockRepoAsync(workspace.RepoPath, ct);
+        if (checkpoint is not null && await ProbeCheckpointLockedAsync(workspace, ct) != checkpoint)
+            throw new WorkspaceException("The retained handoff candidate changed before commit.");
         await VerifyRepairHeadLockedAsync(workspace, parent, ct);
         var options = new List<string>(WorktreeOptions(workspace)) { "--no-replace-objects" };
         await git.RunCheckedAsync(workspace.Path, options, ["add", "-A"], ct);
@@ -538,6 +547,8 @@ public sealed class GitWorkspaceProvider(string gitPath = "git") : IWorkspacePro
             throw NestedRepository(gitlink);
         }
         var tree = (await git.RunCheckedAsync(workspace.Path, options, ["write-tree"], ct)).Trim();
+        if (checkpoint is not null && tree != checkpoint.Tree)
+            throw new WorkspaceException("The staged tree differs from the reviewed handoff candidate.");
         if (tree == (await git.RunCheckedAsync(workspace.Path, options, ["rev-parse", parent + "^{tree}"], ct)).Trim())
             throw new WorkspaceException("nothing to commit.");
         // Do not let git commit re-read HEAD to choose a parent. Publish the exact child only if

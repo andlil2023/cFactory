@@ -5,6 +5,18 @@
     <section class="run-actions">
         @if (Visible.Count > 0)
         {
+            @if (ShowRetry && Run.State == "Failed" && Recovery is { Handoff: { } candidate, Source: var source })
+            {
+                <div class="handoff-candidate">
+                    <strong>Unverified candidate</strong> · Run #@Run.Id · plan @source.Plan · task @source.TaskNumber · failed execution #@source.ExecutionId
+                    <div>Git tree: <code>@candidate.Tree</code></div>
+                    <div>Content: <code>@candidate.Content</code></div>
+                    <p><strong>Recover handoff only</strong> requests one read-only account of the retained edits. The implementer cannot edit files, run shell commands or perform quick checks.
+                        A complete, reviewable handoff still requires fresh checks and independent review before commit,
+                        then full verification and panel re-review where configured.</p>
+                    <p><strong>Restart cleanly</strong> discards uncommitted changes, including non-ignored untracked files.</p>
+                </div>
+            }
             <div class="action-buttons">
                 @foreach (var action in Visible)
                 {
@@ -78,6 +90,7 @@
     private bool ShowRetry => Run.Repo is not null && Run.HasWorktree && (Clarifying || Run.State is "Failed" or "Stopped");
 
     private ActionDef ResumeTask => new("resume-task", Clarifying ? "Clarify and resume" : "Resume failed task", "Resuming task…", null, id => RetryTaskAsync(id, "resume"));
+    private ActionDef RecoverHandoff => new("handoff", "Recover handoff only", "Requesting handoff…", null, id => RetryTaskAsync(id, "handoff"));
     private ActionDef Retry => new("retry", Recovery is null ? "Retry" : "Restart cleanly", "Retrying…", null, id => RetryTaskAsync(id, Recovery is null ? null : "clean"));
 
     private async Task<RunActionResultDto> RetryTaskAsync(long id, string? mode)
@@ -115,7 +128,8 @@
             if (state == "NeedsClarification") list.Add(Proceed);
             if (ShowRetry)
             {
-                if (Run.State == "Failed" && Recovery is { CanResume: true }) list.Add(ResumeTask);
+                if (state == "Failed" && Recovery?.Handoff is not null) list.Add(RecoverHandoff);
+                else if (state == "Failed" && Recovery is { CanResume: true }) list.Add(ResumeTask);
                 list.Add(Retry);
             }
             if (repo && FinishedStates.Contains(state) && Run.HasWorktree) list.Add(Clean);

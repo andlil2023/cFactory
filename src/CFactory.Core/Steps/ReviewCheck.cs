@@ -19,7 +19,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
 
     internal const string SourceUnavailable = "source-review-unavailable";
     internal const string CorrectionRequested = "handoff-correction-requested";
-    internal const string CorrectionExhausted = "handoff-correction-exhausted";
+    internal const string CorrectionExhausted = TaskCheckpoint.HandoffKind;
 
     internal async Task<(AttemptInfo Attempt, AttemptFeedback? Rejection, bool Final)> PrepareHandoffAsync(
         RunContext context, AttemptInfo attempt, Func<string, CancellationToken, Task<CheckAgentRun>> correctHandoff,
@@ -64,9 +64,14 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 claims = TaskReviewDispositions.Parse(corrected.FinalText, ids, allowUnfinished: panel is null);
             }
             if (!claims.Complete)
+            {
+                var identity = changed.Count == 0 ? null : await HandoffRecovery.TryIdentifyAsync(
+                    context, store, workspaces, workspace, review, panel, ct);
                 return (attempt, AttemptFeedback.Create(attempt.Number, HandoffSource, CorrectionExhausted,
                     "Task repair handoff is still incomplete; operator action required. Review was not dispatched.",
-                    string.Join("\n", claims.Corrections), changed) with { ReviewExecutionId = review?.ExecutionId }, true);
+                    string.Join("\n", claims.Corrections), changed) with
+                    { ReviewExecutionId = review?.ExecutionId, HandoffIdentity = identity }, true);
+            }
             if (claims.Reviewable) return (attempt, null, false);
         }
         // A durable correction reservation is not an intervening implementation rejection.
@@ -147,7 +152,9 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
         var history = await store.ListReviewsAsync(run.Id);
         var feedback = context.TaskNumber is not null
             ? (await store.ListFeedbackAsync(run.Id, "implement", context.TaskNumber)).Select(f => f.Feedback).ToArray() : [];
-        var handoff = context.FixRound is null ? TaskReviewHandoff.Resolve(context.TaskNumber, feedback, history) : null;
+        var handoff = context.FixRound is not null ? null
+            : attempt.RecoveredHandoff?.Review is { } source ? new TaskReviewHandoff.Resolved(source, "handoff recovery")
+            : TaskReviewHandoff.Resolve(context.TaskNumber, feedback, history);
         TaskReviewDispositionResult? claims = null;
         if (handoff is not null)
         {

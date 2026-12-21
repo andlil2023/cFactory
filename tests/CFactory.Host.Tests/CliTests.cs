@@ -1001,6 +1001,7 @@ public class CliTests
     [Theory]
     [InlineData("resume")]
     [InlineData("clean")]
+    [InlineData("handoff")]
     public async Task Retry_posts_explicit_mode_source_and_note(string mode)
     {
         var (app, port, requests) = await StartStubAsync();
@@ -1025,6 +1026,7 @@ public class CliTests
         string[] args = ["retry", "7", "--model", "strong", "--plan", "1", "--task", "7", "--execution", "3114"];
         Assert.Equal(1, (await RunAsync(dir, args)).Exit);
         Assert.Equal(1, (await RunAsync(dir, [.. args, "--mode", "clean"])).Exit);
+        Assert.Equal(1, (await RunAsync(dir, [.. args, "--mode", "handoff"])).Exit);
         Assert.Empty(requests);
         Assert.Equal(0, (await RunAsync(dir, [.. args, "--mode", "resume"])).Exit);
         var request = System.Text.Json.JsonSerializer.Deserialize<RetryRequest>(Assert.Single(requests).Body, Web)!;
@@ -1033,12 +1035,14 @@ public class CliTests
         Assert.Equal("resume", request.Mode);
     }
 
-    [Fact]
-    public async Task Explicit_retry_requires_a_complete_source_before_sending_anything()
+    [Theory]
+    [InlineData("resume")]
+    [InlineData("handoff")]
+    public async Task Explicit_retry_requires_a_complete_source_before_sending_anything(string mode)
     {
         var (app, port, requests) = await StartStubAsync();
         await using var _ = app;
-        var result = await RunAsync(DirectoryForPort(port), ["retry", "7", "--mode", "resume"]);
+        var result = await RunAsync(DirectoryForPort(port), ["retry", "7", "--mode", mode]);
         Assert.Equal(1, result.Exit);
         Assert.Contains("--execution", result.Err);
         Assert.Empty(requests);

@@ -43,8 +43,7 @@ public static class TaskRecoveryPlan
             if (t.FixRound is null && t.State != TaskState.Pending)
             {
                 var last = reviews?.Where(r => r.Task == t.Number && r.Reviewer is null && r.Round is null).MaxBy(r => r.ExecutionId);
-                if (AssignedBlocker.FromReview(last) is { Length: > 0 } open)
-                    assigned = open.Concat(assigned ?? []).DistinctBy(b => b.Id).ToArray();
+                assigned = ReplacementBlockers(t, last);
             }
             drafts.Add(new TaskDraft(t.Title, description, t.Criteria, t.Areas, t.FixRound, Evidence: t.Evidence, AssignedBlockers: assigned)
                 { PanelAssignment = await Assignment(t) });
@@ -54,6 +53,11 @@ public static class TaskRecoveryPlan
                 { PanelAssignment = await Assignment(t) });
         return (numbers, drafts);
     }
+
+    internal static IReadOnlyList<AssignedBlocker>? ReplacementBlockers(PlanTask task, Review? review) =>
+        task.FixRound is null && AssignedBlocker.FromReview(review) is { Length: > 0 } open
+            ? open.Concat(task.AssignedBlockers ?? []).DistinctBy(b => b.Id).ToArray()
+            : task.AssignedBlockers;
 
     internal static async Task<string> ReviewObligationsAsync(IRunStore store, TaskCheckpoint source)
     {

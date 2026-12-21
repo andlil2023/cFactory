@@ -338,6 +338,10 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             var tasks = await store.ListTasksAsync(runId);
             var latestPlan = tasks.Count == 0 ? 0 : tasks.Max(t => t.Plan);
             var latest = tasks.Where(t => t.Plan == latestPlan).OrderBy(t => t.Number).ToList();
+            if (store is ITaskRecoveryStore saved && await TaskRecoveryPlan.SourceAsync(store, run) is { } source &&
+                await saved.GetTaskCheckpointAsync(runId, source.Plan, source.TaskNumber, source.ExecutionId) is
+                    { FailureKind: TaskCheckpoint.HandoffKind })
+                throw new ProceedRefusedException("A retained repair is available. Explicitly choose handoff or clean restart; clean discards the edits.");
             var replacesTasks = latest.Any(t => t.State is not (TaskState.Done or TaskState.Replaced or TaskState.Blocked));
             if (replacesTasks) ReplacedTaskBudget.RequireRetryFits(tasks, latestPlan, config.MaxReplacedTasksPerRun);
 
@@ -470,12 +474,27 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
             try
             {
                 var workspace = await workspaces.OpenRunWorkspaceAsync(run, repo, CancellationToken.None);
-                if (request.Mode == TaskRecoveryMode.Resume)
+                var checkpoint = store is ITaskRecoveryStore checkpoints
+                    ? await checkpoints.GetTaskCheckpointAsync(runId, source.Plan, source.TaskNumber, source.ExecutionId) : null;
+                if (checkpoint?.FailureKind == TaskCheckpoint.HandoffKind &&
+                    (!request.ExplicitMode || request.Mode == TaskRecoveryMode.Resume))
+                    throw new ProceedRefusedException("Choose handoff-only recovery or an explicit clean restart for this candidate.");
+                if (request.Mode != TaskRecoveryMode.Clean)
                 {
-                    if (workspaces is not IWorkspaceCheckpointProvider provider || store is not ITaskRecoveryStore checkpoints)
+                    if (workspaces is not IWorkspaceCheckpointProvider provider)
                         throw new ProceedRefusedException("The workspace provider does not support validated checkpoints.");
-                    var checkpoint = await checkpoints.GetTaskCheckpointAsync(runId, source.Plan, source.TaskNumber, source.ExecutionId)
-                        ?? throw new ProceedRefusedException("The failed attempt has no recorded checkpoint.");
+                    if (checkpoint is null) throw new ProceedRefusedException("The failed attempt has no recorded checkpoint.");
+                    if (request.Mode == TaskRecoveryMode.Handoff)
+                    {
+                        if (store is not IHandoffRecoveryStore)
+                            throw new ProceedRefusedException("The run store cannot reserve a handoff-only dispatch.");
+                        if (!repo.Review) throw new ProceedRefusedException("Handoff recovery requires independent task review.");
+                        if (checkpoint.HeadMismatch(run, workspace))
+                            throw new ProceedRefusedException("The saved candidate no longer matches the accepted HEAD.");
+                        var handoff = await HandoffRecovery.ResolveAsync(store, run, checkpoint);
+                        if (handoff.PinnedModel is { } pin && !config.ForRun(run).IsImplementationModel(pin))
+                            throw new ProceedRefusedException("The original pinned model is no longer configured.");
+                    }
                     if (request.Model is not null && checkpoint.FailureKind == VerificationRoute.Checkpoint)
                         throw new ProceedRefusedException("Checks-only recovery does not dispatch an implementation model.");
                     await provider.ValidateCheckpointAsync(workspace, checkpoint.Workspace, CancellationToken.None);
@@ -483,7 +502,7 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
                 else await workspaces.ResetAsync(workspace, CancellationToken.None);
                 queued = await completion.CompleteTaskRecoveryAsync(claim, request.Mode, note, request.Model);
             }
-            catch (Exception ex) when (ex is WorkspaceException or InvalidOperationException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is WorkspaceException or InvalidOperationException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
             {
                 throw new ProceedRefusedException($"Task recovery refused: {ex.Message}");
             }
@@ -1009,10 +1028,28 @@ public sealed class RunScheduler(IRunStore store, IAgentRunner runner, IPipeline
         var steps = new StepRunner(store, runner, workspaces, config.ForRun(run), NotifyAsync, PolicyWriteTimeProvider, PiActivities);
 
         var pipeline = pipelines.For(run);
+        // Configuration can change while the operator holds a failed run. Never let a
+        // new investigation replace its plan or clean up the retained worktree.
+        var (selectedHandoff, pendingHandoff) = store is IHandoffRecoveryStore recovery
+            ? await recovery.HandoffRecoveryStateAsync(run.Id) : default;
+        if (pendingHandoff is { } handoff)
+        {
+            var next = TaskPlan.Current(await store.ListTasksAsync(run.Id))
+                .FirstOrDefault(t => t.State is TaskState.Pending or TaskState.Running or TaskState.Blocked);
+            if (next?.Number != handoff || run.WorktreePath is null || run.Branch is null ||
+                !pipeline.Any(s => s is TaskLoopStep) || store is not ITaskRecoveryFinalizationStore selections ||
+                await selections.GetTaskRecoveryHandoffAsync(run.Id, handoff) is not { Checkpoint.FailureKind: TaskCheckpoint.HandoffKind })
+            {
+                await SetStateAsync(run.Id, RunState.Failed, "Cannot start handoff-only recovery: the retained task or workspace is unavailable.");
+                return;
+            }
+        }
         for (var index = 0; index < pipeline.Count; index++)
         {
             var step = pipeline[index];
             ct.ThrowIfCancellationRequested();
+            // Keep the plan even after commit: a paused panel can restart the pipeline.
+            if (selectedHandoff && step is InvestigateStep) continue;
 
             var end = await steps.RunAsync(step, context, ct);
             if (end is not null)

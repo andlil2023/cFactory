@@ -102,6 +102,23 @@ public sealed class GitWorkspaceSnapshotTests : GitWorkspaceTestBase
     }
 
     [Fact]
+    public async Task Handoff_commit_refuses_changed_untracked_bytes_even_when_git_normalizes_them()
+    {
+        var ws = await CreateRun1Async();
+        File.WriteAllText(Path.Combine(ws.Path, ".gitattributes"), "new.txt text eol=lf\n");
+        var file = Path.Combine(ws.Path, "new.txt");
+        File.WriteAllText(file, "one\n");
+        var checkpoint = await provider.ProbeCheckpointAsync(ws, default);
+        var index = File.ReadAllBytes(Path.Combine(ws.GitDir, "index"));
+        File.WriteAllText(file, "one\r\n");
+        Assert.Equal(checkpoint.Tree, (await provider.ProbeCheckpointAsync(ws, default)).Tree);
+        await ThrowsWorkspaceAsync(() => provider.CommitCheckpointAsync(ws, checkpoint, "handoff", default));
+        Assert.Equal(index, File.ReadAllBytes(Path.Combine(ws.GitDir, "index")));
+        Assert.Equal(checkpoint.Head, TempRepo.Run(ws.Path, "rev-parse", "HEAD").Trim());
+        Assert.Equal("one\r\n", File.ReadAllText(file));
+    }
+
+    [Fact]
     public async Task Checkpoint_hashes_leading_bom_filename_without_stripping_it()
     {
         var ws = await CreateRun1Async();

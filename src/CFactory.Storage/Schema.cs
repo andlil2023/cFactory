@@ -578,6 +578,18 @@ internal static class Schema
         """;
 
     /// <summary>User_version 3 to 4: the tasks of a run and its re-plans, and the task an execution, feedback or review belongs to; criteria, areas, changed files and met are JSON text.</summary>
+    // The operator selection must survive an interrupted dispatch. No legacy rows are inferred.
+    public const string HandoffRecoverySelections = """
+        CREATE TABLE IF NOT EXISTS handoff_recovery_selections (
+            run_id INTEGER NOT NULL,
+            task_number INTEGER NOT NULL,
+            source_execution_id INTEGER NOT NULL UNIQUE REFERENCES executions(id),
+            reserved INTEGER NOT NULL DEFAULT 0 CHECK (reserved IN (0, 1)),
+            PRIMARY KEY (run_id, task_number),
+            FOREIGN KEY (run_id, task_number) REFERENCES task_recovery_handoffs(run_id, task_number)
+        );
+        """;
+
     public const string PanelRepairAssignments = """
         CREATE TABLE IF NOT EXISTS panel_repair_assignments (
             run_id INTEGER NOT NULL,

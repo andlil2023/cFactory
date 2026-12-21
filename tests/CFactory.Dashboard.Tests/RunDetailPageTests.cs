@@ -2315,6 +2315,34 @@ public class RunDetailPageTests : BunitContext
         cut.WaitForAssertion(() => Assert.Contains("Checkpoint is stale", cut.Find(".action-error").TextContent));
     }
 
+    [Theory]
+    [InlineData("handoff", "handoff", null)]
+    [InlineData("retry", "clean", "discard these edits")]
+    public void Handoff_candidate_shows_the_source_and_risks_and_offers_only_handoff_or_clean_retry(string button, string mode, string? note)
+    {
+        var source = new RecoverySourceDto(2, 4, 99);
+        var cut = RenderActions(ActRun("Failed", worktree: true), new(source, false, new("tree-id", "content-id")));
+        var text = cut.Find(".handoff-candidate").TextContent;
+        Assert.Contains("Run #7", text);
+        Assert.Contains("plan 2", text);
+        Assert.Contains("task 4", text);
+        Assert.Contains("failed execution #99", text);
+        Assert.Contains("tree-id", text);
+        Assert.Contains("content-id", text);
+        Assert.Contains("read-only", text);
+        Assert.Contains("fresh checks and independent review", text);
+        Assert.Contains("discards uncommitted changes", text);
+        Assert.Contains("Recover handoff only", cut.Find(".action-handoff").TextContent);
+        Assert.Contains("Restart cleanly", cut.Find(".action-retry").TextContent);
+        Assert.Empty(cut.FindAll(".action-resume-task"));
+        Assert.Empty(_actions.Calls);
+
+        if (note is not null) cut.Find(".retry-note").Input(note);
+        cut.Find(".action-" + button).Click();
+        Assert.Equal(["retry:7"], _actions.Calls);
+        Assert.Equal(new RetryRequest(note, mode, source), Assert.Single(_actions.Retries));
+    }
+
     [Fact]
     public void Without_a_checkpoint_only_clean_recovery_is_offered_and_disconnect_disables_it()
     {

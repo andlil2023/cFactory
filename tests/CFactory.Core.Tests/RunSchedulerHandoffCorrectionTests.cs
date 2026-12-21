@@ -81,5 +81,17 @@ public partial class RunSchedulerTests
         Assert.Contains(await h.Store.ListOutputAsync(correction.Id), o => o.Text.Contains("operator selected " + pin));
         var last = h.Runner.Requests.Skip(before).Last();
         Assert.Equal(("implement", ToolProfile.WorktreeRead, pin), (last.Role, last.Tools, last.Model));
+
+        await h.ReopenAsync();
+        var exhausted = (await h.Store.GetRunAsync(failed.Id))!;
+        var handoff = (await h.RequestAsync(exhausted)) with { Mode = TaskRecoveryMode.Handoff };
+        await h.Scheduler.RetryAsync(failed.Id, null, handoff);
+        await h.ReopenAsync();
+        var dispatch = h.Runner.Requests.Count;
+        h.Start();
+        await h.Notifier.WaitForRunStateAsync(failed.Id, RunState.Failed);
+        var recovered = Assert.Single(h.Runner.Requests.Skip(dispatch));
+        Assert.Equal(("implement", ToolProfile.WorktreeRead, pin), (recovered.Role, recovered.Tools, recovered.Model));
+        Assert.Single(await h.Store.ListExecutionsAsync(failed.Id), e => e.Stage == "handoff-correction");
     }
 }

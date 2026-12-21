@@ -15,10 +15,12 @@ public sealed class CandidateValidationTests : GitWorkspaceTestBase
         string Git(params string[] args) => TempRepo.Run(ws.Path, args);
         var parent = Git("rev-parse", "HEAD");
         await provider.VerifyRepairHeadAsync(ws, parent, default);
+        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "attempted repair");
+        var checkpoint = await provider.ProbeCheckpointAsync(ws, default);
         if (moveHead) Git("commit", "--allow-empty", "-m", "move after dispatch");
         else Git("checkout", "-b", "other-branch");
         var before = Git("rev-parse", ws.Branch);
-        File.WriteAllText(Path.Combine(ws.Path, "a.txt"), "attempted repair");
+        await ThrowsWorkspaceAsync(() => provider.CommitCheckpointAsync(ws, checkpoint, "handoff", default));
         await ThrowsWorkspaceAsync(() => provider.CommitRepairAsync(ws, parent, "repair", default));
         Assert.Equal(before, Git("rev-parse", ws.Branch));
         Assert.Equal(before, Git("rev-parse", "HEAD"));

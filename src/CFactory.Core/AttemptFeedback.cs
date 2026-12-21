@@ -9,6 +9,10 @@ public sealed record AttemptFeedback(int Attempt, string Source, string Reason, 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public long? ReviewExecutionId { get; init; }
 
+    /// <summary>Binding of a newly exhausted handoff to its source obligations and exact retained candidate.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? HandoffIdentity { get; init; }
+
     /// <summary>Validated IDs for a complete blocked handoff; absent on legacy feedback.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? BlockedIds { get; init; }
