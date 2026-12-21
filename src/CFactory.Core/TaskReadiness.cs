@@ -46,7 +46,7 @@ internal sealed class TaskReadiness(RunContext context, IWorkspaceProvider works
             !mechanical.TakeWhile(c => c is not TestImpactCheck { UsesImpactSelection: true })
                 .OfType<VerifyCommandCheck>().Any(c => c.CanPrepareTestOutputs))
             return (Feedback("check-unavailable", "Selected rows are not authoritative without a configured task command that prepares the candidate's test outputs."), true);
-        if (context.Scope is { ObserveRepairResults: true } or { ObserveReviewResults: true })
+        if (context.Scope is { RequireVerifiedResults: true })
         {
             // An empty impact selection can be legitimate. A configured-only repair with
             // no passing observations must not be presented as a verified test suite.

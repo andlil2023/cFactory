@@ -381,7 +381,9 @@ public sealed class TaskGoalGateTests
         using var root = new DisposableDirectory();
         var store = new InMemoryRunStore();
         var run = await store.AddRunAsync("text", "save", PbiSnapshot.Create("save"), "r", root.Path);
-        await store.AddTasksAsync(run.Id, 1, [Draft() with { Evidence = null }]);
+        // Use a review-only criterion so automatic observation for test criteria does not
+        // mask the effect of the capture option being exercised here.
+        await store.AddTasksAsync(run.Id, 1, [Draft() with { Criteria = ["AC2"], Evidence = null }]);
         var context = Context(run, Assert.Single(await store.ListTasksAsync(run.Id)), root.Path);
         var config = new FactoryConfig { Repos = new() { ["r"] = new() { Path = root.Path, CaptureTaskTestResults = capture } } };
         var workspace = new FakeWorkspaceProvider { ChangedFiles = [[Source]] };
