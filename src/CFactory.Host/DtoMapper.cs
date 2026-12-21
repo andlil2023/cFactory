@@ -175,7 +175,10 @@ public sealed class DtoMapper
             && await TaskRecoveryPlan.SourceAsync(store, run) is { } source)
         {
             var checkpoint = await checkpoints.GetTaskCheckpointAsync(runId, source.Plan, source.TaskNumber, source.ExecutionId);
-            recovery = new RecoveryCandidateDto(new(source.Plan, source.TaskNumber, source.ExecutionId), checkpoint is not null);
+            var identity = new RecoverySourceDto(source.Plan, source.TaskNumber, source.ExecutionId);
+            recovery = checkpoint is { FailureKind: TaskCheckpoint.HandoffKind }
+                ? new(identity, CanResume: false, Handoff: new(checkpoint.Workspace.Tree, checkpoint.Workspace.Content))
+                : new(identity, CanResume: checkpoint is not null);
         }
 
         var verdictAudits = store is IReviewVerdictStore journal ? await journal.ListVerdictAuditsAsync(runId) : [];

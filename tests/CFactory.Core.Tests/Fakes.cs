@@ -914,6 +914,11 @@ public sealed class RecoveryWorkspaceProvider : IWorkspaceProvider, IWorkspaceCh
         var id = Identity(Read(workspace));
         return new(workspace.RepoPath, workspace.Path, workspace.GitDir, workspace.Branch, Head, id, id);
     }
+    public async Task<string> CommitCheckpointAsync(Workspace workspace, WorkspaceCheckpoint checkpoint, string message, CancellationToken ct)
+    {
+        await ValidateCheckpointAsync(workspace, checkpoint, ct);
+        return await CommitAllAsync(workspace, message, ct);
+    }
     public async Task ValidateCheckpointAsync(Workspace workspace, WorkspaceCheckpoint checkpoint, CancellationToken ct)
     {
         if (await ProbeCheckpointAsync(workspace, ct) != checkpoint) throw new WorkspaceException("checkpoint is stale: workspace identity or contents changed.");
@@ -1278,7 +1283,12 @@ public sealed class RecordingNotifier : IRunNotifier
         OnRunChanged?.Invoke(run);
         return Record(() => _runs.Add(run));
     }
-    public Task ExecutionChangedAsync(AgentExecution execution) => Record(() => _executions.Add(execution));
+    public Action<AgentExecution>? OnExecutionChanged { get; set; }
+    public Task ExecutionChangedAsync(AgentExecution execution)
+    {
+        OnExecutionChanged?.Invoke(execution);
+        return Record(() => _executions.Add(execution));
+    }
     public Task OutputAppendedAsync(long runId, OutputEvent output) => Record(() => _outputs.Add((runId, output)));
 
     private Task Record(Action add)

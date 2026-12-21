@@ -70,6 +70,8 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
                 await write("system", "Task independently verified as already satisfied; no commit created.");
                 return StepResult.Ok;
             }
+            if (context.HandoffToCommit is not null && (files.Count == 0 || repair is not null))
+                return StepResult.Fail("Cannot commit the retained handoff candidate.");
             if (context.FixRound is not null && context.TaskNumber is { } fixTask && files.Count == 0)
             {
                 // The fix task changed nothing: no commit; the task is Done and the panel judges the branch again.
@@ -78,7 +80,9 @@ public sealed class CommitStep(IRunStore store, IWorkspaceProvider workspaces) :
                 return StepResult.Ok;
             }
             var message = BuildMessage(run, context.Scope);
-            sha = repair is null ? await workspaces.CommitAllAsync(workspace, message, ct)
+            sha = context.HandoffToCommit is { } checkpoint
+                ? await ((IWorkspaceCheckpointProvider)workspaces).CommitCheckpointAsync(workspace, checkpoint, message, ct)
+                : repair is null ? await workspaces.CommitAllAsync(workspace, message, ct)
                 : workspaces is IWorkspaceRepairCommitter guarded ? await guarded.CommitRepairAsync(workspace, repair.SourceCandidate, message, ct)
                 : throw new WorkspaceException("Cannot commit on the expected final-suite repair parent.");
             if (repair?.SourceCandidate == sha) return StepResult.Fail("Final-suite repair did not produce a new candidate.");

@@ -48,6 +48,7 @@ public sealed class RunContext(Run run, string workingDirectory)
 
     // Only the owning task gate sets this, after the current pass and applicable review. Never restored on reopen.
     internal (long Run, int Task, string Candidate)? ReadyTaskCandidate { get; set; }
+    internal WorkspaceCheckpoint? HandoffToCommit { get; set; }
 
     /// <summary>The task being worked on; null outside the task loop.</summary>
     public int? TaskNumber { get; set; }
@@ -103,6 +104,7 @@ public sealed record AttemptInfo(int Number, IReadOnlyList<AgentOutput> Output, 
 {
     internal PanelRepairRequestEvidence.ResolvedHandoff? Panel { get; init; }
     internal string? RecoveryReview { get; init; }
+    internal HandoffRecovery? RecoveredHandoff { get; init; }
 }
 
 /// <summary>An agent a check ran as its own execution: that execution's id, the agent's final text and its output lines.</summary>

@@ -31,7 +31,7 @@ internal sealed record AgentStepEnd(string Reason, AttemptFeedback? Rejection = 
 /// a step returns null when the run goes on, or how it ended the run, and throws OperationCanceledException once stop
 /// was requested.
 /// </summary>
-internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspaceProvider workspaces, FactoryConfig config,
+internal sealed partial class StepRunner(IRunStore store, IAgentRunner runner, IWorkspaceProvider workspaces, FactoryConfig config,
     Func<Func<IRunNotifier, Task>, Task> notify, TimeProvider? policyWriteTimeProvider = null,
     PiExecutionActivities? piActivities = null)
 {
@@ -984,7 +984,9 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
                     new PreparedPrompt(prompt, new PromptPolicy([])), [$"handoff correction model: {model} ({reason})"], token, model);
             }
 
-            var handoff = await review.PrepareHandoffAsync(context, attempt, CorrectHandoffAsync, panel, ct);
+            var handoff = attempt.RecoveredHandoff is null
+                ? await review.PrepareHandoffAsync(context, attempt, CorrectHandoffAsync, panel, ct)
+                : (Attempt: attempt, Rejection: (AttemptFeedback?)null, Final: false);
             if (handoff.Rejection is { } rejection)
             {
                 await services.WriteAsync("system", "task repair: skipping verification and review. " + rejection.Summary);

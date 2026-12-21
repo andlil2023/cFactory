@@ -132,9 +132,10 @@ public sealed class RunActions(IRunStore store, RunScheduler scheduler, IWorkspa
                 {
                     null or "clean" => TaskRecoveryMode.Clean,
                     "resume" => TaskRecoveryMode.Resume,
-                    _ => throw new ProceedRefusedException("Recovery mode must be 'resume' or 'clean'."),
+                    "handoff" => TaskRecoveryMode.Handoff,
+                    _ => throw new ProceedRefusedException("Recovery mode must be 'resume', 'handoff' or 'clean'."),
                 };
-                recovery = new(choice, new(source.Plan, source.TaskNumber, source.ExecutionId), model);
+                recovery = new(choice, new(source.Plan, source.TaskNumber, source.ExecutionId), model, ExplicitMode: mode is not null);
             }
             var run = await scheduler.RetryAsync(id, note, recovery);
             return run is null ? NotFound(id) : await RecordAsync(new(RunActionKind.Ok, $"Retrying run #{id}.", run), id, "retry", note);

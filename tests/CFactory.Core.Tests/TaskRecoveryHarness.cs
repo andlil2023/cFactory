@@ -35,12 +35,13 @@ internal sealed class TaskRecoveryHarness : IAsyncDisposable
     internal TaskProofReader ReadTaskProof { get; set; } = TaskExecutionProof.Missing;
 
     public TaskRecoveryHarness(bool replanScenario = false, int maxReplans = 0, bool verify = true, int? maxReplacedTasksPerRun = null,
-        int maxVerifyRepairs = 0)
+        int maxVerifyRepairs = 0, bool autoFinalVerificationRetry = true)
     {
         var repo = Path.Combine(Root, "repo");
         Directory.CreateDirectory(repo);
         Workspaces.SeedFiles["seed.txt"] = Encoding.UTF8.GetBytes("base\n");
         _config = new FactoryConfig { MaxAttempts = 2, MaxReplans = maxReplans, MaxVerifyRepairs = maxVerifyRepairs,
+            AutoFinalVerificationRetry = autoFinalVerificationRetry,
             Repos = new() { ["r"] = new RepoConfig { Path = repo, BaseBranch = "main", Verify = verify ? [new() { Name = "verify", Command = "check" }] : [] } },
             Reviewers = [new() { Name = "acceptance" }] };
         if (maxReplacedTasksPerRun is { } cap) _config = _config with { MaxReplacedTasksPerRun = cap };

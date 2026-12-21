@@ -439,6 +439,8 @@ table.runs td.title a:hover { color: var(--accent); }
 .run-paused { color: var(--stop); font-size: 0.9em; }
 
 .run-actions { margin: 0.75rem 0; }
+.handoff-candidate { overflow-wrap: anywhere; }
+.handoff-candidate p { margin: 0.5rem 0; }
 .action-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .action-button:disabled { opacity: 0.6; cursor: not-allowed; }
 .action-note { color: var(--stop); font-size: 0.9em; margin: 0.25rem 0; }

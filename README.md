@@ -971,7 +971,7 @@ Stop works on a Blocked run.
 
 ## Retry
 
-A failed or stopped run can be tried again without submitting the PBI again.
+A failed or stopped run can be tried again without submitting the PBI again. If the run page offers [Recover handoff only](#recover-handoff-only), you must explicitly choose that or **Restart cleanly** instead of using plain retry.
 
 - Which runs: Failed or Stopped repository runs whose worktree was not cleaned. Any other run, a run without a repository, or a run whose worktree was cleaned is refused with a message.
 - Kept: the branch, the worktree, the commits, the Done tasks, and the earlier feedback and reviews.
@@ -986,6 +986,19 @@ How to retry:
 - Command: `cfactory retry <run-id> [--note "<text>"]`. It prints `Retrying run #<id>.`, or the refusal message.
 - Endpoint: `POST /api/runs/{id}/retry` with an optional JSON body `{"note": "<text>"}`. It returns 200 with the queued run, 404 for an unknown run and 409 with `{"error": "<message>"}` on a refusal.
 - Button: Retry on the run page, with an optional note field, see "Run page action buttons".
+
+### Recover handoff only
+
+If a repair still lacks a valid handoff after its one correction, the factory can checkpoint identifiable uncommitted edits and the exact outstanding assignments. This covers ordinary task repairs, automatic and manual panel fixes, and later verification repairs. It does not enroll old failures or change final-suite command repair. **The candidate is unverified.** Nothing starts automatically.
+
+Inspect the source run, plan, task, failed implementation execution, Git tree and content hash on the run page. In `GET /api/runs/{id}`, look for `recovery.handoff` (`tree`, `content`), `recovery.canResume: false` and `recovery.source`. Choose one action using that exact source; the note is optional:
+
+- **Recover handoff only** keeps the edits and requests one read-only handoff. Example: `cfactory retry 7 --mode handoff --plan 2 --task 4 --execution 99`. The equivalent `POST /api/runs/7/retry` body is `{"mode":"handoff","source":{"plan":2,"taskNumber":4,"executionId":99}}`.
+- **Restart cleanly** discards uncommitted tracked and non-ignored untracked changes. Use the same command or request with `clean` instead of `handoff`. Ordinary `resume`, an omitted mode and a new `--model` override are refused for this checkpoint.
+
+The factory validates the registered worktree, branch, accepted HEAD, candidate bytes (including non-ignored untracked files) and stored assignments at selection and again before dispatch. It rechecks the candidate after the response. A mismatch stops recovery without a fallback reset. The `implement` request has no edit, shell or quick-check access. It keeps the source model pin, otherwise using `implement-escalation` if configured or `implement` by default. Duplicate requests or restart cannot grant a second dispatch or restore the original correction budget.
+
+A complete, reviewable answer must pass fresh applicable task checks and independent review before commit, then full verification and panel re-review where configured. Exploratory results and disputed claims are not approvals. A malformed, blocked or incomplete answer, failing check or rejection stops recovery without another correction or edit. Inspect the failed execution and preserve any wanted files before choosing a destructive restart.
 
 ### Clarify an implementation task
 
@@ -1016,9 +1029,9 @@ The existing retry endpoint and dashboard hub accept the additive payload:
 {"mode":"resume","source":{"plan":1,"taskNumber":2,"executionId":123},"note":"Continue here"}
 ```
 
-Use `"mode":"clean"` for source-bound clean restart. A durable claim precedes any reset; replacement tasks, a resume-only handoff, the successful retry execution and queue state are written in one SQLite transaction. Duplicate or stale requests are refused and cannot reset the winning continuation. Failed recovery requests release their claim; an abrupt process death during the recovery action itself can leave a reservation, rather than automatically risk repeating a reset.
+Use `"mode":"clean"` for source-bound clean restart. A durable claim precedes any reset; replacement tasks, any recovery handoff, the successful retry execution and queue state are written in one SQLite transaction. Duplicate or stale requests are refused and cannot reset the winning continuation. Failed recovery requests release their claim; an abrupt process death during the recovery action itself can leave a reservation, rather than automatically risk repeating a reset.
 
-Omitting mode and source retains ordinary clean retry. Clean restart discards uncommitted tracked and non-ignored untracked edits, keeps ignored files and accepted commits, and supplies no checkpoint handoff.
+Outside handoff-only recovery, omitting mode and source retains ordinary clean retry. Clean restart discards uncommitted tracked and non-ignored untracked edits, keeps ignored files and accepted commits, and supplies no checkpoint handoff.
 
 ## Pull request
 
@@ -1282,6 +1295,7 @@ A button is shown only when its action is allowed for the run's current state. A
 | Proceed | the run needs clarification | no, runs at once |
 | Clean | a repository run is finished (Succeeded, Failed, Stopped or needs clarification) and still has a worktree | yes: the worktree is removed, the branch is kept |
 | Retry | a repository run is Failed or Stopped and still has a worktree; it has an optional note field | no, runs at once |
+| Recover handoff only / Restart cleanly | a failed run has a [handoff-only checkpoint](#recover-handoff-only); these replace Retry | no, runs at once; restarting discards edits |
 | Open pull request | a repository run is Succeeded and has no pull request yet | yes: the branch is pushed to `origin` and a draft pull request is opened on the run's hosting provider |
 
 Stop, Clean and Open pull request show the confirmation in the page, with Confirm and Cancel. Nothing is sent until you press Confirm.
