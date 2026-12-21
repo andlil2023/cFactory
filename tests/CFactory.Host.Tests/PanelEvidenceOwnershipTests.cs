@@ -45,14 +45,21 @@ public sealed partial class AutomaticFinalReviewRepairTests
     [InlineData("Demo.OrderTests.PreservesInput", "Other.cs", "AC2", 2)]
     [InlineData("Demo.OrderTests.PreservesInput", "Orders.cs", "AC3", 2)]
     [InlineData("PreservesInput", "Orders.cs", "AC2", 2)]
+    [InlineData("Demo.OrderTests.PreservesInput", "Orders.cs", "AC2", 1, "; weights = [2, 5]", "; input unchanged")]
+    [InlineData("Demo.OrderTests.PreservesInput", "Orders.cs", "AC2", 2, "; weights = [2, 5]", "; Expected: changed")]
+    [InlineData("Demo.OrderTests.PreservesInput", "Orders.cs", "AC2", 2, "; Case: other", "; input unchanged")]
+    [InlineData("Demo.OrderTests.PreservesInput", "Orders.cs", "AC2", 2, "", "; input unchanged; Proof boundary: later")]
+    [InlineData("Demo.OrderTests.PreservesInput", "Orders.cs", "AC2", 2, "", "; input unchanged", false)]
     public async Task Shared_assertion_target_batches_edits_without_losing_independent_panel_obligations(
-        string method, string file, string criterion, int expectedTasks)
+        string method, string file, string criterion, int expectedTasks,
+        string caseDetail = "", string expectedDetail = "", bool includeCase = true)
     {
         await using var h = new Harness();
         h.PanelResponse = (name, round) =>
         {
             if (round > 1 || name == "ui") return name == "acceptance" ? Acceptance(true) : Pass;
             var acceptance = name == "acceptance";
+            var trigger = acceptance || includeCase ? $"Case: {name} case{(acceptance ? "" : caseDetail)}\n" : "";
             return JsonSerializer.Serialize(new
             {
                 summary = "Missing input check",
@@ -60,7 +67,7 @@ public sealed partial class AutomaticFinalReviewRepairTests
                     line = acceptance ? 34 : 33, criterion = acceptance ? "AC2" : criterion,
                     repairTest = acceptance ? "Demo.OrderTests.PreservesInput" : method,
                     problem = $"Missing snapshot {name}",
-                    fix = $"Add an assertion.\nDecision rule: Keep inputs unchanged ({name})\nCase: {name} case\nExpected: unchanged\nProof: Proof target: {name} observation; Proof boundary: before the next call" } },
+                    fix = $"Add an assertion.\nDecision rule: Keep inputs unchanged ({name})\n{trigger}Expected: unchanged{(acceptance ? "" : expectedDetail)}\nProof: Proof target: {name} observation; Proof boundary: before the next call" } },
                 criteria = acceptance ? new[] { new { id = "AC2", met = false, reason = "Check each call" } } : null
             });
         };
@@ -84,7 +91,8 @@ public sealed partial class AutomaticFinalReviewRepairTests
                 Assert.Contains("Missing snapshot acceptance", task.Description);
                 Assert.Contains("Missing snapshot code-quality", task.Description);
                 Assert.Contains("acceptance case", task.Description);
-                Assert.Contains("code-quality case", task.Description);
+                Assert.Contains($"code-quality case{caseDetail}", task.Description);
+                Assert.Contains($"Expected: unchanged{expectedDetail}", task.Description);
             }
         }
         Assert.Equal(ids.Order(), owners.Order());

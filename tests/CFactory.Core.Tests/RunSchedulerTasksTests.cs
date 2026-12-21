@@ -42,6 +42,7 @@ public partial class RunSchedulerTests
     public async Task Persisted_feedback_dispatch_proof_strategy_reaches_both_requests()
     {
         await using var h = new Harness(review: true, verify: BuildAndTest);
+        h.Commands.OnRun = WriteReviewReport;
         Answer(h, new AgentResult(true, null, 5, 3,
             """{"summary":"Transport","criteria":[{"id":"AC1","text":"Deliver execution-keyed feedback through dispatch","check":"test","how":"Unit test proving delivery and integration test from persisted feedback lookup through dispatch"}],"gaps":[],"tasks":[{"title":"Transport","description":"Test persisted feedback lookup through dispatch","criteria":["AC1"]}]}"""),
             (call, _, _) => Task.FromResult(call.Request.Role != "review" ? Ok : IsFinalReview(call.Request) ? FinalApprove : Approve));
@@ -63,6 +64,7 @@ public partial class RunSchedulerTests
     public async Task Verification_plan_is_persisted_and_reaches_implementation_and_both_reviews()
     {
         await using var h = new Harness(review: true, verify: BuildAndTest);
+        h.Commands.OnRun = WriteReviewReport;
         Answer(h, new AgentResult(true, null, 5, 3, """
             {"summary":"verification","criteria":[
               {"id":"AC1","text":"Existing integration behavior","check":"test","verification":{"risk":"boundary","existingEvidence":"tests/Integration.cs: Existing","gaps":"none","level":"integration","ownership":"none"}},
@@ -94,6 +96,7 @@ public partial class RunSchedulerTests
     public async Task Required_verification_reported_missing_blocks_commit_and_final_review(string gap)
     {
         await using var h = new Harness(review: true, verify: BuildAndTest, maxAttempts: 1, maxReplans: 0);
+        h.Commands.OnRun = WriteReviewReport;
         var investigation = new AgentResult(true, null, 5, 3, JsonSerializer.Serialize(new
         {
             summary = "verification",

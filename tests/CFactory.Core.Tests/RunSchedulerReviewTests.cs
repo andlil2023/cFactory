@@ -192,6 +192,7 @@ public partial class RunSchedulerTests
     public async Task Four_criterion_blockers_and_advice_reach_the_repair_checklist()
     {
         await using var h = new Harness(review: true, verify: BuildAndTest);
+        h.Commands.OnRun = WriteReviewReport;
         h.Runner.AnswersInvestigation = false;
         var verdict = Reject with { FinalText = """
             {"summary":"mixed","findings":[
@@ -437,7 +438,9 @@ public partial class RunSchedulerTests
         Assert.Equal([1, 1], reviews.Select(e => e.Attempt));
         var requests = h.Runner.Requests.Where(r => r.Role == "review" && !IsFinalReview(r)).ToArray();
         Assert.Equal(2, requests.Length);
-        Assert.Equal(requests[0].Prompt, requests[1].Prompt);
+        Assert.StartsWith(requests[0].Prompt, requests[1].Prompt);
+        Assert.Contains("Previous verdict was unreadable", requests[1].Prompt);
+        Assert.Contains("findings array", requests[1].Prompt);
         Assert.NotEqual(reviews[0].Id, reviews[1].Id);
         for (var i = 0; i < requests.Length; i++)
         {

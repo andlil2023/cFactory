@@ -98,6 +98,12 @@ internal sealed class TaskLoop(IRunStore store, StepRunner steps, IWorkspaceProv
             if (context.Run.Repo is { } name && config.TryGetRepo(name, out _, out var repo) && repo.CaptureTaskTestResults)
                 context.Scope = context.Scope with { CaptureTaskTestResults = true };
             context.FixRound = running.FixRound;
+            // New tests need not have runtime names at planning time. Observe this pass
+            // for the reviewer without inventing required cases or changing selection.
+            if (running.FixRound is null && step.Implement.Checks.Any(c => c is ReviewCheck) &&
+                TaskCompletionGoals.From(context) is { HasExecutionRequests: false } goals &&
+                goals.Criteria.Any(c => c.Check == CriterionCheck.Test))
+                context.Scope = context.Scope with { ObserveReviewResults = true };
 
             implemented = null;
             var probed = false;

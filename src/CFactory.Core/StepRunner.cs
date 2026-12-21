@@ -940,7 +940,8 @@ internal sealed class StepRunner(IRunStore store, IAgentRunner runner, IWorkspac
             var obligations = TaskCompletionGoals.From(context)?.ExecutionRequests() ?? [];
             var cause = ex.ReportProblem ?? "untrusted or unavailable report";
             var failure = AttemptFeedback.Create(attempt.Number, "task-readiness", "untrusted-test-results", cause, cause, context.PassChangedFiles ?? []);
-            result = (attempt, VerificationRoute.Block(failure, obligations.Length == 0 ? "repair tests" : string.Join(", ", obligations), cause + ".")
+            var target = context.Scope?.ObserveReviewResults == true ? "review tests" : "repair tests";
+            result = (attempt, VerificationRoute.Block(failure, obligations.Length == 0 ? target : string.Join(", ", obligations), cause + ".")
                 with { FailedSelection = ex.FailedSelection, RejectedProof = ex.RejectedProof }, true, false);
         }
         if (step is ImplementStep && result.Feedback is { } rejection &&

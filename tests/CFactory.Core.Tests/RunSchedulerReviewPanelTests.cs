@@ -168,6 +168,7 @@ public partial class RunSchedulerTests
     public async Task A_rejected_final_review_ends_the_run_ReviewFailed_and_keeps_the_commits_and_the_worktree()
     {
         await using var h = new Harness(startLoop: false, review: true, verify: BuildAndTest);
+        h.Commands.OnRun = WriteReviewReport;
         var run = await h.SubmitRepoRunAsync();
         const string integration = "Observe the order at the storage boundary after saving through the application.";
         const string missingObservation = "The assertion checks the request wrapper but never observes the order written to storage.";
