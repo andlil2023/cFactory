@@ -6,6 +6,8 @@ An implementation handoff asks for evaluation. It does not declare a task comple
 
 Implement the assigned behavior without breaking compatibility. Demonstrate every assigned criterion at the requested level, including the discriminating assertion or manual observation, and resolve outstanding findings or obtain an applicable authorized decision. Build and run the configured checks for the same candidate, including required cases. Existing adequate tests count. A missing result is not a pass, and a passing test does not certify the behavior. Independent review judges coverage and disputes. Only the owning task gate can authorize commit. Task completion does **not** substitute for final full verification, panel review or final acceptance.
 
+For ordinary work with test criteria, the implementer and independent reviewer each trace required observations to assertions. For example, if order matters, check whether reversing the result would change an actual expectation. A symmetric example can still be useful for other obligations; inspect the suite as a whole before calling this a gap. Keep required cases when strengthening another example. This is guidance, not an extra handoff field, a requirement to run mutation tests, or a new reason to block review.
+
 ## Where goals come from
 
 `task_completion_goals` is a projection, not a stored plan or a second agent response schema. The factory reconstructs it on dispatch (including after reopening) from these records:

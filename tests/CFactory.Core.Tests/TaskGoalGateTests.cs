@@ -62,6 +62,9 @@ public sealed class TaskGoalGateTests
         agents.Handler = (call, index, _) =>
         {
             var prompt = call.Request.Prompt;
+            Assert.Equal(1, prompt.Split(ObservableProofGuidance.TaskCheck).Length - 1);
+            Assert.Contains("which assertion would fail?", prompt);
+            Assert.Contains("After edits recheck earlier obligations", prompt);
             Assert.Empty(workspace.CommitMessages);
             if (call.Request.Role == "review")
             {

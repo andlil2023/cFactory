@@ -108,6 +108,8 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
                     "Fix each finding. If a finding is wrong, change nothing for it and explain why in your summary. " +
                     "If every finding is wrong, change nothing and say so.");
 
+        if (context.FixRound is null && ObservableProofGuidance.HasTestGoal(context.Specification, context.Scope))
+            prompt += nl + nl + "Before handoff: " + ObservableProofGuidance.TaskCheck;
         prompt += goals?.Prompt(taskReviewHandoff || panelRetry);
         if (previousAttempts.Count == 0) return prompt;
 
