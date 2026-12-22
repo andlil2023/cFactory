@@ -48,6 +48,9 @@ public sealed class ReliabilityReportTests
         Assert.Empty(bounded.Rejections.ExecutionOnlyByState);
         Assert.Empty(bounded.Rejections.AmbiguousFeedbackByState);
         Assert.Equal(new ReliabilityRepairMetricsDto(0, 0, 0, 0, 0, 0, 0, 0), bounded.RepairProgress);
+        Assert.Null(bounded.RepairProgress.FirstRepairResolutionRate);
+        Assert.Empty(bounded.FirstRepairCoverage.Cases);
+        Assert.Empty(bounded.FirstRepairCoverage.ExcludedHistoriesByReason);
         Assert.Empty(bounded.Legacy.Weeks); // The legacy series still contains populated weeks only.
 
         var lastDay = await ReadAsync(factory, "?since=9999-12-31&until=9999-12-31");
@@ -1203,7 +1206,8 @@ public sealed class ReliabilityReportTests
 
         const string filter = "?repo=repo&since=2021-01-04&until=2021-01-04";
         var before = (await ReadAsync(factory, filter)).RepairProgress;
-        Assert.Equal(new ReliabilityRepairMetricsDto(3, 1, 1, 1, 0, 3, 1, 0), before);
+        Assert.Equal(new ReliabilityRepairMetricsDto(3, 1, 1, 1, 0, 3, 1, 0, 0, 0, 2), before);
+        Assert.Null(before.FirstRepairResolutionRate); // No independently linked disposition is not a zero-resolution rate.
 
         var advisory = await ReviewAsync(original.Number, 4, false, 9, [must with { Severity = RuleSeverity.Should }]);
         var withAdvisory = before with { HistoricalRepeats = 2 };
@@ -1353,6 +1357,214 @@ public sealed class ReliabilityReportTests
             await UpdateAsync(factory, "UPDATE reviews SET created_at = $value WHERE id = $id", id,
                 finish.AddMinutes(minute - 15).ToString("O", CultureInfo.InvariantCulture));
             return id;
+        }
+    }
+
+    [Fact]
+    public async Task First_repair_coverage_requires_a_unique_recheck_on_the_next_persisted_pass()
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var run = await factory.SeedRunAsync(RunState.Failed, repo: "first-repair");
+        var date = new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero);
+        await SetFinishAsync(factory, run.Id, date);
+        int minute = 0;
+        var must = new ReviewFinding(RuleSeverity.Must, null, "PRIVATE-PATH.cs", 1, "PRIVATE-FINDING", null, Criterion: "AC1");
+        var advisory = must with { Severity = RuleSeverity.Should };
+        const string query = "?repo=first-repair";
+
+        var approvalTask = await TaskAsync();
+        await PassAsync(approvalTask, 1);
+        var approvalSource = await VerdictAsync(approvalTask, 1, [must, must, must, must, must]);
+        var approvalPass = await PassAsync(approvalTask, 2);
+        var approval = await VerdictAsync(approvalTask, 2, [], approved: true);
+        var approvalOnly = await ReadAsync(factory, query);
+        AssertBasis(approvalOnly, 0, 5, null);
+        Assert.Equal(1, approvalOnly.RepairProgress.TaskReviewClearances);
+        Assert.Equal(Enumerable.Range(0, 5).Select(i => new ReliabilityFirstRepairCaseDto(run.Id, approvalTask,
+            approvalSource.Row, approvalSource.Execution, i, "no-linked-disposition", approvalPass, approval.Row, approval.Execution, null)),
+            approvalOnly.FirstRepairCoverage.Cases);
+        Assert.Empty(approvalOnly.FirstRepairCoverage.ExcludedHistoriesByReason);
+
+        var linkedTask = await TaskAsync();
+        await PassAsync(linkedTask, 1);
+        var source = await VerdictAsync(linkedTask, 1, [advisory, must, must with { Problem = "Different obligation, same anchor" }]);
+        var linkedPass = await PassAsync(linkedTask, 2);
+        var linked = await VerdictAsync(linkedTask, 2, [advisory, Recheck(source.Execution),
+            Recheck(approvalSource.Execution, 2), Recheck(source.Execution, 2) with { Origin = "regression" }]);
+
+        var missingTask = await TaskAsync();
+        await PassAsync(missingTask, 1);
+        var missing = await VerdictAsync(missingTask, 1, [must]);
+
+        var stoppedTask = await TaskAsync();
+        await PassAsync(stoppedTask, 1);
+        var stopped = await VerdictAsync(stoppedTask, 1, [must]);
+        var interrupted = await PassAsync(stoppedTask, 2, ExecutionState.Stopped);
+        await PassAsync(stoppedTask, 3);
+        await VerdictAsync(stoppedTask, 3, [Recheck(stopped.Execution)]);
+
+        var unreadableTask = await TaskAsync();
+        await PassAsync(unreadableTask, 1);
+        var unreadableSource = await VerdictAsync(unreadableTask, 1, [must]);
+        var unreadablePass = await PassAsync(unreadableTask, 2);
+        var unreadable = await VerdictAsync(unreadableTask, 2, [must]);
+        await UpdateAsync(factory, "UPDATE reviews SET findings = $value WHERE id = $id", unreadable.Row, "not JSON");
+        await PassAsync(unreadableTask, 3);
+        await VerdictAsync(unreadableTask, 3, [Recheck(unreadableSource.Execution)]);
+
+        var ambiguousTask = await TaskAsync();
+        await PassAsync(ambiguousTask, 1);
+        var ambiguousSource = await VerdictAsync(ambiguousTask, 1, [must]);
+        var ambiguousPass = await PassAsync(ambiguousTask, 2);
+        var ambiguous = await VerdictAsync(ambiguousTask, 2, [Recheck(ambiguousSource.Execution), Recheck(ambiguousSource.Execution)]);
+
+        var malformedTask = await TaskAsync();
+        await PassAsync(malformedTask, 1);
+        var malformed = await VerdictAsync(malformedTask, 1, [must]);
+        await UpdateAsync(factory, "UPDATE reviews SET created_at = $value WHERE id = $id", malformed.Row, "unreadable time");
+        var legacy = await VerdictAsync(null, 1, [must]);
+
+        using var response = await factory.Http.GetAsync(PathToReport + query);
+        response.EnsureSuccessStatusCode();
+        var payload = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("PRIVATE-", payload);
+        var report = (await response.Content.ReadFromJsonAsync<ReliabilityReportDto>())!;
+        AssertBasis(report, 1, 10, 0);
+        Assert.Equal(1, report.RepairProgress.TaskReviewClearances);
+        Assert.Equal(1, report.FirstRepairCoverage.ExcludedHistoriesByReason["unattributed-review"]);
+        Assert.Equal(1, report.FirstRepairCoverage.ExcludedHistoriesByReason["first-review-unavailable"]);
+        Assert.Equal(2, report.FirstRepairCoverage.ExcludedHistoriesByReason.Count);
+        var unknown = report.FirstRepairCoverage.UnknownFindingsByReason;
+        Assert.Equal(6, unknown["no-linked-disposition"]);
+        Assert.Equal(1, unknown["missing-repair"]);
+        Assert.Equal(1, unknown["interrupted-repair"]);
+        Assert.Equal(1, unknown["unavailable-repair-review"]);
+        Assert.Equal(1, unknown["ambiguous-link"]);
+        Assert.Equal(5, unknown.Count);
+        var cases = report.FirstRepairCoverage.Cases;
+        Assert.Equal(13, cases.Count);
+        Assert.Equal(new(run.Id, linkedTask, source.Row, source.Execution, 1, "unresolved", linkedPass, linked.Row, linked.Execution, 1),
+            Assert.Single(cases, c => c.Disposition == "unresolved"));
+        Assert.Equal(new(run.Id, linkedTask, source.Row, source.Execution, 2, "no-linked-disposition", linkedPass, linked.Row, linked.Execution, null),
+            Assert.Single(cases, c => c.TaskNumber == linkedTask && c.FindingIndex == 2));
+        Assert.Equal(new(run.Id, missingTask, missing.Row, missing.Execution, 0, "missing-repair", null, null, null, null),
+            Assert.Single(cases, c => c.TaskNumber == missingTask));
+        Assert.Equal(new(run.Id, stoppedTask, stopped.Row, stopped.Execution, 0, "interrupted-repair", interrupted, null, null, null),
+            Assert.Single(cases, c => c.TaskNumber == stoppedTask));
+        Assert.Equal(new(run.Id, unreadableTask, unreadableSource.Row, unreadableSource.Execution, 0, "unavailable-repair-review",
+                unreadablePass, unreadable.Row, unreadable.Execution, null), Assert.Single(cases, c => c.TaskNumber == unreadableTask));
+        Assert.Equal(new(run.Id, ambiguousTask, ambiguousSource.Row, ambiguousSource.Execution, 0, "ambiguous-link",
+                ambiguousPass, ambiguous.Row, ambiguous.Execution, null), Assert.Single(cases, c => c.TaskNumber == ambiguousTask));
+        Assert.Equal(new(run.Id, malformedTask, null, null, null, "first-review-unavailable", null, null, null, null),
+            Assert.Single(cases, c => c.TaskNumber == malformedTask));
+        Assert.Equal(new(run.Id, null, legacy.Row, null, null, "unattributed-review", null, null, null, null),
+            Assert.Single(cases, c => c.TaskNumber is null));
+
+        static void AssertBasis(ReliabilityReportDto report, int unresolved, int unknown, double? rate)
+        {
+            Assert.Equal(unresolved, report.RepairProgress.FirstRepairEvaluableFindings);
+            Assert.Equal(unresolved, report.RepairProgress.FirstRepairUnresolvedFindings);
+            Assert.Equal(unknown, report.RepairProgress.FirstRepairUnknownFindings);
+            Assert.Equal(unresolved + unknown, report.RepairProgress.FirstRepairTraceableFindings);
+            Assert.Equal(0, report.RepairProgress.FirstRepairResolvedFindings);
+            Assert.Equal(rate, report.RepairProgress.FirstRepairResolutionRate);
+        }
+
+        ReviewFinding Recheck(long execution, int ordinal = 1) => must with
+        {
+            Origin = "unresolved",
+            Recheck = new($"R{execution}-B{ordinal}", "PRIVATE-TRIGGER", "PRIVATE-FAILURE"),
+        };
+
+        async Task<int> TaskAsync() => Assert.Single(await factory.Store.AddTasksAsync(run.Id, 1, [new("Task", "Description", [], [])])).Number;
+
+        async Task<long> PassAsync(int task, int attempt, ExecutionState state = ExecutionState.Failed)
+        {
+            var x = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt, task);
+            await factory.Store.FinishExecutionAsync(x.Id, state, 0, 0, null);
+            return x.Id;
+        }
+
+        async Task<(long Row, long Execution)> VerdictAsync(int? task, int attempt, IReadOnlyList<ReviewFinding> findings, bool approved = false)
+        {
+            var x = await factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", attempt, task);
+            await factory.Store.FinishExecutionAsync(x.Id, ExecutionState.Succeeded, 0, 0, null);
+            var row = await factory.Store.AddReviewAsync(run.Id, new Review(attempt, x.Id, approved, "PRIVATE-SUMMARY", [], findings, Task: task));
+            await UpdateAsync(factory, "UPDATE reviews SET created_at = $value WHERE id = $id", row,
+                date.AddMinutes(++minute).ToString("O", CultureInfo.InvariantCulture));
+            return (row, x.Id);
+        }
+    }
+
+    [Theory]
+    [InlineData("duplicate-first")]
+    [InlineData("duplicate-next")]
+    [InlineData("restart")]
+    [InlineData("ordinary-failure")]
+    [InlineData("unrelated-ordinary")]
+    [InlineData("panel-same-execution")]
+    public async Task First_repair_rejects_conflicting_execution_rows_and_interrupted_outer_passes(string scenario)
+    {
+        await using var factory = await TestFactory.StartAsync(new FakeAgentRunner(), startScheduler: false);
+        var run = await factory.SeedRunAsync(RunState.Failed, repo: "repair-contrast");
+        var date = new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero);
+        await SetFinishAsync(factory, run.Id, date);
+        await factory.Store.AddTasksAsync(run.Id, 1, [new("Task", "Description", [], [])]);
+        var original = new ReviewFinding(RuleSeverity.Must, null, "PRIVATE-PATH", 1, "PRIVATE-FINDING", null);
+        await PassAsync(1, "review rejected");
+        var first = await ReviewAsync(1, original);
+        var repair = await PassAsync(2, scenario == "restart" ? "factory restarted" : "review rejected");
+        var next = await ReviewAsync(2, original with { Origin = "unresolved", Recheck = new($"R{first}-B1", "PRIVATE-TRIGGER", "PRIVATE-FAILURE") });
+        if (scenario.StartsWith("duplicate-", StringComparison.Ordinal))
+        {
+            var execution = scenario == "duplicate-first" ? first : next;
+            await factory.Store.AddReviewAsync(run.Id, new Review(scenario == "duplicate-first" ? 1 : 2,
+                execution, true, "PRIVATE-APPROVAL", [], [], Task: null));
+        }
+        if (scenario == "unrelated-ordinary")
+        {
+            var other = await factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", 2);
+            await factory.Store.FinishExecutionAsync(other.Id, ExecutionState.Succeeded, 0, 0, null);
+            await factory.Store.AddReviewAsync(run.Id, new Review(2, other.Id, true, "PRIVATE-APPROVAL", [], []));
+        }
+        if (scenario == "panel-same-execution")
+            await factory.Store.AddReviewAsync(run.Id, new Review(2, next, true, "PRIVATE-PANEL", [], [])
+                { Reviewer = "panel", Round = 1, Status = ReviewStatus.Pass });
+
+        var report = await ReadAsync(factory, "?repo=repair-contrast");
+        var coverage = report.FirstRepairCoverage;
+        var evaluable = scenario is "ordinary-failure" or "unrelated-ordinary" or "panel-same-execution";
+        Assert.Equal(evaluable ? 1 : 0, report.RepairProgress.FirstRepairEvaluableFindings);
+        Assert.Equal(evaluable ? 1 : 0, report.RepairProgress.FirstRepairUnresolvedFindings);
+        Assert.Equal(scenario is "duplicate-next" or "restart" ? 1 : 0, report.RepairProgress.FirstRepairUnknownFindings);
+        if (scenario.StartsWith("duplicate-", StringComparison.Ordinal) || scenario == "unrelated-ordinary")
+            Assert.Equal(1, coverage.ExcludedHistoriesByReason["unattributed-review"]);
+        if (scenario == "duplicate-first")
+            Assert.Equal(1, coverage.ExcludedHistoriesByReason["first-review-unavailable"]);
+        else
+        {
+            var finding = Assert.Single(coverage.Cases, c => c.FindingIndex.HasValue);
+            Assert.Equal(repair, finding.RepairExecutionId);
+            Assert.Equal(scenario == "duplicate-next" ? "ambiguous-repair" : scenario == "restart" ? "interrupted-repair" : "unresolved",
+                finding.Disposition);
+            if (evaluable) Assert.Equal(next, finding.NextReviewExecutionId);
+        }
+        Assert.DoesNotContain("PRIVATE-", JsonSerializer.Serialize(coverage));
+
+        async Task<long> PassAsync(int attempt, string error)
+        {
+            var execution = await factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", attempt, 1);
+            await factory.Store.FinishExecutionAsync(execution.Id, ExecutionState.Failed, 0, 0, error);
+            return execution.Id;
+        }
+        async Task<long> ReviewAsync(int attempt, ReviewFinding finding)
+        {
+            var execution = await factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", attempt, 1);
+            await factory.Store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
+            var row = await factory.Store.AddReviewAsync(run.Id, new Review(attempt, execution.Id, false, "PRIVATE-SUMMARY", [], [finding], Task: 1));
+            await UpdateAsync(factory, "UPDATE reviews SET created_at = $value WHERE id = $id", row,
+                date.AddMinutes(attempt).ToString("O", CultureInfo.InvariantCulture));
+            return execution.Id;
         }
     }
 

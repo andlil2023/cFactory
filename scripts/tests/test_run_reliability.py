@@ -254,6 +254,208 @@ class ReliabilityTests(unittest.TestCase):
         f = self.figure(self.build(), "task with repeated blocking findings")
         self.assertEqual((3, 2, 1, 1), tuple(f[k] for k in ("eligible_population", "observed_denominator", "unknown_count", "numerator")))
 
+    def first_repair_history(self):
+        self.run_row()
+        self.task()
+        reviews = []
+        must = dict(severity="must", problem="Blocking finding")
+        for attempt in (1, 2):
+            outer = self.execution(task=1, attempt=attempt, error="Review found 1 blocking finding.")
+            child = self.execution(task=1, attempt=attempt, stage="review", role="review", state="Succeeded")
+            finding = must if attempt == 1 else dict(
+                must, origin="unresolved", recheck=dict(priorBlockerId=f"R{reviews[0]['execution_id']}-B1",
+                                                      trigger="Still triggered", failure="Still fails"))
+            row = dict(id=len(self.data["reviews"]) + 1, run_id=1, execution_id=child["id"], task=1,
+                       attempt=attempt, approved=0, status="Fail", round=None, reviewer=None,
+                       created_at=f"2026-01-0{attempt}T00:00:00Z", findings=json.dumps([finding]))
+            self.data["reviews"].append(row)
+            reviews.append(row)
+        return reviews[0], outer, reviews[1]
+
+    def test_first_repair_finding_validation_shared_fixture(self):
+        fixture = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "first-repair-finding-validation.json"
+        for entry in json.loads(fixture.read_text(encoding="utf-8")):
+            with self.subTest(case=entry["name"]):
+                self.setUp()
+                _, _, other = self.first_repair_history()
+                findings = json.loads(other["findings"])
+                findings[0][entry["field"]] = entry["value"]
+                other["findings"] = json.dumps(findings)
+                result = self.build()
+                metric = self.figure(result, "first-repair resolution")
+                observed = int(entry["available"])
+                self.assertEqual((1, observed, 1 - observed, observed), tuple(metric[k] for k in (
+                    "eligible_population", "observed_denominator", "unknown_count", "unresolved_count")))
+                case = result["runs"][0]["first_repair_cases"][0]
+                self.assertEqual("unresolved" if observed else "unavailable-repair-review", case["disposition"])
+                self.assertEqual({} if observed else {"unavailable-repair-review": 1}, metric["unknown_findings_by_reason"])
+
+    def test_first_repair_finding_validation_normalizes_web_property_names(self):
+        _, _, other = self.first_repair_history()
+        finding = json.loads(other["findings"])[0]
+        finding["RECHECK"] = {key.upper(): value for key, value in finding.pop("recheck").items()}
+        finding["LINE"] = "-2147483648"
+        finding["CRITERIONEVIDENCE"] = dict(KIND="test", TRIGGER="trigger", FAILURE="failure", INSPECTION=dict(
+            RESULT="inspected", INSPECTEDTESTS=["test", None], SEARCHED=None, MISSING="none"))
+        finding["PLANCONFLICT"] = dict(TASK="2147483647", OWNER="0", PREREQUISITE="dependency", WHYBEFORE="required")
+        finding["MISSINGEXECUTIONEVIDENCE"] = False
+        finding = {key.upper(): value for key, value in finding.items()}
+        other["findings"] = json.dumps([finding])
+        normalized = report.review_findings(other)[0]
+        self.assertEqual(-2_147_483_648, normalized["line"])
+        self.assertEqual(2_147_483_647, normalized["planConflict"]["task"])
+        self.assertEqual("test", normalized["criterionEvidence"]["kind"])
+        result = self.build()
+        self.assertEqual("unresolved", result["runs"][0]["first_repair_cases"][0]["disposition"])
+        self.assertEqual(1, self.figure(result, "first-repair resolution")["observed_denominator"])
+
+    def test_first_repair_finding_validation_rejects_malformed_nested_typed_fields(self):
+        variants = [
+            ("criterionEvidence", []),
+            ("criterionEvidence", dict(kind=False)),
+            ("criterionEvidence", dict(trigger=1)),
+            ("criterionEvidence", dict(failure={})),
+            ("criterionEvidence", dict(inspection="inspection")),
+            ("criterionEvidence", dict(inspection=dict(result=[]))),
+            ("criterionEvidence", dict(inspection=dict(inspectedTests="test"))),
+            ("criterionEvidence", dict(inspection=dict(inspectedTests=[1]))),
+            ("criterionEvidence", dict(inspection=dict(searched=True))),
+            ("criterionEvidence", dict(inspection=dict(missing=0))),
+            ("planConflict", []),
+            ("planConflict", dict(task=None)),
+            ("planConflict", dict(task=True)),
+            ("planConflict", dict(task="1.5")),
+            ("planConflict", dict(owner=-2_147_483_649)),
+            ("planConflict", dict(prerequisite=[])),
+            ("planConflict", dict(whyBefore=1)),
+            ("missingExecutionEvidence", None),
+        ]
+        for field, value in variants:
+            with self.subTest(field=field, value=value):
+                self.setUp()
+                _, _, other = self.first_repair_history()
+                finding = json.loads(other["findings"])[0]
+                finding[field] = value
+                other["findings"] = json.dumps([finding])
+                result = self.build()
+                self.assertEqual("unavailable-repair-review", result["runs"][0]["first_repair_cases"][0]["disposition"])
+                metric = self.figure(result, "first-repair resolution")
+                self.assertEqual((0, 1), (metric["observed_denominator"], metric["unknown_count"]))
+
+    def test_first_repair_recheck_requires_exact_link_properties_for_unresolved(self):
+        variants = [
+            ([], "unavailable-repair-review"),
+            (dict(priorBlocker="R2-B1", trigger="trigger", failure="failure"), "no-linked-disposition"),
+            (dict(priorBlockerId="R2-B1", trigger="trigger", failures="failure"), "no-linked-disposition"),
+            (dict(priorBlockerId="R2-B1", triggers="trigger", failure="failure"), "no-linked-disposition"),
+            (dict(priorBlockerId="R2-B1", trigger=None, failure="failure"), "no-linked-disposition"),
+            (dict(priorBlockerId="R2-B1", trigger=" ", failure="failure"), "no-linked-disposition"),
+            (dict(priorBlockerId="R2-B1", trigger="trigger", failure="failure", extra={"ignored": True}), "unresolved"),
+            (dict(priorBlockerId=2, trigger="trigger", failure="failure"), "unavailable-repair-review"),
+            (dict(priorBlockerId="R2-B1", trigger=True, failure="failure"), "unavailable-repair-review"),
+            (dict(priorBlockerId="R2-B1", trigger="trigger", failure=[]), "unavailable-repair-review"),
+        ]
+        for recheck, expected in variants:
+            with self.subTest(recheck=recheck):
+                self.setUp()
+                _, _, other = self.first_repair_history()
+                finding = json.loads(other["findings"])[0]
+                finding["recheck"] = recheck
+                other["findings"] = json.dumps([finding])
+                result = self.build()
+                self.assertEqual(expected, result["runs"][0]["first_repair_cases"][0]["disposition"])
+                metric = self.figure(result, "first-repair resolution")
+                self.assertEqual(int(expected == "unresolved"), metric["observed_denominator"])
+                self.assertEqual(int(expected != "unresolved"), metric["unknown_count"])
+
+    def test_first_repair_duplicate_execution_includes_unnumbered_and_invalid_tasks(self):
+        for position in ("source", "next"):
+            for task in (None, 0, -1, "1", True, 2_147_483_648, 1, 2):
+                with self.subTest(position=position, task=task):
+                    self.setUp()
+                    first, _, other = self.first_repair_history()
+                    row = first if position == "source" else other
+                    self.data["reviews"].append(dict(row, id=3, task=task))
+                    cases = report.first_repair_cases(1, self.data["reviews"], self.data["tasks"], self.data["executions"])
+                    attributed = [c for c in cases if c["task_number"] == 1]
+                    reason = "first-review-unavailable" if position == "source" else "ambiguous-repair"
+                    self.assertTrue(attributed)
+                    self.assertEqual({reason}, {c["disposition"] for c in attributed})
+                    self.assertTrue(all(c["next_finding_index"] is None for c in cases))
+                    if task != 1 or type(task) is not int:
+                        self.assertEqual([3], [c["review_id"] for c in cases
+                                               if c["disposition"] == "unattributed-review"])
+                    if isinstance(task, str):
+                        # Legacy blocker aggregation cannot sort mixed string/integer tasks.
+                        continue
+                    result = self.build()
+                    self.assertEqual(cases, result["runs"][0]["first_repair_cases"])
+                    metric = self.figure(result, "first-repair resolution")
+                    self.assertEqual(0, metric["observed_denominator"])
+                    self.assertEqual(0, metric["unresolved_count"])
+                    if task != 1 or type(task) is not int:
+                        self.assertEqual(1, metric["excluded_histories_by_reason"]["unattributed-review"])
+                    if position == "source":
+                        self.assertEqual(0, metric["eligible_population"])
+                        self.assertEqual(len(attributed), metric["excluded_histories_by_reason"][reason])
+                    else:
+                        self.assertEqual(1, metric["eligible_population"])
+                        self.assertEqual({reason: 1}, metric["unknown_findings_by_reason"])
+
+    def test_first_repair_duplicate_execution_ignores_other_runs_panel_and_final_reviews(self):
+        for position in ("source", "next"):
+            for kind in ("other-run", "panel-reviewer", "panel-round", "final"):
+                with self.subTest(position=position, kind=kind):
+                    self.setUp()
+                    first, _, other = self.first_repair_history()
+                    row = first if position == "source" else other
+                    duplicate = dict(row, id=3, task=None)
+                    if kind == "other-run":
+                        self.run_row(2)
+                        duplicate["run_id"] = 2
+                    elif kind == "panel-reviewer":
+                        duplicate["reviewer"] = "panel"
+                    elif kind == "panel-round":
+                        duplicate["round"] = 1
+                    else:
+                        final = self.execution(stage="final-review", role="review", state="Succeeded")
+                        duplicate["execution_id"] = final["id"]
+                    self.data["reviews"].append(duplicate)
+                    cases = self.build()["runs"][0]["first_repair_cases"]
+                    self.assertEqual(1, len(cases))
+                    self.assertEqual("unresolved", cases[0]["disposition"])
+                    self.assertEqual(0, cases[0]["next_finding_index"])
+
+    def test_first_repair_failed_restart_overrides_linked_rejection_but_ordinary_failure_is_evaluable(self):
+        for error, expected in (("factory restarted", "interrupted-repair"),
+                                ("Review found 1 blocking finding.", "unresolved"),
+                                ("factory restarted.", "unresolved")):
+            with self.subTest(error=error):
+                self.setUp()
+                first, repair, other = self.first_repair_history()
+                repair["error"] = error
+                result = self.build()
+                cases = result["runs"][0]["first_repair_cases"]
+                self.assertEqual(1, len(cases))
+                case = cases[0]
+                self.assertEqual(expected, case["disposition"])
+                self.assertEqual(first["id"], case["review_id"])
+                self.assertEqual(repair["id"], case["repair_execution_id"])
+                metric = self.figure(result, "first-repair resolution")
+                self.assertEqual(1, metric["eligible_population"])
+                if expected == "interrupted-repair":
+                    self.assertIsNone(case["next_review_id"])
+                    self.assertIsNone(case["next_finding_index"])
+                    self.assertEqual(0, metric["observed_denominator"])
+                    self.assertEqual(0, metric["unresolved_count"])
+                    self.assertEqual({expected: 1}, metric["unknown_findings_by_reason"])
+                else:
+                    self.assertEqual(other["id"], case["next_review_id"])
+                    self.assertEqual(0, case["next_finding_index"])
+                    self.assertEqual(1, metric["observed_denominator"])
+                    self.assertEqual(1, metric["unresolved_count"])
+                    self.assertEqual({}, metric["unknown_findings_by_reason"])
+
     def test_verification_intervals_include_repairs_and_preserve_missing_tails(self):
         self.run_row()
         x = self.execution()
@@ -335,7 +537,24 @@ class ReliabilityTests(unittest.TestCase):
                 self.build(observations=observations + observations[:1])
 
     def test_real_sqlite_readonly_snapshot_and_cli(self):
-        self.run_row(state="Succeeded")
+        for rid in (1, 2):
+            self.run_row(rid, state="Succeeded" if rid == 1 else "Failed")
+            self.task(rid)
+            must = dict(severity="must", problem="PRIVATE-FINDING", file="PRIVATE-PATH", criterion="AC1")
+            for attempt in (1, 2):
+                self.execution(rid, task=1, attempt=attempt, state="Failed" if rid == 2 or attempt == 1 else "Succeeded")
+                x = self.execution(rid, task=1, attempt=attempt, stage="review", role="review", state="Succeeded")
+                if attempt == 1:
+                    source = x["id"]
+                    findings = [must] * 5 if rid == 1 else [dict(must, severity="should"), must, must]
+                elif rid == 1:
+                    findings = []
+                else:
+                    findings = [dict(must, origin="unresolved", recheck=dict(priorBlockerId=f"R{source}-B1",
+                                                                            trigger="PRIVATE-TRIGGER", failure="PRIVATE-FAILURE"))]
+                self.data["reviews"].append(dict(id=x["id"] + 100, run_id=rid, execution_id=x["id"], task=1,
+                                                 attempt=attempt, approved=int(rid == 1 and attempt == 2),
+                                                 created_at=f"2026-01-0{attempt}T00:00:00Z", findings=json.dumps(findings)))
         # SQLite integration uses real tables/column names consumed by the report. An input
         # schema missing a required table fails visibly rather than fabricating empty history.
         with tempfile.TemporaryDirectory() as folder:
@@ -355,11 +574,29 @@ class ReliabilityTests(unittest.TestCase):
                 report.snapshot(source, snap)
             before = snap.read_bytes()
             loaded = report.load(snap)
-            self.assertEqual(self.build(), report.build_report(loaded, [1]))
+            self.assertEqual(self.build([1]), report.build_report(loaded, [1]))
             command = [sys.executable, str(SPEC.origin), str(snap), "--runs", "[1]"]
             first = subprocess.run(command, capture_output=True, check=True).stdout
             self.assertEqual(first, subprocess.run(command, capture_output=True, check=True).stdout)
-            self.assertEqual(self.build(), json.loads(first))
+            approval_only = json.loads(first)
+            self.assertEqual(self.build([1]), approval_only)
+            keys = ("eligible_population", "observed_denominator", "unknown_count", "numerator", "value")
+            metric = self.figure(approval_only, "first-repair resolution")
+            self.assertEqual((5, 0, 5, 0, None), tuple(metric[k] for k in keys))
+            self.assertEqual({}, metric["excluded_histories_by_reason"])
+            self.assertEqual({"no-linked-disposition": 5}, metric["unknown_findings_by_reason"])
+            self.assertEqual([(102, 2, i, 104, "no-linked-disposition") for i in range(5)], [
+                (c["review_id"], c["review_execution_id"], c["finding_index"], c["next_review_id"], c["disposition"])
+                for c in approval_only["runs"][0]["first_repair_cases"]])
+            command[-1] = "[2]"
+            linked = json.loads(subprocess.run(command, capture_output=True, check=True).stdout)
+            metric = self.figure(linked, "first-repair resolution")
+            self.assertEqual((2, 1, 1, 0, 0), tuple(metric[k] for k in keys))
+            self.assertEqual(1, metric["unresolved_count"])
+            self.assertEqual([(1, "unresolved", 0), (2, "no-linked-disposition", None)], [
+                (c["finding_index"], c["disposition"], c["next_finding_index"])
+                for c in linked["runs"][0]["first_repair_cases"]])
+            self.assertNotIn("PRIVATE-", json.dumps(linked["runs"][0]["first_repair_cases"]))
             self.assertEqual(before, snap.read_bytes())
             with self.assertRaises(ValueError):
                 report.snapshot(source, snap)

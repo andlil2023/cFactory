@@ -33,6 +33,8 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
     ReliabilityTaskMetrics TaskMetrics, ReliabilityRejectionMetrics Rejections, ReliabilitySatisfactionMetrics AlreadySatisfied,
     ReliabilityRepairMetrics RepairProgress)
 {
+    public IReadOnlyList<ReliabilityFirstRepairCase> FirstRepairCases { get; init; } = [];
+
     public static async Task<ReliabilityReport> LoadAsync(IReliabilityReader reader, MetricsFilter filter)
     {
         if (filter.Since > filter.Until) throw new ArgumentException("Since must not be after until.", nameof(filter));
@@ -42,6 +44,7 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
         var rejectionData = new List<ReliabilityRejectionObservations>(selected.Count);
         int established = 0, notEstablished = 0;
         ReliabilityRepairMetrics repairProgress = new(0, 0, 0, 0, 0, 0, 0, 0);
+        var firstRepair = new List<ReliabilityFirstRepairCase>();
         foreach (var run in selected)
         {
             var evidence = await reader.LoadReliabilityMetricsAsync(run);
@@ -52,11 +55,19 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
             established += establishedOnRun;
             notEstablished += evidence.Legacy.Tasks.Count - establishedOnRun;
             repairProgress = repairProgress.Add(ReliabilityRepairMetrics.Count(ReliabilityTaskRepair.Project(evidence)));
+            firstRepair.AddRange(ReliabilityFirstRepair.Project(evidence));
         }
 
+        var unresolved = firstRepair.Count(c => c.Disposition == "unresolved");
+        repairProgress = repairProgress with
+        {
+            FirstRepairEvaluableFindings = unresolved,
+            FirstRepairUnresolvedFindings = unresolved,
+            FirstRepairUnknownFindings = firstRepair.Count(c => c.FindingIndex.HasValue) - unresolved,
+        };
         return new(Count(selected), WeeksFor(selected, filter, taskData), FactoryMetrics.ComputeSelected(legacyData),
             ReliabilityTaskMetrics.Count(taskData.Values), ReliabilityRejectionMetrics.Count(rejectionData),
-            new(established, notEstablished), repairProgress);
+            new(established, notEstablished), repairProgress) { FirstRepairCases = firstRepair };
     }
 
     private static ReliabilityWeekSeries WeeksFor(IReadOnlyList<ReliabilityRun> runs, MetricsFilter filter,

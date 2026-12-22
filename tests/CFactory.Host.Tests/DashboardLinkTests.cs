@@ -599,10 +599,16 @@ public class DashboardLinkTests
         Assert.Equal(new ReliabilityIncidentCountDto("Limited", 1), Assert.Single(linked.Rejections.ExecutionOnlyByState));
         Assert.Equal(new ReliabilityIncidentCountDto("Failed", 1), Assert.Single(linked.Rejections.AmbiguousFeedbackByState));
         Assert.Equal(new ReliabilitySatisfactionMetricsDto(0, 1), linked.AlreadySatisfied);
-        Assert.Equal(new ReliabilityRepairMetricsDto(1, 1, 0, 0, 0, 1, 0, 0), linked.RepairProgress);
+        Assert.Equal(new ReliabilityRepairMetricsDto(1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1), linked.RepairProgress);
+        Assert.Empty(linked.FirstRepairCoverage.Cases);
+        Assert.Equal(1, linked.FirstRepairCoverage.TotalCases);
+        Assert.True(linked.FirstRepairCoverage.CasesTruncated);
+        Assert.Equal(1, linked.FirstRepairCoverage.UnknownFindingsByReason["missing-repair"]);
+        Assert.Equal("missing-repair", Assert.Single(http.FirstRepairCoverage.Cases).Disposition);
         var expanded = new ReliabilityReportDto(linked.Query, linked.Total, weeks, linked.Legacy, linked.TaskMetrics, linked.Rejections,
-            linked.AlreadySatisfied, linked.RepairProgress);
-        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(http), System.Text.Json.JsonSerializer.Serialize(expanded));
+            linked.AlreadySatisfied, linked.RepairProgress) { FirstRepairCoverage = linked.FirstRepairCoverage };
+        var httpAggregate = http with { FirstRepairCoverage = http.FirstRepairCoverage with { Cases = [] } };
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(httpAggregate), System.Text.Json.JsonSerializer.Serialize(expanded));
 
         // The entire supported date range would not fit as one dense SignalR result.
         var wide = await rig.Hub.InvokeQueryAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport,
@@ -621,6 +627,44 @@ public class DashboardLinkTests
         Assert.Equal(new ReliabilityCaseTarget(run.Id, 1), row.Target);
         Assert.Equal(new ReliabilityEvidenceRef(ReliabilityEvidenceKind.Execution, limited.Id), row.Evidence);
         Assert.Equal(System.Text.Json.JsonSerializer.Serialize(httpCases), System.Text.Json.JsonSerializer.Serialize(linkedCases));
+    }
+
+    [Theory]
+    [InlineData(200)]
+    [InlineData(2000)]
+    public async Task First_repair_contributors_do_not_grow_the_link_message_and_http_sample_is_bounded(int blockers)
+    {
+        await using var rig = await ActionRig.StartAsync(startScheduler: false);
+        var run = await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
+        await ReliabilityReportTests.SetFinishAsync(rig.Factory, run.Id, new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero));
+        await rig.Factory.Store.AddTasksAsync(run.Id, 1, [new("Task", "Description", [], [])]);
+        var outer = await rig.Factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", 1, 1);
+        await rig.Factory.Store.FinishExecutionAsync(outer.Id, ExecutionState.Failed, 0, 0, "review rejected");
+        var review = await rig.Factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", 1, 1);
+        await rig.Factory.Store.FinishExecutionAsync(review.Id, ExecutionState.Succeeded, 0, 0, null);
+        var finding = new ReviewFinding(RuleSeverity.Must, null, "PRIVATE-PATH", 1, "PRIVATE-FINDING", null);
+        await rig.Factory.Store.AddReviewAsync(run.Id, new Review(1, review.Id, false, "PRIVATE-SUMMARY", [],
+            Enumerable.Repeat(finding, blockers).ToArray(), Task: 1));
+        var linked = await rig.Hub.InvokeQueryAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport, new MetricsQuery(run.Repo));
+        var http = await ReliabilityReportTests.ReadAsync(rig.Factory, $"?repo={Uri.EscapeDataString(run.Repo!)}");
+        foreach (var coverage in new[] { linked.FirstRepairCoverage, http.FirstRepairCoverage })
+        {
+            Assert.Equal(blockers, coverage.TotalCases);
+            Assert.True(coverage.CasesTruncated);
+            Assert.Equal(blockers, coverage.UnknownFindingsByReason["missing-repair"]);
+            Assert.Empty(coverage.ExcludedHistoriesByReason);
+        }
+        Assert.Empty(linked.FirstRepairCoverage.Cases);
+        Assert.Equal(100, http.FirstRepairCoverage.Cases.Count);
+        Assert.Equal(Enumerable.Range(0, 100), http.FirstRepairCoverage.Cases.Select(c => c.FindingIndex!.Value));
+        Assert.Equal(blockers, linked.RepairProgress.FirstRepairUnknownFindings);
+        Assert.Equal(linked.RepairProgress, http.RepairProgress);
+        var payload = System.Text.Json.JsonSerializer.Serialize(linked);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(payload) < 20_000, "Compact report must not serialize contributor volume.");
+        Assert.DoesNotContain("PRIVATE-", payload);
+        var core = await CFactory.Core.Metrics.ReliabilityReport.LoadAsync(
+            (CFactory.Core.Metrics.IReliabilityReader)rig.Factory.Store, new CFactory.Core.Metrics.MetricsFilter(run.Repo));
+        Assert.Equal(blockers, core.FirstRepairCases.Count); // The bounded wire sample does not discard source identities.
     }
 
     [Fact]
