@@ -168,7 +168,8 @@ public sealed partial class SqliteRunStore : IReliabilityReader, IScorecardPanel
     private static async Task<IReadOnlyList<ReliabilityFeedbackRow>> ReadReliabilityFeedbackAsync(SqliteConnection conn, long runId)
     {
         await using var cmd = Cmd(conn, """
-            SELECT id, step, task, json, task IS NULL OR (typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity)
+            SELECT id, step, task, json, task IS NULL OR (typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity),
+                   CASE WHEN typeof(attempt) = 'integer' AND attempt BETWEEN 1 AND $maxIdentity THEN attempt END
             FROM attempt_feedback WHERE run_id = $run ORDER BY id
             """);
         cmd.Parameters.AddWithValue("$run", runId);
@@ -177,7 +178,10 @@ public sealed partial class SqliteRunStore : IReliabilityReader, IScorecardPanel
         var rows = new List<ReliabilityFeedbackRow>();
         while (await reader.ReadAsync())
             rows.Add(new(reader.GetInt64(0), new(reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt32(2),
-                AttemptFeedback.FromJson(reader.GetString(3))), reader.GetBoolean(4)));
+                AttemptFeedback.FromJson(reader.GetString(3))), reader.GetBoolean(4))
+            {
+                PersistedAttempt = reader.IsDBNull(5) ? null : reader.GetInt32(5),
+            });
         return rows;
     }
 

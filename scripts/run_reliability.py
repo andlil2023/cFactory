@@ -457,6 +457,267 @@ def first_repair_cases(run_id, reviews, tasks, executions):
     return cases
 
 
+def convergence_cases(run_id, reviews, tasks, executions, feedback):
+    """Safe contributors for distinct recurrence and outer-candidate populations.
+
+    Tree equality describes tracked candidate contents, never semantic progress. Missing
+    review dispatches and non-reservation rejections remain barriers, not missing rows
+    that can be skipped to find a more convenient predecessor.
+    """
+    def scoped(rows):
+        return [r for r in rows if r.get("run_id", run_id) == run_id]
+
+    tasks, executions, reviews, feedback = map(scoped, (tasks, executions, reviews, feedback))
+    panel_tasks = {t["number"] for t in tasks if exact_number(t.get("number")) and t.get("fix_round") is not None}
+    numbered = {t["number"] for t in tasks if exact_number(t.get("number"))} - panel_tasks
+    by_id = {x["id"]: x for x in executions}
+    ordinary = [r for r in reviews if r.get("round") is None and r.get("reviewer") is None]
+    duplicates = Counter(r.get("execution_id") for r in ordinary)
+    recurrence, repairs = [], []
+    history = defaultdict(lambda: defaultdict(list))
+
+    def review_execution(x):
+        return x.get("stage") == "review" and x.get("role") == "review"
+
+    def recurrence_case(row, task, reason, index=None, prior=None, prior_index=None, prior_execution_id=None):
+        return dict(run_id=run_id, task_number=task, review_id=row["id"],
+                    review_execution_id=row.get("execution_id") if task is not None else None,
+                    finding_index=index, prior_review_id=prior["id"] if prior else None,
+                    prior_review_execution_id=prior_execution_id,
+                    prior_finding_index=prior_index, disposition=reason)
+
+    for row in ordinary:
+        task, x = row.get("task"), by_id.get(row.get("execution_id"), {})
+        if exact_number(task) and task in panel_tasks:
+            continue
+        if exact_number(task) and task in numbered:
+            history[task][row.get("execution_id", 0)].append(row)
+        elif task is not None or review_execution(x):
+            recurrence.append(recurrence_case(row, None, "unattributed-review"))
+    # Include dispatches without a persisted verdict, including unnumbered verdicts
+    # whose execution identifies the task. These barriers have no fabricated review ID.
+    for x in executions:
+        if review_execution(x) and exact_number(x.get("task")) and x["task"] in numbered:
+            history[x["task"]][x["id"]]
+
+    def valid_review(rows, task):
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        x = by_id.get(row.get("execution_id"), {})
+        approved, status = row.get("approved"), row.get("status")
+        if (duplicates[row.get("execution_id")] != 1 or not review_execution(x)
+                or x.get("state") != "Succeeded" or not exact_number(x.get("task")) or x["task"] != task
+                or not exact_number(x.get("attempt")) or not exact_number(row.get("attempt"))
+                or x["attempt"] != row["attempt"] or type(approved) is not int or approved not in (0, 1)
+                or status not in (None, "Pass" if approved else "Fail") or review_time(row) is None):
+            return None
+        start, end = execution_interval(x)
+        if start is None or end is None or end < start or review_time(row) < end:
+            return None
+        findings = review_findings(row)
+        if findings is None or bool(approved) == any(f["severity"].lower() == "must" for f in findings):
+            return None
+        return findings
+
+    def checklist(row, findings):
+        return {f"R{row['execution_id']}-B{ordinal}": index for ordinal, index in enumerate(
+            (i for i, f in enumerate(findings) if f["severity"].lower() == "must"), 1)}
+
+    def execution_interval(x):
+        return (review_time(dict(created_at=x.get("started_at"))),
+                review_time(dict(created_at=x.get("finished_at"))))
+
+    for task, events in sorted(history.items()):
+        prior_rows, prior_id = None, None
+        for execution_id, rows in sorted(events.items()):
+            findings = valid_review(rows, task)
+            prior = prior_rows[0] if prior_rows is not None and len(prior_rows) == 1 else None
+            if findings is None:
+                recurrence.extend(recurrence_case(r, task, "unavailable-review", prior=prior,
+                                                   prior_execution_id=prior_id) for r in rows)
+            elif prior_rows is not None:
+                row = rows[0]
+                prior_findings = valid_review(prior_rows, task)
+                available = (prior_findings is not None and review_time(prior) < review_time(row)
+                             and prior["attempt"] < row["attempt"])
+                targets = checklist(prior, prior_findings) if available else {}
+                links = Counter((f.get("recheck") or {}).get("priorBlockerId") for f in findings
+                                if f["severity"].lower() == "must")
+                for index, finding in enumerate(findings):
+                    if finding["severity"].lower() != "must":
+                        continue
+                    link = finding.get("recheck") or {}
+                    target = link.get("priorBlockerId")
+                    prior_index, reason = None, "unavailable-predecessor" if not available else "no-linked-disposition"
+                    if available and target in targets:
+                        if links[target] > 1:
+                            reason = "ambiguous-link"
+                        elif finding.get("origin") == "unresolved" and all(
+                                (link.get(k) or "").strip() for k in ("trigger", "failure")):
+                            prior_index, reason = targets[target], "linked-recurrence"
+                    recurrence.append(recurrence_case(row, task, reason, index, prior, prior_index, prior_id))
+            prior_rows, prior_id = rows, execution_id
+
+    def feedback_body(row):
+        body = document(row.get("json"), dict)
+        if body is None:
+            return None
+        body = {k.lower(): v for k, v in body.items()}
+        # Web JSON permits quoted integer values, but SQL identities remain exact.
+        for name, maximum in (("attempt", 2_147_483_647), ("reviewexecutionid", 9_223_372_036_854_775_807)):
+            value = body.get(name)
+            if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value):
+                value = int(value)
+                body[name] = value
+            if value is not None and (type(value) is not int or not 1 <= value <= maximum):
+                return None
+        for name in ("source", "reason", "blockedcandidatetree", "blockedcomparison", "blockedrepairdelta"):
+            if body.get(name) is not None and not isinstance(body[name], str):
+                return None
+        for name in ("blockedids", "unfinishedids"):
+            value = body.get(name)
+            if value is not None and (not isinstance(value, list) or any(not isinstance(i, str) for i in value)):
+                return None
+        return body
+
+    bodies = {f["id"]: feedback_body(f) for f in feedback}
+
+    def reservation(row):
+        body = bodies[row["id"]] or {}
+        return (exact_number(row.get("task")) and exact_number(row.get("attempt"))
+                and row["attempt"] == body.get("attempt") and body.get("source") == "task-review-handoff"
+                and body.get("reason") == "handoff-correction-requested")
+
+    def terminal(x, source):
+        rows = [f for f in feedback if f.get("step") == "implement" and exact_number(f.get("task"))
+                and f["task"] == x.get("task") and exact_number(f.get("attempt")) and f["attempt"] == x.get("attempt")
+                and not reservation(f)]
+        candidates = []
+        for f in rows:
+            body = bodies[f["id"]] or {}
+            if (body.get("source") == "task-review-handoff" and body.get("reason") in ("blocked-handoff", "unfinished-handoff")
+                    and body.get("reviewexecutionid") == source["execution_id"]
+                    and body.get("attempt") == x["attempt"]):
+                candidates.append(f)
+        if len(candidates) != 1:
+            return None, "unmatched-feedback"
+        error = "intervening-rejection" if max(rows, key=lambda f: f["id"])["id"] != candidates[0]["id"] else None
+        return candidates[0], error
+
+    def finished(x):
+        start, end = execution_interval(x)
+        return (x.get("state") == "Failed" and x.get("error") != "factory restarted"
+                and start is not None and end is not None and end >= start)
+
+    def complete(body, expected):
+        blocked, unfinished = body.get("blockedids") or [], body.get("unfinishedids") or []
+        if (any(not i.strip() for i in blocked + unfinished) or len(set(blocked + unfinished)) != len(blocked + unfinished)
+                or set(blocked + unfinished) != expected):
+            return False
+        # BlockedFeedback persists no structured unfinished array in its blocked branch.
+        return (bool(blocked) and not unfinished if body["reason"] == "blocked-handoff" else bool(unfinished) and not blocked)
+
+    def consistent(body):
+        label, delta = body.get("blockedcomparison"), body.get("blockedrepairdelta")
+        has_delta = bool(delta and delta.strip())
+        return label in (None, "unavailable", "changed", "unchanged") and (has_delta == (label == "changed"))
+
+    outer = defaultdict(list)
+    for x in sorted(executions, key=lambda x: x["id"]):
+        if x.get("stage") == "implement" and not (exact_number(x.get("task")) and x["task"] in panel_tasks):
+            task = x.get("task") if exact_number(x.get("task")) and x["task"] in numbered else None
+            outer[task].append(x)
+    for task, passes in sorted(outer.items(), key=lambda item: (item[0] is not None, item[0] or 0)):
+        attempts = Counter(x.get("attempt") for x in passes if exact_number(x.get("attempt")))
+        events = sorted(history[task].items())
+
+        def source_before(x):
+            return next(((execution_id, rows) for execution_id, rows in reversed(events) if execution_id < x["id"]), None)
+
+        for position, x in enumerate(passes):
+            source_event = source_before(x)
+            source_id, rows = source_event if source_event is not None else (None, None)
+            if rows is None and not (exact_number(x.get("attempt")) and x["attempt"] > 1):
+                continue
+            prior = passes[position - 1] if position else None
+            source = rows[0] if rows and len(rows) == 1 else None
+            f = pf = None
+            findings = valid_review(rows, task) if rows is not None else None
+            if rows is None or task is None:
+                reason = "missing-source-review"
+            elif findings is None or source["approved"] or not checklist(source, findings):
+                reason = "unavailable-source-review"
+            elif not exact_number(x.get("attempt")) or attempts[x["attempt"]] != 1:
+                reason = "ambiguous-attempt"
+            elif not finished(x):
+                reason = "interrupted-repair"
+            elif x["attempt"] <= source["attempt"] or review_time(source) > execution_interval(x)[0]:
+                reason = "unavailable-source-review"
+            else:
+                f, terminal_error = terminal(x, source)
+                if terminal_error is not None:
+                    reason = terminal_error
+                elif prior is None or source_before(prior) != source_event:
+                    reason = "missing-prior-repair"
+                elif (not exact_number(prior.get("attempt")) or attempts[prior["attempt"]] != 1
+                      or x["attempt"] != prior["attempt"] + 1):
+                    reason = "ambiguous-attempt"
+                elif not finished(prior) or execution_interval(prior)[1] > execution_interval(x)[0]:
+                    reason = "interrupted-repair"
+                elif prior["attempt"] <= source["attempt"] or review_time(source) > execution_interval(prior)[0]:
+                    reason = "unavailable-source-review"
+                else:
+                    pf, terminal_error = terminal(prior, source)
+                    if terminal_error is not None:
+                        reason = terminal_error
+                    elif f["id"] <= pf["id"] or any(
+                            a.get("step") == "implement" and exact_number(a.get("task")) and a["task"] == task
+                            and pf["id"] < a["id"] < f["id"] and not reservation(a) for a in feedback):
+                        reason = "intervening-rejection"
+                    else:
+                        body, previous = bodies[f["id"]], bodies[pf["id"]]
+                        expected = set(checklist(source, findings))
+                        tree, prior_tree = body.get("blockedcandidatetree"), previous.get("blockedcandidatetree")
+                        if not complete(body, expected) or not complete(previous, expected):
+                            reason = "incomplete-open-set"
+                        elif not tree or not tree.strip() or not prior_tree or not prior_tree.strip():
+                            reason = "missing-snapshot"
+                        elif (not consistent(body) or not consistent(previous)
+                              or (body["reason"] == previous["reason"] == "blocked-handoff"
+                                  and body.get("blockedcomparison") is None)
+                              or (body.get("blockedcomparison") in ("changed", "unavailable") and tree == prior_tree)
+                              or (body.get("blockedcomparison") == "unchanged" and tree != prior_tree)):
+                            reason = "contradictory-comparison"
+                        else:
+                            reason = "unchanged-candidate" if tree == prior_tree else "changed-candidate"
+            repairs.append(dict(run_id=run_id, task_number=task, execution_id=x["id"],
+                                prior_execution_id=prior["id"] if prior else None,
+                                source_review_execution_id=source_id,
+                                feedback_id=f["id"] if f else None, prior_feedback_id=pf["id"] if pf else None,
+                                disposition=reason))
+    recurrence.sort(key=lambda c: (c["task_number"] is not None,
+                                   c["review_execution_id"] or 0 if c["task_number"] is not None else 0, c["review_id"]))
+    repairs.sort(key=lambda c: c["execution_id"])
+    return dict(recurrence_cases=recurrence, repair_cases=repairs)
+
+
+def convergence_summary(runs):
+    recurrence = [c for r in runs for c in r["convergence_cases"]["recurrence_cases"]]
+    repairs = [c for r in runs for c in r["convergence_cases"]["repair_cases"]]
+    unknown = [c for c in recurrence if c["finding_index"] is not None and c["disposition"] != "linked-recurrence"]
+    excluded = [c for c in recurrence if c["finding_index"] is None]
+    unknown_repairs = [c for c in repairs if c["disposition"] not in ("unchanged-candidate", "changed-candidate")]
+    return dict(linked_recurring_findings=sum(c["disposition"] == "linked-recurrence" for c in recurrence),
+                unknown_recurrence_findings=len(unknown), excluded_recurrence_reviews=len(excluded),
+                repair_attempts=len(repairs), unchanged_candidate_attempts=sum(c["disposition"] == "unchanged-candidate" for c in repairs),
+                changed_candidate_attempts=sum(c["disposition"] == "changed-candidate" for c in repairs),
+                unknown_repair_attempts=len(unknown_repairs),
+                unknown_recurrence_by_reason=dict(sorted(Counter(c["disposition"] for c in unknown).items())),
+                excluded_reviews_by_reason=dict(sorted(Counter(c["disposition"] for c in excluded).items())),
+                unknown_repairs_by_reason=dict(sorted(Counter(c["disposition"] for c in unknown_repairs).items())))
+
+
 def compare(run, inputs, kind):
     row = next((o for o in inputs if o["run_id"] == run["id"] and o["kind"] == kind), None)
     if row is None:
@@ -548,6 +809,7 @@ def build_report(data, run_ids, observations=()):
                          failed_executions=incidents, pi_retry_output=retry_output,
                          retained_restart_after_retry=bool(retained_restart), task_blockers=blockers(by_run["reviews"][rid], tasks),
                          first_repair_cases=first_repair_cases(rid, by_run["reviews"][rid], tasks, x),
+                         convergence_cases=convergence_cases(rid, by_run["reviews"][rid], tasks, x, feedback),
                          verification=verification(x, events), cost=cost,
                          comparisons=[compare(r, observations, k) for k in ("full-suite", "ci")]))
     figures = []
@@ -581,6 +843,7 @@ def build_report(data, run_ids, observations=()):
     cost_complete = [r for r in failed_runs if r["cost"]["complete"]]
     charges = [r["cost"]["known_usd"] for r in failed_runs if r["cost"]["known_usd"] is not None]
     return dict(schema_version=1, selection=selection, runs=runs, figures=figures,
+                convergence=convergence_summary(runs),
                 totals=dict(feedback_events=sum(len(r["feedback_events"]) for r in runs),
                             feedback_by_kind=dict(sorted(Counter(f["kind"] for r in runs for f in r["feedback_events"]).items())),
                             failed_executions=sum(len(r["failed_executions"]) for r in runs),
