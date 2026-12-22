@@ -636,35 +636,69 @@ public class DashboardLinkTests
     {
         await using var rig = await ActionRig.StartAsync(startScheduler: false);
         var run = await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
-        await ReliabilityReportTests.SetFinishAsync(rig.Factory, run.Id, new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero));
+        var finish = new DateTimeOffset(2021, 1, 4, 12, 0, 0, TimeSpan.Zero);
+        await ReliabilityReportTests.SetFinishAsync(rig.Factory, run.Id, finish);
         await rig.Factory.Store.AddTasksAsync(run.Id, 1, [new("Task", "Description", [], [])]);
         var outer = await rig.Factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", 1, 1);
         await rig.Factory.Store.FinishExecutionAsync(outer.Id, ExecutionState.Failed, 0, 0, "review rejected");
         var review = await rig.Factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", 1, 1);
         await rig.Factory.Store.FinishExecutionAsync(review.Id, ExecutionState.Succeeded, 0, 0, null);
         var finding = new ReviewFinding(RuleSeverity.Must, null, "PRIVATE-PATH", 1, "PRIVATE-FINDING", null);
-        await rig.Factory.Store.AddReviewAsync(run.Id, new Review(1, review.Id, false, "PRIVATE-SUMMARY", [],
+        var firstRow = await rig.Factory.Store.AddReviewAsync(run.Id, new Review(1, review.Id, false, "PRIVATE-SUMMARY", [],
             Enumerable.Repeat(finding, blockers).ToArray(), Task: 1));
+        await ReliabilityReportTests.SetReviewTimeAsync(rig.Factory, firstRow, finish.AddMinutes(-2));
+        var repair = await rig.Factory.Store.AddExecutionAsync(run.Id, "implement", "implement", "m", 2, 1);
+        await rig.Factory.Store.FinishExecutionAsync(repair.Id, ExecutionState.Failed, 0, 0, "review rejected");
+        var nextReview = await rig.Factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", 2, 1);
+        await rig.Factory.Store.FinishExecutionAsync(nextReview.Id, ExecutionState.Succeeded, 0, 0, null);
+        // Put the only evaluable blocker beyond the HTTP sample.
+        var recheck = finding with { Origin = "unresolved", Recheck = new($"R{review.Id}-B{blockers}", "PRIVATE-TRIGGER", "PRIVATE-FAILURE") };
+        var nextRow = await rig.Factory.Store.AddReviewAsync(run.Id, new Review(2, nextReview.Id, false, "PRIVATE-SUMMARY", [], [recheck], Task: 1));
+        await ReliabilityReportTests.SetReviewTimeAsync(rig.Factory, nextRow, finish.AddMinutes(-1));
+
+        // A legacy review without a task identity is excluded, not an unknown finding.
+        var excludedRun = await ApiTests.SeedFailedRepoRunAsync(rig.Factory);
+        await ReliabilityReportTests.SetFinishAsync(rig.Factory, excludedRun.Id, finish);
+        var excludedReview = await rig.Factory.Store.AddExecutionAsync(excludedRun.Id, "review", "review", "m", 1);
+        await rig.Factory.Store.FinishExecutionAsync(excludedReview.Id, ExecutionState.Succeeded, 0, 0, null);
+        var excludedRow = await rig.Factory.Store.AddReviewAsync(excludedRun.Id, new Review(1, excludedReview.Id, false, "PRIVATE-SUMMARY", [], [finding]));
         var linked = await rig.Hub.InvokeQueryAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport, new MetricsQuery(run.Repo));
         var http = await ReliabilityReportTests.ReadAsync(rig.Factory, $"?repo={Uri.EscapeDataString(run.Repo!)}");
         foreach (var coverage in new[] { linked.FirstRepairCoverage, http.FirstRepairCoverage })
         {
-            Assert.Equal(blockers, coverage.TotalCases);
+            Assert.Equal(blockers + 1, coverage.TotalCases);
             Assert.True(coverage.CasesTruncated);
-            Assert.Equal(blockers, coverage.UnknownFindingsByReason["missing-repair"]);
-            Assert.Empty(coverage.ExcludedHistoriesByReason);
+            Assert.Single(coverage.UnknownFindingsByReason);
+            Assert.Equal(blockers - 1, coverage.UnknownFindingsByReason["no-linked-disposition"]);
+            Assert.Single(coverage.ExcludedHistoriesByReason);
+            Assert.Equal(1, coverage.ExcludedHistoriesByReason["unattributed-review"]);
         }
         Assert.Empty(linked.FirstRepairCoverage.Cases);
         Assert.Equal(100, http.FirstRepairCoverage.Cases.Count);
         Assert.Equal(Enumerable.Range(0, 100), http.FirstRepairCoverage.Cases.Select(c => c.FindingIndex!.Value));
-        Assert.Equal(blockers, linked.RepairProgress.FirstRepairUnknownFindings);
+        Assert.Equal(1, linked.RepairProgress.FirstRepairEvaluableFindings);
+        Assert.Equal(1, linked.RepairProgress.FirstRepairUnresolvedFindings);
+        Assert.Equal(0d, linked.RepairProgress.FirstRepairResolutionRate);
+        Assert.Equal(blockers - 1, linked.RepairProgress.FirstRepairUnknownFindings);
         Assert.Equal(linked.RepairProgress, http.RepairProgress);
         var payload = System.Text.Json.JsonSerializer.Serialize(linked);
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(payload) < 20_000, "Compact report must not serialize contributor volume.");
         Assert.DoesNotContain("PRIVATE-", payload);
         var core = await CFactory.Core.Metrics.ReliabilityReport.LoadAsync(
             (CFactory.Core.Metrics.IReliabilityReader)rig.Factory.Store, new CFactory.Core.Metrics.MetricsFilter(run.Repo));
-        Assert.Equal(blockers, core.FirstRepairCases.Count); // The bounded wire sample does not discard source identities.
+        var findings = core.FirstRepairCases.Where(c => c.FindingIndex.HasValue).ToArray();
+        Assert.Equal(Enumerable.Range(0, blockers), findings.Select(c => c.FindingIndex!.Value));
+        Assert.All(findings, c =>
+        {
+            Assert.Equal(run.Id, c.RunId);
+            Assert.Equal(1, c.TaskNumber);
+            Assert.Equal(firstRow, c.ReviewId);
+            Assert.Equal(review.Id, c.ReviewExecutionId);
+        });
+        Assert.Equal(new(run.Id, 1, firstRow, review.Id, blockers - 1, "unresolved", repair.Id, nextRow, nextReview.Id, 0),
+            Assert.Single(findings, c => c.Disposition == "unresolved"));
+        Assert.Equal(new(excludedRun.Id, null, excludedRow, null, null, "unattributed-review"),
+            Assert.Single(core.FirstRepairCases, c => c.FindingIndex is null));
     }
 
     [Fact]

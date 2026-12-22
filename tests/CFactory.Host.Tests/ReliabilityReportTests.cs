@@ -1383,6 +1383,8 @@ public sealed class ReliabilityReportTests
         Assert.Equal(Enumerable.Range(0, 5).Select(i => new ReliabilityFirstRepairCaseDto(run.Id, approvalTask,
             approvalSource.Row, approvalSource.Execution, i, "no-linked-disposition", approvalPass, approval.Row, approval.Execution, null)),
             approvalOnly.FirstRepairCoverage.Cases);
+        Assert.Equal(5, approvalOnly.FirstRepairCoverage.TotalCases);
+        Assert.Equal(5, approvalOnly.FirstRepairCoverage.UnknownFindingsByReason["no-linked-disposition"]);
         Assert.Empty(approvalOnly.FirstRepairCoverage.ExcludedHistoriesByReason);
 
         var linkedTask = await TaskAsync();
@@ -1705,6 +1707,9 @@ public sealed class ReliabilityReportTests
 
     internal static Task SetFinishAsync(TestFactory factory, long runId, DateTimeOffset? finish) =>
         UpdateAsync(factory, "UPDATE runs SET finished_at = $value WHERE id = $id", runId, finish?.ToString("O", CultureInfo.InvariantCulture));
+
+    internal static Task SetReviewTimeAsync(TestFactory factory, long reviewId, DateTimeOffset createdAt) =>
+        UpdateAsync(factory, "UPDATE reviews SET created_at = $value WHERE id = $id", reviewId, createdAt.ToString("O", CultureInfo.InvariantCulture));
 
     private static async Task UpdateAsync(TestFactory factory, string sql, long id, string? value)
     {
