@@ -606,8 +606,16 @@ public class DashboardLinkTests
         Assert.Equal(1, linked.FirstRepairCoverage.UnknownFindingsByReason["missing-repair"]);
         Assert.Equal("missing-repair", Assert.Single(http.FirstRepairCoverage.Cases).Disposition);
         var expanded = new ReliabilityReportDto(linked.Query, linked.Total, weeks, linked.Legacy, linked.TaskMetrics, linked.Rejections,
-            linked.AlreadySatisfied, linked.RepairProgress) { FirstRepairCoverage = linked.FirstRepairCoverage };
-        var httpAggregate = http with { FirstRepairCoverage = http.FirstRepairCoverage with { Cases = [] } };
+            linked.AlreadySatisfied, linked.RepairProgress)
+        {
+            FirstRepairCoverage = linked.FirstRepairCoverage,
+            Convergence = linked.Convergence,
+        };
+        var httpAggregate = http with
+        {
+            FirstRepairCoverage = http.FirstRepairCoverage with { Cases = [] },
+            Convergence = http.Convergence with { RecurrenceCases = [], RepairCases = [] },
+        };
         Assert.Equal(System.Text.Json.JsonSerializer.Serialize(httpAggregate), System.Text.Json.JsonSerializer.Serialize(expanded));
 
         // The entire supported date range would not fit as one dense SignalR result.
@@ -699,6 +707,64 @@ public class DashboardLinkTests
             Assert.Single(findings, c => c.Disposition == "unresolved"));
         Assert.Equal(new(excludedRun.Id, null, excludedRow, null, null, "unattributed-review"),
             Assert.Single(core.FirstRepairCases, c => c.FindingIndex is null));
+    }
+
+    [Theory]
+    [InlineData(200)]
+    [InlineData(2000)]
+    public async Task Convergence_compaction_keeps_nonzero_populations_without_shipping_contributor_arrays(int blockers)
+    {
+        await using var rig = await ActionRig.StartAsync(startScheduler: false);
+        var run = await rig.Factory.SeedRunAsync(RunState.Failed, repo: "convergence-link");
+        await ReliabilityReportTests.SetFinishAsync(rig.Factory, run.Id, new DateTimeOffset(2021, 1, 5, 12, 0, 0, TimeSpan.Zero));
+        await rig.Factory.Store.AddTasksAsync(run.Id, 1, [new("Task", "Description", [], [])]);
+        var h = new ConvergenceReportTests.History(rig.Factory, run);
+        var first = await h.ReviewAsync(1, blockers);
+        var source = await h.ReviewAsync(2, blockers, first);
+        var prior = await h.OuterAsync(3, "handoff rejected");
+        await h.HandoffAsync(3, source, "PRIVATE-CANDIDATE-A", blockers);
+        var current = await h.OuterAsync(4, "handoff rejected");
+        await h.HandoffAsync(4, source, "PRIVATE-CANDIDATE-A", blockers, comparison: "unchanged");
+        var unnumbered = await rig.Factory.Store.AddExecutionAsync(run.Id, "review", "review", "m", 1);
+        await rig.Factory.Store.FinishExecutionAsync(unnumbered.Id, ExecutionState.Succeeded, 0, 0, null);
+        await rig.Factory.Store.AddReviewAsync(run.Id, new Review(1, unnumbered.Id, true, "PRIVATE-LEGACY", [], []));
+
+        var linked = await rig.Hub.InvokeQueryAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport, new MetricsQuery(run.Repo));
+        var http = await ReliabilityReportTests.ReadAsync(rig.Factory, "?repo=convergence-link");
+        foreach (var c in new[] { linked.Convergence, http.Convergence })
+        {
+            Assert.Equal(blockers, c.LinkedRecurringFindings);
+            Assert.Equal(0, c.UnknownRecurrenceFindings);
+            Assert.Equal(1, c.ExcludedRecurrenceReviews);
+            Assert.Equal(1, c.ExcludedReviewsByReason["unattributed-review"]);
+            Assert.Equal(3, c.RepairAttempts);
+            Assert.Equal(1, c.UnchangedCandidateAttempts);
+            Assert.Equal(0, c.ChangedCandidateAttempts);
+            Assert.Equal(2, c.UnknownRepairAttempts);
+            Assert.Equal(2, c.UnknownRepairsByReason.Values.Sum());
+            Assert.Equal(blockers + 1, c.TotalRecurrenceCases);
+        }
+        Assert.Empty(linked.Convergence.RecurrenceCases);
+        Assert.Empty(linked.Convergence.RepairCases);
+        Assert.True(linked.Convergence.RecurrenceCasesTruncated);
+        Assert.True(linked.Convergence.RepairCasesTruncated);
+        Assert.Equal(100, http.Convergence.RecurrenceCases.Count);
+        var observed = Assert.Single(http.Convergence.RepairCases, c => c.Disposition == "unchanged-candidate");
+        Assert.Equal(current, observed.ExecutionId);
+        Assert.Equal(prior, observed.PriorExecutionId);
+        var core = await CFactory.Core.Metrics.ReliabilityReport.LoadAsync(
+            (CFactory.Core.Metrics.IReliabilityReader)rig.Factory.Store, new CFactory.Core.Metrics.MetricsFilter(run.Repo));
+        var recurrence = core.RecurrenceCases.Where(c => c.FindingIndex.HasValue).ToArray();
+        Assert.Equal(Enumerable.Range(0, blockers), recurrence.Select(c => c.FindingIndex!.Value));
+        Assert.All(recurrence, c =>
+        {
+            Assert.Equal(first.Execution, c.PriorReviewExecutionId);
+            Assert.Equal(source.Execution, c.ReviewExecutionId);
+            Assert.Equal(c.FindingIndex, c.PriorFindingIndex);
+        });
+        var payload = System.Text.Json.JsonSerializer.Serialize(linked);
+        Assert.DoesNotContain("PRIVATE-", payload);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(payload) < 20_000);
     }
 
     [Fact]

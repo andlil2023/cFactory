@@ -1,7 +1,12 @@
 namespace CFactory.Core.Metrics;
 
 /// <summary>One attempt-feedback row, retaining its persisted ID rather than deduplicating by attempt.</summary>
-public sealed record ReliabilityFeedbackRow(long Id, StoredFeedback Stored, bool HasExactTaskNumber = true);
+public sealed record ReliabilityFeedbackRow(long Id, StoredFeedback Stored, bool HasExactTaskNumber = true)
+{
+    /// <summary>Exact positive SQL attempt identity; null for an invalid persisted value.
+    /// The default supports callers constructing already-validated evidence in memory.</summary>
+    public int? PersistedAttempt { get; init; } = Stored.Feedback.Attempt;
+}
 
 public sealed record ReliabilityRejectionEvent(long FeedbackId, long RunId, int? TaskNumber, string Step,
     int Attempt, string Source, string Reason);

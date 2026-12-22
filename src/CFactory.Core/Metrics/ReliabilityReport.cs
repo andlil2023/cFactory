@@ -34,6 +34,9 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
     ReliabilityRepairMetrics RepairProgress)
 {
     public IReadOnlyList<ReliabilityFirstRepairCase> FirstRepairCases { get; init; } = [];
+    public ReliabilityConvergenceSummary Convergence { get; init; } = ReliabilityConvergenceSummary.Empty;
+    public IReadOnlyList<ReliabilityRecurrenceCase> RecurrenceCases { get; init; } = [];
+    public IReadOnlyList<ReliabilityRepairComparisonCase> RepairComparisonCases { get; init; } = [];
 
     public static async Task<ReliabilityReport> LoadAsync(IReliabilityReader reader, MetricsFilter filter)
     {
@@ -45,6 +48,8 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
         int established = 0, notEstablished = 0;
         ReliabilityRepairMetrics repairProgress = new(0, 0, 0, 0, 0, 0, 0, 0);
         var firstRepair = new List<ReliabilityFirstRepairCase>();
+        var recurrence = new List<ReliabilityRecurrenceCase>();
+        var comparisons = new List<ReliabilityRepairComparisonCase>();
         foreach (var run in selected)
         {
             var evidence = await reader.LoadReliabilityMetricsAsync(run);
@@ -56,6 +61,9 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
             notEstablished += evidence.Legacy.Tasks.Count - establishedOnRun;
             repairProgress = repairProgress.Add(ReliabilityRepairMetrics.Count(ReliabilityTaskRepair.Project(evidence)));
             firstRepair.AddRange(ReliabilityFirstRepair.Project(evidence));
+            var convergence = ReliabilityConvergence.Project(evidence);
+            recurrence.AddRange(convergence.RecurrenceCases);
+            comparisons.AddRange(convergence.RepairCases);
         }
 
         var unresolved = firstRepair.Count(c => c.Disposition == "unresolved");
@@ -67,7 +75,13 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
         };
         return new(Count(selected), WeeksFor(selected, filter, taskData), FactoryMetrics.ComputeSelected(legacyData),
             ReliabilityTaskMetrics.Count(taskData.Values), ReliabilityRejectionMetrics.Count(rejectionData),
-            new(established, notEstablished), repairProgress) { FirstRepairCases = firstRepair };
+            new(established, notEstablished), repairProgress)
+        {
+            FirstRepairCases = firstRepair,
+            Convergence = ReliabilityConvergenceSummary.Count(recurrence, comparisons),
+            RecurrenceCases = recurrence,
+            RepairComparisonCases = comparisons,
+        };
     }
 
     private static ReliabilityWeekSeries WeeksFor(IReadOnlyList<ReliabilityRun> runs, MetricsFilter filter,

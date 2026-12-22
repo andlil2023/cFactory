@@ -13,7 +13,11 @@ internal static class ReliabilityMapper
     {
         var report = await LoadAsync(reader, query, includeCaseSample: true);
         return new(query, report.Total, report.EnumerateWeeks().ToList(), report.Legacy, report.TaskMetrics, report.Rejections,
-            report.AlreadySatisfied, report.RepairProgress) { FirstRepairCoverage = report.FirstRepairCoverage };
+            report.AlreadySatisfied, report.RepairProgress)
+        {
+            FirstRepairCoverage = report.FirstRepairCoverage,
+            Convergence = report.Convergence,
+        };
     }
 
     public static Task<ReliabilityLinkReportDto> GetLinkedReportAsync(IReliabilityReader? reader, MetricsQuery query)
@@ -35,6 +39,7 @@ internal static class ReliabilityMapper
             new(report.AlreadySatisfied.Established, report.AlreadySatisfied.NotEstablished), ToDto(report.RepairProgress))
         {
             FirstRepairCoverage = ToCoverage(report.FirstRepairCases, includeCaseSample ? 100 : 0),
+            Convergence = ToConvergence(report, includeCaseSample ? 100 : 0),
         };
     }
 
@@ -49,6 +54,22 @@ internal static class ReliabilityMapper
             UnknownFindingsByReason = cases.Where(c => c.FindingIndex.HasValue && c.Disposition != "unresolved")
                 .GroupBy(c => c.Disposition).ToDictionary(g => g.Key, g => g.Count()),
         };
+
+    private static ReliabilityConvergenceDto ToConvergence(ReliabilityReport report, int sampleLimit)
+    {
+        var c = report.Convergence;
+        return new(c.LinkedRecurringFindings, c.UnknownRecurrenceFindings, c.ExcludedRecurrenceReviews,
+            c.RepairAttempts, c.UnchangedCandidateAttempts, c.ChangedCandidateAttempts, c.UnknownRepairAttempts,
+            c.UnknownRecurrenceByReason, c.ExcludedReviewsByReason, c.UnknownRepairsByReason)
+        {
+            RecurrenceCases = report.RecurrenceCases.Take(sampleLimit).Select(row => new ReliabilityRecurrenceCaseDto(
+                row.RunId, row.TaskNumber, row.ReviewId, row.ReviewExecutionId, row.FindingIndex, row.PriorReviewId,
+                row.PriorReviewExecutionId, row.PriorFindingIndex, row.Disposition)).ToArray(),
+            RepairCases = report.RepairComparisonCases.Take(sampleLimit).Select(row => new ReliabilityRepairComparisonCaseDto(
+                row.RunId, row.TaskNumber, row.ExecutionId, row.PriorExecutionId, row.SourceReviewExecutionId,
+                row.FeedbackId, row.PriorFeedbackId, row.Disposition)).ToArray(),
+        };
+    }
 
     private static ReliabilityRepairMetricsDto ToDto(ReliabilityRepairMetrics metrics) =>
         new(metrics.BlockingFindings, metrics.RecordedUnresolvedFindings, metrics.RecordedRegressionFindings,
