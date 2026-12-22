@@ -33,6 +33,7 @@ public static class ReplanPrompt
         "- Split a task that was too large, put a missing step first, or drop a task that is not needed. A task is one " +
             "change a developer would make in one commit, that builds and passes the tests on its own. " +
             "Use at most <limit>. Put the tasks in the order they must be done.",
+        InvestigationPrompt.TaskScopeGuidance,
         InvestigationPrompt.EvidenceExample,
         "- Every non-manual criterion must be covered: by a finished task, by one of your tasks, or by met.",
         "- List a criterion in met only when you have read the code that already meets it, as committed, " +
