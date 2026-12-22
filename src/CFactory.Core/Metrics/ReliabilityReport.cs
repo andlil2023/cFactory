@@ -37,6 +37,9 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
     public ReliabilityConvergenceSummary Convergence { get; init; } = ReliabilityConvergenceSummary.Empty;
     public IReadOnlyList<ReliabilityRecurrenceCase> RecurrenceCases { get; init; } = [];
     public IReadOnlyList<ReliabilityRepairComparisonCase> RepairComparisonCases { get; init; } = [];
+    public ReliabilityPanelConsolidationSummary PanelConsolidation { get; init; } = ReliabilityPanelConsolidationSummary.Empty;
+    public IReadOnlyList<ReliabilityPanelFindingCase> PanelFindingCases { get; init; } = [];
+    public IReadOnlyList<ReliabilityPanelAssignmentIssue> PanelAssignmentIssues { get; init; } = [];
 
     public static async Task<ReliabilityReport> LoadAsync(IReliabilityReader reader, MetricsFilter filter)
     {
@@ -50,6 +53,7 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
         var firstRepair = new List<ReliabilityFirstRepairCase>();
         var recurrence = new List<ReliabilityRecurrenceCase>();
         var comparisons = new List<ReliabilityRepairComparisonCase>();
+        var panel = new List<ReliabilityPanelConsolidationProjection>();
         foreach (var run in selected)
         {
             var evidence = await reader.LoadReliabilityMetricsAsync(run);
@@ -64,6 +68,7 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
             var convergence = ReliabilityConvergence.Project(evidence);
             recurrence.AddRange(convergence.RecurrenceCases);
             comparisons.AddRange(convergence.RepairCases);
+            panel.Add(ReliabilityPanelConsolidation.Project(evidence));
         }
 
         var unresolved = firstRepair.Count(c => c.Disposition == "unresolved");
@@ -81,6 +86,9 @@ public sealed record ReliabilityReport(ReliabilityOutcomes Total, ReliabilityWee
             Convergence = ReliabilityConvergenceSummary.Count(recurrence, comparisons),
             RecurrenceCases = recurrence,
             RepairComparisonCases = comparisons,
+            PanelConsolidation = ReliabilityPanelConsolidationSummary.Count(panel),
+            PanelFindingCases = panel.SelectMany(p => p.Cases).ToArray(),
+            PanelAssignmentIssues = panel.SelectMany(p => p.AssignmentIssues).ToArray(),
         };
     }
 

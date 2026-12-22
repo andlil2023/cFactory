@@ -17,6 +17,7 @@ internal static class ReliabilityMapper
         {
             FirstRepairCoverage = report.FirstRepairCoverage,
             Convergence = report.Convergence,
+            PanelConsolidation = report.PanelConsolidation,
         };
     }
 
@@ -40,6 +41,7 @@ internal static class ReliabilityMapper
         {
             FirstRepairCoverage = ToCoverage(report.FirstRepairCases, includeCaseSample ? 100 : 0),
             Convergence = ToConvergence(report, includeCaseSample ? 100 : 0),
+            PanelConsolidation = ToPanelConsolidation(report, includeCaseSample ? 100 : 0),
         };
     }
 
@@ -68,6 +70,23 @@ internal static class ReliabilityMapper
             RepairCases = report.RepairComparisonCases.Take(sampleLimit).Select(row => new ReliabilityRepairComparisonCaseDto(
                 row.RunId, row.TaskNumber, row.ExecutionId, row.PriorExecutionId, row.SourceReviewExecutionId,
                 row.FeedbackId, row.PriorFeedbackId, row.Disposition)).ToArray(),
+        };
+    }
+
+    private static ReliabilityPanelConsolidationDto ToPanelConsolidation(ReliabilityReport report, int sampleLimit)
+    {
+        var p = report.PanelConsolidation;
+        return new(p.SourceFindings, p.MappedSourceFindings, p.SupportedSourceFindings, p.SupportedGroups,
+            p.ConsolidatedGroups, p.ConsolidatedSourceFindings, p.UnknownMappingFindings, p.ExcludedPanelReviews,
+            p.AssignmentRows, p.DistinctAssignedGroups, p.RepeatedAssignmentRows, p.ContextOnlyAssignments,
+            p.InvalidAssignments, p.UnavailablePanelRuns, p.UnavailableAssignmentRuns,
+            p.UnknownMappingByReason, p.UnknownGroupingByReason, p.ExcludedReviewsByReason)
+        {
+            Cases = report.PanelFindingCases.Take(sampleLimit).Select(c => new ReliabilityPanelFindingCaseDto(c.RunId,
+                c.Round, c.ReviewId, c.FindingIndex, c.TaskNumber, c.GroupReviewId, c.GroupFindingIndex, c.Disposition)).ToArray(),
+            AssignmentIssues = report.PanelAssignmentIssues.Take(sampleLimit).Select(c => new ReliabilityPanelAssignmentIssueDto(
+                c.RunId, c.RowIndex, c.TaskNumber, c.ReferenceIndex, c.Reason)).ToArray(),
+            TotalAssignmentIssues = report.PanelAssignmentIssues.Count,
         };
     }
 

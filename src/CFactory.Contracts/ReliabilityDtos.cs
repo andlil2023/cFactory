@@ -111,6 +111,7 @@ public sealed record ReliabilityReportDto(MetricsQuery Query, ReliabilityOutcome
 {
     public ReliabilityFirstRepairCoverageDto FirstRepairCoverage { get; init; } = new([]);
     public ReliabilityConvergenceDto Convergence { get; init; } = ReliabilityConvergenceDto.Empty;
+    public ReliabilityPanelConsolidationDto PanelConsolidation { get; init; } = ReliabilityPanelConsolidationDto.Empty;
 }
 
 /// <summary>
@@ -123,6 +124,7 @@ public sealed record ReliabilityLinkReportDto(MetricsQuery Query, ReliabilityOut
 {
     public ReliabilityFirstRepairCoverageDto FirstRepairCoverage { get; init; } = new([]);
     public ReliabilityConvergenceDto Convergence { get; init; } = ReliabilityConvergenceDto.Empty;
+    public ReliabilityPanelConsolidationDto PanelConsolidation { get; init; } = ReliabilityPanelConsolidationDto.Empty;
 
     public IEnumerable<ReliabilityWeekDto> EnumerateWeeks()
     {

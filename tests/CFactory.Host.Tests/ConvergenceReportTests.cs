@@ -163,6 +163,24 @@ public sealed class ConvergenceReportTests
     }
 
     [Fact]
+    public async Task Review_created_before_its_execution_finishes_is_valid_recurrence_evidence()
+    {
+        await using var h = await History.CreateAsync();
+        var first = await h.ReviewAsync(1, 1);
+        await h.ReviewAsync(2, 1, first);
+        var executions = await h.Factory.Store.ListExecutionsAsync(h.Run.Id);
+        foreach (var review in await h.Factory.Store.ListReviewsAsync(h.Run.Id))
+        {
+            var execution = Assert.Single(executions, e => e.Id == review.ExecutionId);
+            Assert.True(review.At >= execution.StartedAt && review.At < execution.FinishedAt);
+        }
+        var report = await h.ReadAsync();
+        Assert.Equal(1, report.Convergence.LinkedRecurringFindings);
+        Assert.Equal(0, report.Convergence.ExcludedRecurrenceReviews);
+        await AssertOfflineAsync(h, report);
+    }
+
+    [Fact]
     public async Task Legacy_repair_without_source_is_unknown_in_both_consumers()
     {
         await using var h = await History.CreateAsync();
@@ -252,8 +270,6 @@ public sealed class ConvergenceReportTests
         {
             await OuterAsync(attempt);
             var execution = await Factory.Store.AddExecutionAsync(Run.Id, "review", "review", "m", attempt, 1);
-            await Factory.Store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
-            await ExecutionTimesAsync(execution.Id, attempt, 10, 20);
             var findings = Enumerable.Range(1, blockers).Select(i => new ReviewFinding(RuleSeverity.Must, null,
                 "PRIVATE-PATH", 1, "PRIVATE-FINDING", null, Origin: previous is null ? null : "unresolved")
             {
@@ -261,8 +277,11 @@ public sealed class ConvergenceReportTests
             }).ToArray();
             var row = await Factory.Store.AddReviewAsync(Run.Id, new Review(attempt, execution.Id, approved,
                 "PRIVATE-SUMMARY", [], findings, Task: 1));
+            Assert.Equal(ExecutionState.Running, Assert.Single(await Factory.Store.ListExecutionsAsync(Run.Id), e => e.Id == execution.Id).State);
+            await Factory.Store.FinishExecutionAsync(execution.Id, ExecutionState.Succeeded, 0, 0, null);
+            await ExecutionTimesAsync(execution.Id, attempt, 10, 20);
             await SqlAsync("UPDATE reviews SET created_at=$time WHERE id=$id", row,
-                ("$time", Epoch.AddMinutes(attempt).AddSeconds(21).ToString("O", CultureInfo.InvariantCulture)));
+                ("$time", Epoch.AddMinutes(attempt).AddSeconds(19).ToString("O", CultureInfo.InvariantCulture)));
             if (!approved)
                 await Factory.Store.AddFeedbackAsync(Run.Id, "implement", AttemptFeedback.Create(attempt,
                     ReviewFeedback.Source, ReviewFeedback.Reason, "PRIVATE-REJECTION", "", []) with { ReviewExecutionId = execution.Id }, 1);

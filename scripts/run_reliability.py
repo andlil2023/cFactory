@@ -60,8 +60,14 @@ def load(path):
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")  # one consistent view across all tables, even if passed a live DB
-        return {name: [dict(row) for row in db.execute(f'SELECT * FROM "{name}"')]
+        data = {name: [dict(row) for row in db.execute(f'SELECT * FROM "{name}"')]
                 for name in TABLES}
+        available = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='panel_repair_assignments'").fetchone()
+        data["panel_repair_assignments"] = ([dict(row) for row in db.execute('SELECT * FROM panel_repair_assignments')]
+                                              if available else None)
+        columns = {row["name"] for row in db.execute('PRAGMA table_info(reviews)')}
+        data["panel_review_evidence_available"] = {"reviewer", "round"} <= columns
+        return data
 
 
 def task_label(tasks, task):
@@ -513,7 +519,8 @@ def convergence_cases(run_id, reviews, tasks, executions, feedback):
                 or status not in (None, "Pass" if approved else "Fail") or review_time(row) is None):
             return None
         start, end = execution_interval(x)
-        if start is None or end is None or end < start or review_time(row) < end:
+        # ReviewerStep persists the verdict before StepRunner finishes its execution.
+        if start is None or end is None or not start <= review_time(row) <= end:
             return None
         findings = review_findings(row)
         if findings is None or bool(approved) == any(f["severity"].lower() == "must" for f in findings):
@@ -718,6 +725,281 @@ def convergence_summary(runs):
                 unknown_repairs_by_reason=dict(sorted(Counter(c["disposition"] for c in unknown_repairs).items())))
 
 
+def panel_trim(text):
+    # Match .NET String.Trim; Python additionally strips U+001C through U+001F.
+    return text.strip("\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+                      "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000")
+
+
+def panel_evidence_key(text):
+    """Port AutomaticFinalReviewRepair.EvidenceKey, not its looser test-edit parser.
+
+    Keys are private comparison material only; never include them in report output.
+    """
+    if text is None:
+        return None
+    rules = [panel_trim(panel_trim(line)[14:]) for line in text.split("\n")
+             if panel_trim(line).lower().startswith("decision rule:") and panel_trim(panel_trim(line)[14:])]
+    if len(rules) != 1:
+        return None
+
+    def encode(*values):
+        return "".join(f"{len(v.encode('utf-16-le', errors='surrogatepass')) // 2}:{v}" for v in values)
+
+    cases, triggers = [], set()
+    trigger = expected = target = boundary = None
+
+    def finish():
+        nonlocal trigger, expected, target, boundary
+        if any(value is None for value in (trigger, expected, target, boundary)):
+            return False
+        identity = encode(trigger, target, boundary)
+        if identity in triggers:
+            return False
+        triggers.add(identity)
+        cases.append(encode(trigger, expected, target, boundary))
+        trigger = expected = target = boundary = None
+        return True
+
+    for line in text.replace("\r\n", "\n").split("\n"):
+        trimmed = panel_trim(line)
+        proof_detail = trimmed.lower().startswith("proof:")
+        if proof_detail:
+            trimmed = panel_trim(trimmed[6:])
+            if not trimmed:
+                return None
+        fields = [panel_trim(field) for field in trimmed.split(";")]
+        for field in fields:
+            if field.lower().startswith("proof:"):
+                if trigger is None or proof_detail:
+                    return None
+                field, proof_detail = panel_trim(field[6:]), True
+                if not field:
+                    return None
+
+            def value(label):
+                return panel_trim(field[len(label):]) if field.lower().startswith(label) else None
+
+            if proof_detail and (value("case:") is not None or value("expected:") is not None):
+                return None
+            current = None if proof_detail else value("case:")
+            if current is not None:
+                if trigger is not None and not finish():
+                    return None
+                if not current:
+                    return None
+                trigger = current
+            elif not proof_detail and (current := value("expected:")) is not None:
+                if trigger is None or expected is not None or not current:
+                    return None
+                expected = current
+            elif (current := value("proof target:")) is not None:
+                if trigger is None or target is not None or not current:
+                    return None
+                target = current
+            elif (current := value("proof boundary:")) is not None:
+                if trigger is None or boundary is not None or not current:
+                    return None
+                boundary = current
+            elif field.lower().startswith("proof:"):
+                return None
+            elif len(fields) > 1 and trigger is not None and not proof_detail:
+                return None
+    if trigger is not None and not finish():
+        return None
+    if not cases:
+        return None
+    cases.sort(key=lambda c: c.encode("utf-16-be", errors="surrogatepass"))
+    return encode(*cases)
+
+
+def panel_consolidation_cases(run_id, reviews, tasks, executions, assignments):
+    """Historical recorded co-assignment, never inferred ownership or saved execution."""
+    def scoped(rows):
+        return [r for r in rows if r.get("run_id", run_id) == run_id]
+
+    def identity(value):
+        return type(value) is int and 0 < value <= 9_223_372_036_854_775_807
+
+    def reviewer_identity(value):
+        # OrdinalIgnoreCase uses simple invariant uppercase, not expanding casefold.
+        # Dotless i and long s do not fold into the ASCII range in .NET.
+        def upper(character):
+            if character in ("\u0131", "\u017f"):
+                return character
+            mapped = character.upper()
+            if len(mapped) != 1:
+                mapped = character.title()  # Greek simple uppercase with iota subscript.
+            return mapped if len(mapped) == 1 else character
+        return "".join(upper(c) for c in value)
+
+    result = dict(cases=[], assignment_issues=[], assignment_rows=0, distinct_assigned_groups=0,
+                  repeated_assignment_rows=0, context_only_assignments=0, invalid_assignments=0,
+                  unavailable_panel_runs=int(reviews is None), unavailable_assignment_runs=int(assignments is None))
+    reviews, tasks, executions = map(scoped, (reviews or [], tasks, executions))
+    by_execution = defaultdict(list)
+    for x in executions:
+        if identity(x.get("id")):
+            by_execution[x["id"]].append(x)
+    review_ids = Counter(r.get("id") for r in reviews)
+    review_executions = Counter(r.get("execution_id") for r in reviews)
+    panel = [r for r in reviews if r.get("reviewer") is not None or r.get("round") is not None]
+    reviewer_rounds = Counter((r["round"], reviewer_identity(r["reviewer"])) for r in panel
+                              if exact_number(r.get("round")) and isinstance(r.get("reviewer"), str)
+                              and panel_trim(r["reviewer"]))
+    sources, known_rounds = {}, {}
+
+    def safe_review_id(row):
+        value = row.get("id")
+        return value if type(value) is int and -9_223_372_036_854_775_808 <= value <= 9_223_372_036_854_775_807 else 0
+
+    def finding_case(row, index, disposition, task=None, group=None):
+        return dict(run_id=run_id, round=row.get("round") if exact_number(row.get("round")) else None,
+                    review_id=safe_review_id(row), finding_index=index, task_number=task,
+                    group_review_id=group[0] if group else None, group_finding_index=group[1] if group else None,
+                    disposition=disposition)
+
+    for row in sorted(panel, key=safe_review_id):
+        reviewer, round_number, execution_id = row.get("reviewer"), row.get("round"), row.get("execution_id")
+        findings = review_findings(row)
+        candidates = by_execution.get(execution_id, []) if identity(execution_id) else []
+        x = candidates[0] if len(candidates) == 1 else {}
+        at = review_time(row)
+        start = review_time(dict(created_at=x.get("started_at")))
+        end = review_time(dict(created_at=x.get("finished_at")))
+        if identity(row.get("id")) and exact_number(round_number):
+            known_rounds[row["id"]] = round_number
+        valid = (identity(row.get("id")) and review_ids[row["id"]] == 1 and row.get("task") is None
+                 and exact_number(round_number) and isinstance(reviewer, str) and bool(panel_trim(reviewer))
+                 and reviewer_rounds[(round_number, reviewer_identity(reviewer))] == 1
+                 and identity(execution_id) and review_executions[execution_id] == 1
+                 and x.get("stage") == f"review:{reviewer}#{round_number}" and x.get("role") == "review"
+                 and x.get("task") is None and x.get("state") == "Succeeded"
+                 and type(row.get("approved")) is int and row["approved"] in (0, 1)
+                 and row.get("status") == ("Pass" if row["approved"] else "Fail")
+                 and at is not None and start is not None and end is not None and start <= at <= end
+                 and findings is not None
+                 and not (row["approved"] and any(f["severity"].lower() == "must" for f in findings)))
+        if not valid:
+            result["cases"].append(finding_case(row, None, "unavailable-panel-review"))
+            continue
+        for index, finding in enumerate(findings):
+            if finding["severity"].lower() == "must":
+                sources[(row["id"], index)] = (row, finding)
+
+    default = "assignment-evidence-unavailable" if assignments is None else "unassigned"
+    source_cases = {ref: finding_case(row, ref[1], default) for ref, (row, _) in sources.items()}
+    task_rows = defaultdict(list)
+    for task in tasks:
+        if exact_number(task.get("number")):
+            task_rows[task["number"]].append(task)
+    canonical = defaultdict(list)
+
+    def issue(row_index, task, reference_index, reason):
+        result["assignment_issues"].append(dict(run_id=run_id, row_index=row_index, task_number=task,
+                                                reference_index=reference_index, reason=reason))
+
+    for row_index, assignment in enumerate(scoped(assignments or [])):
+        result["assignment_rows"] += 1
+        number = assignment.get("task_number")
+        number = number if exact_number(number) else None
+        matching = task_rows.get(number, [])
+        reason, reference_index, refs = None, None, set()
+        round_number = matching[0].get("fix_round") if len(matching) == 1 else None
+        findings = document(assignment.get("findings"), list)
+        if number is None or len(matching) != 1:
+            reason = "invalid-task"
+        elif not exact_number(round_number):
+            reason = "invalid-round"
+        elif findings is None or any(not isinstance(ref, str) for ref in findings):
+            reason = "unavailable-findings"
+        else:
+            for index, text in enumerate(findings):
+                match = re.fullmatch(r"([1-9][0-9]{0,18}):(0|[1-9][0-9]{0,9})", text)
+                ref = (int(match[1]), int(match[2])) if match else None
+                if ref is None or not identity(ref[0]) or ref[1] > 2_147_483_647:
+                    reason = "invalid-reference"
+                elif ref in refs:
+                    reason = "duplicate-reference"
+                elif review_ids[ref[0]] == 1 and ref[0] in known_rounds and known_rounds[ref[0]] != round_number:
+                    reason = "wrong-round"
+                elif ref not in sources:
+                    reason = "unavailable-source"
+                if reason is not None:
+                    reference_index = index
+                    break
+                refs.add(ref)
+        if reason is not None:
+            result["invalid_assignments"] += 1
+            issue(row_index, number, reference_index, reason)
+        elif not refs:
+            result["context_only_assignments"] += 1
+        else:
+            canonical[(round_number, tuple(sorted(refs)))].append((number, row_index))
+
+    owners = defaultdict(list)
+    for group in canonical:
+        for ref in group[1]:
+            owners[ref].append(group)
+    overlaps = {group for groups in owners.values() if len(groups) > 1 for group in groups}
+    result["repeated_assignment_rows"] = sum(len(rows) - 1 for rows in canonical.values())
+    for group, rows in canonical.items():
+        _, refs = group
+        if group in overlaps:
+            for number, row_index in rows:
+                issue(row_index, number, None, "ambiguous-assignment")
+            for ref in refs:
+                source_cases[ref]["disposition"] = "ambiguous-assignment"
+            continue
+        result["distinct_assigned_groups"] += 1
+        number = min(number for number, _ in rows)
+        supported = defaultdict(list)
+        for ref in refs:
+            source_cases[ref].update(task_number=number, disposition="unstructured-group")
+            key = panel_evidence_key(sources[ref][1].get("fix"))
+            if key is not None:
+                supported[key].append(ref)
+        for members in supported.values():
+            reviewers = {reviewer_identity(sources[ref][0]["reviewer"]) for ref in members}
+            partitions = [members] if len(reviewers) >= 2 else [[ref] for ref in members]
+            for part in partitions:
+                representative = min(part)
+                for ref in part:
+                    source_cases[ref].update(disposition="consolidated" if len(part) > 1 else "supported-singleton",
+                                             group_review_id=representative[0], group_finding_index=representative[1])
+    result["cases"].extend(source_cases.values())
+    result["cases"].sort(key=lambda c: (c["round"] or 0, c["review_id"],
+                                       -1 if c["finding_index"] is None else c["finding_index"]))
+    result["assignment_issues"].sort(key=lambda i: (i["row_index"], -1 if i["reference_index"] is None else i["reference_index"]))
+    return result
+
+
+def panel_consolidation_summary(runs):
+    projections = [r["panel_consolidation_cases"] for r in runs]
+    cases = [c for p in projections for c in p["cases"]]
+    sources = [c for c in cases if c["finding_index"] is not None]
+    excluded = [c for c in cases if c["finding_index"] is None]
+    supported = [c for c in sources if c["disposition"] in ("consolidated", "supported-singleton")]
+    consolidated = [c for c in supported if c["disposition"] == "consolidated"]
+    groups = {(c["run_id"], c["round"], c["group_review_id"], c["group_finding_index"]) for c in supported}
+    consolidated_groups = {(c["run_id"], c["round"], c["group_review_id"], c["group_finding_index"]) for c in consolidated}
+    unknown_mapping = [c for c in sources if c["task_number"] is None]
+    unknown_grouping = [c for c in sources if c["disposition"] not in ("consolidated", "supported-singleton")]
+    reduction = len(supported) - len(groups)
+    totals = {field: sum(p[field] for p in projections) for field in (
+        "assignment_rows", "distinct_assigned_groups", "repeated_assignment_rows", "context_only_assignments",
+        "invalid_assignments", "unavailable_panel_runs", "unavailable_assignment_runs")}
+    return dict(totals, source_findings=len(sources), mapped_source_findings=len(sources) - len(unknown_mapping),
+                supported_source_findings=len(supported), supported_groups=len(groups),
+                consolidated_groups=len(consolidated_groups), consolidated_source_findings=len(consolidated),
+                unknown_mapping_findings=len(unknown_mapping), excluded_panel_reviews=len(excluded),
+                source_reduction=reduction, consolidation_rate=reduction / len(supported) if supported else None,
+                unknown_grouping_findings=len(unknown_grouping),
+                unknown_mapping_by_reason=dict(sorted(Counter(c["disposition"] for c in unknown_mapping).items())),
+                unknown_grouping_by_reason=dict(sorted(Counter(c["disposition"] for c in unknown_grouping).items())),
+                excluded_reviews_by_reason=dict(sorted(Counter(c["disposition"] for c in excluded).items())))
+
+
 def compare(run, inputs, kind):
     row = next((o for o in inputs if o["run_id"] == run["id"] and o["kind"] == kind), None)
     if row is None:
@@ -810,6 +1092,9 @@ def build_report(data, run_ids, observations=()):
                          retained_restart_after_retry=bool(retained_restart), task_blockers=blockers(by_run["reviews"][rid], tasks),
                          first_repair_cases=first_repair_cases(rid, by_run["reviews"][rid], tasks, x),
                          convergence_cases=convergence_cases(rid, by_run["reviews"][rid], tasks, x, feedback),
+                         panel_consolidation_cases=panel_consolidation_cases(
+                             rid, by_run["reviews"][rid] if data.get("panel_review_evidence_available", True) else None,
+                             tasks, x, data.get("panel_repair_assignments")),
                          verification=verification(x, events), cost=cost,
                          comparisons=[compare(r, observations, k) for k in ("full-suite", "ci")]))
     figures = []
@@ -843,7 +1128,7 @@ def build_report(data, run_ids, observations=()):
     cost_complete = [r for r in failed_runs if r["cost"]["complete"]]
     charges = [r["cost"]["known_usd"] for r in failed_runs if r["cost"]["known_usd"] is not None]
     return dict(schema_version=1, selection=selection, runs=runs, figures=figures,
-                convergence=convergence_summary(runs),
+                convergence=convergence_summary(runs), panel_consolidation=panel_consolidation_summary(runs),
                 totals=dict(feedback_events=sum(len(r["feedback_events"]) for r in runs),
                             feedback_by_kind=dict(sorted(Counter(f["kind"] for r in runs for f in r["feedback_events"]).items())),
                             failed_executions=sum(len(r["failed_executions"]) for r in runs),

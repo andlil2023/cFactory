@@ -144,7 +144,7 @@ internal static class AutomaticFinalReviewRepair
     }
 
     // Each case must carry explicit anchors; arbitrary prose and test names are not semantic IDs.
-    private static string? EvidenceKey(string? text) => ParseEvidence(text, forTestEdit: false);
+    internal static string? EvidenceKey(string? text) => ParseEvidence(text, forTestEdit: false);
 
     private static bool HasTestEditAnchors(string? text) => ParseEvidence(text, forTestEdit: true) is not null;
 
