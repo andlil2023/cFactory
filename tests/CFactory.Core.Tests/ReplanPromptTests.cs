@@ -28,6 +28,21 @@ public class ReplanPromptTests
         ReplanPrompt.Build(NewRun(), specification, Tasks, Tasks[1], [Feedback], limit);
 
     [Fact]
+    public void Replanning_keeps_the_soft_scope_target_ownership_and_full_issue_review()
+    {
+        var prompt = Build(Spec);
+        Assert.Contains("Target one to three acceptance criteria per implementation task", prompt);
+        Assert.Contains("soft planning target, not a hard limit or a quota", prompt);
+        Assert.Contains("A task may cover more than three criteria", prompt);
+        Assert.Contains("explain the cohesion and proof in its description", prompt);
+        Assert.Contains("one completion/proof owner by exact task title", prompt);
+        Assert.Contains("for replanning, name it in the task descriptions without changing the specification", prompt);
+        Assert.Contains("independent final review against all its criteria", prompt);
+        Assert.Contains("if coherent tasks cannot fit, report the smallest required operator decision", prompt);
+        Assert.Contains("Use at most 3 tasks", prompt);
+    }
+
+    [Fact]
     public void A_rejection_reason_is_a_factory_line_after_the_blocks()
     {
         var prompt = ReplanPrompt.Build(NewRun(), Spec, Tasks, Tasks[1], [Feedback], 3, null, "criteria not covered: AC2");
