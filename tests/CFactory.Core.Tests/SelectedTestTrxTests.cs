@@ -97,6 +97,25 @@ public sealed class SelectedTestTrxTests
         Assert.False(evidence.Satisfied);
     }
 
+    [Theory]
+    [InlineData("Results")]
+    [InlineData("TestDefinitions")]
+    [InlineData("TestMethod")]
+    public void Duplicate_TRX_sections_cannot_hide_a_contradictory_outcome_or_identity(string section)
+    {
+        var valid = Trx(Result("1", "A", "Passed"), Definition("1", "A"));
+        var xml = section switch
+        {
+            "Results" => valid.Replace("</Results>", "</Results><Results>" + Result("1", "A", "Failed") + "</Results>"),
+            "TestDefinitions" => valid.Replace("</TestDefinitions>", "</TestDefinitions><TestDefinitions>" + Definition("1", "B") + "</TestDefinitions>"),
+            _ => valid.Replace("</UnitTest>", "<TestMethod className=\"Example.Tests\" name=\"B\" /></UnitTest>")
+        };
+        var evidence = Read(xml, A);
+        Assert.NotNull(evidence.Error);
+        Assert.Empty(evidence.Actual);
+        Assert.Equal(SelectedTestOutcome.VerificationError, Assert.Single(evidence.Tests).Outcome);
+    }
+
     [Fact]
     public void CaseIdentityMustMatchExactlyAndBeUnambiguous()
     {

@@ -302,7 +302,10 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                 throw new StepFailedException("test-impact", $"{command.Name}: test runner did not produce trustworthy results. " +
                     (process.TimedOut ? "Timed out. " : "") +
                     (read.FirstOrDefault(p => p.Error is not null)?.Error ?? string.Join("\n", lines.TakeLast(6))), failureKind: "tool failure")
-                    { UntrustedTestResults = true };
+                    {
+                        UntrustedTestResults = true,
+                        ReportProblem = process.TimedOut || process.ExitCode != 0 ? null : SelectedTestTrx.ReportProblem(files.Length)
+                    };
             if (actual.Any(a => a.Outcome == SelectedTestOutcome.Failed))
                 throw new StepFailedException("test-impact", $"{command.Name}: a test failed although the runner reported success.",
                     failureKind: "tool failure");

@@ -56,7 +56,7 @@ internal static class RecordedTaskResultLookup
             var aggregate = new List<SelectedTestActual>();
             // A pass that selected no tests records an empty list: complete, not missing. A missing or null list stays incomplete.
             var results = fields.GetValueOrDefault("results");
-            var aggregateComplete = results is { ValueKind: JsonValueKind.Array } && results.GetArrayLength() == 0 || ReadRows(results, aggregate, ct, configured);
+            var aggregateComplete = results is { ValueKind: JsonValueKind.Array } && results.GetArrayLength() == 0 || ReadRows(results, aggregate, ct);
             var count = fields.GetValueOrDefault("resultRows");
             if (HasValue(count) && (count.ValueKind != JsonValueKind.Number ||
                 !count.TryGetInt32(out var expected) || expected != aggregate.Count))
@@ -125,7 +125,7 @@ internal static class RecordedTaskResultLookup
         return complete && (!hasTargetList || !targets.MoveNext());
     }
 
-    private static bool ReadRows(JsonElement results, List<SelectedTestActual> rows, CancellationToken ct, bool configured = false)
+    private static bool ReadRows(JsonElement results, List<SelectedTestActual> rows, CancellationToken ct)
     {
         if (results.ValueKind != JsonValueKind.Array || results.GetArrayLength() == 0) return false;
         var complete = true;
@@ -142,7 +142,7 @@ internal static class RecordedTaskResultLookup
             };
             if (Text(fields.GetValueOrDefault("method")) is { } method &&
                 Text(fields.GetValueOrDefault("testName")) is { } name && outcome is { } recorded)
-                rows.Add(new(method, name, recorded) { Project = configured ? Text(fields.GetValueOrDefault("project")) : null });
+                rows.Add(new(method, name, recorded) { Project = Text(fields.GetValueOrDefault("project")) });
             else
                 complete = false;
             if (!fieldsComplete) complete = false;
@@ -157,7 +157,11 @@ internal static class RecordedTaskResultLookup
         {
             ct.ThrowIfCancellationRequested();
             if (next == aggregate.Count) return true;
-            if (row == aggregate[next]) next++;
+            // Legacy aggregates may lack attribution. Detail may add it, never drop or change it.
+            // Full event completeness still requires exact equality above.
+            var expected = aggregate[next];
+            if (row.Method == expected.Method && row.TestName == expected.TestName && row.Outcome == expected.Outcome &&
+                (expected.Project is null || row.Project == expected.Project)) next++;
         }
         return next == aggregate.Count;
     }

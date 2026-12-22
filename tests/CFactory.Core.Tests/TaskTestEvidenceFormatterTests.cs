@@ -258,6 +258,34 @@ public sealed class TaskTestEvidenceFormatterTests
     }
 
     [Fact]
+    public void Required_cases_keep_exact_scope_and_precede_optional_passes_across_commands()
+    {
+        const string project = "A/Tests.csproj";
+        var exact = new SelectedTestActual(Method, "Dependency(4)", SelectedTestOutcome.Passed) { Project = project };
+        var sibling = exact with { TestName = "Dependency(40)" };
+        var other = exact with { Project = "B/Tests.csproj" };
+        var skipped = exact with { TestName = "Dependency(5)", Outcome = SelectedTestOutcome.Skipped };
+        var optional = Enumerable.Range(0, 1000).Select(i =>
+            new SelectedTestActual("Ns.Fixture.Other", "Other(" + i + ")", SelectedTestOutcome.Passed)).ToArray();
+        TaskTestVerificationEvidence[] commands =
+        [
+            new("early", "configured", [], optional),
+            new("late", "selected", [], [other, sibling, exact, skipped])
+        ];
+        var json = TaskTestEvidenceFormatter.Format(commands, [], ["Other"],
+            requiredCases: [new(project, Method, exact.TestName), new(project, Method, "NeverObserved")]);
+        Assert.True(json.Length <= TaskTestEvidenceFormatter.MaxCharacters);
+        using var document = JsonDocument.Parse(json);
+        Assert.True(document.RootElement[0].GetProperty("omittedPotentiallyRelevantResults").GetInt32() > 0);
+        var late = document.RootElement[1];
+        Assert.Equal(2, late.GetProperty("omittedResults").GetInt32());
+        Assert.Equal(0, late.GetProperty("omittedPotentiallyRelevantResults").GetInt32());
+        var shown = late.GetProperty("results").EnumerateArray().ToArray();
+        Assert.Equal([skipped.TestName, exact.TestName], shown.Select(r => r.GetProperty("testName").GetString()));
+        Assert.All(shown, row => Assert.Equal(project, row.GetProperty("project").GetString()));
+    }
+
+    [Fact]
     public void Complete_projection_keeps_failure_priority_under_a_single_row_budget()
     {
         var pass = new SelectedTestActual("Ns.SharedTests.Pass", "Pass", SelectedTestOutcome.Passed);

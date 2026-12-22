@@ -22,7 +22,8 @@ internal sealed class TaskCommandReport : IDisposable
             .Select(f => SelectedTestTrx.Read(command, [], f.FullName, captureProducer: true)).ToArray();
         if (reports.Length == 0 || reports.Any(p => p.Error is not null))
             throw new StepFailedException(command, "Configured test command did not produce trustworthy task results. " +
-                reports.FirstOrDefault(p => p.Error is not null)?.Error, failureKind: "tool failure") { UntrustedTestResults = true };
+                reports.FirstOrDefault(p => p.Error is not null)?.Error, failureKind: "tool failure")
+                { UntrustedTestResults = true, ReportProblem = SelectedTestTrx.ReportProblem(reports.Length) };
         var projects = RepositoryAssemblies.Resolve(context.WorkingDirectory, []).ProjectAssemblyNames;
         var producers = reports.SelectMany(p => p.Actual).Select(r => r.CodeBase).OfType<string>()
             .Distinct(StringComparer.Ordinal).ToDictionary(p => p,
