@@ -50,12 +50,25 @@ jobs:
       # Keep the isolated npm install and process-tree tests from competing with
       # the Git-heavy test projects on the same hosted Windows runner.
       - name: Build and test solution
-        run: dotnet test CFactory.slnx --nologo -m:1 -nodeReuse:false -p:UseSharedCompilation=false
+        run: dotnet test CFactory.slnx --nologo -m:1 -nodeReuse:false -p:UseSharedCompilation=false -p:CollectHostTimings=true
 
       - name: Install Python for the repair request gate
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Summarize Host test timings
+        if: ${{ !cancelled() && hashFiles('tests/CFactory.Host.Tests/TestResults/*.trx') != '' }}
+        shell: pwsh
+        run: |
+          $trx = Get-ChildItem tests/CFactory.Host.Tests/TestResults/*.trx | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          python scripts/host_test_timings.py $trx.FullName --csv "$env:RUNNER_TEMP/host-timings.csv" >> $env:GITHUB_STEP_SUMMARY
+      - name: Save per-test Host timings
+        if: ${{ !cancelled() && hashFiles('tests/CFactory.Host.Tests/TestResults/*.trx') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-test-timings
+          path: ${{ runner.temp }}/host-timings.csv
+          retention-days: 7
       - name: Check final-command repair requests
         run: python tests/gates/CFactory.PlainTextGate.Tests/run.py
 

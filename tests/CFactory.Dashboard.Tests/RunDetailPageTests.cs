@@ -525,11 +525,18 @@ public class RunDetailPageTests : BunitContext
         var cut = RenderDetail(7);
 
         cut.Find(".output-toggle").Click();
-        Assert.Equal(["first"], [.. cut.FindAll(".output-log .line .text").Select(e => e.TextContent)]);
-        Assert.Equal("true", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal("true", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
+            Assert.Equal(["first"], [.. cut.FindAll(".output-log .line .text").Select(e => e.TextContent)]);
+        });
 
         cut.Find(".output-toggle").Click();
-        Assert.Empty(cut.FindAll(".output-log"));
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal("false", cut.Find(".output-toggle").GetAttribute("aria-expanded"));
+            Assert.Empty(cut.FindAll(".output-log"));
+        });
     }
 
     [Fact]

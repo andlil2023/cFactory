@@ -452,14 +452,37 @@ public sealed partial class AutomaticFinalReviewRepairTests
     [InlineData(13, "Case: provisional callback\nExpected: defer notification\nProof: CallbackTest asserts notifications.Count == 0 before commit", "Case: provisional callback\nExpected: defer notification\nProof: CallbackTest asserts notifications.Count == 0 before commit")]
     [InlineData(14, "Case: raw input \"a b\"; Expected: notify; Proof target: test; Proof boundary: before", "Case: raw input \"a  b\"; Expected: notify; Proof target: test; Proof boundary: before")]
     [InlineData(15, "Case: callback; Expected: notify; Proof target: test; Proof boundary: before\nCase: callback; Expected: defer; Proof target: test; Proof boundary: before", "Case: callback; Expected: notify; Proof target: test; Proof boundary: before\nCase: callback; Expected: defer; Proof target: test; Proof boundary: before")]
-    public async Task Uncertain_or_different_evidence_has_separate_owners(int caseId, string first, string second)
+    public void Uncertain_or_different_evidence_has_separate_owners(int caseId, string first, string second)
     {
         Assert.InRange(caseId, 1, 15);
+        const string criterion = "8:criterion:AC2";
+        var repairs = AutomaticFinalReviewRepair.BuildTasks(1, [
+            new("7:0", "[code-quality] same.cs:1 first", "Decision rule: same\n" + first),
+            new("7:1", "[code-quality] same.cs:1 second", "Decision rule: " + (second.Contains("Proof: Expected:") ? "other wording" : "same") + "\n" + second),
+            new(criterion, "[acceptance] criterion AC2 is not met", "Missing evidence")
+        ], [], null, []);
+        Assert.Equal(2, repairs.Count);
+        for (var i = 0; i < 2; i++)
+        {
+            var repair = Assert.Single(repairs, t => t.Description.Contains($"- 7:{i}:"));
+            Assert.DoesNotContain($"- 7:{1 - i}:", repair.Description);
+            var assignment = Assert.IsType<PanelRepairAssignment>(repair.PanelAssignment);
+            Assert.Equal(new[] { $"7:{i}" }, assignment.Findings);
+            Assert.Equal(new[] { criterion }, assignment.CriterionContext);
+        }
+    }
+
+    // Exercise dispatch, allocation and SQLite reopen once; the matrix above covers the evidence variations.
+    [Fact]
+    public async Task Separate_repair_owners_and_shared_criterion_survive_reopen()
+    {
+        const string first = "Case: callback; Expected: notify; Proof target: test; Proof boundary: before";
+        const string second = "Case: callback; Expected: defer; Proof target: test; Proof boundary: before";
         await using var h = new Harness();
         h.PanelResponse = (owner, round) => round > 1 ? (owner == "acceptance" ? Acceptance(true) : Pass)
             : owner == "code-quality" ? JsonSerializer.Serialize(new { summary = "controls", findings = new[] {
                 new { severity = "must", file = "same.cs", line = 1, problem = "first", fix = "Decision rule: same\n" + first },
-                new { severity = "must", file = "same.cs", line = 1, problem = "second", fix = "Decision rule: " + (second.Contains("Proof: Expected:") ? "other wording" : "same") + "\n" + second } } })
+                new { severity = "must", file = "same.cs", line = 1, problem = "second", fix = "Decision rule: same\n" + second } } })
             : owner == "acceptance" ? Acceptance(false) : Pass;
         var run = await h.ExecuteAsync(RunState.Succeeded);
         var review = Assert.Single(await h.Store.ListReviewsAsync(run.Id), r => r.Round == 1 && r.Reviewer == "code-quality");
