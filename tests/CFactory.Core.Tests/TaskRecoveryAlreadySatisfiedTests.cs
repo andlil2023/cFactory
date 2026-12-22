@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CFactory.Core;
+using Microsoft.Extensions.Time.Testing;
 
 namespace CFactory.Core.Tests;
 
@@ -14,7 +15,9 @@ public sealed class TaskRecoveryAlreadySatisfiedTests
     [InlineData(false, false, false)]
     public async Task Already_satisfied_task_is_independently_reviewed_without_empty_commit(bool proactive, bool validReview, bool inconclusiveProbe)
     {
-        await using var h = new TaskRecoveryHarness();
+        // Assert what is journaled when the runner returns, not whether CI can schedule a
+        // SQLite write within the production best-effort budget. Run-state waits stay on real time.
+        await using var h = new TaskRecoveryHarness { PolicyWriteClock = new FakeTimeProvider() };
         h.Config.Repos["r"] = h.Config.Repos["r"] with { FinalVerification = true };
         Directory.CreateDirectory(Path.Combine(h.Root, "rules"));
         File.WriteAllText(Path.Combine(h.Root, "rules", "planning.md"), "---\nkind: review\nroles: [investigate, replan]\n---\nplanning-only-marker\n");

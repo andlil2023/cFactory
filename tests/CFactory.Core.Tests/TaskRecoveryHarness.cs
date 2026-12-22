@@ -33,6 +33,7 @@ internal sealed class TaskRecoveryHarness : IAsyncDisposable
     public FactoryConfig Config => _config;
 
     internal TaskProofReader ReadTaskProof { get; set; } = TaskExecutionProof.Missing;
+    internal TimeProvider PolicyWriteClock { get; init; } = TimeProvider.System;
 
     public TaskRecoveryHarness(bool replanScenario = false, int maxReplans = 0, bool verify = true, int? maxReplacedTasksPerRun = null,
         int maxVerifyRepairs = 0, bool autoFinalVerificationRetry = true)
@@ -100,8 +101,9 @@ internal sealed class TaskRecoveryHarness : IAsyncDisposable
         provider ??= Workspaces;
         var pipelines = new PipelineSelector(Store, provider, _config, Path.Combine(Root, "trees"), Commands,
             new RulesLocation(Path.Combine(Root, "rules"), false));
+        Store.PolicyWriteTimeProvider = PolicyWriteClock;
         Scheduler = new(Store, Runner, pipelines, provider, _config, Notifier, Root, passRetryDelay: TimeSpan.Zero)
-            { ReadTaskProof = ReadTaskProof };
+            { ReadTaskProof = ReadTaskProof, PolicyWriteTimeProvider = PolicyWriteClock };
     }
     public void UseWorkspaces(IWorkspaceProvider provider) => CreateScheduler(provider);
     public void Start() => _loop = Scheduler.RunLoopAsync(_stop.Token);
