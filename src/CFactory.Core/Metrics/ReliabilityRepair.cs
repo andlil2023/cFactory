@@ -2,7 +2,13 @@ namespace CFactory.Core.Metrics;
 
 /// <summary>Ordinary review evidence only. Null fields mean the corresponding evidence was unreadable.</summary>
 public sealed record ReliabilityOrdinaryReview(long Id, long ExecutionId, int TaskNumber, DateTimeOffset? At,
-    bool? Approved, IReadOnlyList<ReviewFinding>? Findings);
+    bool? Approved, IReadOnlyList<ReviewFinding>? Findings)
+{
+    public int? Attempt { get; init; }
+    public bool HasMatchingExecution { get; init; }
+    /// <summary>Includes ordinary rows with invalid or missing task attribution on the same execution.</summary>
+    public bool HasConflictingExecutionRows { get; init; }
+}
 
 /// <summary>Review findings displayed in run context, not part of task repair history.</summary>
 public sealed record ReliabilityRunReview(long Id, DateTimeOffset? At, IReadOnlyList<ReviewFinding>? Findings);
@@ -11,11 +17,13 @@ public enum ReliabilityBlockerResolution { Unavailable }
 
 public sealed record ReliabilityRepairFinding(long ReviewId, int FindingIndex, ReviewFinding Finding, bool? HistoricalRepeat)
 {
+    public long ExecutionId { get; init; }
     public bool IsBlocking => Finding.Severity == RuleSeverity.Must;
     public bool RecordedUnresolved => IsBlocking && Finding.Origin == "unresolved";
     public bool RecordedRegression => IsBlocking && Finding.Origin == "regression";
 
-    // The stored ordinary verdict has no structured, individually linked resolution affirmation.
+    // The legacy measure has no individual resolution verdict. First-repair observations are
+    // counted separately against the originating blocker and its next repair.
     public ReliabilityBlockerResolution? Resolution => IsBlocking ? ReliabilityBlockerResolution.Unavailable : null;
 }
 
@@ -70,7 +78,7 @@ public sealed record ReliabilityTaskRepair(long RunId, int TaskNumber, IReadOnly
 
                         // Stored history may include other tasks. Recompute it for all current severities,
                         // while retaining origin as recorded evidence, not as a resolution verdict.
-                        projected.Add(new(review.Id, index, finding with { History = null }, repeat));
+                        projected.Add(new(review.Id, index, finding with { History = null }, repeat) { ExecutionId = review.ExecutionId });
                     }
                 }
 
@@ -106,7 +114,8 @@ public sealed record ReliabilityTaskRepair(long RunId, int TaskNumber, IReadOnly
 /// <summary>Independent finding and review counts; a repeat can also have a recorded origin.</summary>
 public sealed record ReliabilityRepairMetrics(int BlockingFindings, int RecordedUnresolvedFindings, int RecordedRegressionFindings,
     int HistoricalRepeats, int TaskReviewClearances, int BlockerResolutionUnavailable, int UnreadableFindingReviews,
-    int ClearancesWithUncertainAttribution)
+    int ClearancesWithUncertainAttribution, int FirstRepairEvaluableFindings = 0,
+    int FirstRepairUnresolvedFindings = 0, int FirstRepairUnknownFindings = 0)
 {
     public static ReliabilityRepairMetrics Count(IEnumerable<ReliabilityTaskRepair> tasks)
     {
@@ -138,5 +147,8 @@ public sealed record ReliabilityRepairMetrics(int BlockingFindings, int Recorded
         RecordedRegressionFindings + other.RecordedRegressionFindings, HistoricalRepeats + other.HistoricalRepeats,
         TaskReviewClearances + other.TaskReviewClearances, BlockerResolutionUnavailable + other.BlockerResolutionUnavailable,
         UnreadableFindingReviews + other.UnreadableFindingReviews,
-        ClearancesWithUncertainAttribution + other.ClearancesWithUncertainAttribution);
+        ClearancesWithUncertainAttribution + other.ClearancesWithUncertainAttribution,
+        FirstRepairEvaluableFindings + other.FirstRepairEvaluableFindings,
+        FirstRepairUnresolvedFindings + other.FirstRepairUnresolvedFindings,
+        FirstRepairUnknownFindings + other.FirstRepairUnknownFindings);
 }

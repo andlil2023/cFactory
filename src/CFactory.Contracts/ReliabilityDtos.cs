@@ -75,12 +75,42 @@ public sealed record ReliabilitySatisfactionMetricsDto(int Established, int NotE
 /// </summary>
 public sealed record ReliabilityRepairMetricsDto(int BlockingFindings, int RecordedUnresolvedFindings, int RecordedRegressionFindings,
     int HistoricalRepeats, int TaskReviewClearances, int BlockerResolutionUnavailable, int UnreadableFindingReviews,
-    int ClearancesWithUncertainAttribution);
+    int ClearancesWithUncertainAttribution, int FirstRepairEvaluableFindings = 0,
+    int FirstRepairUnresolvedFindings = 0, int FirstRepairUnknownFindings = 0)
+{
+    public int FirstRepairTraceableFindings => FirstRepairEvaluableFindings + FirstRepairUnknownFindings;
+    public int FirstRepairResolvedFindings => FirstRepairEvaluableFindings - FirstRepairUnresolvedFindings;
+    public double? FirstRepairResolutionRate => FirstRepairEvaluableFindings == 0 ? null :
+        (double)FirstRepairResolvedFindings / FirstRepairEvaluableFindings;
+}
+
+/// <summary>Safe references only. Null FindingIndex means an excluded history, not an unknown finding.
+/// Finding indices are zero-based in the stored review row.</summary>
+public sealed record ReliabilityFirstRepairCaseDto(long RunId, int? TaskNumber, long? ReviewId,
+    long? ReviewExecutionId, int? FindingIndex, string Disposition, long? RepairExecutionId,
+    long? NextReviewId, long? NextReviewExecutionId, int? NextFindingIndex);
+
+/// <summary>Reason counts cover the full selection. Cases is a bounded sample (empty on the compact link),
+/// not the population used to calculate counts. Full contributor identities remain in the core projection.</summary>
+public sealed record ReliabilityFirstRepairCoverageDto(IReadOnlyList<ReliabilityFirstRepairCaseDto> Cases)
+{
+    public int TotalCases { get; init; } = Cases.Count;
+    public bool CasesTruncated => Cases.Count < TotalCases;
+    public IReadOnlyDictionary<string, int> ExcludedHistoriesByReason { get; init; } = ByReason(Cases.Where(c => c.FindingIndex is null));
+    public IReadOnlyDictionary<string, int> UnknownFindingsByReason { get; init; } =
+        ByReason(Cases.Where(c => c.FindingIndex.HasValue && c.Disposition != "unresolved"));
+
+    private static IReadOnlyDictionary<string, int> ByReason(IEnumerable<ReliabilityFirstRepairCaseDto> cases) =>
+        cases.GroupBy(c => c.Disposition).ToDictionary(g => g.Key, g => g.Count());
+}
 
 /// <summary>Weeks use UTC factory finish, including empty weeks between the effective bounds.</summary>
 public sealed record ReliabilityReportDto(MetricsQuery Query, ReliabilityOutcomesDto Total,
     IReadOnlyList<ReliabilityWeekDto> Weeks, MetricsDto Legacy, ReliabilityTaskMetricsDto TaskMetrics,
-    ReliabilityRejectionMetricsDto Rejections, ReliabilitySatisfactionMetricsDto AlreadySatisfied, ReliabilityRepairMetricsDto RepairProgress);
+    ReliabilityRejectionMetricsDto Rejections, ReliabilitySatisfactionMetricsDto AlreadySatisfied, ReliabilityRepairMetricsDto RepairProgress)
+{
+    public ReliabilityFirstRepairCoverageDto FirstRepairCoverage { get; init; } = new([]);
+}
 
 /// <summary>
 /// Compact link response: the inclusive Monday bounds and populated bins describe the entire series
@@ -90,6 +120,8 @@ public sealed record ReliabilityLinkReportDto(MetricsQuery Query, ReliabilityOut
     DateOnly? LastMonday, IReadOnlyList<ReliabilityWeekDto> PopulatedWeeks, MetricsDto Legacy, ReliabilityTaskMetricsDto TaskMetrics,
     ReliabilityRejectionMetricsDto Rejections, ReliabilitySatisfactionMetricsDto AlreadySatisfied, ReliabilityRepairMetricsDto RepairProgress)
 {
+    public ReliabilityFirstRepairCoverageDto FirstRepairCoverage { get; init; } = new([]);
+
     public IEnumerable<ReliabilityWeekDto> EnumerateWeeks()
     {
         if (FirstMonday is not { } first || LastMonday is not { } last) yield break;

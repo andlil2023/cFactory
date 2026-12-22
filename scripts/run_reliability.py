@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -274,6 +274,189 @@ def blockers(reviews, tasks):
     return result
 
 
+def exact_number(value):
+    return type(value) is int and 0 < value <= 2_147_483_647
+
+
+def review_time(row):
+    try:
+        value = datetime.fromisoformat(row.get("created_at"))
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    except (ValueError, TypeError):
+        return None
+
+
+def review_findings(row):
+    # Match StoredFinding and its nested Core records under JsonSerializerDefaults.Web:
+    # case-insensitive property names, quoted Int32 values, and ignored unknown fields.
+    inspection = dict(result="string", inspectedTests="strings", searched="string", missing="string")
+    evidence = dict(kind="string", trigger="string", failure="string", inspection=inspection)
+    recheck = dict(priorBlockerId="string", trigger="string", failure="string")
+    conflict = dict(task="int32", owner="nullable-int32", prerequisite="string", whyBefore="string")
+    fields = dict(severity="string", rule="string", file="string", line="nullable-int32", problem="string",
+                  fix="string", criterion="string", origin="string", history="string", criterionEvidence=evidence,
+                  criterionDemotionReason="string", grounding="string", recheck=recheck, planConflict=conflict,
+                  missingExecutionEvidence="bool", repairTest="string")
+
+    def read_fields(value, schema):
+        if not isinstance(value, dict):
+            raise ValueError("expected a finding object")
+        names = {name.lower(): name for name in schema}
+        result = {}
+        for key, item in value.items():
+            name = names.get(key.lower())
+            if name is None:
+                continue
+            expected = schema[name]
+            if item is None:
+                if expected in ("int32", "bool"):
+                    raise ValueError("null non-nullable value")
+            elif isinstance(expected, dict):
+                item = read_fields(item, expected)
+            elif expected == "string":
+                if not isinstance(item, str):
+                    raise ValueError("expected a string")
+            elif expected == "strings":
+                if not isinstance(item, list) or any(v is not None and not isinstance(v, str) for v in item):
+                    raise ValueError("expected string elements")
+            elif expected == "bool":
+                if type(item) is not bool:
+                    raise ValueError("expected a boolean")
+            else:
+                if isinstance(item, str) and re.fullmatch(r"[+-]?[0-9]+", item):
+                    item = int(item)
+                if type(item) is not int or not -2_147_483_648 <= item <= 2_147_483_647:
+                    raise ValueError("expected an Int32")
+            result[name] = item
+        return result
+
+    findings = document(row.get("findings"), list)
+    if findings is None:
+        return None
+    try:
+        findings = [read_fields(f, fields) for f in findings]
+    except ValueError:
+        return None
+    if any(not isinstance(f.get("problem"), str) or not f["problem"].strip()
+           or not isinstance(f.get("severity"), str) or f["severity"].lower() not in {"must", "should"}
+           for f in findings):
+        return None
+    return findings
+
+
+def first_repair_cases(run_id, reviews, tasks, executions):
+    """One observation per traceable first-review Must; exclusions have no finding index."""
+    numbered = {t["number"] for t in tasks if exact_number(t["number"])}
+    by_id = {x["id"]: x for x in executions}
+    groups, outer, cases = defaultdict(list), defaultdict(list), []
+    duplicates = Counter()
+
+    def case(task, reason, first=None, index=None, repair=None, other=None, other_index=None, review_id=None):
+        return dict(run_id=run_id, task_number=task, review_id=first["id"] if first else review_id,
+                    review_execution_id=first.get("execution_id") if first else None, finding_index=index,
+                    disposition=reason, repair_execution_id=repair["id"] if repair else None,
+                    next_review_id=other["id"] if other else None,
+                    next_review_execution_id=other.get("execution_id") if other else None,
+                    next_finding_index=other_index)
+
+    def review_execution(x):
+        return x.get("stage") == "review" and x.get("role") == "review"
+
+    for r in sorted(reviews, key=lambda a: a["id"]):
+        if r.get("reviewer") is not None or r.get("round") is not None:
+            continue
+        task = r.get("task")
+        duplicates[r.get("execution_id")] += 1
+        if exact_number(task) and task in numbered:
+            groups[task].append(r)
+        elif task is not None or review_execution(by_id.get(r.get("execution_id"), {})):
+            cases.append(case(None, "unattributed-review", review_id=r["id"]))
+    for x in executions:  # already ordered by execution ID
+        if exact_number(x.get("task")) and x["stage"] == "implement":
+            outer[x["task"]].append(x)
+
+    def verdict(row, task):
+        if row is None:
+            return None
+        x = by_id.get(row.get("execution_id"), {})
+        approved, status = row.get("approved"), row.get("status")
+        if (not review_execution(x) or x["state"] != "Succeeded" or not exact_number(x.get("task"))
+                or x["task"] != task or not exact_number(x.get("attempt")) or x["attempt"] != row.get("attempt")
+                or not exact_number(row.get("attempt")) or type(approved) is not int or approved not in (0, 1)
+                or status not in (None, "Pass" if approved else "Fail")):
+            return None
+        return review_findings(row)
+
+    for task, history in sorted(groups.items()):
+        dates = {r["id"]: review_time(r) for r in history}
+        dated = [r for r in history if dates[r["id"]] is not None]
+        first = min(dated, key=lambda r: dates[r["id"]], default=None)
+        findings = verdict(first, task)
+        if findings is None:
+            cases.append(case(task, "first-review-unavailable"))
+            continue
+        attempt, execution_id, at = first["attempt"], first["execution_id"], dates[first["id"]]
+        if (duplicates[execution_id] != 1 or any(
+                dates[r["id"]] == at or (exact_number(r.get("attempt")) and r["attempt"] < attempt)
+                or (dates[r["id"]] is None and (not exact_number(r.get("attempt")) or r["attempt"] <= attempt))
+                for r in history if r is not first) or any(
+                review_execution(x) and exact_number(x.get("task")) and x["task"] == task
+                and x["id"] < execution_id and exact_number(x.get("attempt")) and x["attempt"] < attempt for x in executions)):
+            cases.append(case(task, "first-review-unavailable"))
+            continue
+        musts = [(i, f) for i, f in enumerate(findings) if f["severity"].lower() == "must"]
+        if bool(first["approved"]) == bool(musts):
+            cases.append(case(task, "first-review-unavailable", first=first))
+            continue
+        if not musts:
+            continue
+        source = next((x for x in reversed(outer[task]) if x["id"] < execution_id), None)
+        passes = [x for x in outer[task] if x["id"] > execution_id][:2]
+        repair = passes[0] if passes else None
+        other, links = None, defaultdict(list)
+        if not source or not exact_number(source.get("attempt")) or source["attempt"] != attempt:
+            reason = "missing-source-attempt"
+        elif any(review_execution(x) and exact_number(x.get("task")) and x["task"] == task
+                 and x["id"] < source["id"] for x in executions):
+            reason = "ambiguous-source-attempt"
+        elif not repair:
+            reason = "missing-repair"
+        elif not exact_number(repair.get("attempt")) or repair["attempt"] != attempt + 1:
+            reason = "ambiguous-repair"
+        elif (repair["state"] in {"Running", "Stopped", "Limited"}
+              or (repair["state"] == "Failed" and repair.get("error") == "factory restarted")):
+            reason = "interrupted-repair"
+        else:
+            candidates = [r for r in history if type(r.get("execution_id")) is int and r["execution_id"] > repair["id"]
+                          and (len(passes) == 1 or r["execution_id"] < passes[1]["id"])]
+            other = candidates[0] if len(candidates) == 1 else None
+            current = verdict(other, task)
+            if len(candidates) > 1 or (other and duplicates[other["execution_id"]] != 1):
+                reason = "ambiguous-repair"
+            elif (current is None or other["attempt"] != repair["attempt"] or dates[other["id"]] is None
+                  or dates[other["id"]] <= at):
+                reason = "unavailable-repair-review"
+            else:
+                reason = "no-linked-disposition"
+                if other["approved"] == 0:
+                    for i, f in enumerate(current):
+                        link = (f.get("recheck") or {}).get("priorBlockerId")
+                        if f["severity"].lower() == "must" and link is not None:
+                            links[link].append((i, f))
+        for ordinal, (index, _) in enumerate(musts, 1):
+            matches = links[f"R{execution_id}-B{ordinal}"]
+            disposition, matched_index = reason, None
+            if len(matches) > 1:
+                disposition = "ambiguous-link"
+            elif matches:
+                i, f = matches[0]
+                if f.get("origin") == "unresolved" and all((f["recheck"].get(k) or "").strip()
+                                                          for k in ("trigger", "failure")):
+                    disposition, matched_index = "unresolved", i
+            cases.append(case(task, disposition, first, index, repair, other, matched_index))
+    return cases
+
+
 def compare(run, inputs, kind):
     row = next((o for o in inputs if o["run_id"] == run["id"] and o["kind"] == kind), None)
     if row is None:
@@ -364,6 +547,7 @@ def build_report(data, run_ids, observations=()):
                                                kind=rejection_kind(f) or "other") for f in feedback],
                          failed_executions=incidents, pi_retry_output=retry_output,
                          retained_restart_after_retry=bool(retained_restart), task_blockers=blockers(by_run["reviews"][rid], tasks),
+                         first_repair_cases=first_repair_cases(rid, by_run["reviews"][rid], tasks, x),
                          verification=verification(x, events), cost=cost,
                          comparisons=[compare(r, observations, k) for k in ("full-suite", "ci")]))
     figures = []
@@ -386,6 +570,14 @@ def build_report(data, run_ids, observations=()):
     known_tasks = [t for t in logical_tasks if t["repeat_indicator"] is not None]
     figures.append(figure("task with repeated blocking findings", "logical tasks", len(logical_tasks), len(known_tasks),
                           sum(t["repeat_indicator"] for t in known_tasks)))
+    repair_cases = [c for r in runs for c in r["first_repair_cases"]]
+    first_blockers = sum(c["finding_index"] is not None for c in repair_cases)
+    unresolved = sum(c["disposition"] == "unresolved" for c in repair_cases)
+    figures.append(dict(figure("first-repair resolution", "first-review blockers", first_blockers, unresolved, 0),
+                        unresolved_count=unresolved, excluded_histories_by_reason=dict(Counter(
+                            c["disposition"] for c in repair_cases if c["finding_index"] is None)),
+                        unknown_findings_by_reason=dict(Counter(c["disposition"] for c in repair_cases
+                            if c["finding_index"] is not None and c["disposition"] != "unresolved"))))
     cost_complete = [r for r in failed_runs if r["cost"]["complete"]]
     charges = [r["cost"]["known_usd"] for r in failed_runs if r["cost"]["known_usd"] is not None]
     return dict(schema_version=1, selection=selection, runs=runs, figures=figures,

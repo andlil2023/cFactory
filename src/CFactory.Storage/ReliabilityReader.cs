@@ -59,12 +59,13 @@ public sealed partial class SqliteRunStore : IReliabilityReader, IScorecardPanel
             await ListReplansAsync(id), feedback.Select(row => row.Stored).ToList(), await ReadScorecardPanelAsync(conn, id),
             await ListVerifyResultsAsync(id), await GetSpecificationAsync(id), await ListPausesAsync(id),
             await ListInterventionsAsync(id), await GetPrOutcomeAsync(id));
-        var (ordinaryReviews, runReviews) = await ReadReliabilityReviewsAsync(conn, id);
+        var (ordinaryReviews, runReviews, unattributedReviews) = await ReadReliabilityReviewsAsync(conn, id);
         return new(legacy, await ReadFirstAttemptVerdictsAsync(conn, id), await ReadOuterExecutionsAsync(conn, id), feedback,
             exactlyNumbered, await ReadSatisfactionReviewsAsync(conn, id))
         {
             OrdinaryReviews = ordinaryReviews,
             RunReviews = runReviews,
+            UnattributedOrdinaryReviewIds = unattributedReviews,
             ExecutionsWithInvalidTaskNumbers = invalidTaskNumbers,
         };
     }
@@ -206,34 +207,55 @@ public sealed partial class SqliteRunStore : IReliabilityReader, IScorecardPanel
         return verdicts;
     }
 
-    private static async Task<(List<ReliabilityOrdinaryReview> Ordinary, List<ReliabilityRunReview> Run)> ReadReliabilityReviewsAsync(
-        SqliteConnection conn, long runId)
+    private static async Task<(List<ReliabilityOrdinaryReview> Ordinary, List<ReliabilityRunReview> Run,
+        List<long> Unattributed)> ReadReliabilityReviewsAsync(SqliteConnection conn, long runId)
     {
         await using var cmd = Cmd(conn, $"""
-            SELECT id, execution_id, CASE WHEN reviewer IS NULL AND round IS NULL THEN task END,
-                   created_at, {ConsistentReviewApproval}, CASE WHEN typeof(findings) = 'text' THEN findings END
+            SELECT id, execution_id, CASE WHEN reviewer IS NULL AND round IS NULL
+                       AND typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity THEN task END,
+                   created_at, {ConsistentReviewApproval}, CASE WHEN typeof(findings) = 'text' THEN findings END,
+                   CASE WHEN typeof(attempt) = 'integer' AND attempt BETWEEN 1 AND $maxIdentity THEN attempt END,
+                   EXISTS (SELECT 1 FROM executions AS e WHERE e.id = reviews.execution_id AND e.run_id = $run
+                       AND e.stage = 'review' AND e.role = 'review' AND e.state = 'Succeeded'
+                       AND typeof(e.task) = 'integer' AND e.task = reviews.task
+                       AND typeof(e.attempt) = 'integer' AND e.attempt = reviews.attempt),
+                   reviewer IS NULL AND round IS NULL AND (task IS NOT NULL OR EXISTS (
+                       SELECT 1 FROM executions AS e WHERE e.id = reviews.execution_id AND e.run_id = $run
+                           AND e.stage = 'review' AND e.role = 'review')),
+                   task IS NULL OR (reviewer IS NOT NULL AND round IS NOT NULL),
+                   COUNT(*) FILTER (WHERE reviewer IS NULL AND round IS NULL)
+                       OVER (PARTITION BY execution_id) > 1
             FROM reviews
             WHERE run_id = $run AND (task IS NULL OR (reviewer IS NOT NULL AND round IS NOT NULL) OR
-                (reviewer IS NULL AND round IS NULL AND typeof(task) = 'integer' AND task BETWEEN 1 AND $maxIdentity))
+                (reviewer IS NULL AND round IS NULL))
             """);
         cmd.Parameters.AddWithValue("$run", runId);
         cmd.Parameters.AddWithValue("$maxIdentity", int.MaxValue);
         await using var reader = await cmd.ExecuteReaderAsync();
         var ordinary = new List<ReliabilityOrdinaryReview>();
         var run = new List<ReliabilityRunReview>();
+        var unattributed = new List<long>();
         while (await reader.ReadAsync())
         {
+            var numbered = !reader.IsDBNull(2);
+            if (!numbered && reader.GetBoolean(8)) unattributed.Add(reader.GetInt64(0));
+            if (!numbered && !reader.GetBoolean(9)) continue;
             var at = DateTimeOffset.TryParse(Text(reader, 3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time)
                 ? (DateTimeOffset?)time : null;
-            var findings = ReadDisplayFindings(Text(reader, 5));
-            if (reader.IsDBNull(2)) run.Add(new(reader.GetInt64(0), at, findings));
+            var findings = ReadDisplayFindings(Text(reader, 5), includeRecheck: numbered);
+            if (!numbered) run.Add(new(reader.GetInt64(0), at, findings));
             else ordinary.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2), at,
-                reader.IsDBNull(4) ? null : reader.GetBoolean(4), findings));
+                reader.IsDBNull(4) ? null : reader.GetBoolean(4), findings)
+            {
+                Attempt = reader.IsDBNull(6) ? null : reader.GetInt32(6),
+                HasMatchingExecution = reader.GetBoolean(7),
+                HasConflictingExecutionRows = reader.GetBoolean(10),
+            });
         }
-        return (ordinary, run);
+        return (ordinary, run, unattributed);
     }
 
-    private static IReadOnlyList<ReviewFinding>? ReadDisplayFindings(string? json)
+    private static IReadOnlyList<ReviewFinding>? ReadDisplayFindings(string? json, bool includeRecheck = false)
     {
         if (json is null) return null;
         try
@@ -252,7 +274,8 @@ public sealed partial class SqliteRunStore : IReliabilityReader, IScorecardPanel
                 if (severity is null) return null;
                 findings.Add(new(severity.Value, finding.Rule, finding.File, finding.Line, finding.Problem, finding.Fix,
                     finding.Criterion, finding.Origin) { History = finding.History, CriterionEvidence = finding.CriterionEvidence,
-                        CriterionDemotionReason = finding.CriterionDemotionReason, Grounding = finding.Grounding });
+                        CriterionDemotionReason = finding.CriterionDemotionReason, Grounding = finding.Grounding,
+                        Recheck = includeRecheck ? finding.Recheck : null });
             }
             return findings;
         }

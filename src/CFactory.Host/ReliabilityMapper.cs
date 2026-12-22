@@ -11,9 +11,9 @@ internal static class ReliabilityMapper
 
     public static async Task<ReliabilityReportDto> GetReportAsync(IReliabilityReader reader, MetricsQuery query)
     {
-        var report = await LoadAsync(reader, query);
+        var report = await LoadAsync(reader, query, includeCaseSample: true);
         return new(query, report.Total, report.EnumerateWeeks().ToList(), report.Legacy, report.TaskMetrics, report.Rejections,
-            report.AlreadySatisfied, report.RepairProgress);
+            report.AlreadySatisfied, report.RepairProgress) { FirstRepairCoverage = report.FirstRepairCoverage };
     }
 
     public static Task<ReliabilityLinkReportDto> GetLinkedReportAsync(IReliabilityReader? reader, MetricsQuery query)
@@ -23,7 +23,8 @@ internal static class ReliabilityMapper
         return LoadAsync(reader, query);
     }
 
-    private static async Task<ReliabilityLinkReportDto> LoadAsync(IReliabilityReader reader, MetricsQuery query)
+    private static async Task<ReliabilityLinkReportDto> LoadAsync(IReliabilityReader reader, MetricsQuery query,
+        bool includeCaseSample = false)
     {
         var report = await ReliabilityReport.LoadAsync(reader,
             new MetricsFilter(query.Repo, query.Model, query.Since, query.Until, query.IncludeBench));
@@ -31,13 +32,29 @@ internal static class ReliabilityMapper
         return new(query, ToDto(report.Total), weeks.FirstMonday, weeks.LastMonday,
             weeks.Populated.Select(w => new ReliabilityWeekDto(w.IsoYear, w.IsoWeek, ToDto(w.Outcomes), ToDto(w.TaskMetrics))).ToList(),
             MetricsMapper.ToDto(query, report.Legacy), ToDto(report.TaskMetrics), ToDto(report.Rejections),
-            new(report.AlreadySatisfied.Established, report.AlreadySatisfied.NotEstablished), ToDto(report.RepairProgress));
+            new(report.AlreadySatisfied.Established, report.AlreadySatisfied.NotEstablished), ToDto(report.RepairProgress))
+        {
+            FirstRepairCoverage = ToCoverage(report.FirstRepairCases, includeCaseSample ? 100 : 0),
+        };
     }
+
+    internal static ReliabilityFirstRepairCoverageDto ToCoverage(IReadOnlyList<ReliabilityFirstRepairCase> cases, int sampleLimit) =>
+        new(cases.Take(sampleLimit).Select(c => new ReliabilityFirstRepairCaseDto(c.RunId,
+            c.TaskNumber, c.ReviewId, c.ReviewExecutionId, c.FindingIndex, c.Disposition, c.RepairExecutionId,
+            c.NextReviewId, c.NextReviewExecutionId, c.NextFindingIndex)).ToArray())
+        {
+            TotalCases = cases.Count,
+            ExcludedHistoriesByReason = cases.Where(c => c.FindingIndex is null).GroupBy(c => c.Disposition)
+                .ToDictionary(g => g.Key, g => g.Count()),
+            UnknownFindingsByReason = cases.Where(c => c.FindingIndex.HasValue && c.Disposition != "unresolved")
+                .GroupBy(c => c.Disposition).ToDictionary(g => g.Key, g => g.Count()),
+        };
 
     private static ReliabilityRepairMetricsDto ToDto(ReliabilityRepairMetrics metrics) =>
         new(metrics.BlockingFindings, metrics.RecordedUnresolvedFindings, metrics.RecordedRegressionFindings,
             metrics.HistoricalRepeats, metrics.TaskReviewClearances, metrics.BlockerResolutionUnavailable, metrics.UnreadableFindingReviews,
-            metrics.ClearancesWithUncertainAttribution);
+            metrics.ClearancesWithUncertainAttribution, metrics.FirstRepairEvaluableFindings,
+            metrics.FirstRepairUnresolvedFindings, metrics.FirstRepairUnknownFindings);
 
     private static ReliabilityRejectionMetricsDto ToDto(ReliabilityRejectionMetrics metrics) =>
         new(metrics.BySourceAndReason.Select(c => new ReliabilityRejectionCauseDto(c.Source, c.Reason, c.Events)).ToList(),
