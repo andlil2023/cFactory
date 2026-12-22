@@ -610,11 +610,13 @@ public class DashboardLinkTests
         {
             FirstRepairCoverage = linked.FirstRepairCoverage,
             Convergence = linked.Convergence,
+            PanelConsolidation = linked.PanelConsolidation,
         };
         var httpAggregate = http with
         {
             FirstRepairCoverage = http.FirstRepairCoverage with { Cases = [] },
             Convergence = http.Convergence with { RecurrenceCases = [], RepairCases = [] },
+            PanelConsolidation = http.PanelConsolidation with { Cases = [], AssignmentIssues = [] },
         };
         Assert.Equal(System.Text.Json.JsonSerializer.Serialize(httpAggregate), System.Text.Json.JsonSerializer.Serialize(expanded));
 
@@ -762,6 +764,59 @@ public class DashboardLinkTests
             Assert.Equal(source.Execution, c.ReviewExecutionId);
             Assert.Equal(c.FindingIndex, c.PriorFindingIndex);
         });
+        var payload = System.Text.Json.JsonSerializer.Serialize(linked);
+        Assert.DoesNotContain("PRIVATE-", payload);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(payload) < 20_000);
+    }
+
+    [Theory]
+    [InlineData(200)]
+    [InlineData(2000)]
+    public async Task Panel_consolidation_keeps_full_coverage_but_bounds_wire_contributors(int perReviewer)
+    {
+        await using var rig = await ActionRig.StartAsync(startScheduler: false);
+        var run = await rig.Factory.SeedRunAsync(RunState.Failed, repo: "panel-link");
+        await ReliabilityReportTests.SetFinishAsync(rig.Factory, run.Id, new DateTimeOffset(2021, 1, 5, 12, 0, 0, TimeSpan.Zero));
+        var h = new PanelConsolidationReportTests.History(rig.Factory, run);
+        var findings = Enumerable.Repeat(PanelConsolidationReportTests.Finding(), perReviewer).ToArray();
+        var alice = await h.PanelAsync("alice", 1, findings);
+        var bob = await h.PanelAsync("bob", 1, findings);
+        await h.PanelAsync("broken", 1, [PanelConsolidationReportTests.Finding()], status: ReviewStatus.Error);
+        await h.AssignmentAsync(1, Enumerable.Range(0, perReviewer).Select(i => $"{alice.Row}:{i}")
+            .Concat(Enumerable.Range(0, perReviewer).Select(i => $"{bob.Row}:{i}")).ToArray());
+        await h.AssignmentAsync(1, ["PRIVATE-INVALID-REF"]);
+        var linked = await rig.Hub.InvokeQueryAsync<ReliabilityLinkReportDto>(HubContract.GetReliabilityReport, new MetricsQuery(run.Repo));
+        var http = await ReliabilityReportTests.ReadAsync(rig.Factory, "?repo=panel-link");
+        foreach (var p in new[] { linked.PanelConsolidation, http.PanelConsolidation })
+        {
+            Assert.Equal(2 * perReviewer, p.SourceFindings);
+            Assert.Equal(2 * perReviewer, p.MappedSourceFindings);
+            Assert.Equal(2 * perReviewer, p.SupportedSourceFindings);
+            Assert.Equal(1, p.SupportedGroups);
+            Assert.Equal(1, p.ConsolidatedGroups);
+            Assert.Equal(2 * perReviewer - 1, p.SourceReduction);
+            Assert.Equal(1, p.ExcludedPanelReviews);
+            Assert.Equal(1, p.ExcludedReviewsByReason["unavailable-panel-review"]);
+            Assert.Equal(1, p.InvalidAssignments);
+            Assert.Equal(1, p.TotalAssignmentIssues);
+            Assert.Equal(2 * perReviewer + 1, p.TotalFindingCases);
+            Assert.Equal(0, p.UnknownMappingFindings);
+            Assert.Equal(0, p.UnknownGroupingFindings);
+            Assert.True(p.CasesTruncated);
+        }
+        Assert.Empty(linked.PanelConsolidation.Cases);
+        Assert.Empty(linked.PanelConsolidation.AssignmentIssues);
+        Assert.True(linked.PanelConsolidation.AssignmentIssuesTruncated);
+        Assert.Equal(100, http.PanelConsolidation.Cases.Count);
+        Assert.Single(http.PanelConsolidation.AssignmentIssues);
+        var core = await CFactory.Core.Metrics.ReliabilityReport.LoadAsync(
+            (CFactory.Core.Metrics.IReliabilityReader)rig.Factory.Store, new CFactory.Core.Metrics.MetricsFilter(run.Repo));
+        var sourceCases = core.PanelFindingCases.Where(c => c.FindingIndex.HasValue).ToArray();
+        Assert.Equal(2 * perReviewer, sourceCases.Length);
+        foreach (var source in new[] { alice, bob })
+            Assert.Equal(Enumerable.Range(0, perReviewer), sourceCases.Where(c => c.ReviewId == source.Row)
+                .Select(c => c.FindingIndex!.Value).Order());
+        Assert.All(sourceCases, row => { Assert.Equal(alice.Row, row.GroupReviewId); Assert.Equal(0, row.GroupFindingIndex); });
         var payload = System.Text.Json.JsonSerializer.Serialize(linked);
         Assert.DoesNotContain("PRIVATE-", payload);
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(payload) < 20_000);

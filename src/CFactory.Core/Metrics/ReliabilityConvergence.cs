@@ -41,7 +41,7 @@ public static class ReliabilityConvergence
                 execution is { Stage: "review", Role: "review", State: ExecutionState.Succeeded, FinishedAt: not null } &&
                 execution.RunId == run && execution.Task == task && execution.Attempt == row.Attempt &&
                 !evidence.ExecutionsWithInvalidTaskNumbers.Contains(execution.Id) &&
-                execution.FinishedAt >= execution.StartedAt && row.At >= execution.FinishedAt &&
+                execution.FinishedAt >= execution.StartedAt && row.At >= execution.StartedAt && row.At <= execution.FinishedAt &&
                 row.Approved != row.Findings.Any(f => f.Severity == RuleSeverity.Must);
         }
 

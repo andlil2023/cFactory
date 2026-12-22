@@ -14,6 +14,9 @@ public sealed record ReliabilityRunEvidence(RunMetricsData Legacy, IReadOnlyList
 {
     public IReadOnlyList<ReliabilityOrdinaryReview> OrdinaryReviews { get; init; } = [];
     public IReadOnlyList<ReliabilityRunReview> RunReviews { get; init; } = [];
+    /// <summary>Separate report-only panel inputs; null means that evidence capability is unavailable.</summary>
+    public IReadOnlyList<ReliabilityPanelReview>? PanelReviews { get; init; }
+    public IReadOnlyList<ReliabilityPanelAssignment>? PanelAssignments { get; init; }
     public IReadOnlyList<long> UnattributedOrdinaryReviewIds { get; init; } = [];
     public IReadOnlySet<long> ExecutionsWithInvalidTaskNumbers { get; init; } = new HashSet<long>();
 }

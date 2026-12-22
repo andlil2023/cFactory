@@ -65,6 +65,8 @@ public sealed partial class SqliteRunStore : IReliabilityReader, IScorecardPanel
         {
             OrdinaryReviews = ordinaryReviews,
             RunReviews = runReviews,
+            PanelReviews = await ReadReliabilityPanelReviewsAsync(conn, id),
+            PanelAssignments = await ReadReliabilityPanelAssignmentsAsync(conn, id),
             UnattributedOrdinaryReviewIds = unattributedReviews,
             ExecutionsWithInvalidTaskNumbers = invalidTaskNumbers,
         };

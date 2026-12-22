@@ -553,7 +553,7 @@ class ReliabilityTests(unittest.TestCase):
                     findings = [dict(must, origin="unresolved", recheck=dict(priorBlockerId=f"R{source}-B1",
                                                                             trigger="PRIVATE-TRIGGER", failure="PRIVATE-FAILURE"))]
                 self.data["reviews"].append(dict(id=x["id"] + 100, run_id=rid, execution_id=x["id"], task=1,
-                                                 attempt=attempt, approved=int(rid == 1 and attempt == 2),
+                                                 attempt=attempt, approved=int(rid == 1 and attempt == 2), round=None, reviewer=None,
                                                  created_at=f"2026-01-0{attempt}T00:00:00Z", findings=json.dumps(findings)))
         # SQLite integration uses real tables/column names consumed by the report. An input
         # schema missing a required table fails visibly rather than fabricating empty history.
@@ -630,7 +630,7 @@ class ConvergenceTests(unittest.TestCase):
                                started_at=f"2026-01-{attempt:02}T00:01:00Z", finished_at=f"2026-01-{attempt:02}T00:02:00Z")
         row = dict(id=len(self.data["reviews"]) + 1, run_id=1, execution_id=child["id"], task=1,
                    attempt=attempt, approved=approved, status="Pass" if approved else "Fail", round=None,
-                   reviewer=None, created_at=f"2026-01-{attempt:02}T00:03:00Z", findings=json.dumps(findings))
+                   reviewer=None, created_at=f"2026-01-{attempt:02}T00:01:30Z", findings=json.dumps(findings))
         row.update(values)
         self.data["reviews"].append(row)
         return row
@@ -997,6 +997,23 @@ class ConvergenceTests(unittest.TestCase):
         prior["json"] = json.dumps(body)
         self.assertEqual("unchanged-candidate", self.last_repair()["disposition"])
 
+    def test_convergence_review_saved_before_execution_finishes_supports_linked_recurrence(self):
+        first = self.ordinary_review(1, [self.must()])
+        current = self.ordinary_review(2, [self.must(first)])
+        for row, execution in zip((first, current), self.data["executions"]):
+            self.assertLess(report.review_time(dict(created_at=execution["started_at"])), report.review_time(row))
+            self.assertLess(report.review_time(row), report.review_time(dict(created_at=execution["finished_at"])))
+        self.assertEqual(["linked-recurrence"], [c["disposition"] for c in self.projection()["recurrence_cases"]])
+        self.assertEqual(1, self.build()["convergence"]["linked_recurring_findings"])
+        self.assertEqual({}, self.build()["convergence"]["excluded_reviews_by_reason"])
+
+    def test_convergence_review_interval_boundaries_are_inclusive(self):
+        first = self.ordinary_review(1, [self.must()])
+        current = self.ordinary_review(2, [self.must(first)])
+        first["created_at"] = self.data["executions"][0]["started_at"]
+        current["created_at"] = self.data["executions"][1]["finished_at"]
+        self.assertEqual(["linked-recurrence"], [c["disposition"] for c in self.projection()["recurrence_cases"]])
+
     def test_convergence_persisted_timestamp_order_and_attempt_order_are_required(self):
         for kind, expected in (("source-after-current-start", "unavailable-source-review"),
                                ("source-after-prior-start", "unavailable-source-review"),
@@ -1011,8 +1028,8 @@ class ConvergenceTests(unittest.TestCase):
                 else:
                     first["finished_at"] = "2026-01-03T00:01:00Z"
                 self.assertEqual(expected, self.last_repair()["disposition"])
-        for kind in ("source-unfinished", "source-reversed-interval", "review-before-execution-end",
-                     "equal-review-time", "nonincreasing-attempt"):
+        for kind in ("source-unfinished", "source-reversed-interval", "review-before-execution-start",
+                     "review-after-execution-finish", "equal-review-time", "nonincreasing-attempt"):
             with self.subTest(kind=kind):
                 self.setUp()
                 first = self.ordinary_review(1, [self.must()])
@@ -1021,10 +1038,13 @@ class ConvergenceTests(unittest.TestCase):
                     self.data["executions"][0]["finished_at"] = None
                 elif kind == "source-reversed-interval":
                     self.data["executions"][0]["finished_at"] = "2025-01-01T00:00:00Z"
-                elif kind == "review-before-execution-end":
-                    first["created_at"] = "2026-01-01T00:00:00Z"
+                elif kind == "review-before-execution-start":
+                    first["created_at"] = "2026-01-01T00:00:59Z"
+                elif kind == "review-after-execution-finish":
+                    first["created_at"] = "2026-01-01T00:02:01Z"
                 elif kind == "equal-review-time":
                     first["created_at"] = current["created_at"]
+                    self.data["executions"][0]["finished_at"] = current["created_at"]
                 else:
                     first["attempt"] = self.data["executions"][0]["attempt"] = 2
                 result = self.build()
@@ -1032,7 +1052,8 @@ class ConvergenceTests(unittest.TestCase):
                 self.assertEqual("unavailable-predecessor", cases[-1]["disposition"])
                 self.assertEqual({"unavailable-predecessor": 1}, result["convergence"]["unknown_recurrence_by_reason"])
                 expected_excluded = {"unavailable-review": 1} if kind in (
-                    "source-unfinished", "source-reversed-interval", "review-before-execution-end") else {}
+                    "source-unfinished", "source-reversed-interval", "review-before-execution-start",
+                    "review-after-execution-finish") else {}
                 self.assertEqual(expected_excluded, result["convergence"]["excluded_reviews_by_reason"])
 
     def test_convergence_missing_review_dispatch_is_also_a_source_barrier(self):
@@ -1079,6 +1100,436 @@ class ConvergenceTests(unittest.TestCase):
         self.assertEqual(before, self.projection())
         self.data["executions"][1]["run_id"] = 2
         self.assertEqual("unavailable-source-review", self.last_repair()["disposition"])
+
+
+
+class PanelConsolidationTests(unittest.TestCase):
+    """Production-shaped panel rows and recorded assignments, never task descriptions."""
+
+    run_row = ReliabilityTests.run_row
+    task = ReliabilityTests.task
+    execution = ReliabilityTests.execution
+    build = ReliabilityTests.build
+
+    def setUp(self):
+        ReliabilityTests.setUp(self)
+        self.run_row(state="Succeeded")
+        self.data["panel_repair_assignments"] = []
+
+    @staticmethod
+    def fix(case="PRIVATE-CASE", expected="PRIVATE-EXPECTED", target="PRIVATE-TARGET", boundary="PRIVATE-BOUNDARY"):
+        return (f"Decision rule: PRIVATE-RULE\nCase: {case}\nExpected: {expected}\n"
+                f"Proof: Proof target: {target}; Proof boundary: {boundary}")
+
+    def must(self, **values):
+        finding = dict(severity="must", problem="PRIVATE-PROBLEM", fix=self.fix(), file="PRIVATE-FILE",
+                       criterion="AC1", repairTest="PRIVATE-TEST", missingExecutionEvidence=False)
+        finding.update(values)
+        return finding
+
+    def panel_review(self, reviewer="security", round_number=1, findings=None, rid=1, **values):
+        x = self.execution(rid, stage=f"review:{reviewer}#{round_number}", role="review", task=None,
+                           state="Succeeded", started_at="2026-01-01T00:00:00Z", finished_at="2026-01-01T00:01:00Z")
+        row = dict(id=len(self.data["reviews"]) + 101, run_id=rid, execution_id=x["id"], task=None,
+                   attempt=1, approved=0, status="Fail", round=round_number, reviewer=reviewer,
+                   created_at="2026-01-01T00:00:30Z", findings=json.dumps([self.must()] if findings is None else findings))
+        row.update(values)
+        self.data["reviews"].append(row)
+        return row
+
+    def assignment(self, refs, number=1, round_number=1, rid=1, **values):
+        if not any(t["run_id"] == rid and t["number"] == number for t in self.data["tasks"]):
+            self.task(rid, number, fix_round=round_number, description="PRIVATE-DESCRIPTION not assignment evidence")
+        row = dict(run_id=rid, task_number=number, findings=json.dumps(refs),
+                   criterion_context=json.dumps(["999:criterion:PRIVATE-CRITERION"]))
+        row.update(values)
+        self.data["panel_repair_assignments"].append(row)
+        return row
+
+    @staticmethod
+    def ref(row, index=0):
+        return f"{row['id']}:{index}"
+
+    def projection(self):
+        return report.panel_consolidation_cases(1, self.data["reviews"], self.data["tasks"],
+                                                 self.data["executions"], self.data.get("panel_repair_assignments"))
+
+    def summary(self):
+        return self.build()["panel_consolidation"]
+
+    def test_panel_review_saved_before_execution_finishes_supports_consolidation(self):
+        a, b = self.panel_review(), self.panel_review("tests")
+        self.assignment([self.ref(a), self.ref(b)])
+        for row, execution in zip((a, b), self.data["executions"]):
+            self.assertLess(report.review_time(dict(created_at=execution["started_at"])), report.review_time(row))
+            self.assertLess(report.review_time(row), report.review_time(dict(created_at=execution["finished_at"])))
+        self.assertEqual(["consolidated"] * 2, [c["disposition"] for c in self.projection()["cases"]])
+        self.assertEqual((2, 1, 0), tuple(self.summary()[k] for k in (
+            "supported_source_findings", "source_reduction", "excluded_panel_reviews")))
+
+    def test_panel_review_interval_boundaries_are_inclusive(self):
+        a, b = self.panel_review(), self.panel_review("tests")
+        a["created_at"] = self.data["executions"][0]["started_at"]
+        b["created_at"] = self.data["executions"][1]["finished_at"]
+        self.assignment([self.ref(a), self.ref(b)])
+        self.assertEqual(["consolidated"] * 2, [c["disposition"] for c in self.projection()["cases"]])
+
+    def test_panel_matching_cross_reviewer_evidence_consolidates_only_when_coassigned(self):
+        a, b = self.panel_review(), self.panel_review("tests")
+        self.assignment([self.ref(a), self.ref(b)])
+        self.assertEqual(dict(source_findings=2, mapped_source_findings=2, supported_source_findings=2, supported_groups=1,
+                              consolidated_groups=1, consolidated_source_findings=2, unknown_mapping_findings=0,
+                              excluded_panel_reviews=0, assignment_rows=1, distinct_assigned_groups=1, repeated_assignment_rows=0,
+                              context_only_assignments=0, invalid_assignments=0, unavailable_panel_runs=0,
+                              unavailable_assignment_runs=0, source_reduction=1, consolidation_rate=.5,
+                              unknown_grouping_findings=0, unknown_mapping_by_reason={}, unknown_grouping_by_reason={},
+                              excluded_reviews_by_reason={}), self.summary())
+        self.assertEqual([dict(run_id=1, round=1, review_id=row["id"], finding_index=0, task_number=1,
+                               group_review_id=a["id"], group_finding_index=0, disposition="consolidated") for row in (a, b)],
+                         self.projection()["cases"])
+        self.assertEqual(self.projection(), self.build()["runs"][0]["panel_consolidation_cases"])
+        self.data["panel_repair_assignments"].clear()
+        self.assignment([self.ref(a)])
+        self.assignment([self.ref(b)], number=2)
+        self.assertEqual((2, 0), (self.summary()["supported_groups"], self.summary()["source_reduction"]))
+
+    def test_panel_shared_test_edit_batch_keeps_independent_supported_cases(self):
+        a = self.panel_review(findings=[self.must(fix=self.fix(case="PRIVATE-EMPTY-INPUT"))])
+        b = self.panel_review("tests", findings=[self.must(fix=self.fix(case="PRIVATE-OVERFLOW"))])
+        self.assignment([self.ref(a), self.ref(b)])
+        self.assertEqual(["supported-singleton"] * 2, [c["disposition"] for c in self.projection()["cases"]])
+        metric = self.summary()
+        self.assertEqual((2, 2, 0, 0), tuple(metric[k] for k in (
+            "supported_source_findings", "supported_groups", "source_reduction", "consolidated_groups")))
+
+    def test_panel_same_reviewer_singletons_and_mixed_reviewer_three_member_group(self):
+        a = self.panel_review(findings=[self.must(), self.must()])
+        self.assignment([self.ref(a, 0), self.ref(a, 1)])
+        self.assertEqual([0, 1], [c["group_finding_index"] for c in self.projection()["cases"]])
+        self.assertEqual((2, 0), (self.summary()["supported_groups"], self.summary()["source_reduction"]))
+        b = self.panel_review("tests")
+        self.data["panel_repair_assignments"].clear()
+        self.assignment([self.ref(a, 0), self.ref(a, 1), self.ref(b)])
+        self.assertEqual((3, 1, 2), tuple(self.summary()[k] for k in (
+            "consolidated_source_findings", "supported_groups", "source_reduction")))
+
+    def test_panel_copied_replacement_assignment_deduplicates_and_chooses_lowest_task(self):
+        a, b = self.panel_review(), self.panel_review("tests")
+        refs = [self.ref(a), self.ref(b)]
+        self.assignment(refs, number=9)
+        self.assignment(refs[::-1], number=3, criterion_context="unreadable PRIVATE-CONTEXT")
+        self.assignment(refs, number=15)
+        self.data["tasks"][0]["state"] = "Replaced"
+        self.assertEqual((3, 1, 2, 1), tuple(self.summary()[k] for k in (
+            "assignment_rows", "distinct_assigned_groups", "repeated_assignment_rows", "supported_groups")))
+        self.assertEqual([3, 3], [c["task_number"] for c in self.projection()["cases"]])
+        self.assertEqual([], self.projection()["assignment_issues"])
+
+    def test_panel_partial_overlaps_exclude_every_member_without_union_or_double_count(self):
+        a, b, c = self.panel_review(), self.panel_review("tests"), self.panel_review("api")
+        self.assignment([self.ref(a), self.ref(b)])
+        self.assignment([self.ref(b), self.ref(c)], number=2)
+        self.assignment([self.ref(b), self.ref(a)], number=3)
+        metric = self.summary()
+        self.assertEqual((3, 0, 0, 1, 0), tuple(metric[k] for k in (
+            "source_findings", "mapped_source_findings", "distinct_assigned_groups", "repeated_assignment_rows", "invalid_assignments")))
+        self.assertEqual({"ambiguous-assignment": 3}, metric["unknown_mapping_by_reason"])
+        self.assertEqual(["ambiguous-assignment"] * 3, [i["reason"] for i in self.projection()["assignment_issues"]])
+        self.assertTrue(all(c["task_number"] is None and c["group_review_id"] is None for c in self.projection()["cases"]))
+
+    def test_panel_unknown_noncanonical_and_duplicate_refs_invalidate_whole_row(self):
+        for bad, reason in (("999:0", "unavailable-source"), ("101:99", "unavailable-source"),
+                            ("101:criterion:AC1", "invalid-reference"), ("101:error", "invalid-reference"),
+                            ("0101:0", "invalid-reference"), ("101:00", "invalid-reference"),
+                            (" 101:0", "invalid-reference"), ("101:0 ", "invalid-reference"),
+                            ("+101:0", "invalid-reference"), ("0:0", "invalid-reference"),
+                            ("101:-1", "invalid-reference"), ("101:2147483648", "invalid-reference"),
+                            ("9223372036854775808:0", "invalid-reference"), ("9" * 5000 + ":0", "invalid-reference"),
+                            ("101:0", "duplicate-reference"), ("PRIVATE-RAW-REF", "invalid-reference")):
+            with self.subTest(bad=bad[:40]):
+                self.setUp()
+                a = self.panel_review()
+                self.assignment([self.ref(a), bad])
+                p = self.projection()
+                self.assertEqual("unassigned", p["cases"][0]["disposition"])
+                self.assertEqual(1, p["invalid_assignments"])
+                self.assertEqual([dict(run_id=1, row_index=0, task_number=1, reference_index=1, reason=reason)], p["assignment_issues"])
+                self.assertNotIn("PRIVATE-", json.dumps(p))
+
+    def test_panel_assignment_reports_only_first_invalid_reference_without_a_valid_subset(self):
+        a = self.panel_review()
+        self.assignment([self.ref(a), "999:0", "PRIVATE-INVALID-REF", self.ref(a)])
+        p = self.projection()
+        self.assertEqual(1, p["invalid_assignments"])
+        self.assertEqual([dict(run_id=1, row_index=0, task_number=1, reference_index=1,
+                               reason="unavailable-source")], p["assignment_issues"])
+        self.assertEqual("unassigned", p["cases"][0]["disposition"])
+
+    def test_panel_source_index_and_int64_ids_are_preserved(self):
+        a = self.panel_review(id=9_007_199_254_740_993, findings=[self.must(severity="should"), self.must()])
+        b = self.panel_review("tests", id=9_007_199_254_740_994)
+        self.assignment([self.ref(a, 1), self.ref(b)])
+        self.assertEqual([(a["id"], 1, a["id"], 1), (b["id"], 0, a["id"], 1)], [
+            (c["review_id"], c["finding_index"], c["group_review_id"], c["group_finding_index"])
+            for c in self.projection()["cases"]])
+        self.assertEqual(1, self.summary()["source_reduction"])
+
+    def test_panel_reviewer_identity_matches_simple_ordinal_ignore_case(self):
+        for first, second, sources in (("i", "\u0131", 2), ("s", "\u017f", 2),
+                                        ("\u1f80", "\u1f88", 0), ("Security", "SECURITY", 0)):
+            with self.subTest(first=first, second=second):
+                self.setUp()
+                a, b = self.panel_review(first), self.panel_review(second)
+                self.assignment([self.ref(a), self.ref(b)])
+                self.assertEqual(sources, self.summary()["source_findings"])
+                self.assertEqual(int(sources > 0), self.summary()["source_reduction"])
+
+    def test_panel_invalid_assignment_does_not_poison_a_separate_valid_owner(self):
+        a, b = self.panel_review(), self.panel_review("tests")
+        self.assignment([self.ref(a), "999:0"])
+        self.assignment([self.ref(a), self.ref(b)], number=2)
+        self.assertEqual((1, 2, 1), tuple(self.summary()[k] for k in (
+            "invalid_assignments", "mapped_source_findings", "consolidated_groups")))
+
+    def test_panel_task_round_json_are_authoritative_not_description_or_criterion_context(self):
+        for kind, reason in (("missing-task", "invalid-task"), ("duplicate-task", "invalid-task"),
+                             ("string-task", "invalid-task"), ("no-fix-round", "invalid-round"),
+                             ("string-round", "invalid-round"), ("wrong-round", "wrong-round"),
+                             ("bad-json", "unavailable-findings"), ("null", "unavailable-findings"),
+                             ("not-array", "unavailable-findings"), ("null-ref", "unavailable-findings"),
+                             ("integer-ref", "unavailable-findings")):
+            with self.subTest(kind=kind):
+                self.setUp()
+                a = self.panel_review()
+                assignment = self.assignment([self.ref(a)])
+                task = self.data["tasks"][0]
+                task["description"] = f"Selected references: {self.ref(a)}"
+                assignment["criterion_context"] = json.dumps([self.ref(a)])
+                if kind == "missing-task":
+                    self.data["tasks"].clear()
+                elif kind == "duplicate-task":
+                    self.data["tasks"].append(dict(task))
+                elif kind == "string-task":
+                    assignment["task_number"] = "1"
+                elif kind == "no-fix-round":
+                    task["fix_round"] = None
+                elif kind == "string-round":
+                    task["fix_round"] = "1"
+                elif kind == "wrong-round":
+                    task["fix_round"] = 2
+                else:
+                    assignment["findings"] = {"bad-json": "{", "null": "null", "not-array": "{}",
+                                               "null-ref": "[null]", "integer-ref": "[101]"}[kind]
+                p = self.projection()
+                self.assertEqual(1, p["invalid_assignments"])
+                self.assertEqual(reason, p["assignment_issues"][0]["reason"])
+                self.assertEqual("unassigned", p["cases"][0]["disposition"])
+        self.setUp()
+        a = self.panel_review()
+        self.assignment([], criterion_context=json.dumps([self.ref(a)]))
+        self.assertEqual((1, 0), (self.projection()["context_only_assignments"], self.projection()["distinct_assigned_groups"]))
+        self.assertEqual(1, self.summary()["source_findings"])
+        self.assertEqual({"unassigned": 1}, self.summary()["unknown_mapping_by_reason"])
+
+    def test_panel_partial_missing_rule_and_loose_buckets_never_consolidate(self):
+        full = self.fix()
+        for fix in (None, "PRIVATE-PROSE", full.replace("Decision rule: PRIVATE-RULE\n", ""),
+                    full.replace("Decision rule: PRIVATE-RULE", "Decision rule: "),
+                    full + "\nDecision rule: ANOTHER", full.replace("Expected: PRIVATE-EXPECTED\n", ""),
+                    full.replace("; Proof boundary: PRIVATE-BOUNDARY", "")):
+            with self.subTest(fix=fix):
+                self.setUp()
+                a = self.panel_review(findings=[self.must(fix=fix)])
+                b = self.panel_review("tests", findings=[self.must(fix=fix)])
+                self.assignment([self.ref(a), self.ref(b)])
+                metric = self.summary()
+                self.assertEqual((2, 0, 2), tuple(metric[k] for k in (
+                    "mapped_source_findings", "supported_source_findings", "unknown_grouping_findings")))
+                self.assertEqual({"unstructured-group": 2}, metric["unknown_grouping_by_reason"])
+                self.assertEqual({}, metric["unknown_mapping_by_reason"])
+                self.assertIsNone(metric["consolidation_rate"])
+
+    def test_panel_evidence_key_strict_producer_parser_contrasts(self):
+        full = self.fix()
+        key = report.panel_evidence_key(full)
+        self.assertIsNotNone(key)
+        # Rule presence gates support; its value is not part of the producer evidence key.
+        self.assertEqual(key, report.panel_evidence_key(full.replace("PRIVATE-RULE", "OTHER-RULE")))
+        self.assertEqual(key, report.panel_evidence_key(full.upper()))
+        self.assertEqual(key, report.panel_evidence_key(full.replace("\n", "\r\n")))
+        extra = self.fix(case="PRIVATE-SECOND").split("\n", 1)[1]
+        combined = full + "\n" + extra
+        reordered = "Decision rule: PRIVATE-RULE\n" + extra + "\n" + full.split("\n", 1)[1]
+        self.assertEqual(report.panel_evidence_key(combined), report.panel_evidence_key(reordered))
+        for malformed in (full + "\n" + full.split("\n", 1)[1],
+                          full + "\n" + full.split("\n", 1)[1].replace("PRIVATE-EXPECTED", "OTHER"),
+                          full.replace("Expected: PRIVATE-EXPECTED", "Expected: PRIVATE-EXPECTED; input unchanged"),
+                          full.replace("Proof: Proof target:", "Proof: Proof: Proof target:"),
+                          full.replace("Proof: Proof target:", "Proof: Case: hidden; Proof target:"),
+                          full.replace("Proof: Proof target:", "Proof: Expected: hidden; Proof target:"),
+                          full + "\nProof:",
+                          full.replace("Expected: PRIVATE-EXPECTED", "Expected: PRIVATE-EXPECTED\nExpected: again"),
+                          "Expected: before case\n" + full,
+                          full.replace("Proof target: PRIVATE-TARGET", "Proof target: "),
+                          full.replace("Proof boundary: PRIVATE-BOUNDARY", "Proof boundary: ")):
+            with self.subTest(malformed=malformed):
+                self.assertIsNone(report.panel_evidence_key(malformed))
+        self.assertNotEqual(key, report.panel_evidence_key(full.replace("PRIVATE-CASE", "private-case")))
+        self.assertNotEqual(key, report.panel_evidence_key(combined))
+        self.assertNotEqual(key, report.panel_evidence_key(self.fix(case="PRIVATE-CASE\u001c")))
+        self.assertEqual(key, report.panel_evidence_key(self.fix(case="PRIVATE-CASE\u00a0")))
+        self.assertIn("2:\U0001f600", report.panel_evidence_key(self.fix(case="\U0001f600")))
+
+    def test_panel_invalid_reviews_and_executions_are_excluded_with_unknowable_count(self):
+        mutations = (("round", 0), ("round", "1"), ("reviewer", " "), ("task", 1),
+                     ("approved", True), ("approved", 2), ("approved", 1), ("status", None),
+                     ("status", "Error"), ("status", "Pass"), ("created_at", "bad"),
+                     ("created_at", "2025-01-01T00:00:00Z"), ("created_at", "2026-01-01T00:01:01Z"),
+                     ("findings", "{"),
+                     ("findings", json.dumps([dict(severity="must", problem=" ")])),
+                     ("findings", json.dumps([self.must(fix=123)])), ("execution_id", "1"))
+        execution_mutations = (("stage", "review"), ("stage", "review:SECURITY#1"), ("role", "agent"),
+                               ("task", 1), ("state", "Failed"), ("started_at", "bad"), ("finished_at", None),
+                               ("finished_at", "2025-01-01T00:00:00Z"), ("run_id", 2))
+        for target, variants in (("review", mutations), ("execution", execution_mutations)):
+            for field, value in variants:
+                with self.subTest(target=target, field=field, value=value):
+                    self.setUp()
+                    row = self.panel_review()
+                    self.assignment([self.ref(row)])
+                    (row if target == "review" else self.data["executions"][0])[field] = value
+                    p = self.projection()
+                    self.assertEqual(1, len(p["cases"]))
+                    self.assertEqual("unavailable-panel-review", p["cases"][0]["disposition"])
+                    self.assertIsNone(p["cases"][0]["finding_index"])
+                    self.assertEqual("unavailable-source", p["assignment_issues"][0]["reason"])
+                    # Scope mutation cannot be included in this run's legacy execution metrics.
+                    metric = self.summary()
+                    self.assertEqual((0, 1), (metric["source_findings"], metric["excluded_panel_reviews"]))
+                    self.assertEqual({"unavailable-panel-review": 1}, metric["excluded_reviews_by_reason"])
+
+    def test_panel_duplicate_reviewer_execution_and_review_ids_are_not_sources(self):
+        for kind in ("reviewer", "review-execution", "execution-id", "review-id", "ordinary-same-execution"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                a = self.panel_review()
+                self.assignment([self.ref(a)])
+                if kind == "reviewer":
+                    self.panel_review("SECURITY")
+                elif kind == "execution-id":
+                    self.data["executions"].append(dict(self.data["executions"][0]))
+                elif kind == "review-id":
+                    self.panel_review("tests", id=a["id"])
+                else:
+                    duplicate = dict(a, id=102, reviewer="tests")
+                    if kind == "ordinary-same-execution":
+                        duplicate.update(reviewer=None, round=None)
+                    self.data["reviews"].append(duplicate)
+                self.assertFalse(any(c["finding_index"] is not None for c in self.projection()["cases"]))
+        self.setUp()
+        a = self.panel_review()
+        self.execution(stage="review:security#1", role="review", state="Failed", task=None)
+        self.assignment([self.ref(a)])
+        self.assertEqual("supported-singleton", self.projection()["cases"][0]["disposition"])
+
+    def test_panel_pass_and_criteria_only_fail_have_no_invented_musts(self):
+        self.panel_review(findings=[], approved=1, status="Pass")
+        self.panel_review("tests", findings=[])
+        advisory = self.panel_review("api", findings=[self.must(severity="should")])
+        self.assignment([self.ref(advisory)])
+        self.assertEqual([], self.projection()["cases"])
+        self.assertEqual("unavailable-source", self.projection()["assignment_issues"][0]["reason"])
+        self.assertEqual((0, 0), (self.summary()["source_findings"], self.summary()["excluded_panel_reviews"]))
+
+    def test_panel_different_rounds_runs_and_crossrun_refs_never_consolidate(self):
+        a = self.panel_review()
+        b = self.panel_review(round_number=2)
+        self.run_row(2, state="Succeeded")
+        c = self.panel_review("tests", rid=2)
+        self.assignment([self.ref(a)])
+        self.assignment([self.ref(b)], number=2, round_number=2)
+        self.assignment([self.ref(c)], number=3)
+        self.assignment([self.ref(c)], rid=2)
+        self.assertEqual((3, 3, 0, 1), tuple(self.summary()[k] for k in (
+            "source_findings", "supported_groups", "source_reduction", "invalid_assignments")))
+        self.assertEqual("unavailable-source", self.projection()["assignment_issues"][0]["reason"])
+        before = self.projection()
+        self.data["reviews"].append(dict(a, run_id=2))
+        self.data["executions"].append(dict(self.data["executions"][0], run_id=2))
+        self.assertEqual(before, self.projection())
+
+    def test_panel_unavailable_and_available_empty_evidence_are_distinct(self):
+        self.panel_review()
+        before = copy.deepcopy(self.data)
+        self.assertEqual({"unassigned": 1}, self.summary()["unknown_mapping_by_reason"])
+        self.assertEqual(before, self.data)
+        del self.data["panel_repair_assignments"]
+        metric = self.summary()
+        self.assertEqual(1, metric["unavailable_assignment_runs"])
+        self.assertEqual({"assignment-evidence-unavailable": 1}, metric["unknown_mapping_by_reason"])
+        self.assertEqual({"assignment-evidence-unavailable": 1}, metric["unknown_grouping_by_reason"])
+        self.data["panel_review_evidence_available"] = False
+        self.assertEqual((0, 1), (self.summary()["source_findings"], self.summary()["unavailable_panel_runs"]))
+        self.assertEqual([], self.build()["runs"][0]["panel_consolidation_cases"]["cases"])
+        self.data = before
+        empty = self.build([])["panel_consolidation"]
+        self.assertTrue(all(v == 0 if isinstance(v, int) else v is None or v == {} for v in empty.values()))
+        self.data["reviews"].clear()
+        self.assertEqual(0, self.summary()["unavailable_panel_runs"])
+
+    def write_database(self, path, *, assignments=True, panel_metadata=True):
+        with closing(sqlite3.connect(path)) as db:
+            for name in report.TABLES + (("panel_repair_assignments",) if assignments else ()):
+                rows = self.data.get(name, [])
+                columns = list(rows[0]) if rows else (["round", "reviewer"] if name == "reviews" else ["unused"])
+                if name == "reviews" and not panel_metadata:
+                    columns = [c for c in columns if c not in ("round", "reviewer")]
+                    columns = columns or ["unused"]
+                db.execute(f'CREATE TABLE {name} ({",".join(columns)})')
+                if rows:
+                    db.executemany(f'INSERT INTO {name} VALUES ({",".join("?" for _ in columns)})',
+                                   [tuple(row[c] for c in columns) for row in rows])
+            db.commit()
+
+    def test_panel_real_offline_cli_preserves_all_source_ids_and_exact_aggregate(self):
+        count = 180
+        for index in range(count):
+            self.panel_review(f"PRIVATE-REVIEWER-{index}")
+        refs = [self.ref(r) for r in self.data["reviews"]]
+        self.assignment(refs, number=12)
+        self.assignment(refs[::-1], number=7)
+        expected = self.build()
+        self.assertEqual((count, 1, count - 1, 1), tuple(expected["panel_consolidation"][k] for k in (
+            "supported_source_findings", "supported_groups", "source_reduction", "repeated_assignment_rows")))
+        self.assertEqual(count, len(expected["runs"][0]["panel_consolidation_cases"]["cases"]))
+        self.assertNotIn("PRIVATE-", json.dumps(expected["runs"][0]["panel_consolidation_cases"]))
+        self.assertNotIn("PRIVATE-", json.dumps(expected["panel_consolidation"]))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "panel.db"
+            self.write_database(path)
+            before = path.read_bytes()
+            self.assertEqual(expected, report.build_report(report.load(path), [1]))
+            result = subprocess.run([sys.executable, str(SPEC.origin), str(path), "--runs", "[1]"],
+                                    check=True, capture_output=True)
+            self.assertEqual(expected, json.loads(result.stdout))
+            self.assertEqual(before, path.read_bytes())
+
+    def test_panel_legacy_optional_assignment_table_and_metadata_preserve_required_tables(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for metadata in (True, False):
+                path = Path(folder) / f"legacy-{metadata}.db"
+                self.write_database(path, assignments=False, panel_metadata=metadata)
+                loaded = report.load(path)
+                self.assertIsNone(loaded["panel_repair_assignments"])
+                metric = report.build_report(loaded, [1])["panel_consolidation"]
+                self.assertEqual(1, metric["unavailable_assignment_runs"])
+                self.assertEqual(int(not metadata), metric["unavailable_panel_runs"])
+                self.assertEqual(0, metric["source_findings"])
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("DROP TABLE reviews")
+                db.commit()
+            with self.assertRaises(sqlite3.OperationalError):
+                report.load(path)
 
 
 if __name__ == "__main__":

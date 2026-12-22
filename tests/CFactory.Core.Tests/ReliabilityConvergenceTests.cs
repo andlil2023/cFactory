@@ -16,7 +16,7 @@ public class ReliabilityConvergenceTests
             Epoch.AddMinutes(id), Epoch.AddMinutes(id).AddSeconds(10), 0, 0, null, attempt, task);
 
     private static ReliabilityOrdinaryReview Review(long id, int attempt, params ReviewFinding[] findings) =>
-        new(id + 100, id, 1, Epoch.AddMinutes(id).AddSeconds(11), !findings.Any(f => f.Severity == RuleSeverity.Must), findings)
+        new(id + 100, id, 1, Epoch.AddMinutes(id).AddSeconds(9), !findings.Any(f => f.Severity == RuleSeverity.Must), findings)
         { Attempt = attempt, HasMatchingExecution = true };
 
     private static ReviewFinding Linked(long prior, int ordinal = 1) => Must with
@@ -192,6 +192,7 @@ public class ReliabilityConvergenceTests
 
     [Theory]
     [InlineData("timestamp")]
+    [InlineData("timestamp-after-end")]
     [InlineData("attempt")]
     [InlineData("execution-run")]
     [InlineData("execution-state")]
@@ -201,8 +202,11 @@ public class ReliabilityConvergenceTests
     public void Review_execution_order_timestamp_attempt_and_identity_must_agree(string invalid)
     {
         var evidence = Evidence([Review(10, 1, Must), Review(20, 2, Linked(10))]);
-        if (invalid == "timestamp")
-            evidence = evidence with { OrdinaryReviews = [evidence.OrdinaryReviews[0], evidence.OrdinaryReviews[1] with { At = Epoch }] };
+        if (invalid is "timestamp" or "timestamp-after-end")
+            evidence = evidence with { OrdinaryReviews = [evidence.OrdinaryReviews[0], evidence.OrdinaryReviews[1] with
+            {
+                At = invalid == "timestamp" ? Epoch : evidence.Legacy.Executions[1].FinishedAt!.Value.AddSeconds(1),
+            }] };
         else if (invalid == "attempt")
             evidence = Evidence([Review(10, 1, Must), Review(20, 1, Linked(10))]);
         else
