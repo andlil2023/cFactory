@@ -225,8 +225,8 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 "For an empty impact selection only: When the evidence has no rows, no tests reach this change and it is left to the final full run; " +
                 "this must not by itself be a blocker. An empty configured report or excerpt does not prove a required case ran. " +
                 "You may still require a test for new behaviour, through the normal test-quality rules. " +
-                "Ordinarily relevant selected/changed fixtures and non-passing rows are included; " +
-                "omittedResults counts unrelated passing rows retained in durable test-impact-evidence output, and " +
+                "The bounded excerpt prioritizes non-passes, then explicitly requested cases. " +
+                "omittedResults counts other passing rows retained in durable output, and " +
                 "omittedPotentiallyRelevantResults counts rows not shown; missing rows must not be assumed passed. All rows remain in durable output. " +
                 "An omitted test has no individual outcome shown here. Treat these rows as execution evidence, not proof of AC coverage: " +
                 "inspect the test assertions and production code to judge whether each criterion is demonstrated. " +
@@ -242,7 +242,8 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                             .Distinct(StringComparer.Ordinal)
                             .SelectMany(p => (IEnumerable<string>)(readCurrent(p) is { } text ? ChangedMembers.DeclaredMethods(text) : []))
                             .ToHashSet(StringComparer.Ordinal)
-                        : new HashSet<string>(StringComparer.Ordinal)) + "\n</test_impact_evidence>\n";
+                        : new HashSet<string>(StringComparer.Ordinal),
+                    TaskCompletionGoals.From(context)?.PlannedEvidence?.RequiredCases) + "\n</test_impact_evidence>\n";
         }
         if (claims is not null)
         {

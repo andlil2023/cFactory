@@ -24,7 +24,7 @@ public static class SelectedTestTrx
                 root.Name.NamespaceName != "http://microsoft.com/schemas/VisualStudio/TeamTest/2010")
                 throw new FormatException("Not a TRX test run.");
             XNamespace ns = root.Name.Namespace;
-            var results = root.Element(ns + "Results");
+            var results = Unique(root, ns + "Results");
             if (results is null)
             {
                 // VSTest omits Results for a run with no tests. Accept that form only
@@ -35,14 +35,14 @@ public static class SelectedTestTrx
                     throw new FormatException("Missing TRX Results without zero counters.");
                 results = new XElement(ns + "Results");
             }
-            var definitions = root.Element(ns + "TestDefinitions");
+            var definitions = Unique(root, ns + "TestDefinitions");
             var byId = new Dictionary<string, (string Method, string? CodeBase)>(StringComparer.OrdinalIgnoreCase);
             if (definitions is not null)
             {
                 foreach (var definition in definitions.Elements(ns + "UnitTest"))
                 {
                     var id = Required(definition, "id");
-                    var method = definition.Element(ns + "TestMethod") ?? throw new FormatException("Missing test method.");
+                    var method = Unique(definition, ns + "TestMethod") ?? throw new FormatException("Missing test method.");
                     var className = Required(method, "className").Split(',')[0].Trim();
                     var name = Required(method, "name");
                     if (!byId.TryAdd(id, (className + "." + name, (string?)method.Attribute("codeBase"))))
@@ -100,6 +100,19 @@ public static class SelectedTestTrx
                 Array.Empty<SelectedTestActual>(), ex.Message);
         }
     }
+
+    // Element() silently takes the first sibling, potentially hiding a conflicting outcome or identity.
+    private static XElement? Unique(XElement parent, XName name)
+    {
+        var first = parent.Element(name);
+        if (first?.ElementsAfterSelf(name).Any() == true)
+            throw new FormatException($"Duplicate TRX {name.LocalName}.");
+        return first;
+    }
+
+    internal static string ReportProblem(int files) => files == 0
+        ? "untrusted or unavailable report: no TRX in the invocation directory; check the results directory and logger"
+        : "untrusted or unavailable report: invalid or unreadable TRX; check file access, report structure, test definitions and outcomes";
 
     private static string Required(XElement element, string name)
     {

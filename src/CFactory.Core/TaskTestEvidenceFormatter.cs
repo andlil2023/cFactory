@@ -63,7 +63,8 @@ internal static class TaskTestEvidenceFormatter
     }
 
     internal static string Format(IReadOnlyList<TaskTestVerificationEvidence> evidence, IReadOnlyList<string> changed,
-        IReadOnlyList<string>? reviewReferences = null, IReadOnlySet<string>? declaredMethods = null)
+        IReadOnlyList<string>? reviewReferences = null, IReadOnlySet<string>? declaredMethods = null,
+        IReadOnlyList<SelectedTest>? requiredCases = null)
     {
         var empty = evidence.Select(e => Project(e, changed, 0, Relevant)).ToArray();
         var envelopes = JsonSerializer.Serialize(empty, TaskTestVerificationEvidence.Json).Length;
@@ -92,14 +93,24 @@ internal static class TaskTestEvidenceFormatter
             return !string.IsNullOrEmpty(method) && (reviewReferences ?? []).Any(text =>
                 Mentions(text, row.Method) || Mentions(text, method));
         }
-        bool Relevant(SelectedTestActual row)
+        // An existing required test need not be changed, mentioned in a finding or named after its file.
+        bool Required(SelectedTestActual row) => requiredCases?.Any(c => c.Project == row.Project &&
+            c.Method == row.Method && (c.CaseName is null || c.CaseName == row.TestName)) == true;
+        bool Mentioned(SelectedTestActual row)
         {
             var end = row.Method.LastIndexOf('.');
             var start = end > 0 ? row.Method.LastIndexOf('.', end - 1) + 1 : 0;
             return declaredMethods?.Contains(row.Method[start..]) == true || Referenced(row);
         }
+        bool Relevant(SelectedTestActual row) => Required(row) || Mentioned(row);
+        int Priority(SelectedTestActual row, int fixturePriority)
+        {
+            if (fixturePriority == 0) return 0; // Non-pass.
+            if (Required(row)) return 1;
+            return Mentioned(row) ? 2 : fixturePriority + 2;
+        }
         var candidates = evidence.SelectMany((e, i) => Candidates(e, changed, Relevant).Select(r =>
-            (Index: i, r.Row, Priority: r.Priority == 0 ? 0 : Relevant(r.Row) ? 1 : r.Priority + 1)))
+            (Index: i, r.Row, Priority: Priority(r.Row, r.Priority))))
             .OrderBy(r => r.Priority);
         foreach (var candidate in candidates)
         {

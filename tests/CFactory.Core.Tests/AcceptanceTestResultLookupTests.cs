@@ -448,6 +448,56 @@ public sealed class AcceptanceTestResultLookupTests
         Assert.Equal(1, single.RootElement.GetProperty("totalMatches").GetInt32());
     }
 
+    [Theory]
+    [InlineData(null, "A.csproj", true)]
+    [InlineData("A.csproj", "A.csproj", true)]
+    [InlineData("A.csproj", "B.csproj", false)]
+    [InlineData("A.csproj", null, false)]
+    public async Task Historical_detail_can_supply_but_not_replace_an_aggregate_project(
+        string? aggregateProject, string? detailProject, bool recover)
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, AgentBackends.Pi);
+        var edit = await store.AddExecutionAsync(run.Id, "implement", "implement", "model", 1, 1);
+        var payload = new
+        {
+            command = Command,
+            results = new[] { FalseCase with { Project = aggregateProject } },
+            invocations = new[] { new { target = "A.csproj", results = new[]
+                { FalseCase with { Project = detailProject }, TrueCase with { Project = "A.csproj" } } } }
+        };
+        await store.AppendOutputAsync(edit.Id, "test-impact-evidence", JsonSerializer.Serialize(payload, TaskTestVerificationEvidence.Json));
+        var lookup = await RecordedTaskResultLookup.BindAsync(store, run.Id, default);
+        using var page = JsonDocument.Parse(await lookup(Method, 0, default));
+        Assert.False(page.RootElement.GetProperty("sourceComplete").GetBoolean());
+        var rows = page.RootElement.GetProperty("results").EnumerateArray().ToArray();
+        Assert.Equal(recover ? 2 : 1, rows.Length);
+        Assert.All(rows, row => Assert.Equal("A.csproj", row.GetProperty("project").GetString()));
+        Assert.Equal(recover ? TrueCase.TestName : FalseCase.TestName, rows.Last().GetProperty("testName").GetString());
+    }
+
+    [Fact]
+    public async Task Impact_history_distinguishes_the_same_case_from_different_projects()
+    {
+        var store = new InMemoryRunStore();
+        var run = await AddRunAsync(store, AgentBackends.Pi);
+        var edit = await store.AddExecutionAsync(run.Id, "implement", "implement", "model", 1, 1);
+        SelectedTestActual[] results =
+        [
+            TrueCase with { Project = "A/Tests.csproj" },
+            TrueCase with { Project = "B/Tests.csproj", Outcome = SelectedTestOutcome.Skipped }
+        ];
+        await store.AppendOutputAsync(edit.Id, "test-impact-evidence", JsonSerializer.Serialize(
+            new { command = Command, resultRows = results.Length, results }, TaskTestVerificationEvidence.Json));
+        var lookup = await RecordedTaskResultLookup.BindAsync(store, run.Id, default);
+        using var page = JsonDocument.Parse(await lookup(TrueCase.TestName, 0, default));
+        Assert.Contains("historical", page.RootElement.GetProperty("source").GetString());
+        Assert.True(page.RootElement.GetProperty("sourceComplete").GetBoolean());
+        var observed = page.RootElement.GetProperty("results").EnumerateArray().ToArray();
+        Assert.Equal(["Passed", "Skipped"], observed.Select(r => r.GetProperty("outcome").GetString()));
+        Assert.Equal(results.Select(r => r.Project), observed.Select(r => r.TryGetProperty("project", out var p) ? p.GetString() : null));
+    }
+
     private static Task<Run> AddRunAsync(IRunStore store, string backend) =>
         store.AddRunAsync("text", "fixture", PbiSnapshot.Create("PBI"), "repo", Path.GetTempPath(), agentBackend: backend);
 
