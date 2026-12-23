@@ -108,7 +108,7 @@ public class StepsTests
         Assert.Contains("The specification restates the PBI in checkable form. Work to its criteria. Where the two conflict, the PBI wins.", prompt);
         Assert.Contains("Use suitable existing verification where it proves the behavior", prompt);
         Assert.Contains("The expected areas are a starting point, not a limit.", prompt);
-        Assert.DoesNotContain("known to the developer", prompt);
+        Assert.DoesNotContain("authorized starting", prompt);
     }
 
     [Fact]
@@ -119,8 +119,11 @@ public class StepsTests
 
         var prompt = new ImplementStep([]).BuildPrompt(context, []);
 
-        Assert.Contains("The gaps marked accepted are known to the developer and could not be resolved. " +
-            "Choose the most reasonable reading and say in your summary what you chose.", prompt);
+        Assert.Contains("The developer authorized starting this run despite the gaps marked accepted", prompt);
+        Assert.Contains("Choose the most reasonable reading and say in your summary what you chose.", prompt);
+
+        context.Specification = context.Specification with { Gaps = [] };
+        Assert.DoesNotContain("authorized starting", new ImplementStep([]).BuildPrompt(context, []));
     }
 
     [Fact]
@@ -129,6 +132,7 @@ public class StepsTests
         var context = Context(NewRun());
         context.Specification = SpecFor(SpecificationOutcome.Proceeded);
         var text = new ImplementStep([]).PreparePrompt(context, [], taskReviewHandoff: true).Text;
+        Assert.Contains("Acceptance is not proof of delivery", text);
         Assert.DoesNotContain("say in your summary", text);
         Assert.Contains("only inside the required JSON fields", text);
     }
