@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\CFactory.Agents\CFactory.Agents.csproj" />
+    <ProjectReference Include="..\CFactory.Core.Tests\CFactory.Core.Tests.csproj" />
     <ProjectReference Include="..\FakeClaude\FakeClaude.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
@@ -27,6 +28,7 @@
     <Content Include="Samples\*.jsonl" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="PiWorkerGateReporter.mjs" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="PiWorkerBridgePreload.mjs" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="PiWorkerPausePreload.mjs" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="PiWorkerGateLaunch.cjs" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="PiWorkerGateLaunch.py" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

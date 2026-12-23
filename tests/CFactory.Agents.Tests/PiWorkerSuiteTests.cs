@@ -1,6 +1,8 @@
 using System.Text.Json;
 using CFactory.Core;
 using CFactory.Core.TestImpact;
+using CFactory.Core.Tests;
+using Microsoft.Extensions.Time.Testing;
 using Xunit.Abstractions;
 
 namespace CFactory.Agents.Tests;
@@ -22,6 +24,7 @@ public sealed class PiWorkerSuiteTests(PiWorkerSuiteTests.SuiteFixture fixture) 
         Assert.Contains($"{typeof(PiWorkerSuiteTests).FullName}.{nameof(Candidate_Node_case_has_a_named_observed_result)}", direct);
         Assert.Contains($"{typeof(PiWorkerSuiteTests).FullName}.{nameof(Candidate_suite_is_complete_and_staged_in_a_private_directory)}", direct);
         Assert.Contains($"{typeof(PiWorkerSuiteTests).FullName}.{nameof(Real_worker_and_host_hold_quick_check_without_request_watchdog)}", direct);
+        Assert.Contains($"{typeof(PiWorkerSuiteTests).FullName}.{nameof(Scheduler_pauses_and_resumes_with_independent_real_worker_watchdogs)}", direct);
         Assert.Empty(TestSelector.Select(map, request with { FixtureFiles = [] }).Direct);
     }
 
@@ -53,6 +56,14 @@ public sealed class PiWorkerSuiteTests(PiWorkerSuiteTests.SuiteFixture fixture) 
         Assert.True(result.BridgeError is null, result.BridgeError);
     }
 
+    [Fact]
+    public async Task Scheduler_pauses_and_resumes_with_independent_real_worker_watchdogs()
+    {
+        var result = await fixture.Run.Value;
+        Assert.True(result.Report.Errors.Count == 0, string.Join(Environment.NewLine, result.Report.Errors));
+        Assert.True(result.PauseBridgeError is null, result.PauseBridgeError);
+    }
+
     internal static void AssertObservedCase(SuiteResult result, NodeCase nodeCase)
     {
         var matching = result.Report.Cases.Where(item => item.Name == nodeCase.Name).ToArray();
@@ -78,8 +89,77 @@ public sealed class PiWorkerSuiteTests(PiWorkerSuiteTests.SuiteFixture fixture) 
             if (errors.Count != 0) return new(stage, new([], [..errors, $"npm cache used: {cache}"]));
             var report = await PiWorkerGate.RunCandidateTests(stage, OperatingSystem.IsWindows());
             if (report.Errors.Count != 0) return new(stage, report, "Node suite failed before bridge test.");
-            try { await RunBridge(stage); return new(stage, report); }
-            catch (Exception ex) { return new(stage, report, ex.ToString()); }
+            try { await RunBridge(stage); }
+            catch (Exception ex) { return new(stage, report, ex.ToString(), "Quick-check bridge failed before pause bridge."); }
+            try { await RunPauseBridge(stage); return new(stage, report); }
+            catch (Exception ex) { return new(stage, report, PauseBridgeError: ex.ToString()); }
+        }
+
+        private static async Task RunPauseBridge(string stage)
+        {
+            var state = Path.Combine(stage, "bridge-state");
+            var worker = Path.Combine(state, "pi", "worker");
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "PiWorkerPausePreload.mjs"), Path.Combine(worker, "bridge-preload.mjs"), true);
+            var store = new InMemoryRunStore();
+            var workspaces = new FakeWorkspaceProvider();
+            var notifier = new RecordingNotifier();
+            var time = new FakeTimeProvider(new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var config = new FactoryConfig { AgentBackend = AgentBackends.Pi, Pi = new PiConfig { DefaultModel = "gpt-4.1" } };
+            var pipelines = new PipelineSelector(store, workspaces, config, Path.Combine(stage, "worktrees"),
+                new FakeCommandRunner(), new RulesLocation(Path.Combine(stage, "rules"), false));
+            var scheduler = new RunScheduler(store, new PiAgentRunner(PiWorkerGate.NodeExecutable, state), pipelines,
+                workspaces, config, notifier, Path.Combine(stage, "scheduler-work"), timeProvider: time);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var loop = scheduler.RunLoopAsync(timeout.Token);
+            try
+            {
+                var run = await scheduler.SubmitAsync("text", "pause bridge", "synthetic request");
+                await notifier.WaitForRunStateAsync(run.Id, RunState.Paused).WaitAsync(timeout.Token);
+                var first = await ReadObservation("pause-first.json");
+                Assert.Equal("exited", first.GetProperty("phase").GetString());
+                Assert.Equal("completed", first.GetProperty("state").GetString());
+                Assert.True(first.GetProperty("callbacks").GetInt32() > 0);
+                Assert.Equal(0, first.GetProperty("timers").GetInt32());
+                Assert.Equal(first.GetProperty("callbacks").GetInt32(), first.GetProperty("fired").GetInt32());
+                Assert.False(first.GetProperty("aborted").GetBoolean());
+                Assert.Equal(ExecutionState.Limited, Assert.Single(await store.ListExecutionsAsync(run.Id)).State);
+
+                await scheduler.ResumeAsync(run.Id);
+                var second = await ReadObservation("pause-second.json");
+                Assert.Equal("active", second.GetProperty("phase").GetString());
+                Assert.NotEqual(first.GetProperty("pid").GetInt32(), second.GetProperty("pid").GetInt32());
+                Assert.Equal("active", second.GetProperty("state").GetString());
+                Assert.Equal(1, second.GetProperty("timers").GetInt32());
+                Assert.False(second.GetProperty("aborted").GetBoolean());
+                await File.WriteAllTextAsync(Path.Combine(worker, "pause-probe"), "probe", timeout.Token);
+                do
+                {
+                    await Task.Delay(10, timeout.Token);
+                    second = await ReadObservation("pause-second.json");
+                } while (second.GetProperty("phase").GetString() != "before-deadline");
+                Assert.Equal(99, second.GetProperty("now").GetInt32());
+                Assert.Equal(1, second.GetProperty("timers").GetInt32());
+                Assert.False(second.GetProperty("aborted").GetBoolean());
+                await File.WriteAllTextAsync(Path.Combine(worker, "pause-advance"), "advance", timeout.Token);
+                await notifier.WaitForRunStateAsync(run.Id, RunState.Failed).WaitAsync(timeout.Token);
+                second = await ReadObservation("pause-second.json");
+                Assert.Equal("exited", second.GetProperty("phase").GetString());
+                Assert.Equal("timed-out", second.GetProperty("state").GetString());
+                Assert.Equal(1, second.GetProperty("fired").GetInt32());
+                Assert.Equal(0, second.GetProperty("timers").GetInt32());
+                Assert.True(second.GetProperty("aborted").GetBoolean());
+                var executions = await store.ListExecutionsAsync(run.Id);
+                Assert.Equal(new[] { ExecutionState.Limited, ExecutionState.Failed }, executions.Select(e => e.State));
+            }
+            finally { await timeout.CancelAsync(); try { await loop; } catch (OperationCanceledException) { } }
+
+            async Task<JsonElement> ReadObservation(string name)
+            {
+                var path = Path.Combine(worker, name);
+                while (!File.Exists(path)) await Task.Delay(10, timeout.Token);
+                using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path, timeout.Token));
+                return document.RootElement.Clone();
+            }
         }
 
         private static async Task RunBridge(string stage)
@@ -196,7 +276,7 @@ public sealed class PiWorkerSuiteTests(PiWorkerSuiteTests.SuiteFixture fixture) 
         public Task RemoveAsync(string repoPath, string worktreePath, string? branch, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    internal sealed record SuiteResult(string Stage, PiWorkerGate.CandidateRun Report, string? BridgeError = null);
+    internal sealed record SuiteResult(string Stage, PiWorkerGate.CandidateRun Report, string? BridgeError = null, string? PauseBridgeError = null);
 
     // xUnit abbreviates long string arguments. Serialize a case value so the test
     // identity can show the full Node name and label observed exclusions explicitly.
