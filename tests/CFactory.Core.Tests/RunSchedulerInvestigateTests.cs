@@ -830,7 +830,8 @@ public partial class RunSchedulerTests
             (await h.Store.ListExecutionsAsync(proceeded.Id)).Select(e => e.Stage));
         var implement = h.Runner.Requests.Last(r => r.Role == "implement");
         Assert.Contains("<specification>", implement.Prompt);
-        Assert.Contains("known to the developer and could not be resolved", implement.Prompt);
+        Assert.Contains("The developer authorized starting this run despite the gaps marked accepted", implement.Prompt);
+        Assert.Contains("\"accepted\": true", implement.Prompt);
         Assert.Single(h.Runner.Requests, r => r.Role == "investigate");
     }
 

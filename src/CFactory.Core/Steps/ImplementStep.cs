@@ -241,8 +241,10 @@ public sealed class ImplementStep(IReadOnlyList<IAttemptCheck> checks, IReadOnly
             "Verification plan ownership is the original investigation's assignment; after a replan use the current task plan. Claims and unknowns are not proof.",
             "The expected areas are a starting point, not a limit.",
         };
-        if (specification.Outcome == SpecificationOutcome.Proceeded)
-            sentences.Add("The gaps marked accepted are known to the developer and could not be resolved. " +
+        if (specification.Outcome == SpecificationOutcome.Proceeded && specification.Gaps.Any(g => g.Accepted))
+            sentences.Add("The developer authorized starting this run despite the gaps marked accepted in the factory specification. " +
+                "Their blocking severity describes the original investigation. Do not stop solely to request the same decision or missing delivery confirmation again, even if the original PBI lists it as a start condition. " +
+                "Acceptance is not proof of delivery or permission to skip checks. Verify the capabilities you need in the worktree and report any concrete blocker. " +
                 (dispositionsOnly ? "Choose the most reasonable reading. Explain relevant choices only inside the required JSON fields."
                     : "Choose the most reasonable reading and say in your summary what you chose."));
         return string.Join(" ", sentences) + nl + nl + SpecificationPrompt.Block(specification);

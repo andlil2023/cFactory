@@ -833,7 +833,7 @@ cfactory proceed <run-id>     # Queued run #<n>: <title>
 - It is allowed only for a run that needs clarification. For a run in another state the message is `Run #<id> is <state>. Only a run that needs clarification can be proceeded.` and nothing is queued.
 - The run's repository must still be configured in `config.json`, else the message is `Repository '<name>' is no longer configured.`
 - The new run has the steps `load-rules`, `prepare-workspace` and the task loop (`implement` and `commit`). It is not investigated again: it gets the original run's tasks, or one task when the original run has none. The stored specification is copied to it with the outcome `proceeded`, and every blocking gap is marked accepted.
-- The implement agent is told to choose the most reasonable reading of an accepted gap and to say in its summary what it chose. The reviewer raises no finding about an accepted gap.
+- The implement agent is told to start despite accepted gaps rather than ask for the same decision again. Acceptance does not prove a prerequisite was delivered or waive checks. The agent must still report a concrete missing capability, choose a reasonable interpretation of any ambiguity and explain its choice. The reviewer raises no finding about an accepted gap.
 - The repository may have moved on since the investigation, so the expected areas are hints only.
 - The run page shows "Proceeds from run #<n>". You can proceed from the same run more than once. Each call is a new run.
 

@@ -638,6 +638,16 @@ public sealed class GitHubDeliveryTests
         Assert.Equal(SpecificationOutcome.Proceeded, spec.Outcome);
         Assert.True(Assert.Single(spec.Gaps).Accepted);
         Assert.False(Assert.Single((await factory.Store.GetSpecificationAsync(original.Id))!.Gaps).Accepted);
+        var implementations = agent.Requests.Where(r => r.Role == "implement").ToArray();
+        Assert.NotEmpty(implementations);
+        Assert.All(implementations, request =>
+        {
+            Assert.Contains("Do not start until PR #22 has merged.", request.Prompt);
+            Assert.Contains("Do not stop solely to request the same decision or missing delivery confirmation again", request.Prompt);
+            Assert.Contains("Acceptance is not proof of delivery or permission to skip checks.", request.Prompt);
+            Assert.Contains("\"accepted\": true", request.Prompt);
+            Assert.DoesNotContain("<factory_delivery>", request.Prompt);
+        });
         Assert.Equal(3, commands.Checks);
     }
 }
