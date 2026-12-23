@@ -11,7 +11,7 @@ internal static class TestResultLookup
     {
         var snapshot = evidence.Select(e => e with { Results = e.Results.ToArray() }).ToArray();
         return BindPages(identity => snapshot.SelectMany(e => e.Results.Where(r => r.Method == identity || r.TestName == identity)
-                .Select(r => new { e.Command, e.Scope, r.Project, r.Method, r.TestName, r.Outcome })),
+                .Select(r => new { e.Command, e.Scope, r.Project, r.Method, r.TestName, r.Outcome, r.CaseAmbiguous })),
             "current authoritative check pass; execution evidence, not proof of criterion coverage",
             snapshot.Length > 0,
             snapshot.All(e => !e.EvidenceLimited && e.OmittedResults == 0 && e.OmittedPotentiallyRelevantResults == 0));

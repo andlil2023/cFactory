@@ -24,6 +24,17 @@ internal sealed class TaskCommandReport : IDisposable
             throw new StepFailedException(command, "Configured test command did not produce trustworthy task results. " +
                 reports.FirstOrDefault(p => p.Error is not null)?.Error, failureKind: "tool failure")
                 { UntrustedTestResults = true, ReportProblem = SelectedTestTrx.ReportProblem(reports.Length) };
+        // Distinct target binaries may legitimately report the same tests. Within one producer,
+        // however, repeated displays or identifiers across files cannot prove independent runs.
+        var indexedRows = reports.SelectMany((report, index) => report.Actual.Select(row => (Row: row, Report: index, Producer: SelectedTestTrx.Producer(row.CodeBase)))).ToArray();
+        static bool CrossReport<TKey>(IEnumerable<((TKey Key, string? Producer) Identity, int Report)> entries) =>
+            entries.GroupBy(e => e.Identity).Any(g => g.Select(e => e.Report).Distinct().Skip(1).Any());
+        if (CrossReport(indexedRows.Select(x => ((Key: (x.Row.Method, x.Row.TestName), Producer: x.Producer), x.Report))) ||
+            CrossReport(indexedRows.Select(x => ((Key: x.Row.TestId, Producer: x.Producer), x.Report))) ||
+            CrossReport(indexedRows.Where(x => x.Row.ExecutionId is not null)
+                .Select(x => ((Key: x.Row.ExecutionId!.Value, Producer: x.Producer), x.Report))))
+            throw new StepFailedException(command, "Configured test command produced conflicting results across TRX reports.", failureKind: "tool failure")
+                { UntrustedTestResults = true, ReportProblem = "untrusted report: duplicate test display or execution across TRX reports" };
         var projects = RepositoryAssemblies.Resolve(context.WorkingDirectory, []).ProjectAssemblyNames;
         var producers = reports.SelectMany(p => p.Actual).Select(r => r.CodeBase).OfType<string>()
             .Distinct(StringComparer.Ordinal).ToDictionary(p => p,
@@ -33,7 +44,7 @@ internal sealed class TaskCommandReport : IDisposable
                     return (Project: project, Image: project is null || !captureImage ? null :
                         final || context.Scope?.ObserveReviewResults == true ? TaskExecutionProof.ImageHash(p) : TaskExecutionProof.FixtureImage(context, p));
                 }, StringComparer.Ordinal);
-        var rows = reports.SelectMany(p => TaskExecutionProof.MarkAmbiguousRows(p.Actual)).Select(r => r with
+        var rows = reports.SelectMany(p => p.Actual).Select(r => r with
         {
             Project = r.CodeBase is { } binary ? producers[binary].Project : null,
             FixtureImage = r.CodeBase is { } dll ? producers[dll].Image : null

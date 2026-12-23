@@ -275,15 +275,24 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
         void Inspect(CommandResult process, IReadOnlyCollection<string> lines)
         {
             var files = results.GetFiles("*.trx", SearchOption.AllDirectories);
-            var read = files.Select(f => SelectedTestTrx.Read(replaced.Name, [], f.FullName, captureProducer: project is not null)).ToArray();
+            var read = files.Select(f => SelectedTestTrx.Read(replaced.Name, [], f.FullName, captureProducer: project is not null, singleProducer: true)).ToArray();
             // This invocation targets exactly one DLL. A report cannot redirect its results to another producer.
             if (read.SelectMany(p => p.Actual).Any(r => r.CodeBase is { } path &&
                     (!Path.IsPathFullyQualified(path) || Path.GetFullPath(path) != dll)))
                 throw new StepFailedException("test-impact", $"{command.Name}: reported test producer differs from the selected DLL.",
                     failureKind: "tool failure") { UntrustedTestResults = true, ReportProblem = "wrong producer: report conflicts with selected assembly" };
+            // Separate reports cannot establish distinct executions when a display or ID is reused.
+            var indexed = read.SelectMany((report, index) => report.Actual.Select(row => (Row: row, Report: index))).ToArray();
+            static bool CrossReport<TKey>(IEnumerable<(TKey Key, int Report)> entries) =>
+                entries.GroupBy(e => e.Key).Any(g => g.Select(e => e.Report).Distinct().Skip(1).Any());
+            if (CrossReport(indexed.Select(x => ((x.Row.Method, x.Row.TestName), x.Report))) ||
+                CrossReport(indexed.Select(x => (x.Row.TestId, x.Report))) ||
+                CrossReport(indexed.Where(x => x.Row.ExecutionId is not null).Select(x => (x.Row.ExecutionId!.Value, x.Report))))
+                throw new StepFailedException("test-impact", $"{command.Name}: conflicting test identity across reports.",
+                    failureKind: "tool failure") { UntrustedTestResults = true, ReportProblem = "ambiguous test identity across reports" };
             runnerMs = RunnerMilliseconds(read, process.Duration);
             var actual = read.SelectMany(p => project is null ? p.Actual :
-                TaskExecutionProof.MarkAmbiguousRows(p.Actual.Select(r => r with { CodeBase = dll }))).ToList();
+                p.Actual.Select(r => r with { CodeBase = dll })).ToList();
             if (context.Scope?.Task.Evidence?.FinalSuiteRepair is not null)
             {
                 var requested = selected.Select(t => t.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
@@ -295,6 +304,10 @@ public sealed class TestImpactCheck(VerifyCommand replaced, TestImpactConfig con
                 var methods = selected.Select(t => t.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
                 rows.AddRange(actual.Select(r => methods.Contains(r.Method) ? r with { Project = project, FixtureImage = image } : r));
             }
+            if (actual.Any(a => a.Outcome == SelectedTestOutcome.VerificationError))
+                throw new StepFailedException("test-impact", $"{command.Name}: test results have ambiguous execution identity.",
+                    failureKind: "tool failure")
+                    { UntrustedTestResults = true, ReportProblem = "ambiguous test execution identity" };
             if (process.ExitCode != 0 && !process.TimedOut &&
                 (actual.Any(a => a.Outcome == SelectedTestOutcome.Failed) || lines.Any(IsSourceDiagnostic)))
                 return; // actionable code or assertion failure

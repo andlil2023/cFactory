@@ -9,7 +9,7 @@ internal sealed class FinalTestEvidence
     internal const string Kind = "final-test-evidence";
     private readonly List<(int Position, TaskTestVerificationEvidence Report)> reports = [];
     private sealed record Row([property: JsonRequired] int Position, string Command, string Project, string Image, string Method,
-        string TestName, [property: JsonRequired] SelectedTestOutcome Outcome);
+        string TestName, [property: JsonRequired] SelectedTestOutcome Outcome, [property: JsonRequired] bool CaseAmbiguous);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter<SelectedTestOutcome>(allowIntegerValues: false) },
@@ -58,7 +58,7 @@ internal sealed class FinalTestEvidence
                 throw new WorkspaceException($"Final verification did not establish required test execution: {gap.Obligation}.");
         // Never persist absolute DLL paths or arbitrary console output in the lookup.
         var results = reports.SelectMany(p => p.Report.Results.Select(r => new Row(p.Position, p.Report.Command,
-            r.Project!, r.FixtureImage!, r.Method, r.TestName, r.Outcome))).ToArray();
+            r.Project!, r.FixtureImage!, r.Method, r.TestName, r.Outcome, r.CaseAmbiguous))).ToArray();
         return JsonSerializer.Serialize(new Snapshot(invocation, candidate, results), Json);
     }
 

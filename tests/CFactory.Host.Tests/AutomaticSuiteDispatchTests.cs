@@ -50,8 +50,8 @@ public sealed class AutomaticSuiteDispatchTests
             if (req.FinalTrxPath is { } path)
                 File.WriteAllText(path, $"""
                     <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
-                    <UnitTestResult testId="row" testName="custom display" outcome="Failed"><Output><ErrorInfo><Message>private diagnostic</Message></ErrorInfo></Output></UnitTestResult></Results>
-                    <TestDefinitions><UnitTest id="row"><TestMethod className="{name[..name.LastIndexOf('.')]}" name="{name.Split('.').Last()}"/></UnitTest></TestDefinitions></TestRun>
+                    <UnitTestResult testId="00000000-0000-0000-0000-000000000001" testName="custom display" outcome="Failed"><Output><ErrorInfo><Message>private diagnostic</Message></ErrorInfo></Output></UnitTestResult></Results>
+                    <TestDefinitions><UnitTest id="00000000-0000-0000-0000-000000000001"><TestMethod className="{name[..name.LastIndexOf('.')]}" name="{name.Split('.').Last()}"/></UnitTest></TestDefinitions></TestRun>
                     """);
         };
         var run = await h.Submit();
@@ -166,8 +166,8 @@ public sealed class AutomaticSuiteDispatchTests
                 filters.Add(System.Xml.Linq.XDocument.Load(args[index + 1]).Descendants("TestCaseFilter").Single().Value);
                 File.WriteAllText(Path.Combine(args[args.IndexOf("--results-directory") + 1], "selected.trx"), $"""
                     <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
-                    <UnitTestResult testId="row" testName="{Test}" outcome="{(badProof == "skipped" ? "NotExecuted" : "Passed")}"/></Results>
-                    <TestDefinitions><UnitTest id="row"><TestMethod className="{typeof(FinalCommandTrxTests).FullName}" name="{nameof(FinalCommandTrxTests.Unsupported_report_is_not_repair_evidence)}"/></UnitTest></TestDefinitions></TestRun>
+                    <UnitTestResult testId="00000000-0000-0000-0000-000000000001" testName="{Test}" outcome="{(badProof == "skipped" ? "NotExecuted" : "Passed")}"/></Results>
+                    <TestDefinitions><UnitTest id="00000000-0000-0000-0000-000000000001"><TestMethod className="{typeof(FinalCommandTrxTests).FullName}" name="{nameof(FinalCommandTrxTests.Unsupported_report_is_not_repair_evidence)}"/></UnitTest></TestDefinitions></TestRun>
                     """);
             }
             if (req.FinalTrxPath is { } path)
@@ -180,9 +180,9 @@ public sealed class AutomaticSuiteDispatchTests
                 var qualifier = badProof == "qualified-outside-map" ? ", Other.Tests, Version=1.0.0.0" : "";
                 File.WriteAllText(path, $"""
                     <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
-                    <UnitTestResult testId="row" testName="{display}" outcome="Failed"><Output><ErrorInfo><Message>{Expected}
+                    <UnitTestResult testId="00000000-0000-0000-0000-000000000001" testName="{display}" outcome="Failed"><Output><ErrorInfo><Message>{Expected}
                     {Actual}</Message></ErrorInfo></Output></UnitTestResult></Results>
-                    <TestDefinitions><UnitTest id="row" {storageAttr}><TestMethod {codeAttr} className="{typeof(FinalCommandTrxTests).FullName}{qualifier}" name="{nameof(FinalCommandTrxTests.Unsupported_report_is_not_repair_evidence)}"/></UnitTest></TestDefinitions></TestRun>
+                    <TestDefinitions><UnitTest id="00000000-0000-0000-0000-000000000001" {storageAttr}><TestMethod {codeAttr} className="{typeof(FinalCommandTrxTests).FullName}{qualifier}" name="{nameof(FinalCommandTrxTests.Unsupported_report_is_not_repair_evidence)}"/></UnitTest></TestDefinitions></TestRun>
                     """);
             }
         };
@@ -307,8 +307,8 @@ public sealed class AutomaticSuiteDispatchTests
         var method = nameof(FinalCommandTrxTests.Unsupported_report_is_not_repair_evidence);
         string Report(string dll, string outcome) => $"""
             <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
-            <UnitTestResult testId="id" testName="{Test}" outcome="{outcome}"><Output><ErrorInfo><Message>missing widget</Message></ErrorInfo></Output></UnitTestResult></Results>
-            <TestDefinitions><UnitTest id="id"><TestMethod codeBase="{System.Security.SecurityElement.Escape(dll)}" className="{fixture}" name="{method}"/></UnitTest></TestDefinitions></TestRun>
+            <UnitTestResult testId="00000000-0000-0000-0000-000000000001" testName="{Test}" outcome="{outcome}"><Output><ErrorInfo><Message>missing widget</Message></ErrorInfo></Output></UnitTestResult></Results>
+            <TestDefinitions><UnitTest id="00000000-0000-0000-0000-000000000001"><TestMethod codeBase="{System.Security.SecurityElement.Escape(dll)}" className="{fixture}" name="{method}"/></UnitTest></TestDefinitions></TestRun>
             """;
         h.Commands.OnRun = req => {
             if (req.FinalTrxPath is { } path) File.WriteAllText(path, Report(a, edits == 1 ? "Failed" : switchOutput ? "NotExecuted" : "Passed"));
@@ -397,8 +397,8 @@ public sealed class AutomaticSuiteDispatchTests
             var outcome = isFinal && finals.Count == 1 ? "Failed" : isFinal && !hasMappedPath ? "NotExecuted" : "Passed";
             File.WriteAllText(req.FinalTrxPath ?? Path.Combine(args[args.IndexOf("--results-directory") + 1], "selected.trx"), $"""
                 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
-                <UnitTestResult testId="id" testName="{Test}" outcome="{outcome}"><Output><ErrorInfo><Message>missing widget</Message></ErrorInfo></Output></UnitTestResult></Results>
-                <TestDefinitions><UnitTest id="id" {Attr("storage", isFinal ? storage : null)}><TestMethod {Attr("codeBase", isFinal ? code : args[1])} className="{typeof(FinalCommandTrxTests).FullName}, App.Tests" name="{nameof(FinalCommandTrxTests.Unsupported_report_is_not_repair_evidence)}"/></UnitTest></TestDefinitions></TestRun>
+                <UnitTestResult testId="00000000-0000-0000-0000-000000000001" testName="{Test}" outcome="{outcome}"><Output><ErrorInfo><Message>missing widget</Message></ErrorInfo></Output></UnitTestResult></Results>
+                <TestDefinitions><UnitTest id="00000000-0000-0000-0000-000000000001" {Attr("storage", isFinal ? storage : null)}><TestMethod {Attr("codeBase", isFinal ? code : args[1])} className="{typeof(FinalCommandTrxTests).FullName}, App.Tests" name="{nameof(FinalCommandTrxTests.Unsupported_report_is_not_repair_evidence)}"/></UnitTest></TestDefinitions></TestRun>
                 """);
         };
         h.Commands.On("dotnet test " + finalDll, FakeCommand.Fail(1, "quiet failure"), FakeCommand.Pass());

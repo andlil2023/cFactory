@@ -9,7 +9,7 @@ public static class SelectedTestTrx
     public static SelectedTestProjectEvidence Read(string project, IReadOnlyList<SelectedTest> requests, string path) =>
         Read(project, requests, path, captureProducer: false);
 
-    internal static SelectedTestProjectEvidence Read(string project, IReadOnlyList<SelectedTest> requests, string path, bool captureProducer)
+    internal static SelectedTestProjectEvidence Read(string project, IReadOnlyList<SelectedTest> requests, string path, bool captureProducer, bool singleProducer = false)
     {
         ArgumentNullException.ThrowIfNull(requests);
         if (requests.Any(r => r.Project != project))
@@ -36,27 +36,39 @@ public static class SelectedTestTrx
                 results = new XElement(ns + "Results");
             }
             var definitions = Unique(root, ns + "TestDefinitions");
-            var byId = new Dictionary<string, (string Method, string? CodeBase)>(StringComparer.OrdinalIgnoreCase);
+            var byId = new Dictionary<Guid, (string Method, string? CodeBase, Guid? Execution)>();
             if (definitions is not null)
             {
                 foreach (var definition in definitions.Elements(ns + "UnitTest"))
                 {
-                    var id = Required(definition, "id");
+                    var id = Identifier(definition, "id");
                     var method = Unique(definition, ns + "TestMethod") ?? throw new FormatException("Missing test method.");
                     var className = Required(method, "className").Split(',')[0].Trim();
                     var name = Required(method, "name");
-                    if (!byId.TryAdd(id, (className + "." + name, (string?)method.Attribute("codeBase"))))
+                    var execution = Unique(definition, ns + "Execution");
+                    if (!byId.TryAdd(id, (className + "." + name, (string?)method.Attribute("codeBase"),
+                            execution is null ? null : Identifier(execution, "id"))))
                         throw new FormatException("Duplicate test definition.");
                 }
             }
 
-            var actual = new List<SelectedTestActual>();
+            var parsed = new List<(SelectedTestActual Row, bool MappedExecution)>();
+            var testIds = new HashSet<Guid>();
+            var executionIds = new HashSet<Guid>();
             foreach (var result in results.Elements())
             {
                 if (result.Name != ns + "UnitTestResult")
                     throw new FormatException("Unsupported TRX result type.");
-                if (!byId.TryGetValue(Required(result, "testId"), out var method))
+                var testId = Identifier(result, "testId");
+                if (!byId.TryGetValue(testId, out var method))
                     throw new FormatException("Result has no test definition.");
+                if (!testIds.Add(testId)) throw new FormatException("Duplicate result test ID.");
+                Guid? execution = result.Attribute("executionId") is null ? null : Identifier(result, "executionId");
+                if (execution is not null && !executionIds.Add(execution.Value))
+                    throw new FormatException("Invalid or duplicate result execution ID.");
+                if (execution is not null && method.Execution is not null &&
+                    execution != method.Execution)
+                    throw new FormatException("Result execution does not match test definition.");
                 var outcome = Required(result, "outcome") switch
                 {
                     "Passed" => SelectedTestOutcome.Passed,
@@ -64,8 +76,18 @@ public static class SelectedTestTrx
                     "NotExecuted" => SelectedTestOutcome.Skipped,
                     _ => throw new FormatException("Unsupported TRX outcome.")
                 };
-                actual.Add(new SelectedTestActual(method.Method, Required(result, "testName"), outcome) { CodeBase = captureProducer ? method.CodeBase : null });
+                parsed.Add((new SelectedTestActual(method.Method, Required(result, "testName"), outcome)
+                    { CodeBase = captureProducer ? method.CodeBase : null, TestId = testId, ExecutionId = execution }, execution is not null && method.Execution is not null));
             }
+
+            // A shared display can represent distinct xUnit theory rows. Only the joined,
+            // unique test and execution IDs establish that these are separate executions.
+            var duplicates = parsed.GroupBy(p => (p.Row.Method, p.Row.TestName, CodeBase: singleProducer ? null : Producer(p.Row.CodeBase)))
+                .Where(g => g.Count() > 1).ToDictionary(g => g.Key, g => g.All(p => p.MappedExecution));
+            var actual = parsed.Select(p => duplicates.TryGetValue((p.Row.Method, p.Row.TestName, CodeBase: singleProducer ? null : Producer(p.Row.CodeBase)), out var mapped)
+                ? p.Row with { CaseAmbiguous = true, Outcome = !mapped && p.Row.Outcome == SelectedTestOutcome.Passed
+                    ? SelectedTestOutcome.VerificationError : p.Row.Outcome }
+                : p.Row).ToList();
 
             var evidence = requests.Select(request =>
             {
@@ -74,9 +96,8 @@ public static class SelectedTestTrx
                 // A method request includes every row; a row request must resolve unambiguously.
                 // Even a passing requested row cannot hide a nonpassing sibling in its fallback group.
                 var outcome = matches.Length == 0 ? SelectedTestOutcome.NotFound :
-                    (request.CaseName is not null && matches.Length != 1) ||
-                    group.GroupBy(a => a.TestName, StringComparer.Ordinal).Any(g => g.Count() > 1)
-                        ? SelectedTestOutcome.VerificationError :
+                    (request.CaseName is not null && (matches.Length != 1 || matches.Any(a => a.CaseAmbiguous))) ||
+                    group.Any(a => a.Outcome == SelectedTestOutcome.VerificationError) ? SelectedTestOutcome.VerificationError :
                     group.Any(a => a.Outcome == SelectedTestOutcome.Failed) ? SelectedTestOutcome.Failed :
                     group.Any(a => a.Outcome == SelectedTestOutcome.Skipped) ? SelectedTestOutcome.Skipped :
                     SelectedTestOutcome.Passed;
@@ -101,6 +122,17 @@ public static class SelectedTestTrx
         }
     }
 
+    internal static string? Producer(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            var normalized = Path.IsPathFullyQualified(path) ? Path.GetFullPath(path) : path;
+            return OperatingSystem.IsWindows() ? normalized.ToUpperInvariant() : normalized;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return path; }
+    }
+
     // Element() silently takes the first sibling, potentially hiding a conflicting outcome or identity.
     private static XElement? Unique(XElement parent, XName name)
     {
@@ -113,6 +145,13 @@ public static class SelectedTestTrx
     internal static string ReportProblem(int files) => files == 0
         ? "untrusted or unavailable report: no TRX in the invocation directory; check the results directory and logger"
         : "untrusted or unavailable report: invalid or unreadable TRX; check file access, report structure, test definitions and outcomes";
+
+    private static Guid Identifier(XElement element, string name)
+    {
+        var value = Required(element, name);
+        return Guid.TryParse(value, out var id) && id != Guid.Empty
+            ? id : throw new FormatException($"Invalid {name} GUID.");
+    }
 
     private static string Required(XElement element, string name)
     {

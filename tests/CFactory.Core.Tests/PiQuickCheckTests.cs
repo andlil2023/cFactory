@@ -220,7 +220,21 @@ public sealed class PiChangedTestsQuickCheckTests : IDisposable
     public async Task Changed_tests_counts_skipped_rows()
     {
         workspaces.Diff = FooChanged;
-        TestRunWrites(("N.Tests.UnitTests.CallsFoo", "Passed"), ("N.Tests.UnitTests.CallsFoo", "NotExecuted"));
+        commands.OnRun = request =>
+        {
+            if (request.Args[0] != "test") return;
+            var xml = System.Xml.Linq.XDocument.Parse(SelectedTestExecutionTests.Trx(
+                [("N.Tests.UnitTests.CallsFoo", "Passed"), ("N.Tests.UnitTests.CallsFoo", "NotExecuted")]));
+            System.Xml.Linq.XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+            var results = xml.Root!.Element(ns + "Results")!.Elements().ToArray();
+            var definitions = xml.Root.Element(ns + "TestDefinitions")!.Elements().ToArray();
+            for (var i = 0; i < results.Length; i++)
+            {
+                results[i].SetAttributeValue("executionId", $"10000000-0000-0000-0000-{i + 1:x12}");
+                definitions[i].Add(new System.Xml.Linq.XElement(ns + "Execution", new System.Xml.Linq.XAttribute("id", $"10000000-0000-0000-0000-{i + 1:x12}")));
+            }
+            xml.Save(Path.Combine(Arg(request, "--results-directory"), "quick.trx"));
+        };
 
         var result = await Bind(config)("changed", null, null, default);
 

@@ -230,7 +230,7 @@ public sealed class ReviewCheck(IRunStore store, IWorkspaceProvider workspaces, 
                 "omittedPotentiallyRelevantResults counts rows not shown; missing rows must not be assumed passed. All rows remain in durable output. " +
                 "An omitted test has no individual outcome shown here. Treat these rows as execution evidence, not proof of AC coverage: " +
                 "inspect the test assertions and production code to judge whether each criterion is demonstrated. " +
-                "Do not reject missing execution proof for a case whose actual passing outcome is supplied. " +
+                "Do not reject missing execution proof for a case whose actual unambiguous passing outcome is supplied. A caseAmbiguous row does not establish an exact case, even if its outcome is Passed. " +
                 "When factory_test_results is available, look up an omitted case by its exact fully qualified runtime method or exact test name before raising a missing-execution-evidence blocker. " +
                 "The lookup reads this check pass's complete observed rows, not just this excerpt, and runs no tests. Follow nextOffset to inspect additional rows. " +
                 "not-observed or unavailable is unknown execution evidence, not proof that no test exists or that it failed.\n<test_impact_evidence>\n" +

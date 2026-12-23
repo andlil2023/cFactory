@@ -17,6 +17,42 @@ public sealed class AcceptanceTestResultLookupTests
         """{"summary":"Fine","criteria":[{"id":"AC1","met":true,"reason":"Checked the branch"}],"findings":[]}""");
 
     [Fact]
+    public async Task Ambiguous_trx_rows_survive_live_and_reopened_recorded_lookup_and_legacy_is_unknown()
+    {
+        var root = Directory.CreateTempSubdirectory("cf-ambiguous-lookup-");
+        try
+        {
+            var trx = Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-truncated-display.trx.txt");
+            var actual = SelectedTestTrx.Read("project", [], trx).Actual.ToArray();
+            Assert.Equal(2, actual.Length);
+            Assert.All(actual, r => { Assert.True(r.CaseAmbiguous); Assert.Equal(SelectedTestOutcome.Passed, r.Outcome); });
+            var live = TestResultLookup.Bind([new TaskTestVerificationEvidence(Command, "configured test command", [], actual)]);
+            using (var page = JsonDocument.Parse(await live(actual[0].TestName, 0, default)))
+                Assert.All(page.RootElement.GetProperty("results").EnumerateArray(), r => Assert.True(r.GetProperty("caseAmbiguous").GetBoolean()));
+            var database = Path.Combine(root.FullName, "run.db");
+            long runId;
+            await using (var store = new SqliteRunStore(database, TimeProvider.System))
+            {
+                await store.InitializeAsync();
+                var run = await AddRunAsync(store, AgentBackends.Pi);
+                runId = run.Id;
+                await AddEvidenceAsync(store, run, 1, 1, actual);
+                var execution = await store.AddExecutionAsync(run.Id, "implement", "implement", "model", 2, 1);
+                await store.AppendOutputAsync(execution.Id, "task-test-evidence", "{\"command\":\"legacy\",\"scope\":\"configured test command\",\"results\":[{\"method\":\"Legacy.Method\",\"testName\":\"Legacy case\",\"outcome\":\"Passed\"}]}");
+            }
+            await using var reopened = new SqliteRunStore(database, TimeProvider.System);
+            await reopened.InitializeAsync();
+            var lookup = await RecordedTaskResultLookup.BindAsync(reopened, runId, default);
+            using var recorded = JsonDocument.Parse(await lookup(actual[0].TestName, 0, default));
+            Assert.All(recorded.RootElement.GetProperty("results").EnumerateArray(), r => Assert.True(r.GetProperty("caseAmbiguous").GetBoolean()));
+            using var legacy = JsonDocument.Parse(await lookup("Legacy case", 0, default));
+            Assert.False(legacy.RootElement.GetProperty("sourceComplete").GetBoolean());
+            Assert.True(Assert.Single(legacy.RootElement.GetProperty("results").EnumerateArray()).GetProperty("caseAmbiguous").GetBoolean());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task Pi_acceptance_reads_reopened_task_history_and_keeps_its_independent_verdict_and_request_cutoff()
     {
         var root = Directory.CreateTempSubdirectory("cf-acceptance-results-");
@@ -579,7 +615,7 @@ public sealed class AcceptanceTestResultLookupTests
 
     private static ResultRow[] ReadRows(JsonElement result) => result.GetProperty("results").EnumerateArray().Select(row =>
     {
-        Assert.Equal(new[] { "command", "eventSequence", "executionId", "method", "outcome", "task", "testName" },
+        Assert.Equal(new[] { "caseAmbiguous", "command", "eventSequence", "executionId", "method", "outcome", "task", "testName" },
             row.EnumerateObject().Select(p => p.Name).Order());
         return new ResultRow(row.GetProperty("task").GetInt32(), row.GetProperty("executionId").GetInt64(),
             row.GetProperty("eventSequence").GetInt32(), row.GetProperty("command").GetString()!, row.GetProperty("method").GetString()!,

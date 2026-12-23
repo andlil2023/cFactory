@@ -18,8 +18,17 @@ public sealed record SelectedTestActual(string Method, string TestName, Selected
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Project { get; init; }
 
+    // A display shared by distinct executions cannot identify an exact requested case.
+    public bool CaseAmbiguous { get; init; }
+
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? CodeBase { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal Guid TestId { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal Guid? ExecutionId { get; init; }
 
     // Pass-local identity: a later command can rebuild a different image at the same path.
     [System.Text.Json.Serialization.JsonIgnore]

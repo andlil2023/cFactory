@@ -118,10 +118,11 @@ public sealed class SelectedTestExecutionTests
     {
         XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
         var rows = values.ToArray();
+        static string Id(int i) => $"00000000-0000-0000-0000-{i + 1:x12}";
         return new XElement(ns + "TestRun",
             new XElement(ns + "Results", rows.Select((r, i) => new XElement(ns + "UnitTestResult",
-                new XAttribute("testId", i), new XAttribute("testName", r.Method), new XAttribute("outcome", r.Outcome)))),
-            new XElement(ns + "TestDefinitions", rows.Select((r, i) => new XElement(ns + "UnitTest", new XAttribute("id", i),
+                new XAttribute("testId", Id(i)), new XAttribute("testName", r.Method), new XAttribute("outcome", r.Outcome)))),
+            new XElement(ns + "TestDefinitions", rows.Select((r, i) => new XElement(ns + "UnitTest", new XAttribute("id", Id(i)),
                 new XElement(ns + "TestMethod", new XAttribute("className", r.Method[..r.Method.LastIndexOf('.')]),
                     new XAttribute("name", r.Method[(r.Method.LastIndexOf('.') + 1)..])))))).ToString();
     }
