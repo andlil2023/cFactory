@@ -1,0 +1,21 @@
+<?xml version='1.0' encoding='utf-8'?>
+<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult executionId="ff864105-9d8d-464a-af70-bd6416477d3c" testId="010070d9-5502-f820-b8ce-4be1a0ce2a8f" testName="CFactory.Core.Tests.CommitBoundaryPlanTests.Published_worked_plan_is_accepted_with_expected_coverage_and_ownership(example: Example { Name = format-validator-then-consumer, Limit = 2, Required = System.String[], Known = System.String[], Tasks = System.Text.Json.JsonElement[], ExpectedTitles = System.String[], ExpectedCriteria = System.String[][], Evidence = System.String[], ExpectedEvidence = CFactory.Core.TaskEvidence[] })" outcome="Passed" />
+    <UnitTestResult executionId="dbddb0dc-500f-4876-b614-23771c87c7aa" testId="010070d9-5502-f820-b8ce-4be1a0ce2a8f" testName="CFactory.Core.Tests.CommitBoundaryPlanTests.Published_worked_plan_is_accepted_with_expected_coverage_and_ownership(example: Example { Name = writer-reader-atomic, Limit = 1, Required = System.String[], Known = System.String[], Tasks = System.Text.Json.JsonElement[], ExpectedTitles = System.String[], ExpectedCriteria = System.String[][], Evidence = System.String[], ExpectedEvidence = CFactory.Core.TaskEvidence[] })" outcome="Passed" />
+    <UnitTestResult executionId="7f56cd22-5aba-4166-8913-ab58c7ff800d" testId="010070d9-5502-f820-b8ce-4be1a0ce2a8f" testName="CFactory.Core.Tests.CommitBoundaryPlanTests.Published_worked_plan_is_accepted_with_expected_coverage_and_ownership(example: Example { Name = restart-fixture-before-import-activation, Limit = 2, Required = System.String[], Known = System.String[], Tasks = System.Text.Json.JsonElement[], ExpectedTitles = System.String[], ExpectedCriteria = System.String[][], Evidence = System.String[], ExpectedEvidence = CFactory.Core.TaskEvidence[] })" outcome="Passed" />
+    <UnitTestResult executionId="2adce059-e075-4eea-af2a-9038f689aa42" testId="010070d9-5502-f820-b8ce-4be1a0ce2a8f" testName="CFactory.Core.Tests.CommitBoundaryPlanTests.Published_worked_plan_is_accepted_with_expected_coverage_and_ownership(example: Example { Name = small-multi-criterion, Limit = 1, Required = System.String[], Known = System.String[], Tasks = System.Text.Json.JsonElement[], ExpectedTitles = System.String[], ExpectedCriteria = System.String[][], Evidence = System.String[], ExpectedEvidence = CFactory.Core.TaskEvidence[] })" outcome="Passed" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest id="010070d9-5502-f820-b8ce-4be1a0ce2a8f">
+      <Execution id="ff864105-9d8d-464a-af70-bd6416477d3c" />
+      <TestMethod className="CFactory.Core.Tests.CommitBoundaryPlanTests" name="Published_worked_plan_is_accepted_with_expected_coverage_and_ownership" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry executionId="ff864105-9d8d-464a-af70-bd6416477d3c" testId="010070d9-5502-f820-b8ce-4be1a0ce2a8f" />
+    <TestEntry executionId="dbddb0dc-500f-4876-b614-23771c87c7aa" testId="010070d9-5502-f820-b8ce-4be1a0ce2a8f" />
+    <TestEntry executionId="7f56cd22-5aba-4166-8913-ab58c7ff800d" testId="010070d9-5502-f820-b8ce-4be1a0ce2a8f" />
+    <TestEntry executionId="2adce059-e075-4eea-af2a-9038f689aa42" testId="010070d9-5502-f820-b8ce-4be1a0ce2a8f" />
+  </TestEntries>
+</TestRun>
