@@ -156,6 +156,7 @@ public sealed class TaskGoalGateTests
     [InlineData("impact", "filtered", null)]
     [InlineData("impact", null, null)]
     [InlineData("full", null, null)]
+    [InlineData("truncated", null, null)]
     [InlineData("full", "impact", null)]
     [InlineData("filtered", null, "missing-required-result")]
     [InlineData("partial", null, "missing-required-result")]
@@ -224,6 +225,24 @@ public sealed class TaskGoalGateTests
                 CompileFixture(root.Path, output, "Proof", code + " class Rebuilt {}");
                 if (scope == "other-project") File.WriteAllText(Path.Combine(root.Path, "other/Proof.csproj"), "<Project/>");
                 WriteReport(request, output, (retry, retry, "Passed"));
+            }
+            else if (scope == "truncated")
+            {
+                WriteReport(request, dll, (retry, retry, "Passed"));
+                var path = Directory.GetFiles(Arg(request, "--results-directory"), "*.trx").Single();
+                var report = XDocument.Load(path);
+                var truncated = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-truncated-display.trx.txt"));
+                XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+                foreach (var definition in truncated.Root!.Element(ns + "TestDefinitions")!.Elements())
+                {
+                    var testMethod = definition.Element(ns + "TestMethod")!;
+                    testMethod.SetAttributeValue("className", "Proof.Fixture");
+                    testMethod.SetAttributeValue("name", "Save");
+                    testMethod.SetAttributeValue("codeBase", dll);
+                }
+                report.Root!.Element(ns + "Results")!.Add(truncated.Root.Element(ns + "Results")!.Elements());
+                report.Root.Element(ns + "TestDefinitions")!.Add(truncated.Root.Element(ns + "TestDefinitions")!.Elements());
+                report.Save(path);
             }
             else if (scope == "full") WriteReport(request, dll, (Method, Method, "Passed"), (retry, retry, "Passed"));
             else if (scope == "duplicate") WriteReport(request, dll, (Method, Method, "Passed"), (Method, Method, "Passed"));
@@ -420,6 +439,53 @@ public sealed class TaskGoalGateTests
         Assert.Single(workspace.CommitMessages);
     }
 
+    [Theory]
+    [InlineData("duplicate-file")]
+    [InlineData("display")]
+    [InlineData("test-id")]
+    [InlineData("execution-id")]
+    [InlineData("distinct-producers")]
+    public async Task Configured_reports_reject_cross_file_duplicates_but_allow_distinct_producers(string scenario)
+    {
+        using var root = new DisposableDirectory();
+        var store = new InMemoryRunStore();
+        var run = await store.AddRunAsync("text", "save", PbiSnapshot.Create("save"), "r", root.Path);
+        await store.AddTasksAsync(run.Id, 1, [Draft()]);
+        var context = Context(run, Assert.Single(await store.ListTasksAsync(run.Id)), root.Path);
+        using var reports = TaskCommandReport.Create();
+        var binary = Path.Combine(root.Path, Assembly);
+        var otherBinary = scenario == "distinct-producers" ? Path.Combine(root.Path, "other", "Proof.dll") : binary;
+        var id = Guid.NewGuid();
+        var execution = Guid.NewGuid();
+        void Write(string file, string producer, string display, Guid testId, Guid executionId)
+        {
+            XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+            new XElement(ns + "TestRun",
+                new XElement(ns + "Results", new XElement(ns + "UnitTestResult",
+                    new XAttribute("testId", testId), new XAttribute("executionId", executionId),
+                    new XAttribute("testName", display), new XAttribute("outcome", "Passed"))),
+                new XElement(ns + "TestDefinitions", new XElement(ns + "UnitTest", new XAttribute("id", testId),
+                    new XElement(ns + "Execution", new XAttribute("id", executionId)),
+                    new XElement(ns + "TestMethod", new XAttribute("codeBase", producer),
+                        new XAttribute("className", "Proof.Fixture"), new XAttribute("name", "Save")))))
+                .Save(Path.Combine(reports.Path, file));
+        }
+        Write("first.trx", binary, "first", id, execution);
+        if (scenario == "duplicate-file") File.Copy(Path.Combine(reports.Path, "first.trx"), Path.Combine(reports.Path, "second.trx"));
+        else Write("second.trx", otherBinary, scenario is "display" or "distinct-producers" ? "first" : "second",
+            scenario is "test-id" or "distinct-producers" ? id : Guid.NewGuid(),
+            scenario is "execution-id" or "distinct-producers" ? execution : Guid.NewGuid());
+
+        if (scenario == "distinct-producers") Assert.Equal(2, reports.ReadFinal(context, "test").Results.Count);
+        else
+        {
+            var error = Assert.Throws<StepFailedException>(() => reports.ReadFinal(context, "test"));
+            Assert.True(error.UntrustedTestResults);
+            Assert.Contains("duplicate", error.ReportProblem);
+            Assert.Null(reports.FailureExcerpt(context, "test"));
+        }
+    }
+
     private static TaskDraft Draft() => new("Save", "", ["AC1", "AC2"], [], Evidence: new("AC1", "Save 4", "Persisted value is 4")
     {
         RequiredCases = [new(Project, Method, RequiredRow)]
@@ -475,10 +541,11 @@ public static class ConfiguredTestReport
     public static void Write(CommandRequest command, string binary, params (string Method, string Case, string Outcome)[] rows)
     {
         XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+        static string Id(int i) => $"00000000-0000-0000-0000-{i + 1:x12}";
         var report = new XElement(ns + "TestRun",
             new XElement(ns + "Results", rows.Select((r, i) => new XElement(ns + "UnitTestResult",
-                new XAttribute("testId", i), new XAttribute("testName", r.Case), new XAttribute("outcome", r.Outcome)))),
-            new XElement(ns + "TestDefinitions", rows.Select((r, i) => new XElement(ns + "UnitTest", new XAttribute("id", i),
+                new XAttribute("testId", Id(i)), new XAttribute("testName", r.Case), new XAttribute("outcome", r.Outcome)))),
+            new XElement(ns + "TestDefinitions", rows.Select((r, i) => new XElement(ns + "UnitTest", new XAttribute("id", Id(i)),
                 new XElement(ns + "TestMethod", new XAttribute("codeBase", Path.GetFullPath(binary)),
                     new XAttribute("className", r.Method[..r.Method.LastIndexOf('.')]), new XAttribute("name", r.Method[(r.Method.LastIndexOf('.') + 1)..]))))));
         report.Save(Path.Combine(command.Args[command.Args.ToList().IndexOf("--results-directory") + 1], "task.trx"));

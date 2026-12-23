@@ -66,7 +66,7 @@ internal static class TaskExecutionProof
         {
             var group = rows.Where(r => r.Project == request.Project && r.Method == request.Method &&
                 (request.CaseName is null || r.TestName == request.CaseName));
-            if (!Passed(group))
+            if (!Passed(group) || (request.CaseName is not null && group.Any(r => r.CaseAmbiguous)))
                 return new($"{request.Project}: {request.Method}" + (request.CaseName is { } row ? $" ({row})" : ""),
                     request.Method, request.Project, request.CaseName);
         }
@@ -108,12 +108,6 @@ internal static class TaskExecutionProof
         }
         return null;
     }
-
-    // A duplicated display name within the same invocation does not identify a unique theory row.
-    // Repeated rows from distinct commands/framework reports are kept separately.
-    internal static IEnumerable<SelectedTestActual> MarkAmbiguousRows(IEnumerable<SelectedTestActual> rows) =>
-        rows.GroupBy(r => (r.Method, r.TestName, r.CodeBase)).SelectMany(g => g.Count() == 1 ? g :
-            g.Select(r => r.Outcome == SelectedTestOutcome.Passed ? r with { Outcome = SelectedTestOutcome.VerificationError } : r));
 
     private static bool Passed(IEnumerable<SelectedTestActual> rows)
     {

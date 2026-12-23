@@ -9,8 +9,9 @@ public sealed class SelectedTestTrxTests
     private const string Header = "<TestRun xmlns=\"http://microsoft.com/schemas/VisualStudio/TeamTest/2010\">";
 
     private static string Trx(string results, string definitions) => Header + "<Results>" + results + "</Results><TestDefinitions>" + definitions + "</TestDefinitions></TestRun>";
-    private static string Definition(string id, string method) => $"<UnitTest id=\"{id}\"><TestMethod className=\"Example.Tests, Assembly\" name=\"{method}\" /></UnitTest>";
-    private static string Result(string id, string name, string outcome) => $"<UnitTestResult testId=\"{id}\" testName=\"{name}\" outcome=\"{outcome}\" />";
+    private static string Id(string id) => $"00000000-0000-0000-0000-{int.Parse(id):x12}";
+    private static string Definition(string id, string method) => $"<UnitTest id=\"{Id(id)}\"><TestMethod className=\"Example.Tests, Assembly\" name=\"{method}\" /></UnitTest>";
+    private static string Result(string id, string name, string outcome) => $"<UnitTestResult testId=\"{Id(id)}\" testName=\"{name}\" outcome=\"{outcome}\" />";
 
     private static SelectedTestProjectEvidence Read(string xml, params SelectedTest[] requests)
     {
@@ -111,6 +112,119 @@ public sealed class SelectedTestTrxTests
             _ => valid.Replace("</UnitTest>", "<TestMethod className=\"Example.Tests\" name=\"B\" /></UnitTest>")
         };
         var evidence = Read(xml, A);
+        Assert.NotNull(evidence.Error);
+        Assert.Empty(evidence.Actual);
+        Assert.Equal(SelectedTestOutcome.VerificationError, Assert.Single(evidence.Tests).Outcome);
+    }
+
+    [Fact]
+    public void Real_xunit_truncated_displays_prove_method_but_not_exact_case()
+    {
+        // Two rows extracted from a real VSTest xUnit TRX; machine-specific fields removed.
+        var path = Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-truncated-display.trx.txt");
+        var initial = SelectedTestTrx.Read("one", [], path);
+        Assert.Null(initial.Error);
+        Assert.Equal(2, initial.Actual.Count);
+        var first = initial.Actual[0];
+        Assert.Equal(first.TestName, initial.Actual[1].TestName);
+        Assert.All(initial.Actual, r => Assert.Equal(SelectedTestOutcome.Passed, r.Outcome));
+        var method = new SelectedTest("one", first.Method);
+        var exact = method with { CaseName = first.TestName };
+        Assert.True(SelectedTestTrx.Read("one", [method], path).Satisfied);
+        Assert.Equal(SelectedTestOutcome.VerificationError, Assert.Single(SelectedTestTrx.Read("one", [exact], path).Tests).Outcome);
+        var rows = initial.Actual.Select(r => r with { Project = "one" }).ToArray();
+        Assert.Null(TaskExecutionProof.Missing(new TaskEvidence("a", "b", "c") { RequiredTests = [first.Method] }, rows, ""));
+        Assert.Null(TaskExecutionProof.Missing(new TaskEvidence("a", "b", "c") { RequiredCases = [method] }, rows, ""));
+        Assert.NotNull(TaskExecutionProof.Missing(new TaskEvidence("a", "b", "c") { RequiredCases = [exact] }, rows, ""));
+    }
+
+    [Theory]
+    [InlineData("Failed", SelectedTestOutcome.Failed)]
+    [InlineData("NotExecuted", SelectedTestOutcome.Skipped)]
+    public void Shared_display_never_hides_a_nonpassing_sibling(string outcome, SelectedTestOutcome expected)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-truncated-display.trx.txt");
+        var xml = System.Xml.Linq.XDocument.Load(path);
+        System.Xml.Linq.XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+        xml.Root!.Element(ns + "Results")!.Elements().Last().SetAttributeValue("outcome", outcome);
+        var initial = Read(xml.ToString());
+        var request = new SelectedTest("one", initial.Actual[0].Method);
+        Assert.Equal(expected, Assert.Single(Read(xml.ToString(), request).Tests).Outcome);
+        var rows = initial.Actual.Select(r => r with { Project = "one" }).ToArray();
+        Assert.NotNull(TaskExecutionProof.Missing(new TaskEvidence("a", "b", "c") { RequiredTests = [request.Method] }, rows, ""));
+    }
+
+    [Fact]
+    public void Producer_path_aliases_do_not_hide_ambiguous_shared_display()
+    {
+        var xml = System.Xml.Linq.XDocument.Load(Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-truncated-display.trx.txt"));
+        System.Xml.Linq.XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+        var definitions = xml.Root!.Element(ns + "TestDefinitions")!.Elements().ToArray();
+        var binary = Path.Combine(Path.GetTempPath(), "producer.dll");
+        definitions[0].Element(ns + "TestMethod")!.SetAttributeValue("codeBase", binary);
+        definitions[1].Element(ns + "TestMethod")!.SetAttributeValue("codeBase", Path.Combine(Path.GetDirectoryName(binary)!, ".", "producer.dll"));
+        definitions[1].Element(ns + "Execution")!.Remove();
+        var path = Path.GetTempFileName();
+        try
+        {
+            xml.Save(path);
+            var evidence = SelectedTestTrx.Read("one", [], path, captureProducer: true);
+            Assert.All(evidence.Actual, row => Assert.Equal(SelectedTestOutcome.VerificationError, row.Outcome));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("duplicate-test")]
+    [InlineData("duplicate-execution")]
+    [InlineData("mismatched-execution")]
+    [InlineData("missing-execution")]
+    public void Shared_display_requires_unique_joined_execution_identity(string mutation)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-truncated-display.trx.txt");
+        var xml = System.Xml.Linq.XDocument.Load(path);
+        System.Xml.Linq.XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+        var results = xml.Root!.Element(ns + "Results")!.Elements().ToArray();
+        var definitions = xml.Root.Element(ns + "TestDefinitions")!.Elements().ToArray();
+        switch (mutation)
+        {
+            case "duplicate-test": results[1].SetAttributeValue("testId", (string?)results[0].Attribute("testId")); break;
+            case "duplicate-execution": results[1].SetAttributeValue("executionId", (string?)results[0].Attribute("executionId")); break;
+            case "mismatched-execution": definitions[1].Element(ns + "Execution")!.SetAttributeValue("id", Guid.NewGuid()); break;
+            default: definitions[1].Element(ns + "Execution")!.Remove(); break;
+        }
+        var evidence = Read(xml.ToString());
+        Assert.True(evidence.Error is not null || evidence.Actual.Any(r => r.Outcome == SelectedTestOutcome.VerificationError));
+    }
+
+    [Theory]
+    [InlineData("definition-test")]
+    [InlineData("result-test")]
+    [InlineData("definition-execution")]
+    [InlineData("result-execution")]
+    [InlineData("matching-test")]
+    [InlineData("matching-execution")]
+    public void Malformed_guid_identifiers_are_untrusted(string mutation)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-truncated-display.trx.txt");
+        var xml = System.Xml.Linq.XDocument.Load(path);
+        System.Xml.Linq.XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+        var definition = xml.Root!.Element(ns + "TestDefinitions")!.Elements().First();
+        var result = xml.Root.Element(ns + "Results")!.Elements().First();
+        switch (mutation)
+        {
+            case "definition-test": definition.SetAttributeValue("id", "not-a-guid"); break;
+            case "result-test": result.SetAttributeValue("testId", "not-a-guid"); break;
+            case "definition-execution": definition.Element(ns + "Execution")!.SetAttributeValue("id", "not-a-guid"); break;
+            case "result-execution": result.SetAttributeValue("executionId", "not-a-guid"); break;
+            case "matching-test":
+                definition.SetAttributeValue("id", "not-a-guid");
+                result.SetAttributeValue("testId", "not-a-guid"); break;
+            default:
+                definition.Element(ns + "Execution")!.SetAttributeValue("id", "not-a-guid");
+                result.SetAttributeValue("executionId", "not-a-guid"); break;
+        }
+        var evidence = Read(xml.ToString(), A);
         Assert.NotNull(evidence.Error);
         Assert.Empty(evidence.Actual);
         Assert.Equal(SelectedTestOutcome.VerificationError, Assert.Single(evidence.Tests).Outcome);

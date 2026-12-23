@@ -64,17 +64,17 @@ public sealed class ManualTrxRepairTests
                 filters.Add(System.Xml.Linq.XDocument.Load(args[index + 1]).Descendants("TestCaseFilter").Single().Value);
                 File.WriteAllText(Path.Combine(args[args.IndexOf("--results-directory") + 1], "selected.trx"), $"""
                     <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
-                    <UnitTestResult testId="row" testName="{display}" outcome="Passed"/></Results>
-                    <TestDefinitions><UnitTest id="row"><TestMethod className="{fixture}" name="{method}"/></UnitTest></TestDefinitions></TestRun>
+                    <UnitTestResult testId="00000000-0000-0000-0000-000000000001" testName="{display}" outcome="Passed"/></Results>
+                    <TestDefinitions><UnitTest id="00000000-0000-0000-0000-000000000001"><TestMethod className="{fixture}" name="{method}"/></UnitTest></TestDefinitions></TestRun>
                     """);
             }
             if (req.FinalTrxPath is not { } path || mode is "missing" or "silent" or "missing-row") return;
             File.WriteAllText(path, mode == "malformed" ? "incomplete" : $"""
                 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
-                <UnitTestResult testId="row" testName="{display}" outcome="Failed"><Output><ErrorInfo><Message>{expected}
+                <UnitTestResult testId="00000000-0000-0000-0000-000000000001" testName="{display}" outcome="Failed"><Output><ErrorInfo><Message>{expected}
                 {actual}</Message><StackTrace>{secret}</StackTrace></ErrorInfo></Output></UnitTestResult>
-                </Results><TestDefinitions><UnitTest id="other"><TestMethod className="Other" name="Wrong"/></UnitTest>
-                <UnitTest id="row"><TestMethod className="{fixture}, App.Tests" name="{method}"/></UnitTest></TestDefinitions></TestRun>
+                </Results><TestDefinitions><UnitTest id="00000000-0000-0000-0000-000000000002"><TestMethod className="Other" name="Wrong"/></UnitTest>
+                <UnitTest id="00000000-0000-0000-0000-000000000001"><TestMethod className="{fixture}, App.Tests" name="{method}"/></UnitTest></TestDefinitions></TestRun>
                 """);
         };
         var run = await h.Submit();

@@ -166,6 +166,151 @@ public sealed class TestImpactCheckTests : IDisposable
 
     string Dll(string name) => Path.Combine(root, "tests", name, "bin", name + ".dll");
 
+    [Theory]
+    [InlineData("Passed", true)]
+    [InlineData("NotExecuted", false)]
+    public async Task Truncated_xunit_rows_in_impact_prove_method_but_not_exact_case(string sibling, bool passes)
+    {
+        workspace.Diff = OuterChanged;
+        const string method = "N.Tests.PTests.CallsOuter";
+        const string project = "tests/Prod.Tests/Prod.Tests.csproj";
+        var context = Context(new TaskEvidence("AC1", "when", "then") { RequiredTests = [method] });
+        runner.OnRun = request =>
+        {
+            var xml = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-truncated-display.trx.txt"));
+            XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+            xml.Root!.Element(ns + "Results")!.Elements().Last().SetAttributeValue("outcome", sibling);
+            foreach (var definition in xml.Root.Element(ns + "TestDefinitions")!.Elements())
+            {
+                var testMethod = definition.Element(ns + "TestMethod")!;
+                testMethod.SetAttributeValue("className", "N.Tests.PTests");
+                testMethod.SetAttributeValue("name", "CallsOuter");
+                testMethod.SetAttributeValue("codeBase", Dll("Prod.Tests"));
+            }
+            xml.Save(Path.Combine(Arg(request, "--results-directory"), "task.trx"));
+        };
+        Assert.Null(await RunAsync(context));
+        var rows = Assert.Single(context.TaskTestEvidence).Results;
+        Assert.Equal(2, rows.Count);
+        var required = new TaskEvidence("AC1", "when", "then") { RequiredTests = [method] };
+        Assert.Equal(passes, TaskExecutionProof.Missing(required, rows, root) is null);
+        required = required with { RequiredTests = null, RequiredCases = [new(project, method, rows[0].TestName)] };
+        Assert.NotNull(TaskExecutionProof.Missing(required, rows, root));
+    }
+
+    [Fact]
+    public async Task Mixed_reported_and_missing_producer_cannot_prove_exact_case()
+    {
+        workspace.Diff = OuterChanged;
+        const string method = "N.Tests.PTests.CallsOuter";
+        const string project = "tests/Prod.Tests/Prod.Tests.csproj";
+        var context = Context(new TaskEvidence("AC1", "when", "then") { RequiredTests = [method] });
+        runner.OnRun = request =>
+        {
+            var xml = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-truncated-display.trx.txt"));
+            XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+            var definitions = xml.Root!.Element(ns + "TestDefinitions")!.Elements().ToArray();
+            foreach (var definition in definitions)
+            {
+                var testMethod = definition.Element(ns + "TestMethod")!;
+                testMethod.SetAttributeValue("className", "N.Tests.PTests");
+                testMethod.SetAttributeValue("name", "CallsOuter");
+            }
+            definitions[0].Element(ns + "TestMethod")!.SetAttributeValue("codeBase", Dll("Prod.Tests"));
+            xml.Save(Path.Combine(Arg(request, "--results-directory"), "task.trx"));
+        };
+        Assert.Null(await RunAsync(context));
+        var rows = Assert.Single(context.TaskTestEvidence).Results;
+        Assert.Equal(2, rows.Count);
+        Assert.Null(TaskExecutionProof.Missing(new TaskEvidence("AC1", "when", "then") { RequiredTests = [method] }, rows, root));
+        Assert.NotNull(TaskExecutionProof.Missing(new TaskEvidence("AC1", "when", "then")
+            { RequiredCases = [new(project, method, rows[0].TestName)] }, rows, root));
+    }
+
+    [Fact]
+    public async Task Duplicate_display_across_reports_is_untrusted()
+    {
+        workspace.Diff = OuterChanged;
+        var context = Context(new TaskEvidence("AC1", "when", "then") { RequiredTests = ["N.Tests.PTests.CallsOuter"] });
+        runner.OnRun = request =>
+        {
+            WriteTrx(request, [("N.Tests.PTests.CallsOuter", "Passed")]);
+            var directory = Arg(request, "--results-directory");
+            File.Copy(Path.Combine(directory, "task.trx"), Path.Combine(directory, "other.trx"));
+        };
+        var error = await Assert.ThrowsAsync<StepFailedException>(() => RunAsync(context));
+        Assert.True(error.UntrustedTestResults);
+        Assert.Equal("ambiguous test identity across reports", error.ReportProblem);
+        Assert.Empty(context.TaskTestEvidence);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reused_identifier_across_different_displays_is_untrusted(bool testId)
+    {
+        workspace.Diff = OuterChanged;
+        var context = Context();
+        runner.OnRun = request =>
+        {
+            WriteTrx(request, [("N.Tests.PTests.CallsOuter", "Passed")]);
+            var directory = Arg(request, "--results-directory");
+            var xml = XDocument.Load(Path.Combine(directory, "task.trx"));
+            XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+            xml.Root!.Element(ns + "Results")!.Elements().Single().SetAttributeValue("executionId", Guid.NewGuid());
+            xml.Save(Path.Combine(directory, "task.trx"));
+            var result = xml.Root!.Element(ns + "Results")!.Elements().Single();
+            var definition = xml.Root.Element(ns + "TestDefinitions")!.Elements().Single();
+            result.SetAttributeValue("testName", "different display");
+            definition.Element(ns + "TestMethod")!.SetAttributeValue("name", "CallsFoo");
+            if (testId)
+            {
+                var id = Guid.NewGuid();
+                result.SetAttributeValue("executionId", id);
+                definition.Element(ns + "Execution")?.SetAttributeValue("id", id);
+            }
+            else
+            {
+                var id = Guid.NewGuid();
+                result.SetAttributeValue("testId", id);
+                definition.SetAttributeValue("id", id);
+            }
+            xml.Save(Path.Combine(directory, "other.trx"));
+        };
+        var error = await Assert.ThrowsAsync<StepFailedException>(() => RunAsync(context));
+        Assert.True(error.UntrustedTestResults);
+        Assert.Equal("ambiguous test identity across reports", error.ReportProblem);
+        Assert.Empty(context.TaskTestEvidence);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Ambiguous_execution_rows_are_rejected_with_or_without_project(bool verified)
+    {
+        workspace.Diff = OuterChanged;
+        var context = Context(verified ? new TaskEvidence("AC1", "when", "then") { RequiredTests = ["N.Tests.PTests.CallsOuter"] } : null);
+        runner.OnRun = request =>
+        {
+            var xml = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-truncated-display.trx.txt"));
+            XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+            var definitions = xml.Root!.Element(ns + "TestDefinitions")!.Elements().ToArray();
+            foreach (var definition in definitions)
+            {
+                var method = definition.Element(ns + "TestMethod")!;
+                method.SetAttributeValue("className", "N.Tests.PTests");
+                method.SetAttributeValue("name", "CallsOuter");
+                method.SetAttributeValue("codeBase", Dll("Prod.Tests"));
+            }
+            definitions[1].Element(ns + "Execution")!.Remove();
+            xml.Save(Path.Combine(Arg(request, "--results-directory"), "task.trx"));
+        };
+        var error = await Assert.ThrowsAsync<StepFailedException>(() => RunAsync(context));
+        Assert.True(error.UntrustedTestResults);
+        Assert.Equal("ambiguous test execution identity", error.ReportProblem);
+        Assert.Empty(context.TaskTestEvidence);
+    }
+
     [Fact]
     public async Task Runs_only_selected_tests_through_run_settings()
     {

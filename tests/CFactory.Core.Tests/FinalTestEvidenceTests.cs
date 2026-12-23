@@ -13,6 +13,55 @@ public sealed class FinalTestEvidenceTests : IDisposable
     public void Dispose() => root.Delete(true);
 
     [Fact]
+    public async Task Snapshot_preserves_ambiguous_passing_rows_but_rejects_exact_case_proof()
+    {
+        var trx = Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-truncated-display.trx.txt");
+        var binary = Path.Combine(root.FullName, "Proof.dll");
+        File.WriteAllBytes(binary, [1, 2, 3]);
+        var rows = SelectedTestTrx.Read(Project, [], trx).Actual.Select(r => r with
+        { Project = Project, CodeBase = binary, FixtureImage = TaskExecutionProof.ImageHash(binary) }).ToArray();
+        Assert.All(rows, r => Assert.True(r.CaseAmbiguous));
+        var evidence = new FinalTestEvidence();
+        evidence.Add(0, new TaskTestVerificationEvidence("test", "configured test command", [], rows));
+        var serialized = evidence.ValidateAndSerialize(1, "candidate", [], root.FullName);
+        using var snapshot = JsonDocument.Parse(serialized);
+        Assert.All(snapshot.RootElement.GetProperty("results").EnumerateArray(), r =>
+        {
+            Assert.Equal("Passed", r.GetProperty("outcome").GetString());
+            Assert.True(r.GetProperty("caseAmbiguous").GetBoolean());
+        });
+        var database = Path.Combine(root.FullName, "snapshot.db");
+        long runId, executionId, legacyId;
+        await using (var store = new SqliteRunStore(database, TimeProvider.System))
+        {
+            await store.InitializeAsync();
+            var run = await store.AddEnrolledRunAsync("text", "proof", PbiSnapshot.Create("proof"), "repo", root.FullName, [new() { Name = "test", Command = "dotnet" }], agentBackend: AgentBackends.Pi);
+            runId = run.Id;
+            var execution = await store.AddExecutionAsync(runId, "verify", "verify", "model");
+            executionId = execution.Id;
+            await store.AppendOutputAsync(executionId, FinalTestEvidence.Kind, serialized);
+            var legacy = await store.AddExecutionAsync(runId, "verify", "verify", "model");
+            legacyId = legacy.Id;
+            await store.AppendOutputAsync(legacyId, FinalTestEvidence.Kind, serialized.Replace(",\"caseAmbiguous\":true", ""));
+        }
+        await using var reopened = new SqliteRunStore(database, TimeProvider.System);
+        await reopened.InitializeAsync();
+        var pass = new FinalVerificationInvocation(1, runId, "candidate", executionId, true,
+            [new(0, "test", FinalVerificationOutcome.Passed, 0, TimeSpan.Zero)]);
+        var lookup = await RecordedTaskResultLookup.BindAsync(reopened, runId, default, pass);
+        using var final = JsonDocument.Parse(await lookup(rows[0].TestName, 0, default));
+        Assert.Contains("final verification", final.RootElement.GetProperty("source").GetString());
+        Assert.All(final.RootElement.GetProperty("results").EnumerateArray(), r => Assert.True(r.GetProperty("caseAmbiguous").GetBoolean()));
+        var oldLookup = await RecordedTaskResultLookup.BindAsync(reopened, runId, default, pass with { ExecutionId = legacyId });
+        using var old = JsonDocument.Parse(await oldLookup(rows[0].TestName, 0, default));
+        Assert.Contains("historical", old.RootElement.GetProperty("source").GetString());
+        Assert.Equal("unavailable", old.RootElement.GetProperty("status").GetString());
+        var request = new TaskEvidence("AC1", "test", "test")
+        { RequiredCases = [new(Project, rows[0].Method, rows[0].TestName)] };
+        Assert.Throws<WorkspaceException>(() => evidence.ValidateAndSerialize(1, "candidate", [request], root.FullName));
+    }
+
+    [Fact]
     public async Task Acceptance_only_missing_rows_can_reverify_same_commit_without_allocating_or_dismissing_work()
     {
         await using var store = new SqliteRunStore(Path.Combine(root.FullName, "runs.db"), TimeProvider.System);
@@ -170,6 +219,7 @@ public sealed class FinalTestEvidenceTests : IDisposable
         Assert.Contains($"final verification on candidate {provider.Head}, invocation {pass.Id}", page.RootElement.GetProperty("source").GetString());
         var row = Assert.Single(page.RootElement.GetProperty("results").EnumerateArray());
         Assert.Equal("Passed", row.GetProperty("outcome").GetString());
+        Assert.False(row.GetProperty("caseAmbiguous").GetBoolean());
         Assert.Equal(Project, row.GetProperty("project").GetString());
         Assert.Equal(TaskExecutionProof.ImageHash(dll), row.GetProperty("image").GetString());
         Assert.Equal(0, row.GetProperty("position").GetInt32());
