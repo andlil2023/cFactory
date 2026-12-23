@@ -9,9 +9,14 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { EventEmitter, once } from "node:events";
 import { startActivity } from "./activity.mjs";
+import { startRequestInactivity } from "./request-inactivity.mjs";
 import { classifyFailure, observeSession, providerFailure } from "./events.mjs";
-import { createFactorySession, oauthCredentials, openModels } from "./session.mjs";
+import { createFactorySession, oauthCredentials, openLocalModels, openModels } from "./session.mjs";
 import { createWorkspace, workspaceTools } from "./workspace.mjs";
+
+function supportsRequestInactivity(model) {
+    return model?.provider === "openai" && model?.api === "openai-responses";
+}
 
 function fixture(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cfactory-pi-"));
@@ -493,6 +498,649 @@ test("SDK loads exactly the allowed tools and does not discover resources", asyn
     assert.deepEqual(expected, { type: "result", success: true });
     assert.deepEqual(spawnWorker({ command: "check", agentDirectory, models: ["not-a-real-model"] }),
         { type: "result", success: false, error: "model", model: "not-a-real-model" });
+});
+
+test("production OAuth session sends the stored access token through the real Responses transport", { timeout: 10000 }, async t => {
+    const { cwd, agentDirectory } = fixture(t);
+    const access = "synthetic-oauth-access";
+    fs.writeFileSync(path.join(agentDirectory, "auth.json"), JSON.stringify({
+        openai: { type: "oauth", access, refresh: "synthetic-refresh", expires: Date.now() + 3600_000 },
+    }));
+    const requests = [];
+    let controller;
+    const streamReady = new Promise(resolve => { controller = resolve; });
+    const originalFetch = globalThis.fetch;
+    // All provider fetches terminate here, regardless of destination.
+    globalThis.fetch = async (input, init) => {
+        const request = new Request(input, init);
+        requests.push({ url: request.url, authorization: request.headers.get("authorization"),
+            body: await request.json() });
+        const item = { id: "msg_test", type: "message", role: "assistant", status: "completed",
+            content: [{ type: "output_text", text: "Synthetic response", annotations: [] }] };
+        const events = [
+            { type: "response.created", response: { id: "resp_test" } },
+            { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
+            { type: "response.output_text.delta", output_index: 0, delta: "Synthetic response" },
+            { type: "response.output_item.done", output_index: 0, item },
+            { type: "response.completed", response: { id: "resp_test", status: "completed", output: [item],
+                usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 } } },
+        ];
+        const encoder = new TextEncoder();
+        return new Response(new ReadableStream({ start(stream) {
+            stream.enqueue(encoder.encode(`data: ${JSON.stringify(events[0])}\n\n`));
+            controller(() => {
+                stream.enqueue(encoder.encode(events.slice(1).map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n"));
+                stream.close();
+            });
+        } }), { status: 200, headers: { "content-type": "text/event-stream" } });
+    };
+    t.after(() => { globalThis.fetch = originalFetch; });
+    const modelRuntime = await openModels(agentDirectory);
+    const model = modelRuntime.getModels("openai").find(candidate => candidate.api === "openai-responses");
+    assert.ok(model, "pinned SDK must offer an OpenAI Responses model");
+    const session = await createFactorySession({ modelRuntime, model, cwd, agentDirectory, profile: "none" });
+    const activity = [];
+    let time = 0, firstProgress;
+    const progress = new Promise(resolve => { firstProgress = resolve; });
+    const stop = startActivity(session, modelRuntime, 15, record => {
+        activity.push(record);
+        if (record.signal === "progress") firstProgress();
+    }, () => time += 300);
+    try {
+        const prompt = session.prompt("Synthetic prompt", { expandPromptTemplates: false });
+        const finishStream = await streamReady;
+        await progress;
+        assert.equal(requests.length, 1);
+        assert.deepEqual(activity.map(record => [record.signal, record.phase]), [["phase", "waiting"], ["progress", "streaming"]]);
+        // Only response.created has arrived: this progress cannot be a text delta.
+        finishStream();
+        await prompt;
+        await session.waitForIdle();
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].url, "https://api.openai.com/v1/responses");
+        assert.equal(requests[0].authorization, `Bearer ${access}`);
+        assert.equal(requests[0].body.model, model.id);
+        assert.equal(requests[0].body.stream, true);
+        assert.match(JSON.stringify(requests[0].body.input), /Synthetic prompt/);
+        const last = session.messages.at(-1);
+        assert.equal(last.role, "assistant");
+        assert.equal(last.stopReason, "stop");
+        assert.equal(last.content.find(part => part.type === "text")?.text, "Synthetic response");
+        assert.ok(activity.filter(record => record.signal === "progress").length > 1);
+    } finally {
+        stop();
+        session.dispose();
+        await modelRuntime.settleCredentialWrites();
+    }
+});
+
+test("production OAuth session abort reaches an outstanding Responses transport", { timeout: 10000 }, async t => {
+    const { cwd, agentDirectory } = fixture(t);
+    fs.writeFileSync(path.join(agentDirectory, "auth.json"), JSON.stringify({
+        openai: { type: "oauth", access: "synthetic-access", refresh: "synthetic-refresh", expires: Date.now() + 3600_000 },
+    }));
+    let dispatches = 0, aborted = false, dispatched;
+    const pending = new Promise(resolve => { dispatched = resolve; });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (_input, init) => {
+        dispatches++;
+        const signal = init.signal;
+        dispatched(signal);
+        return new Promise((_resolve, reject) => {
+            const abort = () => { aborted = true; reject(Object.assign(new Error("aborted"), { name: "AbortError" })); };
+            if (signal.aborted) abort();
+            else signal.addEventListener("abort", abort, { once: true });
+        });
+    };
+    t.after(() => { globalThis.fetch = originalFetch; });
+    const modelRuntime = await openModels(agentDirectory);
+    const model = modelRuntime.getModels("openai").find(candidate => candidate.api === "openai-responses");
+    assert.ok(model);
+    const session = await createFactorySession({ modelRuntime, model, cwd, agentDirectory, profile: "none" });
+    const records = [];
+    const stop = startActivity(session, modelRuntime, 15, record => records.push(record));
+    try {
+        const prompt = session.prompt("Synthetic prompt", { expandPromptTemplates: false });
+        const signal = await pending;
+        assert.equal(dispatches, 1);
+        assert.equal(signal.aborted, false);
+        assert.ok(records.some(record => record.phase === "waiting"));
+        await session.abort();
+        await prompt;
+        await session.waitForIdle();
+        assert.equal(signal.aborted, true);
+        assert.equal(aborted, true);
+        assert.equal(dispatches, 1);
+        assert.equal(session.messages.at(-1).stopReason, "aborted");
+    } finally {
+        stop();
+        session.dispose();
+        await modelRuntime.settleCredentialWrites();
+    }
+});
+
+test("request-inactivity: real Responses session transport times out, resets, cancels and disposes", { timeout: 10000 }, async t => {
+    const { cwd, agentDirectory } = fixture(t);
+    fs.writeFileSync(path.join(agentDirectory, "auth.json"), JSON.stringify({
+        openai: { type: "oauth", access: "synthetic-access", refresh: "synthetic-refresh", expires: Date.now() + 3600_000 },
+    }));
+    const originalFetch = globalThis.fetch;
+    t.after(() => { globalThis.fetch = originalFetch; });
+    const runtime = await openModels(agentDirectory);
+    const model = runtime.getModels("openai").find(candidate => candidate.api === "openai-responses");
+    assert.ok(model);
+    try {
+        for (const scenario of ["pre-response", "midstream", "cancel", "dispose"]) {
+            let now = 0, id = 0;
+            const timers = new Map();
+            const clock = {
+                now: () => now,
+                setTimeout(fn, delay) { const key = ++id; timers.set(key, { fn, at: now + delay }); return key; },
+                clearTimeout(key) { timers.delete(key); },
+                advance(ms) {
+                    const end = now + ms;
+                    for (;;) {
+                        const next = [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+                        if (!next || next[1].at > end) break;
+                        timers.delete(next[0]); now = next[1].at; next[1].fn();
+                    }
+                    now = end;
+                },
+            };
+            let dispatched, gotProgress, transportAborts = 0, dispatchCount = 0;
+            const pending = new Promise(resolve => { dispatched = resolve; });
+            const progress = new Promise(resolve => { gotProgress = resolve; });
+            globalThis.fetch = (_input, init) => {
+                dispatchCount++;
+                const signal = init.signal;
+                if (scenario === "midstream") {
+                    return Promise.resolve(new Response(new ReadableStream({ start(stream) {
+                        signal.addEventListener("abort", () => {
+                            transportAborts++;
+                            stream.error(Object.assign(new Error("aborted"), { name: "AbortError" }));
+                        }, { once: true });
+                        stream.enqueue(new TextEncoder().encode('data: {"type":"response.created","response":{"id":"resp_test"}}\n\n'));
+                        dispatched(signal);
+                    } }), { status: 200, headers: { "content-type": "text/event-stream" } }));
+                }
+                dispatched(signal);
+                return new Promise((_resolve, reject) => {
+                    const abort = () => { transportAborts++; reject(Object.assign(new Error("aborted"), { name: "AbortError" })); };
+                    if (signal.aborted) abort(); else signal.addEventListener("abort", abort, { once: true });
+                });
+            };
+            const session = await createFactorySession({ modelRuntime: runtime, model, cwd, agentDirectory, profile: "none" });
+            const original = runtime.streamSimple;
+            let lifecycle, removeAbortListener = () => {};
+            // Test-only composition at the same per-request SDK boundary used by activity.mjs.
+            runtime.streamSimple = function(requestModel, context, options) {
+                const controller = new AbortController();
+                lifecycle = startRequestInactivity({ timeoutMs: 100, supported: supportsRequestInactivity(requestModel), controller, clock });
+                const onAbort = () => controller.abort();
+                if (options?.signal?.aborted) onAbort();
+                else options?.signal?.addEventListener("abort", onAbort, { once: true });
+                removeAbortListener = () => options?.signal?.removeEventListener("abort", onAbort);
+                const signal = options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+                return original.call(this, requestModel, context, { ...options, signal, onProviderStreamEvent(event, ...args) {
+                    if (event?.type === "response.created") { lifecycle.progress(); gotProgress(); }
+                    return options?.onProviderStreamEvent?.(event, ...args);
+                } });
+            };
+            let heartbeat;
+            const intervalMock = t.mock.method(globalThis, "setInterval", fn => { heartbeat = fn; return 12345; });
+            const clearMock = t.mock.method(globalThis, "clearInterval", () => {});
+            const activity = [];
+            const stopActivity = startActivity(session, runtime, 1, record => activity.push(record), () => clock.now());
+            const unsubscribe = session.subscribe(event => {
+                if (event.type === "message_end" && event.message?.role === "assistant") {
+                    lifecycle?.complete();
+                    removeAbortListener();
+                }
+            });
+            try {
+                const prompt = session.prompt("Synthetic prompt", { expandPromptTemplates: false });
+                const signal = await pending;
+                assert.equal(dispatchCount, 1);
+                assert.equal(lifecycle.state, "active");
+                if (scenario === "midstream") {
+                    clock.advance(90);
+                    heartbeat();
+                    heartbeat();
+                    assert.equal(activity.filter(record => record.signal === "heartbeat").length, 2);
+                    await progress;
+                    clock.advance(10);
+                    assert.equal(signal.aborted, false, "provider progress reset the request deadline");
+                    clock.advance(90);
+                } else if (scenario === "pre-response") {
+                    clock.advance(90);
+                    heartbeat();
+                    heartbeat();
+                    assert.equal(activity.filter(record => record.signal === "heartbeat").length, 2);
+                    clock.advance(10);
+                }
+                else if (scenario === "cancel") await session.abort();
+                else {
+                    assert.equal(lifecycle.dispose(), true);
+                    removeAbortListener();
+                    clock.advance(1000);
+                    assert.equal(signal.aborted, false);
+                    assert.equal(timers.size, 0);
+                    await session.abort();
+                }
+                await prompt;
+                await session.waitForIdle();
+                assert.equal(signal.aborted, true);
+                assert.equal(transportAborts, 1);
+                assert.equal(dispatchCount, 1);
+                assert.equal(lifecycle.state, scenario === "dispose" ? "disposed" : scenario === "cancel" ? "aborted" : "timed-out");
+                assert.equal(timers.size, 0);
+                assert.equal(session.messages.at(-1).stopReason, "aborted");
+            } finally {
+                stopActivity();
+                intervalMock.mock.restore();
+                clearMock.mock.restore();
+                unsubscribe();
+                removeAbortListener();
+                lifecycle?.dispose();
+                runtime.streamSimple = original;
+                session.dispose();
+            }
+        }
+    } finally { await runtime.settleCredentialWrites(); }
+});
+
+test("request-inactivity: composed Responses completion and error isolate requests", { timeout: 10000 }, async t => {
+    const { cwd, agentDirectory } = fixture(t);
+    fs.writeFileSync(path.join(agentDirectory, "auth.json"), JSON.stringify({
+        openai: { type: "oauth", access: "synthetic-access", refresh: "synthetic-refresh", expires: Date.now() + 3600_000 },
+    }));
+    const originalFetch = globalThis.fetch;
+    t.after(() => { globalThis.fetch = originalFetch; });
+    const runtime = await openModels(agentDirectory);
+    const model = runtime.getModels("openai").find(candidate => candidate.api === "openai-responses");
+    assert.ok(model);
+    try {
+        for (const outcome of ["success", "error"]) {
+            let now = 0, id = 0;
+            const timers = new Map(), callbacks = [];
+            const clock = {
+                now: () => now,
+                setTimeout(fn, delay) { const key = ++id; timers.set(key, { fn, at: now + delay }); callbacks.push(fn); return key; },
+                clearTimeout(key) { timers.delete(key); },
+                advance(ms) {
+                    const end = now + ms;
+                    for (;;) {
+                        const next = [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+                        if (!next || next[1].at > end) break;
+                        timers.delete(next[0]); now = next[1].at; next[1].fn();
+                    }
+                    now = end;
+                },
+            };
+            let dispatchCount = 0, secondDispatch;
+            const secondReady = new Promise(resolve => { secondDispatch = resolve; });
+            const signals = [];
+            globalThis.fetch = (_input, init) => {
+                const signal = init.signal;
+                signals.push(signal);
+                if (++dispatchCount === 2) {
+                    secondDispatch(signal);
+                    return new Promise((_resolve, reject) => {
+                        const abort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+                        if (signal.aborted) abort(); else signal.addEventListener("abort", abort, { once: true });
+                    });
+                }
+                if (outcome === "error") return Promise.resolve(new Response(JSON.stringify({ error: { message: "synthetic failure", type: "invalid_request_error" } }), {
+                    status: 400, headers: { "content-type": "application/json" },
+                }));
+                const item = { id: "msg_test", type: "message", role: "assistant", status: "completed",
+                    content: [{ type: "output_text", text: "done", annotations: [] }] };
+                const events = [
+                    { type: "response.created", response: { id: "resp_test" } },
+                    { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
+                    { type: "response.output_text.delta", output_index: 0, delta: "done" },
+                    { type: "response.output_item.done", output_index: 0, item },
+                    { type: "response.completed", response: { id: "resp_test", status: "completed", output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+                ];
+                return Promise.resolve(new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", {
+                    status: 200, headers: { "content-type": "text/event-stream" },
+                }));
+            };
+            const session = await createFactorySession({ modelRuntime: runtime, model, cwd, agentDirectory, profile: "none" });
+            const original = runtime.streamSimple, lifecycles = [];
+            let current;
+            // Test-only mode selection at the actual SDK request boundary; no production activation.
+            runtime.streamSimple = function(requestModel, context, options) {
+                const controller = new AbortController();
+                const supported = supportsRequestInactivity(requestModel);
+                const lifecycle = startRequestInactivity({ timeoutMs: 100, supported, controller, clock });
+                lifecycles.push(lifecycle);
+                current = lifecycle;
+                return original.call(this, requestModel, context, { ...options,
+                    signal: options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
+                    onProviderStreamEvent(event, ...args) {
+                        if (event?.type === "response.created") lifecycle.progress();
+                        return options?.onProviderStreamEvent?.(event, ...args);
+                    },
+                });
+            };
+            const unsubscribe = session.subscribe(event => {
+                if (event.type === "message_end" && event.message?.role === "assistant") current?.complete();
+            });
+            try {
+                await session.prompt("First request", { expandPromptTemplates: false });
+                await session.waitForIdle();
+                assert.equal(dispatchCount, 1);
+                assert.equal(session.messages.at(-1).stopReason, outcome === "error" ? "error" : "stop");
+                assert.equal(lifecycles[0].state, "completed");
+                assert.equal(timers.size, 0, "assistant completion must clear the request timer");
+                const stale = [...callbacks];
+                // Simulate unrelated tool work or retry backoff outside any request.
+                clock.advance(1000);
+                assert.equal(signals[0].aborted, false);
+                assert.equal(timers.size, 0);
+                const prompt = session.prompt("Second request", { expandPromptTemplates: false });
+                const signal = await secondReady;
+                assert.equal(lifecycles.length, 2);
+                assert.equal(lifecycles[1].state, "active");
+                for (const callback of stale) callback();
+                assert.equal(signal.aborted, false, "stale first-request callbacks must not abort the next transport");
+                assert.equal(lifecycles[1].state, "active");
+                assert.equal(timers.size, 1, "the next request retains its own timer");
+                clock.advance(100);
+                assert.equal(signal.aborted, true, "the next request's own deadline still works");
+                assert.equal(lifecycles[1].state, "timed-out");
+                await prompt;
+                await session.waitForIdle();
+                assert.equal(timers.size, 0);
+                assert.equal(dispatchCount, 2);
+            } finally {
+                unsubscribe();
+                for (const lifecycle of lifecycles) lifecycle.dispose();
+                runtime.streamSimple = original;
+                session.dispose();
+            }
+        }
+    } finally { await runtime.settleCredentialWrites(); }
+});
+
+test("request-inactivity: SDK factory_check execution outlasts the request deadline", { timeout: 10000 }, async t => {
+    const { cwd, agentDirectory } = fixture(t);
+    fs.writeFileSync(path.join(agentDirectory, "auth.json"), JSON.stringify({
+        openai: { type: "oauth", access: "synthetic-access", refresh: "synthetic-refresh", expires: Date.now() + 3600_000 },
+    }));
+    let now = 0, id = 0, dispatches = 0, entered, release;
+    const timers = new Map(), callbacks = [], signals = [], lifecycles = [], events = [];
+    const clock = {
+        now: () => now,
+        setTimeout(fn, delay) { const key = ++id; timers.set(key, { fn, at: now + delay }); callbacks.push(fn); return key; },
+        clearTimeout(key) { timers.delete(key); },
+        advance(ms) {
+            now += ms;
+            for (const [key, timer] of [...timers]) if (timer.at <= now) { timers.delete(key); timer.fn(); }
+        },
+    };
+    const toolEntered = new Promise(resolve => { entered = resolve; });
+    const toolRelease = new Promise(resolve => { release = resolve; });
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = async (_input, init) => {
+        signals.push(init.signal);
+        const first = ++dispatches === 1;
+        const item = first
+            ? { id: "fc_test", type: "function_call", call_id: "call_test", name: "factory_check", arguments: '{"name":"unit"}', status: "completed" }
+            : { id: "msg_test", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "done", annotations: [] }] };
+        const streamEvents = [
+            { type: "response.created", response: { id: `resp_${dispatches}` } },
+            { type: "response.output_item.added", output_index: 0, item: first ? { ...item, arguments: "" } : { ...item, content: [] } },
+            { type: "response.output_item.done", output_index: 0, item },
+            { type: "response.completed", response: { id: `resp_${dispatches}`, status: "completed", output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+        ];
+        return new Response(streamEvents.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", {
+            status: 200, headers: { "content-type": "text/event-stream" },
+        });
+    };
+    const runtime = await openModels(agentDirectory);
+    const model = runtime.getModels("openai").find(candidate => supportsRequestInactivity(candidate));
+    assert.ok(model);
+    // The callback is a controlled stand-in for the host verification bridge, not a host integration test.
+    const session = await createFactorySession({ modelRuntime: runtime, model, cwd, agentDirectory, profile: "edit",
+        check: async name => { entered(name); await toolRelease; return "verification complete"; } });
+    const original = runtime.streamSimple;
+    let current;
+    runtime.streamSimple = function(requestModel, context, options) {
+        const controller = new AbortController();
+        current = startRequestInactivity({ timeoutMs: 100, supported: supportsRequestInactivity(requestModel), controller, clock });
+        lifecycles.push(current);
+        return original.call(this, requestModel, context, { ...options, signal: AbortSignal.any([options.signal, controller.signal]) });
+    };
+    const unsubscribe = session.subscribe(event => {
+        events.push(event.type);
+        if (event.type === "message_end" && event.message?.role === "assistant") current?.complete();
+    });
+    try {
+        const prompt = session.prompt("Run the unit check", { expandPromptTemplates: false });
+        assert.equal(await toolEntered, "unit");
+        assert.ok(events.includes("tool_execution_start"));
+        assert.ok(!events.includes("tool_execution_end"));
+        assert.equal(dispatches, 1);
+        assert.equal(lifecycles[0].state, "completed");
+        assert.equal(timers.size, 0);
+        clock.advance(1000);
+        for (const callback of callbacks) callback();
+        assert.equal(timers.size, 0, "no request timer while the SDK tool is held");
+        assert.equal(signals[0].aborted, false);
+        assert.ok(!events.includes("tool_execution_end"), "tool remains in execution past the deadline");
+        release();
+        await prompt;
+        await session.waitForIdle();
+        assert.ok(events.includes("tool_execution_end"));
+        assert.equal(dispatches, 2);
+        assert.equal(lifecycles[1].state, "completed");
+        assert.equal(timers.size, 0);
+        assert.equal(signals[1].aborted, false);
+    } finally {
+        release();
+        unsubscribe();
+        for (const lifecycle of lifecycles) lifecycle.dispose();
+        runtime.streamSimple = original;
+        globalThis.fetch = oldFetch;
+        session.dispose();
+        await runtime.settleCredentialWrites();
+    }
+});
+
+test("request-inactivity: actual local completions session remains unsupported", { timeout: 10000 }, async t => {
+    const { cwd, agentDirectory } = fixture(t);
+    const runtime = await openLocalModels({ name: "local-test", baseUrl: "http://127.0.0.1:12345/v1", model: "local-model", contextWindow: 4096, maxTokens: 256 });
+    const model = runtime.getModels("local-test")[0];
+    assert.equal(model.provider, "local-test");
+    assert.equal(model.api, "openai-completions");
+    const session = await createFactorySession({ modelRuntime: runtime, model, cwd, agentDirectory, profile: "none" });
+    let dispatch, scheduled = 0, lifecycle;
+    const ready = new Promise(resolve => { dispatch = resolve; });
+    const oldFetch = globalThis.fetch, original = runtime.streamSimple;
+    globalThis.fetch = (_url, init) => {
+        dispatch(init.signal);
+        return new Promise((_resolve, reject) => {
+            const abort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+            if (init.signal.aborted) abort(); else init.signal.addEventListener("abort", abort, { once: true });
+        });
+    };
+    const clock = { now: () => 1000, setTimeout() { scheduled++; }, clearTimeout() {} };
+    runtime.streamSimple = function(requestModel, context, options) {
+        assert.equal(requestModel.provider, model.provider);
+        assert.equal(requestModel.api, model.api);
+        const controller = new AbortController();
+        lifecycle = startRequestInactivity({ timeoutMs: 100, supported: supportsRequestInactivity(requestModel), controller, clock });
+        return original.call(this, requestModel, context, { ...options, signal: AbortSignal.any([options.signal, controller.signal]) });
+    };
+    try {
+        const prompt = session.prompt("local request", { expandPromptTemplates: false });
+        const signal = await ready;
+        assert.equal(scheduled, 0);
+        assert.equal(lifecycle.progress(), false);
+        assert.equal(signal.aborted, false);
+        await session.abort();
+        await prompt;
+        await session.waitForIdle();
+        assert.equal(scheduled, 0);
+    } finally {
+        lifecycle?.dispose();
+        runtime.streamSimple = original;
+        globalThis.fetch = oldFetch;
+        session.dispose();
+        await runtime.settleCredentialWrites();
+    }
+});
+
+test("request-inactivity: stopped or disposed request cannot affect a subsequent request", { timeout: 10000 }, async t => {
+    const { cwd, agentDirectory } = fixture(t);
+    fs.writeFileSync(path.join(agentDirectory, "auth.json"), JSON.stringify({
+        openai: { type: "oauth", access: "synthetic-access", refresh: "synthetic-refresh", expires: Date.now() + 3600_000 },
+    }));
+    const runtime = await openModels(agentDirectory);
+    const model = runtime.getModels("openai").find(candidate => supportsRequestInactivity(candidate));
+    assert.ok(model);
+    const oldFetch = globalThis.fetch;
+    try {
+        for (const ending of ["stop", "dispose"]) {
+            let now = 0, id = 0, dispatched;
+            const timers = new Map(), callbacks = [], lifecycles = [];
+            const clock = {
+                now: () => now,
+                setTimeout(fn, delay) { const key = ++id; timers.set(key, { fn, at: now + delay }); callbacks.push(fn); return key; },
+                clearTimeout(key) { timers.delete(key); },
+                advance(ms) { now += ms; for (const [key, timer] of [...timers]) if (timer.at <= now) { timers.delete(key); timer.fn(); } },
+            };
+            let ready = new Promise(resolve => { dispatched = resolve; });
+            globalThis.fetch = (_url, init) => {
+                dispatched(init.signal);
+                return new Promise((_resolve, reject) => {
+                    const abort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+                    if (init.signal.aborted) abort(); else init.signal.addEventListener("abort", abort, { once: true });
+                });
+            };
+            const session = await createFactorySession({ modelRuntime: runtime, model, cwd, agentDirectory, profile: "none" });
+            const original = runtime.streamSimple;
+            runtime.streamSimple = function(requestModel, context, options) {
+                const controller = new AbortController();
+                const lifecycle = startRequestInactivity({ timeoutMs: 100, supported: supportsRequestInactivity(requestModel), controller, clock });
+                lifecycles.push(lifecycle);
+                const onAbort = () => controller.abort();
+                if (options.signal.aborted) onAbort(); else options.signal.addEventListener("abort", onAbort, { once: true });
+                return original.call(this, requestModel, context, { ...options, signal: AbortSignal.any([options.signal, controller.signal]) });
+            };
+            try {
+                const first = session.prompt("first", { expandPromptTemplates: false });
+                await ready;
+                const stale = callbacks[0];
+                if (ending === "dispose") assert.equal(lifecycles[0].dispose(), true);
+                await session.abort();
+                await first;
+                await session.waitForIdle();
+                assert.equal(lifecycles[0].state, ending === "dispose" ? "disposed" : "aborted");
+                assert.equal(timers.size, 0);
+                ready = new Promise(resolve => { dispatched = resolve; });
+                const second = session.prompt("second", { expandPromptTemplates: false });
+                const signal = await ready;
+                assert.equal(lifecycles.length, 2);
+                stale();
+                assert.equal(signal.aborted, false);
+                assert.equal(lifecycles[1].state, "active");
+                assert.equal(timers.size, 1);
+                clock.advance(100);
+                assert.equal(signal.aborted, true);
+                assert.equal(lifecycles[1].state, "timed-out");
+                await second;
+                await session.waitForIdle();
+            } finally {
+                for (const lifecycle of lifecycles) lifecycle.dispose();
+                runtime.streamSimple = original;
+                session.dispose();
+            }
+        }
+    } finally {
+        globalThis.fetch = oldFetch;
+        await runtime.settleCredentialWrites();
+    }
+});
+
+test("request-inactivity: composed Responses retry backoff has no request timer", { timeout: 10000 }, async t => {
+    const { cwd, agentDirectory } = fixture(t);
+    fs.writeFileSync(path.join(agentDirectory, "auth.json"), JSON.stringify({
+        openai: { type: "oauth", access: "synthetic-access", refresh: "synthetic-refresh", expires: Date.now() + 3600_000 },
+    }));
+    const oldFetch = globalThis.fetch;
+    t.after(() => { globalThis.fetch = oldFetch; });
+    let now = 0, id = 0, dispatches = 0, retryStarted, secondDispatched;
+    const timers = new Map(), callbacks = [];
+    const clock = {
+        now: () => now,
+        setTimeout(fn, delay) { const key = ++id; timers.set(key, { fn, at: now + delay }); callbacks.push(fn); return key; },
+        clearTimeout(key) { timers.delete(key); },
+        advance(ms) {
+            now += ms;
+            for (const [key, timer] of [...timers]) if (timer.at <= now) { timers.delete(key); timer.fn(); }
+        },
+    };
+    const backoff = new Promise(resolve => { retryStarted = resolve; });
+    const second = new Promise(resolve => { secondDispatched = resolve; });
+    const signals = [];
+    globalThis.fetch = (_input, init) => {
+        const signal = init.signal;
+        signals.push(signal);
+        if (++dispatches === 1) return Promise.resolve(new Response(JSON.stringify({ error: { message: "rate limit", type: "rate_limit_error" } }), {
+            status: 429, headers: { "content-type": "application/json" },
+        }));
+        secondDispatched(signal);
+        return new Promise((_resolve, reject) => {
+            const abort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+            if (signal.aborted) abort(); else signal.addEventListener("abort", abort, { once: true });
+        });
+    };
+    const runtime = await openModels(agentDirectory);
+    const model = runtime.getModels("openai").find(candidate => candidate.api === "openai-responses");
+    assert.ok(model);
+    const session = await createFactorySession({ modelRuntime: runtime, model, cwd, agentDirectory, profile: "none", retryBaseDelayMs: 200 });
+    const original = runtime.streamSimple, lifecycles = [];
+    let current;
+    runtime.streamSimple = function(requestModel, context, options) {
+        const controller = new AbortController();
+        current = startRequestInactivity({ timeoutMs: 100, supported: supportsRequestInactivity(requestModel), controller, clock });
+        lifecycles.push(current);
+        return original.call(this, requestModel, context, { ...options, signal: AbortSignal.any([options.signal, controller.signal]) });
+    };
+    const unsubscribe = session.subscribe(event => {
+        if (event.type === "message_end" && event.message?.role === "assistant") current?.complete();
+        if (event.type === "auto_retry_start") retryStarted();
+    });
+    try {
+        const prompt = session.prompt("retry", { expandPromptTemplates: false });
+        await backoff;
+        assert.equal(dispatches, 1);
+        assert.equal(lifecycles[0].state, "completed");
+        assert.equal(timers.size, 0);
+        const stale = [...callbacks];
+        clock.advance(1000);
+        assert.equal(signals[0].aborted, false);
+        assert.equal(dispatches, 1, "still in SDK retry backoff");
+        const signal = await second;
+        assert.equal(lifecycles[1].state, "active");
+        for (const callback of stale) callback();
+        assert.equal(signal.aborted, false);
+        assert.equal(lifecycles[1].state, "active");
+        await session.abort();
+        await prompt;
+        await session.waitForIdle();
+        assert.equal(timers.size, 0);
+        assert.equal(dispatches, 2);
+    } finally {
+        unsubscribe();
+        for (const lifecycle of lifecycles) lifecycle.dispose();
+        runtime.streamSimple = original;
+        session.dispose();
+        await runtime.settleCredentialWrites();
+    }
 });
 
 function spawnWorker(request) {
