@@ -5,7 +5,6 @@ import { startRequestInactivity } from './request-inactivity.mjs';
 
 const marker = new URL('./pause-first.json', import.meta.url);
 const first = !fs.existsSync(marker);
-const output = first ? marker : new URL('./pause-second.json', import.meta.url);
 let now = 0, next = 0, lifecycle, signal, fired = 0;
 const timers = new Map(), callbacks = [];
 const clock = {
@@ -14,7 +13,10 @@ const clock = {
     clearTimeout(id) { timers.delete(id); },
 };
 function snapshot(phase) {
-    const temporary = new URL(first ? './pause-first.tmp' : './pause-second.tmp', import.meta.url);
+    // Each phase is published once. Never replace a file the host may be reading on Windows.
+    const name = first ? 'pause-first' : `pause-second-${phase}`;
+    const temporary = new URL(`./${name}.tmp`, import.meta.url);
+    const output = new URL(`./${name}.json`, import.meta.url);
     fs.writeFileSync(temporary, JSON.stringify({ phase, pid: process.pid, now, timers: timers.size,
         callbacks: callbacks.length, fired, state: lifecycle?.state, aborted: signal?.aborted }));
     fs.renameSync(temporary, output);

@@ -111,9 +111,13 @@ public sealed class PiWorkerSuiteTests(PiWorkerSuiteTests.SuiteFixture fixture) 
                 workspaces, config, notifier, Path.Combine(stage, "scheduler-work"), timeProvider: time);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var loop = scheduler.RunLoopAsync(timeout.Token);
+            long? runId = null;
+            var waitingFor = "submission";
             try
             {
                 var run = await scheduler.SubmitAsync("text", "pause bridge", "synthetic request");
+                runId = run.Id;
+                waitingFor = "paused state";
                 await notifier.WaitForRunStateAsync(run.Id, RunState.Paused).WaitAsync(timeout.Token);
                 var first = await ReadObservation("pause-first.json");
                 Assert.Equal("exited", first.GetProperty("phase").GetString());
@@ -125,24 +129,25 @@ public sealed class PiWorkerSuiteTests(PiWorkerSuiteTests.SuiteFixture fixture) 
                 Assert.Equal(ExecutionState.Limited, Assert.Single(await store.ListExecutionsAsync(run.Id)).State);
 
                 await scheduler.ResumeAsync(run.Id);
-                var second = await ReadObservation("pause-second.json");
+                var second = await ReadObservation("pause-second-active.json");
                 Assert.Equal("active", second.GetProperty("phase").GetString());
                 Assert.NotEqual(first.GetProperty("pid").GetInt32(), second.GetProperty("pid").GetInt32());
                 Assert.Equal("active", second.GetProperty("state").GetString());
                 Assert.Equal(1, second.GetProperty("timers").GetInt32());
                 Assert.False(second.GetProperty("aborted").GetBoolean());
+                // On Windows this denies replacement of the active snapshot while the next phase is published.
+                await using var heldActiveObservation = new FileStream(Path.Combine(worker, "pause-second-active.json"),
+                    FileMode.Open, FileAccess.Read, FileShare.Read);
                 await File.WriteAllTextAsync(Path.Combine(worker, "pause-probe"), "probe", timeout.Token);
-                do
-                {
-                    await Task.Delay(10, timeout.Token);
-                    second = await ReadObservation("pause-second.json");
-                } while (second.GetProperty("phase").GetString() != "before-deadline");
+                second = await ReadObservation("pause-second-before-deadline.json");
+                Assert.Equal("before-deadline", second.GetProperty("phase").GetString());
                 Assert.Equal(99, second.GetProperty("now").GetInt32());
                 Assert.Equal(1, second.GetProperty("timers").GetInt32());
                 Assert.False(second.GetProperty("aborted").GetBoolean());
                 await File.WriteAllTextAsync(Path.Combine(worker, "pause-advance"), "advance", timeout.Token);
+                waitingFor = "failed state after advancing deadline";
                 await notifier.WaitForRunStateAsync(run.Id, RunState.Failed).WaitAsync(timeout.Token);
-                second = await ReadObservation("pause-second.json");
+                second = await ReadObservation("pause-second-exited.json");
                 Assert.Equal("exited", second.GetProperty("phase").GetString());
                 Assert.Equal("timed-out", second.GetProperty("state").GetString());
                 Assert.Equal(1, second.GetProperty("fired").GetInt32());
@@ -151,12 +156,31 @@ public sealed class PiWorkerSuiteTests(PiWorkerSuiteTests.SuiteFixture fixture) 
                 var executions = await store.ListExecutionsAsync(run.Id);
                 Assert.Equal(new[] { ExecutionState.Limited, ExecutionState.Failed }, executions.Select(e => e.State));
             }
+            catch (Exception ex)
+            {
+                var files = Directory.GetFiles(worker, "pause-*").Select(Path.GetFileName);
+                var runs = notifier.Runs.Where(r => r.Id == runId).Select(r => $"{r.State} ({r.FailureReason})");
+                var executions = runId is null ? [] : await store.ListExecutionsAsync(runId.Value);
+                throw new InvalidOperationException($"Pause bridge failed waiting for {waitingFor}. " +
+                    $"Files: {string.Join(", ", files)}; run states: {string.Join(", ", runs)}; " +
+                    $"executions: {string.Join(", ", executions.Select(e => e.ToString()))}; " +
+                    $"outputs: {string.Join("; ", notifier.Outputs.Where(o => o.RunId == runId).Select(o => o.Output.ToString()))}; " +
+                    $"scheduler loop: {loop.Status}.", ex);
+            }
             finally { await timeout.CancelAsync(); try { await loop; } catch (OperationCanceledException) { } }
 
             async Task<JsonElement> ReadObservation(string name)
             {
+                waitingFor = name;
                 var path = Path.Combine(worker, name);
-                while (!File.Exists(path)) await Task.Delay(10, timeout.Token);
+                while (!File.Exists(path))
+                {
+                    if (loop.IsCompleted) throw new InvalidOperationException($"Scheduler loop stopped: {loop.Status}.", loop.Exception);
+                    var latest = notifier.Runs.LastOrDefault(r => r.Id == runId);
+                    if (latest?.State == RunState.Failed && name != "pause-second-exited.json")
+                        throw new InvalidOperationException($"Run failed before {name}: {latest.FailureReason}");
+                    await Task.Delay(10, timeout.Token);
+                }
                 using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path, timeout.Token));
                 return document.RootElement.Clone();
             }
