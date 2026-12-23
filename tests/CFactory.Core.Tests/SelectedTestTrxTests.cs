@@ -197,6 +197,201 @@ public sealed class SelectedTestTrxTests
         Assert.True(evidence.Error is not null || evidence.Actual.Any(r => r.Outcome == SelectedTestOutcome.VerificationError));
     }
 
+    [Fact]
+    public void Real_xunit_shared_definition_proves_aggregate_but_not_exact_cases()
+    {
+        // Four rows and their single definition extracted from the run70 VSTest report.
+        var path = Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-shared-definition.trx.txt");
+        var initial = SelectedTestTrx.Read("one", [], path);
+        Assert.Null(initial.Error);
+        Assert.Equal(4, initial.Actual.Count);
+        Assert.Single(initial.Actual.Select(r => r.TestId).Distinct());
+        Assert.Equal(4, initial.Actual.Select(r => r.ExecutionId).Distinct().Count());
+        Assert.Equal(4, initial.Actual.Select(r => r.TestName).Distinct().Count());
+        Assert.All(initial.Actual, row => Assert.True(row.CaseAmbiguous));
+        var method = new SelectedTest("one", initial.Actual[0].Method);
+        Assert.True(SelectedTestTrx.Read("one", [method], path).Satisfied);
+        var rows = initial.Actual.Select(r => r with { Project = "one" }).ToArray();
+        Assert.Null(TaskExecutionProof.Missing(new TaskEvidence("a", "b", "c") { RequiredTests = [method.Method], RequiredCases = [method] }, rows, ""));
+        foreach (var row in rows)
+        {
+            var exact = method with { CaseName = row.TestName };
+            Assert.Equal(SelectedTestOutcome.VerificationError, Assert.Single(SelectedTestTrx.Read("one", [exact], path).Tests).Outcome);
+            Assert.NotNull(TaskExecutionProof.Missing(new TaskEvidence("a", "b", "c") { RequiredCases = [exact] }, rows, ""));
+        }
+    }
+
+    [Theory]
+    [InlineData("duplicate-execution")]
+    [InlineData("missing-execution")]
+    [InlineData("missing-anchor")]
+    [InlineData("missing-definition-execution")]
+    public void Shared_definition_requires_distinct_execution_ids_and_matching_anchor(string mutation)
+    {
+        var xml = System.Xml.Linq.XDocument.Load(Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-shared-definition.trx.txt"));
+        System.Xml.Linq.XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+        var rows = xml.Root!.Element(ns + "Results")!.Elements().ToArray();
+        switch (mutation)
+        {
+            case "duplicate-execution": rows[1].SetAttributeValue("executionId", (string?)rows[0].Attribute("executionId")); break;
+            case "missing-execution": rows[1].Attribute("executionId")!.Remove(); break;
+            case "missing-definition-execution": xml.Root.Element(ns + "TestDefinitions")!.Element(ns + "UnitTest")!.Element(ns + "Execution")!.Remove(); break;
+            default: xml.Root.Element(ns + "TestDefinitions")!.Element(ns + "UnitTest")!.Element(ns + "Execution")!.SetAttributeValue("id", Guid.NewGuid()); break;
+        }
+        var evidence = Read(xml.ToString(), A);
+        Assert.NotNull(evidence.Error);
+        Assert.Empty(evidence.Actual);
+        Assert.Equal(SelectedTestOutcome.VerificationError, Assert.Single(evidence.Tests).Outcome);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Definition_execution_anchors_cannot_be_shared_or_reassigned(bool duplicateAnchor)
+    {
+        var xml = System.Xml.Linq.XDocument.Load(Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-shared-definition.trx.txt"));
+        System.Xml.Linq.XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+        var rows = xml.Root!.Element(ns + "Results")!.Elements().ToArray();
+        var definitions = xml.Root.Element(ns + "TestDefinitions")!;
+        var first = definitions.Element(ns + "UnitTest")!;
+        var second = new System.Xml.Linq.XElement(first);
+        var secondId = Guid.NewGuid();
+        second.SetAttributeValue("id", secondId);
+        var firstAnchor = (string?)first.Element(ns + "Execution")!.Attribute("id");
+        var otherRow = rows.First(r => (string?)r.Attribute("executionId") != firstAnchor);
+        second.Element(ns + "Execution")!.SetAttributeValue("id", duplicateAnchor ? firstAnchor : (string?)otherRow.Attribute("executionId"));
+        definitions.Add(second);
+        otherRow.SetAttributeValue("testId", secondId);
+        if (!duplicateAnchor)
+            foreach (var row in rows) row.SetAttributeValue("testId", secondId);
+
+        var evidence = Read(xml.ToString(), A);
+        Assert.NotNull(evidence.Error);
+        Assert.Empty(evidence.Actual);
+        Assert.Equal(SelectedTestOutcome.VerificationError, Assert.Single(evidence.Tests).Outcome);
+    }
+
+    [Theory]
+    [InlineData("absent")]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("extra")]
+    [InlineData("wrong-definition")]
+    [InlineData("wrong-execution")]
+    [InlineData("malformed")]
+    [InlineData("duplicate-table")]
+    public void Shared_definition_requires_a_complete_one_to_one_entry_join(string mutation)
+    {
+        var xml = System.Xml.Linq.XDocument.Load(Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-shared-definition.trx.txt"));
+        var ns = xml.Root!.Name.Namespace;
+        var entries = xml.Root.Element(ns + "TestEntries")!;
+        var entry = entries.Elements().Last();
+        switch (mutation)
+        {
+            case "absent": entries.Remove(); break;
+            case "missing": entry.Remove(); break;
+            case "duplicate": entries.Add(new System.Xml.Linq.XElement(entry)); break;
+            case "extra": entries.Add(new System.Xml.Linq.XElement(entry.Name,
+                new System.Xml.Linq.XAttribute("executionId", Guid.NewGuid()), entry.Attribute("testId")!)); break;
+            case "wrong-definition": entry.SetAttributeValue("testId", Guid.NewGuid()); break;
+            case "wrong-execution": entry.SetAttributeValue("executionId", Guid.NewGuid()); break;
+            case "malformed": entry.SetAttributeValue("executionId", "bad"); break;
+            case "duplicate-table": xml.Root.Add(new System.Xml.Linq.XElement(entries)); break;
+        }
+        var report = Read(xml.ToString(), A);
+        Assert.NotNull(report.Error);
+        Assert.Empty(report.Actual);
+        Assert.False(report.Satisfied);
+    }
+
+    [Theory]
+    [InlineData(false, "Passed")]
+    [InlineData(false, "Failed")]
+    [InlineData(true, "NotExecuted")]
+    public void Reassigned_non_anchor_cannot_prove_either_method_or_case(bool withAnchor, string outcome)
+    {
+        var xml = System.Xml.Linq.XDocument.Load(Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-shared-definition.trx.txt"));
+        var ns = xml.Root!.Name.Namespace;
+        var results = xml.Root.Element(ns + "Results")!;
+        var definitions = xml.Root.Element(ns + "TestDefinitions")!;
+        var first = definitions.Element(ns + "UnitTest")!;
+        var firstAnchor = (string?)first.Element(ns + "Execution")!.Attribute("id");
+        var stolen = results.Elements().First(r => (string?)r.Attribute("executionId") != firstAnchor);
+        var secondId = Guid.NewGuid();
+        var second = new System.Xml.Linq.XElement(first);
+        second.SetAttributeValue("id", secondId);
+        second.Element(ns + "TestMethod")!.SetAttributeValue("name", "OtherMethod");
+        definitions.Add(second);
+        if (withAnchor)
+        {
+            var id = Guid.NewGuid();
+            second.Element(ns + "Execution")!.SetAttributeValue("id", id);
+            var anchor = new System.Xml.Linq.XElement(stolen);
+            anchor.SetAttributeValue("testId", secondId);
+            anchor.SetAttributeValue("executionId", id);
+            anchor.SetAttributeValue("testName", "OtherMethod(anchor)");
+            results.Add(anchor);
+            xml.Root.Element(ns + "TestEntries")!.Add(new System.Xml.Linq.XElement(ns + "TestEntry",
+                new System.Xml.Linq.XAttribute("executionId", id), new System.Xml.Linq.XAttribute("testId", secondId)));
+        }
+        else second.Element(ns + "Execution")!.Remove();
+        stolen.SetAttributeValue("testId", secondId);
+        stolen.SetAttributeValue("outcome", outcome);
+        var method = first.Element(ns + "TestMethod")!;
+        var type = (string)method.Attribute("className")!;
+        var report = Read(xml.ToString(), new SelectedTest("one", type + "." + method.Attribute("name")!.Value),
+            new SelectedTest("one", type + ".OtherMethod", (string)stolen.Attribute("testName")!));
+        Assert.NotNull(report.Error);
+        Assert.Empty(report.Actual);
+        Assert.All(report.Tests, test => Assert.Equal(SelectedTestOutcome.VerificationError, test.Outcome));
+    }
+
+    [Theory]
+    [InlineData("Passed")]
+    [InlineData("Failed")]
+    [InlineData("NotExecuted")]
+    public void Exact_case_proof_never_trusts_shared_definition_siblings(string outcome)
+    {
+        var xml = System.Xml.Linq.XDocument.Load(Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-shared-definition.trx.txt"));
+        System.Xml.Linq.XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+        var rows = xml.Root!.Element(ns + "Results")!.Elements().ToArray();
+        rows[1].SetAttributeValue("outcome", outcome);
+        var initial = Read(xml.ToString());
+        Assert.Null(initial.Error);
+        var request = new SelectedTest("one", initial.Actual[0].Method, initial.Actual[0].TestName);
+        var proof = new TaskEvidence("a", "b", "c") { RequiredCases = [request] };
+        Assert.NotNull(TaskExecutionProof.Missing(proof, initial.Actual.Select(r => r with { Project = "one" }).ToArray(), ""));
+    }
+
+    [Fact]
+    public void Exact_case_is_not_ambiguous_because_another_target_uses_the_same_test_id()
+    {
+        var request = new SelectedTest("one", A.Method, "A(value: 1)");
+        var id = Guid.NewGuid();
+        var rows = new[]
+        {
+            new SelectedTestActual(A.Method, "A(value: 1)", SelectedTestOutcome.Passed)
+                { Project = "one", TestId = id, CodeBase = "bin/net9.0/tests.dll" },
+            new SelectedTestActual(A.Method, "A(value: 2)", SelectedTestOutcome.Skipped)
+                { Project = "one", TestId = id, CodeBase = "bin/net10.0/tests.dll" }
+        };
+        Assert.Null(TaskExecutionProof.Missing(new TaskEvidence("a", "b", "c") { RequiredCases = [request] }, rows, ""));
+    }
+
+    [Fact]
+    public void Shared_definition_with_duplicate_display_is_ambiguous_for_exact_case()
+    {
+        var xml = System.Xml.Linq.XDocument.Load(Path.Combine(AppContext.BaseDirectory, "TestData", "xunit-shared-definition.trx.txt"));
+        System.Xml.Linq.XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+        var rows = xml.Root!.Element(ns + "Results")!.Elements().ToArray();
+        rows[1].SetAttributeValue("testName", (string?)rows[0].Attribute("testName"));
+        var initial = Read(xml.ToString());
+        Assert.Null(initial.Error);
+        var method = new SelectedTest("one", initial.Actual[0].Method);
+        Assert.True(Read(xml.ToString(), method).Satisfied);
+        Assert.Equal(SelectedTestOutcome.VerificationError, Assert.Single(Read(xml.ToString(), method with { CaseName = initial.Actual[0].TestName }).Tests).Outcome);
+    }
+
     [Theory]
     [InlineData("definition-test")]
     [InlineData("result-test")]

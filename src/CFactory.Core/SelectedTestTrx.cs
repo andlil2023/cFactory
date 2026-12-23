@@ -37,6 +37,7 @@ public static class SelectedTestTrx
             }
             var definitions = Unique(root, ns + "TestDefinitions");
             var byId = new Dictionary<Guid, (string Method, string? CodeBase, Guid? Execution)>();
+            var anchors = new Dictionary<Guid, Guid>();
             if (definitions is not null)
             {
                 foreach (var definition in definitions.Elements(ns + "UnitTest"))
@@ -46,15 +47,16 @@ public static class SelectedTestTrx
                     var className = Required(method, "className").Split(',')[0].Trim();
                     var name = Required(method, "name");
                     var execution = Unique(definition, ns + "Execution");
-                    if (!byId.TryAdd(id, (className + "." + name, (string?)method.Attribute("codeBase"),
-                            execution is null ? null : Identifier(execution, "id"))))
+                    Guid? executionId = execution is null ? null : Identifier(execution, "id");
+                    if (!byId.TryAdd(id, (className + "." + name, (string?)method.Attribute("codeBase"), executionId)))
                         throw new FormatException("Duplicate test definition.");
+                    if (executionId is not null && !anchors.TryAdd(executionId.Value, id))
+                        throw new FormatException("Duplicate definition execution ID.");
                 }
             }
 
             var parsed = new List<(SelectedTestActual Row, bool MappedExecution)>();
-            var testIds = new HashSet<Guid>();
-            var executionIds = new HashSet<Guid>();
+            var resultOwners = new Dictionary<Guid, Guid>();
             foreach (var result in results.Elements())
             {
                 if (result.Name != ns + "UnitTestResult")
@@ -62,13 +64,11 @@ public static class SelectedTestTrx
                 var testId = Identifier(result, "testId");
                 if (!byId.TryGetValue(testId, out var method))
                     throw new FormatException("Result has no test definition.");
-                if (!testIds.Add(testId)) throw new FormatException("Duplicate result test ID.");
                 Guid? execution = result.Attribute("executionId") is null ? null : Identifier(result, "executionId");
-                if (execution is not null && !executionIds.Add(execution.Value))
+                if (execution is not null && !resultOwners.TryAdd(execution.Value, testId))
                     throw new FormatException("Invalid or duplicate result execution ID.");
-                if (execution is not null && method.Execution is not null &&
-                    execution != method.Execution)
-                    throw new FormatException("Result execution does not match test definition.");
+                if (execution is not null && anchors.TryGetValue(execution.Value, out var owner) && owner != testId)
+                    throw new FormatException("Result execution belongs to another test definition.");
                 var outcome = Required(result, "outcome") switch
                 {
                     "Passed" => SelectedTestOutcome.Passed,
@@ -80,14 +80,42 @@ public static class SelectedTestTrx
                     { CodeBase = captureProducer ? method.CodeBase : null, TestId = testId, ExecutionId = execution }, execution is not null && method.Execution is not null));
             }
 
-            // A shared display can represent distinct xUnit theory rows. Only the joined,
-            // unique test and execution IDs establish that these are separate executions.
+            // VSTest records only one Execution on a shared xUnit definition. Require that
+            // anchor and corroborate every sibling against the separate TestEntries table.
+            var sharedDefinitions = new HashSet<Guid>();
+            foreach (var group in parsed.GroupBy(p => p.Row.TestId))
+            {
+                var anchor = byId[group.Key].Execution;
+                if (group.Count() > 1)
+                {
+                    if (anchor is null) throw new FormatException("Missing shared definition execution anchor.");
+                    sharedDefinitions.Add(group.Key);
+                }
+                if (anchor is not null && group.Any(p => p.Row.ExecutionId is not null) && !resultOwners.ContainsKey(anchor.Value))
+                    throw new FormatException("Result execution does not match test definition.");
+            }
+            var entries = Unique(root, ns + "TestEntries");
+            if (entries is not null || sharedDefinitions.Count > 0)
+            {
+                if (entries is null || resultOwners.Count != parsed.Count)
+                    throw new FormatException("Missing TRX execution mapping.");
+                foreach (var entry in entries.Elements())
+                {
+                    if (entry.Name != ns + "TestEntry" || !resultOwners.Remove(Identifier(entry, "executionId"), out var expected) ||
+                        expected != Identifier(entry, "testId"))
+                        throw new FormatException("Duplicate or inconsistent TRX test entry.");
+                }
+                if (resultOwners.Count != 0) throw new FormatException("Incomplete TRX test entries.");
+            }
+
+            // A shared display can represent distinct xUnit theory rows. Only joined,
+            // unique execution IDs establish that these are separate executions.
             var duplicates = parsed.GroupBy(p => (p.Row.Method, p.Row.TestName, CodeBase: singleProducer ? null : Producer(p.Row.CodeBase)))
                 .Where(g => g.Count() > 1).ToDictionary(g => g.Key, g => g.All(p => p.MappedExecution));
             var actual = parsed.Select(p => duplicates.TryGetValue((p.Row.Method, p.Row.TestName, CodeBase: singleProducer ? null : Producer(p.Row.CodeBase)), out var mapped)
                 ? p.Row with { CaseAmbiguous = true, Outcome = !mapped && p.Row.Outcome == SelectedTestOutcome.Passed
                     ? SelectedTestOutcome.VerificationError : p.Row.Outcome }
-                : p.Row).ToList();
+                : sharedDefinitions.Contains(p.Row.TestId) ? p.Row with { CaseAmbiguous = true } : p.Row).ToList();
 
             var evidence = requests.Select(request =>
             {

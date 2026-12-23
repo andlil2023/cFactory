@@ -18,7 +18,7 @@ public sealed record SelectedTestActual(string Method, string TestName, Selected
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Project { get; init; }
 
-    // A display shared by distinct executions cannot identify an exact requested case.
+    // Shared displays or shared test definitions cannot prove an exact case.
     public bool CaseAmbiguous { get; init; }
 
     [System.Text.Json.Serialization.JsonIgnore]
