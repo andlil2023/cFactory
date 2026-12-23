@@ -261,9 +261,12 @@ public sealed class SelectedTestTrxTests
         var otherRow = rows.First(r => (string?)r.Attribute("executionId") != firstAnchor);
         second.Element(ns + "Execution")!.SetAttributeValue("id", duplicateAnchor ? firstAnchor : (string?)otherRow.Attribute("executionId"));
         definitions.Add(second);
-        otherRow.SetAttributeValue("testId", secondId);
         if (!duplicateAnchor)
+        {
+            // Keep the entry join valid so only the anchored ownership conflict rejects this report.
             foreach (var row in rows) row.SetAttributeValue("testId", secondId);
+            foreach (var entry in xml.Root.Element(ns + "TestEntries")!.Elements()) entry.SetAttributeValue("testId", secondId);
+        }
 
         var evidence = Read(xml.ToString(), A);
         Assert.NotNull(evidence.Error);
