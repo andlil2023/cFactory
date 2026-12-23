@@ -486,13 +486,14 @@ public sealed class PiWorkerGateContractTests
         {
             source.Write("package.json", "{}");
             source.Write("package-lock.json", "{}");
-            foreach (var file in new[] { "worker.mjs", "events.mjs", "session.mjs", "workspace.mjs", "activity.mjs" })
+            foreach (var file in new[] { "worker.mjs", "events.mjs", "session.mjs", "workspace.mjs", "activity.mjs", "request-inactivity.mjs" })
                 source.Write(file, $"// fixture input: {file}");
             source.Write("worker.test.mjs", $$"""
                 import { test } from 'node:test';
                 test({{JsonSerializer.Serialize(Required)}}, () => { throw new Error('fixture provider failure'); });
                 """);
             source.Write("test-results.test.mjs", "import { test } from 'node:test'; test('fixture control', () => {});");
+            source.Write("request-inactivity.test.mjs", "// fixture input");
             return source;
         }
         catch

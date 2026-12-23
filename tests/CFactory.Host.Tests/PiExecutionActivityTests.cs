@@ -52,6 +52,32 @@ public sealed class PiExecutionActivityTests : IAsyncDisposable
             Assert.Contains("providerSilenceWarningSeconds", Assert.Throws<ConfigInvalidException>(() => ConfigLoader.Load(root)).Message);
     }
 
+    [Theory]
+    [InlineData("", 120)]
+    [InlineData(",\"inactivityTimeoutSeconds\":0", 0)]
+    [InlineData(",\"inactivityTimeoutSeconds\":1", 1)]
+    [InlineData(",\"inactivityTimeoutSeconds\":2147483", 2147483)]
+    [InlineData(",\"inactivityTimeoutSeconds\":2147484", null)]
+    [InlineData(",\"inactivityTimeoutSeconds\":-1", null)]
+    [InlineData(",\"inactivityTimeoutSeconds\":1.5", null)]
+    [InlineData(",\"inactivityTimeoutSeconds\":\"120\"", null)]
+    [InlineData(",\"inactivityTimeoutSeconds\":null", null)]
+    [InlineData(",\"inactivityTimeoutSeconds\":2147483648", null)]
+    public void Inactivity_timeout_is_validated_when_loading_config(string setting, int? expected)
+    {
+        File.WriteAllText(ConfigLoader.ConfigPath(root),
+            "{\"agentBackend\":\"pi\",\"pi\":{\"defaultModel\":\"fixture\"" + setting + "}}");
+        if (expected is int seconds)
+        {
+            var config = ConfigLoader.Load(root);
+            Assert.Equal(seconds, config.Pi!.InactivityTimeoutSeconds);
+            config.Save(ConfigLoader.ConfigPath(root));
+            Assert.Equal(seconds, ConfigLoader.Load(root).Pi!.InactivityTimeoutSeconds);
+        }
+        else
+            Assert.Contains("inactivityTimeoutSeconds", Assert.Throws<ConfigInvalidException>(() => ConfigLoader.Load(root)).Message);
+    }
+
     private async Task Setup(int? seconds = null)
     {
         config = Load(seconds);

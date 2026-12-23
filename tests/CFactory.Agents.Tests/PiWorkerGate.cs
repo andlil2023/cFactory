@@ -37,6 +37,20 @@ internal static class PiWorkerGate
         "explicit file search retains text restrictions and output limits",
         "factory_check exists only for edit with a host callback and returns its diagnostic",
         "SDK loads exactly the allowed tools and does not discover resources",
+        "production OAuth session sends the stored access token through the real Responses transport",
+        "production OAuth session abort reaches an outstanding Responses transport",
+        "request-inactivity: real Responses session transport times out, resets, cancels and disposes",
+        "request-inactivity: composed Responses completion and error isolate requests",
+        "request-inactivity: SDK factory_check execution outlasts the request deadline",
+        "request-inactivity: actual local completions session remains unsupported",
+        "request-inactivity: stopped or disposed request cannot affect a subsequent request",
+        "request-inactivity: composed Responses retry backoff has no request timer",
+        "request-inactivity: confirmed progress resets only its request deadline",
+        "request-inactivity: completion, disposal and external abort fence late timers and progress",
+        "request-inactivity: stale reset callback cannot cancel; timeout wins once",
+        "request-inactivity: progress at an already elapsed deadline cannot revive a request",
+        "request-inactivity: zero and unsupported never schedule or abort; already aborted stays terminal",
+        "request-inactivity: invalid configuration is rejected",
         "local checks and runs reject mismatches and invalid loopback configurations before opening a runtime",
         "local readiness is offline; a real Pi chat completion streams a scoped worktree tool round trip",
         "local inference never follows redirects and reports the local provider on failure",
@@ -326,7 +340,7 @@ internal static class PiWorkerGate
 
     internal const string Reporter = "PiWorkerGateReporter.mjs";
     private static readonly string[] WorkerInputs = ["package.json", "package-lock.json", "worker.mjs", "events.mjs",
-        "session.mjs", "workspace.mjs", "activity.mjs", "worker.test.mjs", "test-results.test.mjs"];
+        "session.mjs", "workspace.mjs", "activity.mjs", "request-inactivity.mjs", "request-inactivity.test.mjs", "worker.test.mjs", "test-results.test.mjs"];
     private static readonly EnumerationOptions WorkerSourceEntries = new() { AttributesToSkip = 0, IgnoreInaccessible = false };
 
     private static IEnumerable<string> WorkerCodeFiles(string directory)

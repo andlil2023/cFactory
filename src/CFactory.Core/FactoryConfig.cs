@@ -107,7 +107,11 @@ public sealed record PiConfig
     public string NodePath { get; init; } = "node";
     public const int DefaultHeartbeatIntervalSeconds = 15;
     public const int DefaultProviderSilenceWarningSeconds = 60;
+    public const int DefaultInactivityTimeoutSeconds = 120;
     public int HeartbeatIntervalSeconds { get; init; } = DefaultHeartbeatIntervalSeconds;
+    /// <summary>Reserved for request inactivity cancellation; 0 disables it. Not active until recovery is implemented.</summary>
+    [JsonNumberHandling(JsonNumberHandling.Strict)]
+    public int InactivityTimeoutSeconds { get; init; } = DefaultInactivityTimeoutSeconds;
     [System.Text.Json.Serialization.JsonNumberHandling(System.Text.Json.Serialization.JsonNumberHandling.Strict)]
     public int ProviderSilenceWarningSeconds { get; init; } = DefaultProviderSilenceWarningSeconds;
     public string DefaultModel { get; init; } = "";

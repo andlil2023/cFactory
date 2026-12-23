@@ -156,6 +156,8 @@ public static class ConfigLoader
             return "pi.heartbeatIntervalSeconds must be between 1 and 2147483 seconds.";
         if (pi.ProviderSilenceWarningSeconds < 1)
             return "pi.providerSilenceWarningSeconds must be a positive whole number of seconds.";
+        if (pi.InactivityTimeoutSeconds is < 0 or > 2_147_483)
+            return "pi.inactivityTimeoutSeconds must be between 0 and 2147483 seconds.";
         if (!PiModelId.IsMatch(pi.DefaultModel ?? "")) return "pi.defaultModel must be an OpenAI model ID (without a provider prefix).";
         if (pi.LocalProviders is null) return "pi.localProviders must not be null.";
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
